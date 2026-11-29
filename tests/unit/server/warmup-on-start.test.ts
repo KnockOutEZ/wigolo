@@ -173,7 +173,7 @@ describe('warmEngines', () => {
     expect(isEngineWarmEnabled()).toBe(true);
   });
 
-  it('warms every primary engine origin, non-blocking', async () => {
+  it('warms every default engine origin, non-blocking', async () => {
     delete process.env.WIGOLO_WARM_ENGINES;
     const before = Date.now();
     warmEngines();
@@ -190,7 +190,8 @@ describe('warmEngines', () => {
         'https://en.wikipedia.org',
       ]),
     );
-    expect(fetchSpy.mock.calls.length).toBeGreaterThanOrEqual(5);
+    // Opt-in engines run only when named, so a server start never contacts them.
+    expect(origins.some((o) => /mojeek|marginalia/.test(o))).toBe(false);
   });
 
   it('is a no-op when WIGOLO_WARM_ENGINES=0', async () => {

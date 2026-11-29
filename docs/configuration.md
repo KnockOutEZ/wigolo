@@ -42,6 +42,7 @@ wigolo config --cleanup cache              # cache|embeddings|models|browser|sea
 | --- | --- | --- |
 | `WIGOLO_SEARCH` | `core` | Backend selector: `core`, `searxng`, or `hybrid`. |
 | `BRAVE_API_KEY` | unset | Enables the optional Brave engines (general + images). |
+| `WIGOLO_MARGINALIA_API_KEY` | unset | Your own Marginalia API key, sent instead of the shared `public` key when you select the opt-in `marginalia` engine. |
 | `WIGOLO_GITHUB_TOKEN` | unset | Authenticates the GitHub code-search engine (higher rate limit, private-org hydration). |
 | `WIGOLO_RSS_FEEDS` | unset | Comma-separated feed URLs mixed into news-category results. |
 | `WIGOLO_MULTI_QUERY_MAX` | `10` | Cap on query variants accepted in one array-query search. |
@@ -52,6 +53,17 @@ What the backends mean:
 - **`core`** (default) — direct search-engine adapters queried in parallel, fused with reciprocal-rank fusion, then reranked by the on-device ML reranker. No sidecar process, no keys.
 - **`searxng`** — the optional/legacy aggregator sidecar only. Higher long-tail recall on some queries, slower cold start; wigolo manages the sidecar process for you.
 - **`hybrid`** — runs `core` first and falls back to the aggregator (merging results) only when a quality signal fires; the merged response names the signal in `fallback_signal`.
+
+### Default and opt-in engines
+
+A default `core` search, including its retry rounds when engines fail, uses only the default engines. Opt-in engines run only when you name them in the search tool's `search_engines` parameter.
+
+| Category | Default engines | Opt-in engines |
+| --- | --- | --- |
+| `general` | `bing`, `duckduckgo`, `wikipedia`, plus `brave` when `BRAVE_API_KEY` is set | `mojeek`, `marginalia` |
+| `news` | `hn-algolia`, `lobsters`, `bing_news`, `duckduckgo`, plus RSS feeds from `WIGOLO_RSS_FEEDS` | `mojeek` |
+
+Mojeek usually answers keyless callers with a challenge page. Marginalia's shared `public` key is rate-limited for everyone; set `WIGOLO_MARGINALIA_API_KEY` to use your own. Example: `search_engines: ["bing", "marginalia"]` runs exactly those two.
 
 The legacy sidecar has its own knobs when you opt in: `WIGOLO_SEARXNG_URL` (use an external instance; the legacy `SEARXNG_URL` is still accepted as a fallback), `SEARXNG_MODE` (`native` or `docker`; with `docker` the container starts on demand whenever a docker-compatible CLI is on PATH, even if Python is installed — the only option on Windows), `SEARXNG_PORT` (default `8888`).
 

@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### Changed
+- Mojeek and Marginalia are opt-in. A default search no longer calls them, including the retry rounds that run when other engines fail. Name them in `search_engines` to use them. `docs/configuration.md` lists the default and opt-in engines. (#740)
+
+### Added
+- `WIGOLO_MARGINALIA_API_KEY` sends your own Marginalia key instead of the shared, rate-limited `public` key. (#740)
+
+### Removed
+<a id="removed-mojeek-probe-only"></a>
+- `WIGOLO_MOJEEK_PROBE_ONLY`. Mojeek no longer runs in default searches at all, so the setting has nothing left to control. To use Mojeek, name it in `search_engines`. (#740)
+
 ## v0.3.4 — 2026-11-25
 
 Search and HTTP fetches honour the configured proxy, `WIGOLO_SERVE_ALLOWED_ORIGINS` for token-gated MCP clients, steadier search on a degraded engine pool, and link fixes for `crawl`.

@@ -48,15 +48,12 @@ export interface EngineEntry {
    * intentionally parked pending a rewrite — the slice spec calls this
    * out as a soft-disable so the adapter file isn't deleted (CEO call). */
   disabled?: boolean;
-  /** When true, the engine is NOT dispatched in the primary wave — it is held
-   * back and dispatched only by the orchestrator's degraded-recovery wave (see
-   * orchestrator.ts) when the primary pool collapses below the health floor.
-   * Used for an engine that is a per-call latency/failure tax on the happy path
-   * (e.g. a source that reputation-blocks this network most of the time) but
-   * still contributes an independent lexical signal when the pool is starved
-   * and needs every engine it can get. Generic — no engine name is inspected
-   * by the dispatch logic; the roster decides via this flag. */
-  probeOnly?: boolean;
+  /** When true, the engine is dispatched only when the caller names it in
+   * search_engines — never by a default search, in the first wave or in any
+   * retry wave. Used for an engine that refuses most keyless calls, where a
+   * default dispatch only adds latency. Generic — the dispatch logic never
+   * inspects an engine name; the roster decides via this flag. */
+  optIn?: boolean;
 }
 
 export interface EngineOutcome {

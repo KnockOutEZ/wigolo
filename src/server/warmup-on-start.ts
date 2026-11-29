@@ -20,15 +20,13 @@ export function isEagerWarmupEnabled(): boolean {
 // self-heals only by query #2 (OS DNS + TLS session caches warm across the
 // gap). Priming these origins on server start (the long-running process an
 // agent connects to) means the FIRST tool call already has warm sockets and the
-// full pool. Kept to the weight-1 primaries + the two niche secondaries; Brave
-// needs a key and isn't included. Enabled by default; set WIGOLO_WARM_ENGINES=0
+// full pool. Kept to the default keyless engines; Brave needs a key and the
+// opt-in engines run only when named, so neither is included. Enabled by default; set WIGOLO_WARM_ENGINES=0
 // to disable.
 const ENGINE_WARM_ORIGINS = [
   'https://www.bing.com',
   'https://lite.duckduckgo.com',
   'https://en.wikipedia.org',
-  'https://www.mojeek.com',
-  'https://api2.marginalia-search.com',
 ] as const;
 
 const ENGINE_WARM_TIMEOUT_MS = 4000;

@@ -1,16 +1,14 @@
-// Degraded-dispatch recovery wave (burst-load resilience, fix a + d).
+// Degraded-dispatch recovery wave and opt-in engines.
 //
-// WHY: round-3 blind benchmark — once mojeek/marginalia breakers open
-// mid-burst, error/brand queries collapsed to bing-only and quality cratered.
-// The fix: when the PRIMARY dispatch wave leaves the pool degraded below a
-// floor (healthy engines < half the roster), the orchestrator runs ONE
-// recovery wave that dispatches the engines the primary wave did NOT use —
-// the probe-only roster (mojeek, kept out of the normal wave because it is a
-// perma-403 latency tax) plus any breaker-open engine now half-open. Recovery
+// WHY: when the PRIMARY dispatch wave leaves the pool degraded below a floor
+// (healthy engines < half the roster), the orchestrator runs ONE recovery wave
+// that retries primary engines whose breaker was open (skipped) — recovery
 // happens WITHIN the burst instead of waiting out the full cooldown.
 //
-// Gated PER-DISPATCH on the observed degraded predicate, never a query-wide
-// boolean and never an engine name — a healthy pool must NOT trigger it.
+// Opt-in engines (an engine that refuses most keyless calls) must never join
+// a default search: not in the primary wave and not in any retry wave. The
+// unhealthy pool is exactly when they used to be pulled in, and exactly when
+// they waste the most time. Naming one in search_engines still dispatches it.
 // Deterministic — scripted engine mocks, no live network.
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
@@ -68,7 +66,7 @@ vi.mock('../../../src/search/core/verticals/images.js', () => ({
 }));
 
 const { runV1Search } = await import('../../../src/search/core/orchestrator.js');
-const { _resetBreakersForTest } = await import('../../../src/search/core/engine-base.js');
+const { _resetBreakersForTest, BreakerOpenError } = await import('../../../src/search/core/engine-base.js');
 
 function makeResult(engineName: string, url: string): RawSearchResult {
   return { title: `T ${url}`, url, snippet: 'S', relevance_score: 1, engine: engineName };
@@ -90,21 +88,30 @@ function emptyEntry(name: string, extra: Partial<EngineEntry> = {}): EngineEntry
   };
 }
 
-function probeOnlyEntry(name: string, results: RawSearchResult[]): EngineEntry {
+function optInEntry(name: string, results: RawSearchResult[]): EngineEntry {
   const spy = vi.fn(async (_q: string, _o?: SearchEngineOptions) => results);
-  return { engine: { name, search: spy }, quality: 'low', secondary: true, probeOnly: true };
+  return { engine: { name, search: spy }, quality: 'low', secondary: true, optIn: true };
+}
+
+// Breaker open on the first (primary) call, healthy on the retry.
+function trippedThenHealthyEntry(name: string, results: RawSearchResult[]): EngineEntry {
+  const search = vi
+    .fn(async (_q: string, _o?: SearchEngineOptions) => results)
+    .mockRejectedValueOnce(new BreakerOpenError(name, 1000));
+  return { engine: { name, search }, quality: 'medium' };
 }
 
 describe('degraded-dispatch recovery wave', () => {
   beforeEach(() => {
     verticalState.general = [];
+    verticalState.news = [];
     _resetBreakersForTest();
   });
 
-  it('does NOT dispatch a probe-only engine in the primary wave when the pool is healthy', async () => {
+  it('does NOT dispatch an opt-in engine in the primary wave when the pool is healthy', async () => {
     // NEGATIVE / must-not-fire: a healthy pool (>= half the roster returning
-    // results) must never trigger recovery, so the probe-only engine's
-    // search() is never called.
+    // results) must never trigger recovery, and the opt-in engine's search()
+    // is never called.
     const bing = healthyEntry('bing', [
       makeResult('bing', 'https://a.com/1'),
       makeResult('bing', 'https://a.com/2'),
@@ -113,59 +120,99 @@ describe('degraded-dispatch recovery wave', () => {
       makeResult('ddg', 'https://b.com/1'),
       makeResult('ddg', 'https://b.com/2'),
     ]);
-    const probe = probeOnlyEntry('mojeek', [makeResult('mojeek', 'https://probe.com/1')]);
+    const probe = optInEntry('mojeek', [makeResult('mojeek', 'https://probe.com/1')]);
     verticalState.general = [bing, ddg, probe];
 
     const out = await runV1Search({ query: 'healthy query', maxResults: 10 });
 
     expect(bing.engine.search).toHaveBeenCalled();
     expect(ddg.engine.search).toHaveBeenCalled();
-    // Probe-only engine must stay dark on a healthy pool.
+    // Opt-in engine must stay dark on a healthy pool.
     expect(probe.engine.search).not.toHaveBeenCalled();
     // Its URL must NOT appear in the results.
     expect(out.results.some((r) => r.url === 'https://probe.com/1')).toBe(false);
   });
 
-  it('dispatches the probe-only engine in a recovery wave when the primary pool degrades below floor', async () => {
+  it('never dispatches an opt-in engine when the primary pool degrades below floor', async () => {
     // The pool is starved: only ONE of three primary engines returns results
-    // (healthy=1/3 < half). The probe-only engine (never in the primary wave)
-    // is dispatched by the recovery wave and its good results reach the pool.
+    // (healthy=1/3 < half). The opt-in engine must stay dark anyway.
     const bing = healthyEntry('bing', [makeResult('bing', 'https://only.com/1')]);
     const ddgEmpty = emptyEntry('ddg');
     const wikiEmpty = emptyEntry('wikipedia');
-    const probe = probeOnlyEntry('mojeek', [
-      makeResult('mojeek', 'https://recovered.com/1'),
-      makeResult('mojeek', 'https://recovered.com/2'),
-    ]);
-    verticalState.general = [bing, ddgEmpty, wikiEmpty, probe];
+    const mojeek = optInEntry('mojeek', [makeResult('mojeek', 'https://mojeek.com/1')]);
+    const marginalia = optInEntry('marginalia', [makeResult('marginalia', 'https://marg.com/1')]);
+    verticalState.general = [bing, ddgEmpty, wikiEmpty, mojeek, marginalia];
 
     const out = await runV1Search({ query: 'starved query', maxResults: 10 });
 
-    // Recovery wave fired: probe-only engine was dispatched.
-    expect(probe.engine.search).toHaveBeenCalled();
-    // Its recovered results reach the merged pool.
-    expect(out.results.some((r) => r.url === 'https://recovered.com/1')).toBe(true);
-    // Pool degradation is surfaced honestly.
-    expect(out.pool_degraded?.degraded).toBe(true);
-    expect(out.pool_degraded?.reasons).toContain('degraded_recovery');
+    expect(out.pool_degraded?.reasons).toContain('pool_collapsed');
+    expect(mojeek.engine.search).not.toHaveBeenCalled();
+    expect(marginalia.engine.search).not.toHaveBeenCalled();
+    expect(out.outcomes.map((o) => o.engine)).not.toContain('mojeek');
+    expect(out.outcomes.map((o) => o.engine)).not.toContain('marginalia');
   });
 
-  it('recovers a collapsed pool within the burst via the recovery wave', async () => {
-    // The primary pool has collapsed to a single healthy engine (1 of 3, below
-    // the floor of ceil(3/2)=2). The held-back probe-only engine feeds the
-    // recovery wave and lifts the healthy count back above the collapse.
+  it('recovers a collapsed pool within the burst by retrying a breaker-skipped engine, not an opt-in one', async () => {
+    // Primary: bing healthy, ddg skipped (breaker open), wikipedia empty —
+    // 1 of 3 healthy, below the floor. The recovery wave retries ddg only.
     const bing = healthyEntry('bing', [makeResult('bing', 'https://one.com/1')]);
-    const ddgEmpty = emptyEntry('ddg');
+    const ddg = trippedThenHealthyEntry('ddg', [makeResult('ddg', 'https://two.com/1')]);
     const wikiEmpty = emptyEntry('wikipedia');
-    const brave = probeOnlyEntry('brave', [makeResult('brave', 'https://two.com/1')]);
-    verticalState.general = [bing, ddgEmpty, wikiEmpty, brave];
+    const mojeek = optInEntry('mojeek', [makeResult('mojeek', 'https://mojeek.com/1')]);
+    verticalState.general = [bing, ddg, wikiEmpty, mojeek];
 
     const out = await runV1Search({ query: 'burst recovery', maxResults: 10 });
 
-    expect(brave.engine.search).toHaveBeenCalled();
-    // Post-recovery the pool is no longer collapsed to a single engine.
-    const healthy = out.outcomes.filter((o) => o.ok && o.results.length > 0).length;
-    expect(healthy).toBeGreaterThanOrEqual(2);
+    expect(ddg.engine.search).toHaveBeenCalledTimes(2);
+    expect(mojeek.engine.search).not.toHaveBeenCalled();
+    expect(out.pool_degraded?.reasons).toContain('degraded_recovery');
+    expect(out.results.some((r) => r.url === 'https://two.com/1')).toBe(true);
+  });
+
+  it('never dispatches an opt-in engine in the domain backfill wave', async () => {
+    // A site-scoped primary wave that falls short of max_results runs a
+    // broad backfill wave; it must reuse the default roster only.
+    const bing = healthyEntry('bing', [makeResult('bing', 'https://docs.example.com/1')]);
+    const mojeek = optInEntry('mojeek', [makeResult('mojeek', 'https://docs.example.com/2')]);
+    verticalState.general = [bing, mojeek];
+
+    await runV1Search({ query: 'backfill query', maxResults: 10, includeDomains: ['docs.example.com'] });
+
+    expect(bing.engine.search).toHaveBeenCalledTimes(2);
+    expect(mojeek.engine.search).not.toHaveBeenCalled();
+  });
+
+  it('never dispatches an opt-in general engine in the starvation backfill or the general fallback', async () => {
+    const mojeek = optInEntry('mojeek', [makeResult('mojeek', 'https://mojeek.com/1')]);
+    const ddg = healthyEntry('ddg', [makeResult('ddg', 'https://general.com/1')]);
+    verticalState.general = [ddg, mojeek];
+
+    // Starved news vertical (1 result < floor) backfills from general.
+    verticalState.news = [healthyEntry('hn', [makeResult('hn', 'https://news.com/1')])];
+    const starved = await runV1Search({ query: 'starved news query', category: 'news', maxResults: 10 });
+    expect(starved.pool_degraded?.reasons).toContain('starvation_redispatch');
+
+    // Empty news vertical falls back to a general search.
+    verticalState.news = [emptyEntry('hn')];
+    const fallback = await runV1Search({ query: 'empty news query', category: 'news', maxResults: 10 });
+    expect(fallback.vertical).toBe('general');
+
+    expect(ddg.engine.search).toHaveBeenCalledTimes(2);
+    expect(mojeek.engine.search).not.toHaveBeenCalled();
+  });
+
+  it('dispatches an opt-in engine named in search_engines, including in the starvation backfill', async () => {
+    const mojeek = optInEntry('mojeek', [makeResult('mojeek', 'https://mojeek.com/1')]);
+    const marginalia = optInEntry('marginalia', [makeResult('marginalia', 'https://marg.com/1')]);
+    verticalState.general = [healthyEntry('bing', []), mojeek, marginalia];
+
+    const general = await runV1Search({ query: 'named query', engineFilter: ['marginalia'] });
+    expect(marginalia.engine.search).toHaveBeenCalledOnce();
+    expect(general.enginesUsed).toEqual(['marginalia']);
+
+    verticalState.news = [healthyEntry('hn', [makeResult('hn', 'https://news.com/1')])];
+    await runV1Search({ query: 'named news query', category: 'news', engineFilter: ['hn', 'mojeek'] });
+    expect(mojeek.engine.search).toHaveBeenCalledOnce();
   });
 
   it('degraded pool with a weak zero-lexical top is NOT normalised to 1.0 (gate d), recall preserved', async () => {
@@ -189,22 +236,6 @@ describe('degraded-dispatch recovery wave', () => {
     expect(junk).toBeDefined();
     // Not manufactured into a 1.0 evidence score on the degraded pool.
     expect(junk!.relevance_score).toBeLessThan(1);
-  });
-
-  it('degraded reasons enum: a degraded pool surfaces reason strings (recovery path)', async () => {
-    // The pool_degraded.reasons enum is an open string[]; the degraded-recovery
-    // wave contributes 'degraded_recovery'. (The downstream core-provider floor
-    // adds 'no_lexical_match' for a purely-zero-lexical degraded pool — asserted
-    // in the search-rerank-fold integration fixture, since the floor lives at
-    // that seam, not in the orchestrator.)
-    const bing = healthyEntry('bing', [makeResult('bing', 'https://only.com/1')]);
-    const ddgEmpty = emptyEntry('ddg');
-    const wikiEmpty = emptyEntry('wikipedia');
-    const probe = probeOnlyEntry('mojeek', [makeResult('mojeek', 'https://recovered.com/1')]);
-    verticalState.general = [bing, ddgEmpty, wikiEmpty, probe];
-
-    const out = await runV1Search({ query: 'starved reasons query', maxResults: 10 });
-    expect(out.pool_degraded?.reasons).toContain('degraded_recovery');
   });
 
   it('surfaces thin_pool (advisory) when only 2 engines contribute but the pool has NOT collapsed', async () => {
@@ -300,10 +331,10 @@ describe('degraded-dispatch recovery wave', () => {
   it('does NOT re-dispatch good results away when the primary pool is healthy but thin on count', async () => {
     // NEGATIVE: two of two primary engines return results (healthy = 2/2 =
     // 100%). Even though max_results is high, the pool is NOT degraded, so no
-    // recovery wave — the probe engine stays dark and the good results stand.
+    // recovery wave — the opt-in engine stays dark and the good results stand.
     const bing = healthyEntry('bing', [makeResult('bing', 'https://good.com/1')]);
     const ddg = healthyEntry('ddg', [makeResult('ddg', 'https://good.com/2')]);
-    const probe = probeOnlyEntry('mojeek', [makeResult('mojeek', 'https://noise.com/1')]);
+    const probe = optInEntry('mojeek', [makeResult('mojeek', 'https://noise.com/1')]);
     verticalState.general = [bing, ddg, probe];
 
     const out = await runV1Search({ query: 'healthy thin query', maxResults: 10 });
