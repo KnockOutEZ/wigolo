@@ -4,15 +4,15 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
-  buildRuntimeReport, childEnv, cleanup, findLeftovers, jsonEnd, parsePs, runStep, setRoot, treeRss, writeReport, type StepResult,
+  buildRuntimeReport, childEnv, cleanup, findLeftovers, jsonEnd, measureAll, parsePs, runStep, setRoot, treeRss, writeReport, type StepResult,
 } from '../../../../benchmarks/referee/runtime.js';
 import { loadReport } from '../../../../benchmarks/referee/compare.js';
 
 const PS = `
-  100     1  51200 node /b/index.js fetch x
-  101   100  20480 /cache/chrome --type=renderer
-  102   101  10240 /cache/chrome --type=gpu
-  200     1  99999 /usr/bin/unrelated
+  100     1   100  51200 node /b/index.js fetch x
+  101   100   100  20480 /cache/chrome --type=renderer
+  102   101   100  10240 /cache/chrome --type=gpu
+  200     1   200  99999 /usr/bin/unrelated
 `;
 
 const alive = (pid: number): boolean => { try { process.kill(pid, 0); return true; } catch { return false; } };
@@ -26,6 +26,8 @@ const until = async (cond: () => boolean, ms = 5000): Promise<void> => {
 let root: string;
 let buildDir: string;
 const fake = (code: string): void => writeFileSync(join(buildDir, 'index.js'), code);
+// A process in another terminal that merely mentions the temp root (`du -sh <root>`): not ours, must survive.
+const decoy = () => spawn(process.execPath, ['-e', 'setInterval(()=>{},1000)', `inspecting ${root}`], { stdio: 'ignore' });
 const step = (id: string, timeoutMs = 10_000) =>
   runStep({ id, buildDir, args: ['fetch', 'x'], env: { PATH: process.env.PATH }, timeoutMs, done: 'json', markers: [root], check: () => true });
 
@@ -51,15 +53,18 @@ describe('runtime measurement helpers', () => {
     expect(jsonEnd('0.3.4\n')).toBe(-1);
   });
 
-  it('counts seen descendants and processes pointing into the temp root as left behind, but never the referee itself', () => {
+  it('kills only processes proven ours; a root-mentioning orphan is reported, a live sibling is left alone', () => {
     const rows = parsePs(`
-  300     1  1000 /cache/chrome --type=renderer
-  301     1  1000 node /tmp/root-x/home/.wigolo/worker.js
-  302     1  1000 node runtime-cli.ts --build /tmp/root-x
-  303     1  1000 /usr/bin/other
-  304     1  1000 /cache/chrome --reused-pid`);
+  300     1   300  1000 /cache/chrome --type=renderer
+  301     1   301  1000 node /tmp/root-x/home/.wigolo/worker.js
+  302     1   302  1000 node runtime-cli.ts --build /tmp/root-x
+  303   900   303  1000 du -sh /tmp/root-x
+  304     1   304  1000 /cache/chrome --reused-pid
+  305     1   777  1000 /cache/helper`);
     const seen = new Map([[300, '/cache/chrome --type=renderer'], [304, '/cache/chrome --type=renderer']]);
-    expect(findLeftovers(rows, seen, ['/tmp/root-x'], new Set([302])).map((r) => r.pid)).toEqual([300, 301]);
+    const { ours, orphans } = findLeftovers(rows, seen, 777, ['/tmp/root-x'], new Set([302]));
+    expect(ours.map((r) => r.pid)).toEqual([300, 305]);
+    expect(orphans.map((r) => r.pid)).toEqual([301]);
   });
 
   it('builds the child env from an allowlist, so parent proxies, NODE_OPTIONS and browser paths cannot leak in', () => {
@@ -68,6 +73,7 @@ describe('runtime measurement helpers', () => {
     });
     expect(env.PATH).toBe('/bin');
     expect(env.LC_ALL).toBe('C');
+    expect(env.TMPDIR).toBe('/r/tmp');
     for (const k of ['HTTPS_PROXY', 'NODE_OPTIONS', 'WIGOLO_X']) expect(env[k]).toBeUndefined();
     for (const k of ['HOME', 'WIGOLO_DATA_DIR', 'PLAYWRIGHT_BROWSERS_PATH', 'XDG_CACHE_HOME', 'LOCALAPPDATA', 'npm_config_cache']) {
       expect(env[k]?.startsWith('/r')).toBe(true);
@@ -79,9 +85,12 @@ describe('runtime measurement helpers', () => {
     const report = buildRuntimeReport('r1', buildDir, [
       base,
       { ...base, id: 'warm-fetch', ok: false, exitCode: 1, workMs: undefined, exitLagMs: undefined, error: 'exit 1: boom' },
+      { ...base, id: 'search', childPeakBytes: 4e8 },
     ]);
+    expect(report.summary['runtime.searchChildRssBytes']).toBe(4e8);
     expect(report.summary['runtime.versionPeakRssBytes']).toBe(8e7);
     expect(report.summary['runtime.warmFetchMs']).toBeUndefined();
+    expect(report.summary['runtime.fetchChildRssBytes']).toBeUndefined();
     expect(report.summary['runtime.exitLagMs']).toBeUndefined();
     expect(report.summary['runtime.leftoverProcesses']).toBe(0);
     expect(report.tasks[1].detail).toContain('boom');
@@ -103,9 +112,12 @@ describe('runStep', () => {
   it('reports and kills a process the build leaves behind', async () => {
     fake(`const c = require('child_process').spawn(process.execPath, ['-e', 'setInterval(()=>{},1000)'], { detached: true, stdio: 'ignore' });
       c.unref(); setTimeout(() => process.stdout.write('{}'), 500);`);
+    const sibling = decoy();
     const r = await step('leak');
     expect(r.leftovers).toHaveLength(1);
     await until(() => !alive(r.leftovers[0].pid));
+    expect(alive(sibling.pid!)).toBe(true);
+    sibling.kill('SIGKILL');
   });
 
   it('marks a hung step failed at its timeout instead of hanging', async () => {
@@ -122,13 +134,19 @@ describe('cleanup', () => {
     fake(`const c = require('child_process').spawn(process.execPath, ['-e',
       "const fs=require('fs');const p=process.argv[1];setInterval(()=>{fs.mkdirSync(require('path').dirname(p),{recursive:true});fs.appendFileSync(p,'x')},10)", ${JSON.stringify(out)}],
       { detached: true, stdio: 'ignore' }); c.unref(); setInterval(() => {}, 1000);`);
+    const sibling = decoy();
     setRoot(root);
     void step('writer', 60_000);
     await until(() => existsSync(out));
+    await new Promise((r) => setTimeout(r, 300)); // let the sampler see the writer as a descendant
     await cleanup();
     expect(existsSync(root)).toBe(false);
     await new Promise((r) => setTimeout(r, 200));
     expect(existsSync(root)).toBe(false);
+    expect(alive(sibling.pid!)).toBe(true);
+    sibling.kill('SIGKILL');
+    // A signal mid-run sets the stop flag, so no further step is spawned during cleanup.
+    expect(await measureAll(buildDir, mkdtempSync(join(tmpdir(), 'runtime-test-')))).toEqual([]);
   });
 });
 

@@ -24,14 +24,14 @@ export const METRICS: Record<string, MetricRule> = {
   'summary.offtopic.unjudged': { direction: 'lower-better', gate: false },
   'summary.offtopic.noResults': { direction: 'lower-better', gate: false },
   'summary.offtopic.failed': { direction: 'lower-better', gate: false },
-  // Runtime (referee:runtime). Compare flags any worse delta, and RSS samples and network timings move a few percent
-  // run to run, so only the exact count is gated.
+  // Runtime (referee:runtime). Compare flags any worse delta, and search memory and first-fetch time moved ~25% between
+  // runs of one build (version memory ~4%), so only the exact count is gated until compare supports thresholds.
   'summary.runtime.leftoverProcesses': { direction: 'lower-better', gate: true },
   'summary.runtime.versionPeakRssBytes': { direction: 'lower-better', gate: false },
   'summary.runtime.fetchPeakRssBytes': { direction: 'lower-better', gate: false },
-  'summary.runtime.fetchBrowserRssBytes': { direction: 'lower-better', gate: false },
-  'summary.runtime.browserFetchPeakRssBytes': { direction: 'lower-better', gate: false },
+  'summary.runtime.fetchChildRssBytes': { direction: 'lower-better', gate: false },
   'summary.runtime.searchPeakRssBytes': { direction: 'lower-better', gate: false },
+  'summary.runtime.searchChildRssBytes': { direction: 'lower-better', gate: false },
   'summary.runtime.firstFetchMs': { direction: 'lower-better', gate: false },
   'summary.runtime.warmFetchMs': { direction: 'lower-better', gate: false },
   'summary.runtime.exitLagMs': { direction: 'lower-better', gate: false },
