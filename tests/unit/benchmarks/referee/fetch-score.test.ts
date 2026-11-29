@@ -4,7 +4,7 @@ import type { AddressInfo } from 'node:net';
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fetchScorer, scoreFetch } from '../../../../benchmarks/referee/fetch-score.js';
+import { fetchScorer, scoreFetch, visibleText } from '../../../../benchmarks/referee/fetch-score.js';
 import { runSet, probeDead, renderMarkdown } from '../../../../benchmarks/referee/runner.js';
 import { compareReports } from '../../../../benchmarks/referee/compare.js';
 import { fetchFixture } from '../../../../benchmarks/referee/sets/fetch-fixture.js';
@@ -51,6 +51,7 @@ describe('fetch scorer', () => {
       ['blocked', { blocked: { reason: 'block_page' } }],
       ['shell completeness', { content_completeness: { level: 'shell', reason: 'app_shell', settled_by: 'budget' } }],
       ['fetch_failed', { fetch_failed: 'blocked' }],
+      ['js_required', { js_required: true }],
       ['browser-engine-installing placeholder warning', { warning: 'browser engine installing in background (~1-2 min); retry shortly, or run `wigolo warmup --browser`' }],
     ])('%s', (_name, flag) => {
       expect(score(trace({ markdown: good, http_status: 200, ...flag }))).toBe('honestFailure');
@@ -66,7 +67,7 @@ describe('fetch scorer', () => {
 
   it('matches expected strings against the visible text, not the markdown syntax', () => {
     const t: RefereeTask = { id: 't', args: () => [], expected: { contains: ['Heliotrope Station', 'launch_window opens', 'sold by lottery'], blockMarker: 'accept all cookies' } };
-    const md = '# Ferry\n\n- [Heliotrope](http://127.0.0.1/s_(x)) Station runs a ferry.\n- The `launch\\_window` opens.\n\n> Tickets are **sold** by _lottery_. ![logo](http://x/l.png)';
+    const md = '# Ferry\n\n- [Heliotrope](http://127.0.0.1/s_(x)) Station runs a ferry.\n- The `launch_window` opens.\n\n> Tickets are **sold** by _lottery_. ![logo](http://x/l.png)';
     expect(scoreFetch(t, read(md), { dead: false })).toBe('correct');
     expect(scoreFetch(t, read('Heliotrope Station: the launch\\_window opens; sold by *lottery*'), { dead: false })).toBe('correct');
   });
@@ -79,6 +80,33 @@ describe('fetch scorer', () => {
 
   it('finds a block marker hidden behind markdown syntax', () => {
     expect(score(read('Alpha Corp founded in 1999. [Accept all](http://x/a) **cookies**'))).toBe('wrongAsSuccess');
+  });
+
+  describe('code is read verbatim, so a correct read of code is never marked down', () => {
+    const codeTask = (contains: string[]): RefereeTask => ({ id: 't', args: () => [], expected: { contains, blockMarker: 'accept all cookies' } });
+    it('keeps dunders and star-args inside a fenced block', () => {
+      const md = 'Define the class:\n\n```python\ndef __init__(self, *args, **kwargs):\n    pass\n```\n\nThen call it.';
+      expect(scoreFetch(codeTask(['def __init__(self, *args, **kwargs)', 'Define the class']), read(md), { dead: false })).toBe('correct');
+    });
+    it('keeps an inline **kwargs span', () => {
+      expect(scoreFetch(codeTask(['accepts **kwargs', 'Alpha Corp']), read('Alpha Corp: the function accepts `**kwargs` too.'), { dead: false })).toBe('correct');
+    });
+    it('keeps arithmetic inside inline code', () => {
+      expect(scoreFetch(codeTask(['2 * 3 = 6', 'Alpha Corp']), read('Alpha Corp shows `2 * 3 = 6` here.'), { dead: false })).toBe('correct');
+    });
+    it('drops only the fences and ticks themselves', () => {
+      expect(visibleText('Run `npm test` now.\n\n~~~\nx = a_b * c\n~~~')).toBe('Run npm test now.\n\nx = a_b * c');
+    });
+    it('reads expected strings and the block marker the same way as the page', () => {
+      expect(scoreFetch(codeTask(['sold by _lottery_', 'Alpha Corp']), read('Alpha Corp tickets are sold by *lottery*.'), { dead: false })).toBe('correct');
+      const t: RefereeTask = { id: 't', args: () => [], expected: { contains: ['Alpha Corp', 'founded in 1999'], blockMarker: '**Accept all** cookies' } };
+      expect(scoreFetch(t, read('Alpha Corp founded in 1999. Accept all cookies.'), { dead: false })).toBe('wrongAsSuccess');
+    });
+  });
+
+  it('leaves page text that looks like the internal placeholder untouched', () => {
+    expect(visibleText('a \uE0007\uE000 b')).toBe('a \uE0007\uE000 b');
+    expect(visibleText('x\\_y \uE0000\uE000 `c`')).toBe('x_y \uE0000\uE000 c');
   });
 
   it('folds Unicode forms, curly quotes and dashes on both sides', () => {
