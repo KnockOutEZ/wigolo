@@ -63,3 +63,6 @@ competitive-blueprint.md
 .venv/
 .pytest_cache/
 *.egg-info
+
+# Referee run output (generated)
+benchmarks/referee/runs/

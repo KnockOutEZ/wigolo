@@ -57,6 +57,7 @@
     "test:sdk:py": "node scripts/run-sdk-py-tests.mjs",
     "lint": "tsc --noEmit",
     "bench:extraction": "tsx benchmarks/extraction/runner.ts",
+    "referee": "tsx benchmarks/referee/cli.ts",
     "bench:search": "tsx benchmarks/search/runner.ts",
     "bench:agent": "tsx benchmarks/agent/runner.ts",
     "bench:embedding": "tsx benchmarks/embedding/runner.ts",
