@@ -16,6 +16,10 @@
 <a id="removed-mojeek-probe-only"></a>
 - `WIGOLO_MOJEEK_PROBE_ONLY`. Mojeek no longer runs in default searches at all, so the setting has nothing left to control. To use Mojeek, name it in `search_engines`. (#740)
 
+### Fixed
+<a id="fixed-legacy-empty-cache"></a>
+- On the legacy search backend, a search that returns no results is no longer cached. Before, an `answer` search whose engines all failed was cached, and the same query run again was then answered from the cache as `empty` with no results instead of running the engines and reporting the failure. (#769)
+
 ## v0.3.4 — 2026-11-25
 
 Search and HTTP fetches honour the configured proxy, `WIGOLO_SERVE_ALLOWED_ORIGINS` for token-gated MCP clients, steadier search on a degraded engine pool, and link fixes for `crawl`.
