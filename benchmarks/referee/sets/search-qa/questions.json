@@ -1,0 +1,608 @@
+{
+  "seed": 741,
+  "count": 100,
+  "filter": "non-empty question and answer; answer at most 5 words",
+  "sourceSha256": "feee3f7e7db3617e94e8fcf1977b756ec420ef8568f4e0fcbbe0e92e9d5fc032",
+  "questions": [
+    {
+      "id": "q001",
+      "question": "When NASA's communication director reported in 2020 that NASA planned to land astronauts on the Moon as part of the U.S. Artemis program, what was the total number of female candidates in the program?",
+      "answer": "Nine",
+      "topic": "Science and technology"
+    },
+    {
+      "id": "q002",
+      "question": "What is the name of the university where Ana Figueroa, a political activist and government official, studies and graduates from?",
+      "answer": "University of Chile",
+      "topic": "Politics"
+    },
+    {
+      "id": "q003",
+      "question": "How many times did Bil Keane win Best Syndicated Panel by the National Cartoonists Society's Award?",
+      "answer": "four times",
+      "topic": "Art"
+    },
+    {
+      "id": "q004",
+      "question": "What was the original name of the village of Berrien Springs, Michigan?",
+      "answer": "Wolf's Prairie",
+      "topic": "Geography"
+    },
+    {
+      "id": "q005",
+      "question": "What was the hexadecimal assigned to the Crayola color known as \"Lemon Yellow\"?",
+      "answer": "#FFFF9F",
+      "topic": "Art"
+    },
+    {
+      "id": "q006",
+      "question": "In which year did William Hammon at the University of Pittsburgh purify the gamma globulin component of the blood plasma of polio survivors?",
+      "answer": "1950",
+      "topic": "Science and technology"
+    },
+    {
+      "id": "q007",
+      "question": "What was the memory clock of the Nvidia GPU Vanta LT (2000) in MHz?",
+      "answer": "100 MHz",
+      "topic": "Science and technology"
+    },
+    {
+      "id": "q008",
+      "question": "How many natural lakes does Puerto Rico have?",
+      "answer": "none",
+      "topic": "Geography"
+    },
+    {
+      "id": "q009",
+      "question": "What was the profession of Berlin's son in Money Heist?",
+      "answer": "Electronics Engineer",
+      "topic": "TV shows"
+    },
+    {
+      "id": "q010",
+      "question": "In which state of the U.S. was Michael John Creutz born in 1944?",
+      "answer": "New Mexico",
+      "topic": "Geography"
+    },
+    {
+      "id": "q011",
+      "question": "In the case of Arthur J. Lomax v. Christina Ortiz-Marquez that was argued in the Supreme Court of the United States, what was the name of the lead attorney representing the petitioner?",
+      "answer": "Brian T. Burgess",
+      "topic": "Politics"
+    },
+    {
+      "id": "q012",
+      "question": "Kos of the Dorian Pentapolis produced coinage featuring variations of which two images?",
+      "answer": "A crab and Heracles",
+      "topic": "Art"
+    },
+    {
+      "id": "q013",
+      "question": "How many years did Burt work in the Optics and Design department in the show \"Severance\"?",
+      "answer": "7",
+      "topic": "TV shows"
+    },
+    {
+      "id": "q014",
+      "question": "How many million viewers of the inaugural season of Ultimate Kho Kho (UKK) were from India?",
+      "answer": "41 million",
+      "topic": "Sports"
+    },
+    {
+      "id": "q015",
+      "question": "What is the wheelbase of the Honda CL125 in millimeters?",
+      "answer": "1270 mm",
+      "topic": "Science and technology"
+    },
+    {
+      "id": "q016",
+      "question": "Who won the 1991 Ig Nobel Prize for Peace?",
+      "answer": "Edward Teller",
+      "topic": "Other"
+    },
+    {
+      "id": "q017",
+      "question": "In 1981, in what Broadway musical did Janet Hubert make her debut?",
+      "answer": "\"The First\"",
+      "topic": "Art"
+    },
+    {
+      "id": "q018",
+      "question": "What was the day, month, and year when BSNL (Bharat Sanchar Nigam Limited) launched \"BSNL Wings Services\" in 22 telecom circles, in which there is no need for a SIM card or cable wiring as it is a VoIP (Voice Over Internet Protocol) service through an app throughout India?",
+      "answer": "16 August 2018",
+      "topic": "Science and technology"
+    },
+    {
+      "id": "q019",
+      "question": "According to the 2011 census, what was the population of Anantnag district?",
+      "answer": "1,078,692",
+      "topic": "Geography"
+    },
+    {
+      "id": "q020",
+      "question": "In what year did Teleri Bevan move from Deputy Head of Programs to Head of Programs for BBC Wales?",
+      "answer": "1985",
+      "topic": "TV shows"
+    },
+    {
+      "id": "q021",
+      "question": "Who was Racing's top scorer in the Copa Libertadores 1967?",
+      "answer": "Norberto Raffo",
+      "topic": "Sports"
+    },
+    {
+      "id": "q022",
+      "question": "Which year was Bil Keane's first syndicated strip, Channel Chuckles, launched?",
+      "answer": "1954",
+      "topic": "Art"
+    },
+    {
+      "id": "q023",
+      "question": "What does the band name Shai mean in Swahili?",
+      "answer": "Personification of destiny",
+      "topic": "Music"
+    },
+    {
+      "id": "q024",
+      "question": "What was the 2020 Word of the Year according to the American Dialect Society?",
+      "answer": "Covid",
+      "topic": "Other"
+    },
+    {
+      "id": "q025",
+      "question": "What is the name of the tennis player who faced a disciplinary probe and was fined for walking off the court during the ATP 500 event at Acapulco, Mexico in March 2021?",
+      "answer": "Damir Dzumhur",
+      "topic": "Sports"
+    },
+    {
+      "id": "q026",
+      "question": "At what age did Dick Drago, the American relief pitcher, die?",
+      "answer": "78",
+      "topic": "Sports"
+    },
+    {
+      "id": "q027",
+      "question": "What day, month, and year did Gavin McInnes's personal Twitter account get permanently suspended?",
+      "answer": "August 10, 2018",
+      "topic": "Politics"
+    },
+    {
+      "id": "q028",
+      "question": "How much money did Benny Hinn Ministries donate to the tsunami relief effort in 2007?",
+      "answer": "$250,000",
+      "topic": "Other"
+    },
+    {
+      "id": "q029",
+      "question": "What day, month, and year did over 500,000 people gather at the Black Star Square in Ghana to welcome former U.S. President Bill Clinton and his wife, Hillary Clinton?",
+      "answer": "March 24, 1998",
+      "topic": "Politics"
+    },
+    {
+      "id": "q030",
+      "question": "What was the length of Mirza Hameedullah Beg's tenure as the Chief Justice of India in years and days?",
+      "answer": "1 year and 24 days",
+      "topic": "Politics"
+    },
+    {
+      "id": "q031",
+      "question": "What breed was Dolly the Sheep?",
+      "answer": "Finn-Dorset",
+      "topic": "Science and technology"
+    },
+    {
+      "id": "q032",
+      "question": "Who received the title of Ulugh Khan for defeating the Mongols?",
+      "answer": "Ghiyas-ud-din Balban.",
+      "topic": "History"
+    },
+    {
+      "id": "q033",
+      "question": "Who was Carlos Menem's first Minister of Social Assistance and Public Health?",
+      "answer": "Julio Corzo",
+      "topic": "Politics"
+    },
+    {
+      "id": "q034",
+      "question": "In which city in Pakistan did Bahria Town (Private) Limited establish its second gated community?",
+      "answer": "Lahore",
+      "topic": "Geography"
+    },
+    {
+      "id": "q035",
+      "question": "On which day, month, and year did the Ministry of Road Transport and Highways (MoRTH), Government of India, promulgate the Green Highways (Plantations, Transplantations, Beautification and Maintenance) Policy – 2015?",
+      "answer": "September 29 2015",
+      "topic": "Politics"
+    },
+    {
+      "id": "q036",
+      "question": "How many balls did Dwayne Bravo play in the Indian Premier League 2019 final match between CSK and MI on May 12, 2019?",
+      "answer": "15",
+      "topic": "Sports"
+    },
+    {
+      "id": "q037",
+      "question": "In 2022, what was the population of the Kızılağaç district of Kaş, Antalya Province, Turkey?",
+      "answer": "221",
+      "topic": "Geography"
+    },
+    {
+      "id": "q038",
+      "question": "What year was the municipality of Chigorodó, Antioquia, Colombia, founded?",
+      "answer": "1878",
+      "topic": "Geography"
+    },
+    {
+      "id": "q039",
+      "question": "Who is Mark's pregnant sister in Season 1 of Severance?",
+      "answer": "Devon Scout-Hale.",
+      "topic": "TV shows"
+    },
+    {
+      "id": "q040",
+      "question": "How many cards are in the \"Moonology Messages Oracle\" card deck created by Yasmin Boland?",
+      "answer": "48",
+      "topic": "Other"
+    },
+    {
+      "id": "q041",
+      "question": "Between which years was Valery Matveevich Panov the artistic director of the Royal Ballet of Flanders?",
+      "answer": "1984 to 1986",
+      "topic": "Art"
+    },
+    {
+      "id": "q042",
+      "question": "In the paper \"Aluminium Metal Matrix Composites – A Review,\" which alloy of aluminium was evaluated for physical properties by Mahendra Boopathi M. et al.?",
+      "answer": "2024",
+      "topic": "Science and technology"
+    },
+    {
+      "id": "q043",
+      "question": "In the match between Spain and the Netherlands, which was played on 5 February 2022 as part of the 2022 Rugby Europe Championship, in which minute did the Netherlands get their only yellow card?",
+      "answer": "22nd minute",
+      "topic": "Sports"
+    },
+    {
+      "id": "q044",
+      "question": "In the crest of the Agnew clan, what animal is depicted \"issuant and regardant Proper\"?",
+      "answer": "Eagle",
+      "topic": "Other"
+    },
+    {
+      "id": "q045",
+      "question": "What was the version number of the Minecraft Java Beta that added view bobbing to the 3rd person view?",
+      "answer": "1.3",
+      "topic": "Video games"
+    },
+    {
+      "id": "q046",
+      "question": "What year was LEGO part ID 23714 released?",
+      "answer": "2015",
+      "topic": "Other"
+    },
+    {
+      "id": "q047",
+      "question": "What typographer developed the Allegro typeface?",
+      "answer": "Hans Bohn",
+      "topic": "Art"
+    },
+    {
+      "id": "q048",
+      "question": "What year was the attraction Thunder Road added to Dollywood?",
+      "answer": "1996",
+      "topic": "Other"
+    },
+    {
+      "id": "q049",
+      "question": "At what age in years and months did the American professional tennis player Coco Gauff win the title of \"USTA Clay Court National 12-and-under\"?",
+      "answer": "10 years 3 months",
+      "topic": "Sports"
+    },
+    {
+      "id": "q050",
+      "question": "What was the last thing Father Martin said before he was burned alive in the 2013 video game \"Outlast\"?",
+      "answer": "Now, my son",
+      "topic": "Video games"
+    },
+    {
+      "id": "q051",
+      "question": "Who was the Brazilian Vice-President of the International Mathematical Union in 2012?",
+      "answer": "Marcelo Viana",
+      "topic": "Science and technology"
+    },
+    {
+      "id": "q052",
+      "question": "On what day, month, and year did Erling Norvik, a Norwegian politician, die?",
+      "answer": "31 December 1998",
+      "topic": "Politics"
+    },
+    {
+      "id": "q053",
+      "question": "What was the first and last name of the first woman lawyer admitted in New York state?",
+      "answer": "Kate Stoneman",
+      "topic": "History"
+    },
+    {
+      "id": "q054",
+      "question": "What was the full name of the Indian medical doctor and surgical oncologist who received the Padma Shri and the Lal Bahadur Shastri National Award in January and October 2013, respectively?",
+      "answer": "Rajendra Achyut Badwe",
+      "topic": "Other"
+    },
+    {
+      "id": "q055",
+      "question": "Who was the first president of the Supreme Court of Argentina?",
+      "answer": "Francisco de las Carreras",
+      "topic": "Politics"
+    },
+    {
+      "id": "q056",
+      "question": "On which day, month, and year did Indu Malhotra retire as a judge of the Supreme Court of India?",
+      "answer": "13 March 2021",
+      "topic": "Politics"
+    },
+    {
+      "id": "q057",
+      "question": "What patch for the original PS3 Dark Souls added 3 Humanities to the Firelink well?",
+      "answer": "1.06",
+      "topic": "Video games"
+    },
+    {
+      "id": "q058",
+      "question": "Who was the 2018 ACM Eugene L. Lawler Award recipient?",
+      "answer": "Meenakshi Balakrishnan",
+      "topic": "Science and technology"
+    },
+    {
+      "id": "q059",
+      "question": "The Dante-Alighieri monument, located on Allée des Poètes along Rue D'Auteuil, was created by L'atelier Attitude and inspired by the work of what Italian-born sculptor?",
+      "answer": "Carlo Balboni",
+      "topic": "Art"
+    },
+    {
+      "id": "q060",
+      "question": "In Season 1 of the American version of \"Big Brother,\" who was the saboteur?",
+      "answer": "Josh Souza",
+      "topic": "TV shows"
+    },
+    {
+      "id": "q061",
+      "question": "What were the month and year when it was announced that the EA-200 Tornado had completed operational testing of the AGM-88E AARGM?",
+      "answer": "October 2018",
+      "topic": "Science and technology"
+    },
+    {
+      "id": "q062",
+      "question": "On what day, month, and year was Javier Zanetti's first daughter born?",
+      "answer": "11 June 2005",
+      "topic": "Sports"
+    },
+    {
+      "id": "q063",
+      "question": "How many children did Admiral Charles Philip Snyder and Cornelia Lee Wolcott have?",
+      "answer": "3",
+      "topic": "History"
+    },
+    {
+      "id": "q064",
+      "question": "In what year did Deborah Rhode take over from Judith Brown as Director of the Clayman Institute for Gender Research?",
+      "answer": "1986",
+      "topic": "History"
+    },
+    {
+      "id": "q065",
+      "question": "What month and year was the first public demonstration of televised silhouette images in motion?",
+      "answer": "March 1925",
+      "topic": "Science and technology"
+    },
+    {
+      "id": "q066",
+      "question": "In what city was Shirin Neshat's first solo exhibition?",
+      "answer": "New York City",
+      "topic": "Art"
+    },
+    {
+      "id": "q067",
+      "question": "How much Half Moon Grass does the Royalty class start with in Demon's Souls (2009)?",
+      "answer": "4",
+      "topic": "Video games"
+    },
+    {
+      "id": "q068",
+      "question": "What day, month, and year was the municipality of Tarazá, Antioquia, Colombia, founded?",
+      "answer": "February 24th, 1953",
+      "topic": "Geography"
+    },
+    {
+      "id": "q069",
+      "question": "Who was the first to describe Pterolophia exigua?",
+      "answer": "Stephan von Breuning",
+      "topic": "Science and technology"
+    },
+    {
+      "id": "q070",
+      "question": "What is the surname of the individual who was awarded the Francis P. Garvan–John M. Olin Medal in 1947?",
+      "answer": "Sherrill",
+      "topic": "Science and technology"
+    },
+    {
+      "id": "q071",
+      "question": "In what month and year did American music producer George Avakian leave Columbia Records?",
+      "answer": "March 1958.",
+      "topic": "Music"
+    },
+    {
+      "id": "q072",
+      "question": "What are the twins' names from \"The Cosby Show\"?",
+      "answer": "Nelson and Winnie.",
+      "topic": "TV shows"
+    },
+    {
+      "id": "q073",
+      "question": "What is the name of Vivienne Westwood's Autumn-Winter 1984/1985 collection?",
+      "answer": "\"Clint Eastwood.\"",
+      "topic": "Art"
+    },
+    {
+      "id": "q074",
+      "question": "What advanced reservoir simulation technology did Aramco unveil in 2010?",
+      "answer": "GigaPOWERS",
+      "topic": "Science and technology"
+    },
+    {
+      "id": "q075",
+      "question": "What were the month, day, and year when the construction of the UN headquarters in New York City was completed?",
+      "answer": "October 9, 1952",
+      "topic": "Politics"
+    },
+    {
+      "id": "q076",
+      "question": "In which year was Edward A. \"Ted\" Irving awarded the Wollaston Medal by the Geological Society of London?",
+      "answer": "2005",
+      "topic": "Science and technology"
+    },
+    {
+      "id": "q077",
+      "question": "What year was the municipality of San Carlos, Antioquia, Colombia, founded?",
+      "answer": "1786",
+      "topic": "Geography"
+    },
+    {
+      "id": "q078",
+      "question": "On which day, month, and year did Otto Georg Thierack become the Reich Minister of Justice?",
+      "answer": "24 August 1942",
+      "topic": "Politics"
+    },
+    {
+      "id": "q079",
+      "question": "Kiyoshi Oka entered the Imperial University of Kyoto in 1922 to study what subject?",
+      "answer": "physics",
+      "topic": "Science and technology"
+    },
+    {
+      "id": "q080",
+      "question": "Who made an assassination attempt on President Mikhail Gorbachev's life in 1990?",
+      "answer": "Alexandr Shmonov",
+      "topic": "Politics"
+    },
+    {
+      "id": "q081",
+      "question": "In which year did Jacinda Kate Laurell Ardern receive a Harvard honorary degree?",
+      "answer": "2022",
+      "topic": "Politics"
+    },
+    {
+      "id": "q082",
+      "question": "In which village was the victim of the 2019 Hyderabad gang rape and murder case working as a veterinary assistant surgeon at the state-run hospital?",
+      "answer": "Kollur",
+      "topic": "Other"
+    },
+    {
+      "id": "q083",
+      "question": "How many performances did “Tristan and Isolde” receive at the Metropolitan Opera House in the 1889-1890 season?",
+      "answer": "5",
+      "topic": "Music"
+    },
+    {
+      "id": "q084",
+      "question": "In which year did Dina Nath Walli (an Indian watercolor artist and poet from Srinagar City) receive the AIFACS Veteran Artist Award?",
+      "answer": "1996",
+      "topic": "Art"
+    },
+    {
+      "id": "q085",
+      "question": "In what year did Timothy “Tim” Griffin obtain a political appointment as a Special Assistant to the Assistant Attorney General for the Criminal Division?",
+      "answer": "2001",
+      "topic": "Politics"
+    },
+    {
+      "id": "q086",
+      "question": "In what year did Moses Cone and Bertha Lindau begin their year-long trip around the world?",
+      "answer": "1906",
+      "topic": "History"
+    },
+    {
+      "id": "q087",
+      "question": "On what day, month, and year was Chanie Rosenberg, a South African-born artist, born?",
+      "answer": "20 April 1922",
+      "topic": "Art"
+    },
+    {
+      "id": "q088",
+      "question": "What month, day, and year did Feodor Timofeyev, consul for the Soviet Union in Georgetown, visit Jonestown for two days and give a speech?",
+      "answer": "2 October 1978",
+      "topic": "Politics"
+    },
+    {
+      "id": "q089",
+      "question": "How many people won the Arab Creativity Oscar before Mishary Alafasy?",
+      "answer": "0",
+      "topic": "Music"
+    },
+    {
+      "id": "q090",
+      "question": "In what year was John Lennon's psychedelic Rolls-Royce shown at the Pacific National Exhibition?",
+      "answer": "2014",
+      "topic": "Music"
+    },
+    {
+      "id": "q091",
+      "question": "How many years after starting to design the Tricot line was it before Junya Watanabe started his own clothing label collection?",
+      "answer": "5",
+      "topic": "Art"
+    },
+    {
+      "id": "q092",
+      "question": "What is the initial name of the political party that Emmanuel Macron founded?",
+      "answer": "En Marche!",
+      "topic": "Politics"
+    },
+    {
+      "id": "q093",
+      "question": "What is the birth name of the Indian politician who is popularly known as Sher Singh Rana or S. Rana?",
+      "answer": "Pankaj Singh Pundir",
+      "topic": "Politics"
+    },
+    {
+      "id": "q094",
+      "question": "In what year was the Kingston Symphony Association, a Canadian arts organization, formed?",
+      "answer": "1963",
+      "topic": "Music"
+    },
+    {
+      "id": "q095",
+      "question": "What high school did the architect Richard Meier attend?",
+      "answer": "Columbia High School",
+      "topic": "Art"
+    },
+    {
+      "id": "q096",
+      "question": "Where was the first \"All-India Ijtema of Jamaat-e-Islami\" held?",
+      "answer": "Pathankot",
+      "topic": "Politics"
+    },
+    {
+      "id": "q097",
+      "question": "What was the cause of death for Tom Van Meter, a former member of the Ohio General Assembly?",
+      "answer": "Cancer",
+      "topic": "Politics"
+    },
+    {
+      "id": "q098",
+      "question": "What was the name of Helmut Lang's solo exhibition in New York in 2017?",
+      "answer": "new work",
+      "topic": "Art"
+    },
+    {
+      "id": "q099",
+      "question": "In the show Severance, what year was Kier Eagan born?",
+      "answer": "1841",
+      "topic": "TV shows"
+    },
+    {
+      "id": "q100",
+      "question": "What is the full name of the 37th mayor of San Francisco in California from the 1900s?",
+      "answer": "George Richard Moscone",
+      "topic": "Politics"
+    }
+  ]
+}
