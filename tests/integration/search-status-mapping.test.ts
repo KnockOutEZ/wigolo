@@ -61,18 +61,25 @@ const SCENARIOS = {
 const ARGS = { query: QUERY, force_refresh: true, include_content: false, include_engine_outcomes: true };
 
 let dir: string;
+const ISOLATED = ['WIGOLO_DATA_DIR', 'WIGOLO_SEARCH', 'WIGOLO_PLUGINS_DIR'] as const;
+let saved: Record<string, string | undefined> = {};
 beforeEach(() => {
+  saved = Object.fromEntries(ISOLATED.map((k) => [k, process.env[k]]));
   dir = mkdtempSync(join(tmpdir(), 'wigolo-status-map-'));
   process.env.WIGOLO_DATA_DIR = dir;
   process.env.WIGOLO_SEARCH = 'core';
+  // An inherited plugin dir would load real plugins into these mocked runs.
+  process.env.WIGOLO_PLUGINS_DIR = join(dir, 'plugins');
   delete process.env.WIGOLO_API_TOKEN;
   delete process.env.WIGOLO_API_TOKEN_FILE;
   resetConfig();
   _resetMigrationGuard();
 });
 afterEach(() => {
-  delete process.env.WIGOLO_DATA_DIR;
-  delete process.env.WIGOLO_SEARCH;
+  for (const k of ISOLATED) {
+    if (saved[k] === undefined) delete process.env[k];
+    else process.env[k] = saved[k];
+  }
   resetConfig();
   try { rmSync(dir, { recursive: true, force: true }); } catch { /* ignore */ }
 });
