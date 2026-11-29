@@ -41,7 +41,7 @@ const STOPWORDS = new Set([
   // ru
   'и', 'в', 'во', 'на', 'с', 'со', 'по', 'для', 'как', 'что', 'не', 'от', 'к', 'из', 'у', 'за',
   'о', 'об', 'это', 'или', 'а', 'я', 'мы', 'вы', 'он', 'она', 'они', 'мой', 'ли', 'где',
-]);
+].map((w) => normalise(w)));
 
 // Scripts written without word spaces, and Hangul (whose particles and
 // conjugation break whole-word matching), are matched on character bigrams.
@@ -101,7 +101,9 @@ export function queryTokens(query: string): string[] {
     for (const run of word.match(UNSPACED_RUN_RE) ?? []) {
       if (UNSPACED_TEST_RE.test(run)) {
         const chars = Array.from(run);
-        if (chars.length === 1) out.add(chars[0]);
+        // A lone Hangul syllable (시, 집) sits inside unrelated words; Han
+        // characters carry meaning alone.
+        if (chars.length === 1 && !/\p{Script=Hangul}/u.test(chars[0])) out.add(chars[0]);
         for (let i = 0; i < chars.length - 1; i++) out.add(chars[i] + chars[i + 1]);
       } else if (run.length >= 2 && !STOPWORDS.has(run)) {
         out.add(run);
@@ -196,9 +198,10 @@ export function isOffQuerySet(query: string, results: RawSearchResult[]): boolea
   if (results.length < MIN_SET_SIZE) return false;
   const visible = results.map(visibleText).join(' ');
   const texts = results.map((r) => {
-    const t = `${visibleText(r)} ${urlText(r)}`;
-    // Hyphenated compounds also match their joined form.
-    return `${t} ${t.replace(/(?<=\p{L})-(?=\p{L})/gu, '')}`;
+    const v = visibleText(r);
+    // Hyphenated compounds in titles and snippets also match their joined form;
+    // URLs are left alone (en-US is not a word).
+    return `${v} ${v.replace(/(?<=\p{L})-(?=\p{L})/gu, '')} ${urlText(r)}`;
   });
   // Clause 3: a token in a script the set's titles and snippets never use
   // cannot be judged (cross-language results), so it is not counted against

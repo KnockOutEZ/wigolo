@@ -338,6 +338,29 @@ describe('isOffQuerySet — precision (#766): junk sets are dropped', () => {
   ])('does not match a Korean query on a shared first syllable: %s', (q, titles) => {
     expect(isOffQuerySet(q, titles.map((t, i) => r(t, 'x', `https://k.test/${i}`)))).toBe(true);
   });
+
+  it('does not let a one-syllable Korean word match inside a longer word', () => {
+    const titles = ['주식 시장 동향', '부동산 투자 전략', '연예 소식', '스포츠 결과'];
+    expect(isOffQuerySet('서울 시 날씨', titles.map((t, i) => r(t, 'x', `https://k.test/${i}`)))).toBe(true);
+  });
+
+  it('applies accented stopwords after folding (für folds to fur)', () => {
+    const set = [
+      r('Fur coats on sale', 'Winter fashion deals.', 'https://shop.test/fur'),
+      r('Garden furniture sale', 'Patio sets up to half price.', 'https://shop.test/garden'),
+      r('Cheap flights to Lisbon', 'Compare fares and book today.', 'https://travel.test/lisbon'),
+    ];
+    expect(isOffQuerySet('für kubernetes', set)).toBe(true);
+  });
+
+  it('does not join hyphens inside URLs (en-US is not "enus", a slip of "enums")', () => {
+    const set = [
+      r('Array.prototype.map()', 'Creates a new array from the results.', 'https://developer.mozilla.org/en-US/docs/a'),
+      r('Promise', 'Represents the eventual completion of an async operation.', 'https://developer.mozilla.org/en-US/docs/b'),
+      r('Fetch API', 'An interface for fetching resources.', 'https://developer.mozilla.org/en-US/docs/c'),
+    ];
+    expect(isOffQuerySet('typescript enums', set)).toBe(true);
+  });
 });
 
 describe('queryTokens', () => {
