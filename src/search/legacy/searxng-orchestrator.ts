@@ -359,10 +359,13 @@ export async function runSearxngSearch(
       fetchElapsed = Date.now() - fetchStart;
     }
 
-    try {
-      cacheSearchResults(cacheKey, results, enginesUsed);
-    } catch (err) {
-      log.warn('failed to cache multi-query search results', { error: String(err) });
+    // A zero-result run (e.g. every engine failed) must not be served back later as "empty".
+    if (results.length > 0) {
+      try {
+        cacheSearchResults(cacheKey, results, enginesUsed);
+      } catch (err) {
+        log.warn('failed to cache multi-query search results', { error: String(err) });
+      }
     }
 
     const _elapsedMq2 = Date.now() - start;
@@ -588,10 +591,12 @@ export async function runSearxngSearch(
     fetchElapsed = Date.now() - fetchStart;
   }
 
-  try {
-    cacheSearchResults(queryStr, results, [...enginesUsed]);
-  } catch (err) {
-    log.warn('failed to cache search results', { error: String(err) });
+  if (results.length > 0) {
+    try {
+      cacheSearchResults(queryStr, results, [...enginesUsed]);
+    } catch (err) {
+      log.warn('failed to cache search results', { error: String(err) });
+    }
   }
 
   const _elapsedSq2 = Date.now() - start;
