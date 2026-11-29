@@ -138,8 +138,9 @@ export class HybridSearchProvider implements SearchProvider {
       data.warning = searxngResult.data.warning;
     }
 
-    // On the merge path the fallback failed only when every one of its own
-    // engines failed; otherwise it answered, even with nothing.
-    return withFallback(data, searxngResult.data.reason === 'all_engines_failed');
+    // On the merge path the fallback counts as failed when any of its own
+    // engines failed; a fallback that answered cleanly, even with nothing, did not.
+    const fbReason = searxngResult.data.reason;
+    return withFallback(data, fbReason === 'all_engines_failed' || fbReason === 'some_engines_failed');
   }
 }

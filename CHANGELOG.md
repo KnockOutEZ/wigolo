@@ -3,7 +3,7 @@
 ## Unreleased
 
 ### ⚠️ Breaking
-- **`wigolo search` exits 1 when the search fails.** Search responses carry `status` (`ok`, `partial`, `empty`, `failed`) and a `reason` code whenever the status is not `ok`. A search with no results is `failed` when any engine failed, and `empty` only when every engine answered with nothing. A one-shot `wigolo search` whose status is `failed` now exits 1 instead of 0, and `--json` still prints the full body. `partial` and `empty` still exit 0. (#735)
+- **`wigolo search` exits 1 when the search fails.** Search responses carry `status` (`ok`, `partial`, `empty`, `failed`) and a `reason` code whenever the status is not `ok`. A search that returns no results is `failed` when any engine failed, and `empty` when no engine failed (including when every result was filtered out). A one-shot `wigolo search` whose status is `failed` now exits 1 instead of 0, and `--json` still prints the full body. `partial` and `empty` still exit 0. (#735)
 
 ### Changed
 - Mojeek and Marginalia are opt-in. A default search no longer calls them, including the retry rounds that run when other engines fail. Name them in `search_engines` to use them. `docs/configuration.md` lists the default and opt-in engines. (#740)

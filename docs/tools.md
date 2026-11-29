@@ -32,7 +32,7 @@ Multi-engine web search: query variants dispatched in parallel across direct eng
 
 Notable response fields:
 
-- `status` — `ok`, `partial` (some engines failed, usable results remain; still a success), `empty` (every engine that ran answered with nothing) or `failed` (no results, and at least one engine failed). `reason` gives a short code whenever `status` is not `ok`: `no_results` for `empty`; for `partial`, `some_engines_failed`; for `failed`, `off_query` (the engines answered with pages unrelated to the query), else `all_engines_failed` or `some_engines_failed`. A cache-only (`ultra-fast`) miss is `empty`.
+- `status` — `ok`, `partial` (some engines failed, usable results remain; still a success), `empty` (no results returned and no engine failed, including when filters removed every result) or `failed` (no results, and at least one engine failed). `reason` gives a short code whenever `status` is not `ok`: `no_results` for `empty`; for `partial`, `some_engines_failed`; for `failed`, `off_query` (the engines answered with pages unrelated to the query), else `all_engines_failed` or `some_engines_failed`. A cache-only (`ultra-fast`) miss is `empty` on the default backend; on the hybrid backend a fallback can run, and its failure makes the status `failed`.
 - `results[]` — `title`, `url`, `snippet`, `relevance_score`, and per-result:
   - `evidence_score` — explainable breakdown: `final` plus `components` (`base_rrf`, `context_cosine`, `domain_quality`, `lexical_alignment`, `recency_boost`, `engine_consensus`, `rare_terms`) and a one-line `explanation`.
   - `freshness_signal` — `published_date`, `inferred` flag, `confidence`.

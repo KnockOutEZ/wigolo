@@ -402,6 +402,15 @@ describe('HybridSearchProvider', () => {
       expect(out.ok && out.data.status).toBe('partial');
     });
 
+    it('a fallback whose own engines partly failed makes a healthy core result partial', async () => {
+      const sx = mockProvider('searxng', () =>
+        ok({ status: 'partial', reason: 'some_engines_failed', results: [makeResult('b', 'https://example.com/b')] }),
+      );
+      const out = await run(sx);
+      expect(out.ok && out.data.status).toBe('partial');
+      expect(out.ok && out.data.reason).toBe('some_engines_failed');
+    });
+
     it('a fallback that answered with nothing is not a failure', async () => {
       const sx = mockProvider('searxng', () => ({
         ok: false,
