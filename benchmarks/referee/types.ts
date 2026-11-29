@@ -15,6 +15,10 @@ export interface RefereeTask {
 export interface Scorer {
   score(task: RefereeTask, trace: Trace, probe: { dead: boolean }): string;
   summarize(scored: Array<{ outcome: string; durationMs: number }>): Record<string, number>;
+  /** When true, every task must carry `expected` strings; checked at set load. */
+  needsExpected?: boolean;
+  /** An optional one-line note for a scored task, listed under Details in report.md. */
+  detail?(task: RefereeTask, trace: Trace, outcome: string): string | undefined;
 }
 
 export interface RefereeSet {
@@ -47,5 +51,5 @@ export interface Report {
   machine: { os: string; arch: string; node: string; cpus: number };
   /** Scorer metrics (e.g. `fetch.correct`) sit beside the base counts so compare reads them like any other number. */
   summary: { total: number; passed: number; failed: number; durationMs: number } & Record<string, number>;
-  tasks: Array<Pick<Trace, 'taskId' | 'ok' | 'exitCode' | 'durationMs'> & { outcome?: string }>;
+  tasks: Array<Pick<Trace, 'taskId' | 'ok' | 'exitCode' | 'durationMs'> & { outcome?: string; detail?: string }>;
 }

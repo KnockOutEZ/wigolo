@@ -113,6 +113,7 @@ const median = (sorted: number[]): number => {
 
 export const fetchScorer: Scorer = {
   score: scoreFetch,
+  needsExpected: true,
   summarize(scored) {
     const live = scored.filter((s) => s.outcome !== 'dead');
     const count = (o: FetchOutcome): number => live.filter((s) => s.outcome === o).length;

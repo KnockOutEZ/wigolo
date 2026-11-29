@@ -178,10 +178,15 @@ export async function probeDead(url: string): Promise<boolean> {
 function summarize(runId: string, set: RefereeSet, buildDir: string, traces: Trace[]): Report {
   const failed = traces.filter((t) => !t.ok).length;
   const outcomes = new Map<string, string>();
+  const details = new Map<string, string>();
   if (set.scorer) {
     for (const task of set.tasks) {
       const trace = traces.find((t) => t.taskId === task.id);
-      if (trace) outcomes.set(task.id, set.scorer.score(task, trace, { dead: trace.dead === true }));
+      if (!trace) continue;
+      const outcome = set.scorer.score(task, trace, { dead: trace.dead === true });
+      outcomes.set(task.id, outcome);
+      const detail = set.scorer.detail?.(task, trace, outcome);
+      if (detail) details.set(task.id, detail);
     }
   }
   const scores = set.scorer
@@ -191,7 +196,11 @@ function summarize(runId: string, set: RefereeSet, buildDir: string, traces: Tra
     runId, set: set.name, date: new Date().toISOString(), version: buildVersion(buildDir), build: buildDir,
     machine: { os: `${platform()} ${release()}`, arch: arch(), node: process.version, cpus: cpus().length },
     summary: { total: traces.length, passed: traces.length - failed, failed, durationMs: traces.reduce((s, t) => s + t.durationMs, 0), ...scores },
-    tasks: traces.map(({ taskId, ok, exitCode, durationMs }) => ({ taskId, ok, exitCode, durationMs, ...(outcomes.has(taskId) ? { outcome: outcomes.get(taskId) } : {}) })),
+    tasks: traces.map(({ taskId, ok, exitCode, durationMs }) => ({
+      taskId, ok, exitCode, durationMs,
+      ...(outcomes.has(taskId) ? { outcome: outcomes.get(taskId) } : {}),
+      ...(details.has(taskId) ? { detail: details.get(taskId) } : {}),
+    })),
   };
 }
 
@@ -205,6 +214,7 @@ export function renderMarkdown(r: Report): string {
   const scored = r.tasks.some((t) => t.outcome !== undefined);
   const rows = r.tasks.map((t) => `| ${t.taskId} | ${t.ok ? 'pass' : 'FAIL'} | ${t.exitCode ?? 'killed'} | ${t.durationMs} |${scored ? ` ${t.outcome} |` : ''}`);
   const scores = Object.entries(r.summary).filter(([k]) => k.includes('.')).map(([k, v]) => `- ${k}: ${v}`);
+  const details = r.tasks.filter((t) => t.detail).map((t) => `- ${t.taskId}: ${t.detail}`);
   return [
     `# Referee run ${r.runId}`, '',
     `- Set: ${r.set}`, `- Date: ${r.date}`, `- Version: ${r.version}`,
@@ -212,6 +222,7 @@ export function renderMarkdown(r: Report): string {
     `- Passed: ${r.summary.passed}/${r.summary.total}`, ...scores, '',
     ...(deadWarning(r) ? [`**${deadWarning(r)}**`, ''] : []),
     `| Task | Result | Exit | ms |${scored ? ' Outcome |' : ''}`, `| --- | --- | --- | --- |${scored ? ' --- |' : ''}`, ...rows, '',
+    ...(details.length ? ['## Details', '', ...details, ''] : []),
   ].join('\n');
 }
 
@@ -220,7 +231,7 @@ export async function runSet(opts: RunOptions): Promise<{ runDir: string; report
   for (const t of set.tasks) {
     if (!SAFE_ID.test(t.id)) throw new Error(`invalid task id "${t.id}" in set ${set.name}`);
     const exp = t.expected;
-    if (set.scorer && !exp) {
+    if (set.scorer?.needsExpected && !exp) {
       throw new Error(`task "${t.id}" in set ${set.name} needs 2-3 non-empty expected strings and one non-empty block marker`);
     }
     if (exp && (exp.contains.length < 2 || exp.contains.length > 3 || exp.contains.some((c) => c.trim() === '') || typeof exp.blockMarker !== 'string' || exp.blockMarker.trim() === '')) {
