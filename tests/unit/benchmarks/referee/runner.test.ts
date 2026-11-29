@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, 
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runSet, findUnfinishedRun } from '../../../../benchmarks/referee/runner.js';
+import { parseArgs } from '../../../../benchmarks/referee/args.js';
 import type { RefereeSet } from '../../../../benchmarks/referee/types.js';
 
 // A stand-in build: records every invocation and echoes the environment it was given.
@@ -76,7 +77,7 @@ describe('referee runner', () => {
     mkdirSync(join(runDir, 'traces'), { recursive: true });
     const done = { taskId: 'a', args: ['fetch', 'a'], ok: true, exitCode: 0, durationMs: 1, startedAt: 'x', result: { kept: true }, stderrTail: '' };
     writeFileSync(join(runDir, 'traces', 'a.json'), JSON.stringify(done));
-    writeFileSync(join(runDir, 'run.json'), '{"set":"unit"}');
+    writeFileSync(join(runDir, 'run.json'), JSON.stringify({ set: 'unit', build: buildDir, buildVersion: 'unknown+nogit' }));
     writeFileSync(join(runDir, 'traces', 'b.json.tmp'), '{"half');
 
     expect(findUnfinishedRun(runsDir, 'unit')).toBe('unit-crashed');
@@ -153,5 +154,26 @@ describe('referee runner', () => {
   it('rejects task ids that are not safe file names', async () => {
     const bad: RefereeSet = { name: 'unit', tasks: [{ id: '../escape', args: () => [] }] };
     await expect(runSet({ set: bad, buildDir, runsDir })).rejects.toThrow(/invalid task id/);
+  });
+
+  it('resumes with the same build but refuses a different one before reading any trace', async () => {
+    const { runDir } = await runSet({ set, buildDir, runsDir, runId: 'unit-id' });
+    rmSync(join(runDir, 'report.json'));
+    const other = join(root, 'other');
+    mkdirSync(other);
+    writeFileSync(join(other, 'index.js'), FAKE_BUILD);
+    writeFileSync(calls, '');
+    await expect(runSet({ set, buildDir: other, runsDir, runId: 'unit-id' })).rejects.toThrow(/started with build/);
+    expect(invoked()).toEqual([]);
+    const again = await runSet({ set, buildDir, runsDir, runId: 'unit-id' });
+    expect(again.skipped).toEqual(['a', 'b', 'c']);
+  });
+});
+
+describe('referee args', () => {
+  it('rejects a value flag with no operand instead of silently using the default', () => {
+    expect(() => parseArgs(['--set', 'toy', '--build'])).toThrow(/--build needs a value/);
+    expect(() => parseArgs(['--set', '--run', 'x'])).toThrow(/--set needs a value/);
+    expect(parseArgs(['--set', 'toy', '--run', 'r1'])).toEqual({ set: 'toy', run: 'r1' });
   });
 });

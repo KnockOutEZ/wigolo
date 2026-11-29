@@ -166,8 +166,13 @@ export async function runSet(opts: RunOptions): Promise<{ runDir: string; report
   const runId = opts.runId ?? findUnfinishedRun(opts.runsDir, set.name) ?? `${set.name}-${new Date().toISOString().replace(/[:.]/g, '-')}`;
   const runDir = join(opts.runsDir, runId);
   mkdirSync(join(runDir, 'traces'), { recursive: true });
+  const identity = { set: set.name, build: buildDir, buildVersion: buildVersion(buildDir) };
+  const manifest = readJson<typeof identity>(join(runDir, 'run.json'));
+  if (manifest && (manifest.build !== identity.build || manifest.buildVersion !== identity.buildVersion)) {
+    throw new Error(`run ${runId} was started with build ${manifest.build} (${manifest.buildVersion}), not ${identity.build} (${identity.buildVersion}); use a new run`);
+  }
+  if (!manifest) writeAtomic(join(runDir, 'run.json'), JSON.stringify(identity));
   seedModels(runDir);
-  writeAtomic(join(runDir, 'run.json'), JSON.stringify({ set: set.name }));
 
   const server = createServer((req, res) => {
     const body = set.fixtures?.[req.url ?? ''];
