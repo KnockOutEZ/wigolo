@@ -156,8 +156,8 @@ One cold query ran live inside a single **Claude Fable 5** session, fanned out t
 | Verbatim excerpts pinned to byte-offset source spans | ✅ | — | — | — |
 | Explainable per-result score decomposition | ✅ | — | — | — |
 | Persistent local memory — re-query instantly, offline | ✅ | — | — | — |
-| Query data stays on your machine | ✅ | scrape, crawl and map only (search goes to the cloud) | — | — |
-| API key / account | none | optional (keyless free tier) | required | optional for search and extract (fair-use limit) |
+| Query data stays on your machine | ✅ | scrape, crawl and map only (search and pages it cannot fetch go to the cloud) | — | — |
+| API key / account | none | optional (rate-capped keyless tier for search and scrape) | required | optional for search and extract (fair-use limit) |
 | Cost per query | $0 | free tier, then credits | metered | free tier, then credits |
 
 <sub>Checked against each vendor's public docs and pricing pages on 29 November 2026. “—” means the feature is not listed there. Check each vendor's docs for current state.</sub>
