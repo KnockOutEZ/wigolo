@@ -2,12 +2,26 @@ export interface RefereeTask {
   id: string;
   /** CLI arguments for the build under test; `--json` is appended by the runner. */
   args: (ctx: { baseUrl: string }) => string[];
+  /** The page under test. When given, the referee probes it directly to tell a dead URL from a bad read. */
+  url?: (ctx: { baseUrl: string }) => string;
+  /**
+   * 2-3 strings a correct read must contain, and the one string that marks a block or consent page. Used by scorers.
+   * Write them as the text a reader sees on the page, never as markdown: `sold by lottery`, not `sold by _lottery_`.
+   */
+  expected?: { contains: string[]; blockMarker: string };
+}
+
+/** Turns a task's trace into an outcome label, then the labelled runs into numeric summary metrics. */
+export interface Scorer {
+  score(task: RefereeTask, trace: Trace, probe: { dead: boolean }): string;
+  summarize(scored: Array<{ outcome: string; durationMs: number }>): Record<string, number>;
 }
 
 export interface RefereeSet {
   name: string;
   /** Pages served from a local http server for the lifetime of the run, keyed by path. */
-  fixtures?: Record<string, string>;
+  fixtures?: Record<string, string | { status: number; body: string }>;
+  scorer?: Scorer;
   tasks: RefereeTask[];
 }
 
@@ -17,6 +31,8 @@ export interface Trace {
   ok: boolean;
   exitCode: number | null;
   durationMs: number;
+  /** Set when the referee's own probe found the URL dead (404/410/unresolvable). */
+  dead?: boolean;
   startedAt: string;
   result: unknown;
   stderrTail: string;
@@ -29,6 +45,7 @@ export interface Report {
   version: string;
   build: string;
   machine: { os: string; arch: string; node: string; cpus: number };
-  summary: { total: number; passed: number; failed: number; durationMs: number };
-  tasks: Array<Pick<Trace, 'taskId' | 'ok' | 'exitCode' | 'durationMs'>>;
+  /** Scorer metrics (e.g. `fetch.correct`) sit beside the base counts so compare reads them like any other number. */
+  summary: { total: number; passed: number; failed: number; durationMs: number } & Record<string, number>;
+  tasks: Array<Pick<Trace, 'taskId' | 'ok' | 'exitCode' | 'durationMs'> & { outcome?: string }>;
 }

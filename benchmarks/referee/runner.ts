@@ -149,30 +149,84 @@ function runTask(buildDir: string, runDir: string, taskId: string, args: string[
   });
 }
 
+const DEAD_CODES = new Set(['ENOTFOUND', 'ECONNREFUSED']);
+
+function errorCodes(e: unknown): string[] {
+  const err = e as { code?: unknown; cause?: unknown; errors?: unknown[] } | undefined;
+  if (!err || typeof err !== 'object') return [];
+  return [
+    ...(typeof err.code === 'string' ? [err.code] : []),
+    ...errorCodes(err.cause),
+    ...(Array.isArray(err.errors) ? err.errors.flatMap(errorCodes) : []),
+  ];
+}
+
+/**
+ * Dead means the referee itself got 404/410, an unknown host (ENOTFOUND) or a refused connection.
+ * Timeouts, resets, TLS failures, redirect loops and transient DNS errors (EAI_AGAIN) prove nothing, so they are not dead.
+ */
+export async function probeDead(url: string): Promise<boolean> {
+  try {
+    const res = await fetch(url, { redirect: 'follow', signal: AbortSignal.timeout(10_000) });
+    await res.body?.cancel();
+    return res.status === 404 || res.status === 410;
+  } catch (e) {
+    return errorCodes(e).some((c) => DEAD_CODES.has(c));
+  }
+}
+
 function summarize(runId: string, set: RefereeSet, buildDir: string, traces: Trace[]): Report {
   const failed = traces.filter((t) => !t.ok).length;
+  const outcomes = new Map<string, string>();
+  if (set.scorer) {
+    for (const task of set.tasks) {
+      const trace = traces.find((t) => t.taskId === task.id);
+      if (trace) outcomes.set(task.id, set.scorer.score(task, trace, { dead: trace.dead === true }));
+    }
+  }
+  const scores = set.scorer
+    ? set.scorer.summarize(traces.map((t) => ({ outcome: outcomes.get(t.taskId) ?? '', durationMs: t.durationMs })))
+    : {};
   return {
     runId, set: set.name, date: new Date().toISOString(), version: buildVersion(buildDir), build: buildDir,
     machine: { os: `${platform()} ${release()}`, arch: arch(), node: process.version, cpus: cpus().length },
-    summary: { total: traces.length, passed: traces.length - failed, failed, durationMs: traces.reduce((s, t) => s + t.durationMs, 0) },
-    tasks: traces.map(({ taskId, ok, exitCode, durationMs }) => ({ taskId, ok, exitCode, durationMs })),
+    summary: { total: traces.length, passed: traces.length - failed, failed, durationMs: traces.reduce((s, t) => s + t.durationMs, 0), ...scores },
+    tasks: traces.map(({ taskId, ok, exitCode, durationMs }) => ({ taskId, ok, exitCode, durationMs, ...(outcomes.has(taskId) ? { outcome: outcomes.get(taskId) } : {}) })),
   };
 }
 
+/** An offline run scores a clean 0 wrong-as-success, so a mostly-dead scored set is called out rather than trusted. */
+export function deadWarning(r: Report): string | undefined {
+  const dead = r.tasks.filter((t) => t.outcome === 'dead').length;
+  return dead * 2 > r.tasks.length ? `WARNING: ${dead} of ${r.tasks.length} tasks are dead; the scores say little about the build (offline run?)` : undefined;
+}
+
 export function renderMarkdown(r: Report): string {
-  const rows = r.tasks.map((t) => `| ${t.taskId} | ${t.ok ? 'pass' : 'FAIL'} | ${t.exitCode ?? 'killed'} | ${t.durationMs} |`);
+  const scored = r.tasks.some((t) => t.outcome !== undefined);
+  const rows = r.tasks.map((t) => `| ${t.taskId} | ${t.ok ? 'pass' : 'FAIL'} | ${t.exitCode ?? 'killed'} | ${t.durationMs} |${scored ? ` ${t.outcome} |` : ''}`);
+  const scores = Object.entries(r.summary).filter(([k]) => k.includes('.')).map(([k, v]) => `- ${k}: ${v}`);
   return [
     `# Referee run ${r.runId}`, '',
     `- Set: ${r.set}`, `- Date: ${r.date}`, `- Version: ${r.version}`,
     `- Machine: ${r.machine.os} ${r.machine.arch}, node ${r.machine.node}, ${r.machine.cpus} cpus`,
-    `- Passed: ${r.summary.passed}/${r.summary.total}`, '',
-    '| Task | Result | Exit | ms |', '| --- | --- | --- | --- |', ...rows, '',
+    `- Passed: ${r.summary.passed}/${r.summary.total}`, ...scores, '',
+    ...(deadWarning(r) ? [`**${deadWarning(r)}**`, ''] : []),
+    `| Task | Result | Exit | ms |${scored ? ' Outcome |' : ''}`, `| --- | --- | --- | --- |${scored ? ' --- |' : ''}`, ...rows, '',
   ].join('\n');
 }
 
 export async function runSet(opts: RunOptions): Promise<{ runDir: string; report: Report; skipped: string[] }> {
   const { set } = opts;
-  for (const t of set.tasks) if (!SAFE_ID.test(t.id)) throw new Error(`invalid task id "${t.id}" in set ${set.name}`);
+  for (const t of set.tasks) {
+    if (!SAFE_ID.test(t.id)) throw new Error(`invalid task id "${t.id}" in set ${set.name}`);
+    const exp = t.expected;
+    if (set.scorer && !exp) {
+      throw new Error(`task "${t.id}" in set ${set.name} needs 2-3 non-empty expected strings and one non-empty block marker`);
+    }
+    if (exp && (exp.contains.length < 2 || exp.contains.length > 3 || exp.contains.some((c) => c.trim() === '') || typeof exp.blockMarker !== 'string' || exp.blockMarker.trim() === '')) {
+      throw new Error(`task "${t.id}" in set ${set.name} needs 2-3 non-empty expected strings and one non-empty block marker`);
+    }
+  }
   const buildDir = resolve(opts.buildDir);
   const runId = opts.runId ?? findUnfinishedRun(opts.runsDir, set.name) ?? `${set.name}-${new Date().toISOString().replace(/[:.]/g, '-')}`;
   const runDir = join(opts.runsDir, runId);
@@ -192,8 +246,9 @@ export async function runSet(opts: RunOptions): Promise<{ runDir: string; report
   seedModels(runDir);
 
   const server = createServer((req, res) => {
-    const body = set.fixtures?.[req.url ?? ''];
-    res.writeHead(body === undefined ? 404 : 200, { 'content-type': 'text/html' }).end(body ?? '');
+    const fx = set.fixtures?.[req.url ?? ''];
+    const { status, body } = fx === undefined ? { status: 404, body: '' } : typeof fx === 'string' ? { status: 200, body: fx } : fx;
+    res.writeHead(status, { 'content-type': 'text/html' }).end(body);
   });
   await new Promise<void>((ok) => server.listen(0, '127.0.0.1', ok));
   const baseUrl = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
@@ -209,7 +264,9 @@ export async function runSet(opts: RunOptions): Promise<{ runDir: string; report
         skipped.push(task.id);
         continue;
       }
+      const dead = task.url ? await probeDead(task.url({ baseUrl })) : undefined;
       const trace = await runTask(buildDir, runDir, task.id, task.args({ baseUrl }), opts.taskTimeoutMs ?? 120_000);
+      if (dead) trace.dead = true;
       writeAtomic(file, JSON.stringify(trace, null, 2));
       traces.push(trace);
     }
@@ -218,6 +275,8 @@ export async function runSet(opts: RunOptions): Promise<{ runDir: string; report
   }
 
   const report = summarize(runId, set, buildDir, traces);
+  const warning = deadWarning(report);
+  if (warning) process.stderr.write(`${warning}\n`);
   writeAtomic(join(runDir, 'report.md'), renderMarkdown(report));
   writeAtomic(join(runDir, 'report.json'), JSON.stringify(report, null, 2));
   return { runDir, report, skipped };
