@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { COUNT, DATA_FILE, mulberry32, parseCsv, sample, type QuestionFile } from '../../../../benchmarks/referee/sets/search-qa/sample.js';
 import { SETS } from '../../../../benchmarks/referee/sets/index.js';
