@@ -16,6 +16,7 @@ export const METRICS: Record<string, MetricRule> = {
   'summary.fetch.correct': { direction: 'higher-better', gate: true },
   'summary.fetch.partial': { direction: 'higher-better', gate: false },
   'summary.fetch.honestFailure': { direction: 'lower-better', gate: false },
+  'summary.fetch.challengeHonest': { direction: 'lower-better', gate: false },
   'summary.fetch.medianMs': { direction: 'lower-better', gate: false },
   'summary.fetch.p95Ms': { direction: 'lower-better', gate: false },
   'summary.offtopic.offTopic': { direction: 'lower-better', gate: true },
