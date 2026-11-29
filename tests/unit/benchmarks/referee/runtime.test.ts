@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
-  buildRuntimeReport, childEnv, cleanup, findLeftovers, jsonEnd, measureAll, parsePs, runStep, setRoot, treeRss, writeReport, type StepResult,
+  buildRuntimeReport, childEnv, cleanup, findLeftovers, jsonEnd, measureAll, parsePs, requirePs, runStep, setRoot, treeRss, writeReport, type StepResult,
 } from '../../../../benchmarks/referee/runtime.js';
 import { loadReport } from '../../../../benchmarks/referee/compare.js';
 
@@ -73,10 +73,10 @@ describe('runtime measurement helpers', () => {
     });
     expect(env.PATH).toBe('/bin');
     expect(env.LC_ALL).toBe('C');
-    expect(env.TMPDIR).toBe('/r/tmp');
+    expect(env.TMPDIR).toBe(join('/r', 'tmp'));
     for (const k of ['HTTPS_PROXY', 'NODE_OPTIONS', 'WIGOLO_X']) expect(env[k]).toBeUndefined();
     for (const k of ['HOME', 'WIGOLO_DATA_DIR', 'PLAYWRIGHT_BROWSERS_PATH', 'XDG_CACHE_HOME', 'LOCALAPPDATA', 'npm_config_cache']) {
-      expect(env[k]?.startsWith('/r')).toBe(true);
+      expect(env[k]?.startsWith(join('/r'))).toBe(true);
     }
   });
 
@@ -100,7 +100,22 @@ describe('runtime measurement helpers', () => {
   });
 });
 
-describe('runStep', () => {
+// These drive real processes and sample them with `ps`, which the script requires (macOS, Linux).
+const HAS_PS = process.platform !== 'win32';
+
+describe('requirePs', () => {
+  it('refuses to start without `ps`, so a run never reports zero memory and no leftovers', async () => {
+    const saved = process.env.PATH;
+    process.env.PATH = '';
+    try {
+      await expect(requirePs()).rejects.toThrow(/needs `ps`/);
+    } finally {
+      process.env.PATH = saved;
+    }
+  });
+});
+
+describe.runIf(HAS_PS)('runStep', () => {
   it('measures the lag between the end of the JSON result and process exit', async () => {
     fake(`process.stdout.write('{"ok":true}'); setTimeout(() => {}, 400);`);
     const r = await step('lag');
@@ -151,7 +166,7 @@ describe('cleanup', () => {
   });
 });
 
-describe('referee:runtime signal handling', () => {
+describe.runIf(HAS_PS)('referee:runtime signal handling', () => {
   it('on SIGTERM kills the writing child, removes its temp root and exits 143', async () => {
     const tmp = join(root, 'tmp');
     mkdirSync(tmp);

@@ -111,6 +111,15 @@ export function childEnv(root: string, parent: NodeJS.ProcessEnv = process.env):
 
 const run = promisify(execFile);
 const ps = async (): Promise<PsRow[]> => parsePs((await run('ps', ['-A', '-ww', '-o', 'pid=,ppid=,pgid=,rss=,command='], { maxBuffer: 64 << 20 })).stdout);
+
+/** Every number here comes from `ps`; without it a run would report zero memory and no leftovers, so refuse to start. */
+export async function requirePs(): Promise<void> {
+  try {
+    await run('ps', ['-o', 'pid=', '-p', String(process.pid)]);
+  } catch {
+    throw new Error('referee:runtime needs `ps` to sample memory and find leftover processes; it was not found (run it on macOS or Linux)');
+  }
+}
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const alive = (pid: number): boolean => { try { process.kill(pid, 0); return true; } catch { return false; } };
 
@@ -246,6 +255,7 @@ export const STEPS: Array<Pick<StepOptions, 'id' | 'args' | 'done'> & { check?: 
 ];
 
 export async function measureAll(buildDir: string, root: string, timeoutMs = 300_000): Promise<StepResult[]> {
+  await requirePs();
   const env = childEnv(root);
   mkdirSync(env.WIGOLO_DATA_DIR!, { recursive: true });
   mkdirSync(env.TMPDIR!, { recursive: true });
