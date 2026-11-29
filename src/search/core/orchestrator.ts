@@ -336,6 +336,27 @@ function isEngineFilterRecognisedAnywhere(allowlist: string[]): boolean {
   );
 }
 
+function withOffQueryReason(
+  results: RawSearchResult[],
+  outcomes: EngineOutcome[],
+  pool: EnginePoolHealth | undefined,
+): EnginePoolHealth | undefined {
+  if (
+    results.length > 0 ||
+    !outcomes.some((o) => o.offQuery) ||
+    outcomes.some((o) => o.ok && o.results.length > 0)
+  ) {
+    return pool;
+  }
+  const reasons = pool?.reasons ?? [];
+  return {
+    healthy: pool?.healthy ?? 0,
+    total: pool?.total ?? outcomes.length,
+    degraded: true,
+    reasons: reasons.includes(OFF_QUERY_REASON) ? reasons : [...reasons, OFF_QUERY_REASON],
+  };
+}
+
 export async function runV1Search(
   input: OrchestratorInput,
   opts: RunV1SearchOptions = {},
@@ -950,7 +971,12 @@ export async function runV1Search(
     }
     if (!skipFallback) {
       log.info('vertical degraded, falling back to general', { from: vertical });
-      return runV1Search({ ...input, category: 'general' }, { _isFallback: true });
+      const fb = await runV1Search({ ...input, category: 'general' }, { _isFallback: true });
+      // Keep this vertical's dropped sets visible; the reason follows the combined result.
+      const dropped = allOutcomes.filter((o) => o.offQuery);
+      const outcomes = [...dropped, ...fb.outcomes];
+      const pool = withOffQueryReason(fb.results, outcomes, fb.pool_degraded);
+      return { ...fb, outcomes, ...(pool ? { pool_degraded: pool } : {}) };
     }
     log.info(
       'vertical degraded; engineFilter matches no general engine — skipping fallback to keep the filter restricted',
@@ -958,19 +984,7 @@ export async function runV1Search(
     );
   }
 
-  if (
-    results.length === 0 &&
-    allOutcomes.some((o) => o.offQuery) &&
-    !allOutcomes.some((o) => o.ok && o.results.length > 0)
-  ) {
-    const reasons = poolDegraded?.reasons ?? [];
-    poolDegraded = {
-      healthy: poolDegraded?.healthy ?? 0,
-      total: poolDegraded?.total ?? allOutcomes.length,
-      degraded: true,
-      reasons: reasons.includes(OFF_QUERY_REASON) ? reasons : [...reasons, OFF_QUERY_REASON],
-    };
-  }
+  poolDegraded = withOffQueryReason(results, allOutcomes, poolDegraded);
 
   return {
     vertical,

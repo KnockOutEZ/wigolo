@@ -1678,3 +1678,33 @@ describe('runV1Search — engineFilter (search_engines parameter)', () => {
     expect(ddgSpy).not.toHaveBeenCalled();
   });
 });
+
+describe('runV1Search — off-query drops across the general fallback', () => {
+  const junk = (e: string) =>
+    ['Best lasagna recipe', 'Cheap flights to Lisbon', 'Garden furniture sale', 'Celebrity gossip'].map(
+      (t, i) => makeResult(e, `https://junk.test/${e}/${i}`, t),
+    );
+  const raw = (name: string, results: RawSearchResult[]): EngineEntry => ({
+    engine: { name, search: vi.fn(async () => results) },
+  });
+
+  it('keeps the vertical\'s dropped sets and reports off_query when the fallback is empty too', async () => {
+    verticalState.code = [raw('codeeng', junk('codeeng'))];
+    verticalState.general = [raw('geneng', junk('geneng'))];
+    const out = await runV1Search({ query: 'typescript generics tutorial', category: 'code', maxResults: 10 });
+    expect(out.results).toEqual([]);
+    expect(out.outcomes.filter((o) => o.offQuery).map((o) => o.engine).sort()).toEqual(['codeeng', 'geneng']);
+    expect(out.pool_degraded?.reasons).toContain('off_query');
+  });
+
+  it('does not report off_query when the fallback finds real results', async () => {
+    verticalState.code = [raw('codeeng', junk('codeeng'))];
+    verticalState.general = [
+      raw('geneng', [1, 2, 3].map((i) => makeResult('geneng', `https://ts.test/${i}`, `TypeScript generics tutorial ${i}`))),
+    ];
+    const out = await runV1Search({ query: 'typescript generics tutorial', category: 'code', maxResults: 10 });
+    expect(out.results.length).toBeGreaterThan(0);
+    expect(out.outcomes.some((o) => o.engine === 'codeeng' && o.offQuery)).toBe(true);
+    expect(out.pool_degraded?.reasons ?? []).not.toContain('off_query');
+  });
+});

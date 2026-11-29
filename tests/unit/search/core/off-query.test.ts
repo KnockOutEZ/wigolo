@@ -136,6 +136,45 @@ describe('isOffQuerySet — must not fire', () => {
     expect(isOffQuerySet('std::vector', set)).toBe(false);
   });
 
+  it.each([
+    ['한국어', ['한국의 언어', 'x', 'x']],
+    ['서울에서 갈만한 곳', ['서울 가볼만한 곳', '서울 여행 추천', '서울 명소']],
+    ['먹었습니다', ['먹다 활용', '먹다 변형', '동사 활용']],
+  ])('passes Korean query %s whose results inflect it differently', (q, titles) => {
+    expect(isOffQuerySet(q, titles.map((t, i) => r(t, 'x', `https://k.test/${i}`)))).toBe(false);
+  });
+
+  it.each([
+    ['café', 'Cafe'],
+    ['Zürich', 'Zurich'],
+    ['phở', 'Pho'],
+    ['résumé', 'Resume'],
+    ['straße', 'Strasse'],
+  ])('folds diacritics: %s matches %s', (q, title) => {
+    const set = [1, 2, 3].map((i) => r(`${title} guide ${i}`, 'x', `https://d.test/${i}`));
+    expect(isOffQuerySet(q, set)).toBe(false);
+  });
+
+  it('keeps symbol-bearing language names as signal (c++, c#, .net)', () => {
+    const cpp = [1, 2, 3].map((i) => r('Move semantics in C++', 'x', `https://cpp.test/${i}`));
+    expect(isOffQuerySet('C++ move', cpp)).toBe(false);
+    expect(queryTokens('C++ move')).toContain('c++');
+    expect(queryTokens('c# and .net')).toEqual(expect.arrayContaining(['c#', '.net']));
+    // the symbol token alone still lets a junk set be judged and dropped
+    expect(isOffQuerySet('C++', JUNK)).toBe(true);
+  });
+
+  it('exempts Lao and Hangul queries against an English-only set (cross-language)', () => {
+    const english = [1, 2, 3].map((i) => r('Weather forecast', 'Rain', `https://w.test/${i}`));
+    expect(isOffQuerySet('ອາກາດ', english)).toBe(false);
+    expect(isOffQuerySet('날씨', english)).toBe(false);
+  });
+
+  it('does not let Latin URLs make a Latin query judgeable against a Japanese-only set', () => {
+    const ja = [1, 2, 3].map((i) => r('東京の天気', '週間予報', `https://site.example.jp/${i}`));
+    expect(isOffQuerySet('weather', ja)).toBe(false);
+  });
+
   it('does not judge a set too small to be a set', () => {
     expect(isOffQuerySet('typescript generics', JUNK.slice(0, 2))).toBe(false);
   });
