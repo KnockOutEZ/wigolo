@@ -5,8 +5,9 @@ import type { RefereeSet, RefereeTask } from '../types.js';
 const page = (title: string, sentences: string[]): string =>
   `<!doctype html><html><head><title>${title}</title></head><body><main><h1>${title}</h1>${[1, 2, 3, 4].map((n) => `<p>${sentences.join(' ')} Paragraph ${n} adds enough ordinary prose that the page reads as a short article and not as a script shell.</p>`).join('')}</main></body></html>`;
 
-const facts = ['Heliotrope Station runs an orbital ferry.', 'The next launch window opens on Tuesday.', 'Tickets are sold by lottery.'];
-const contains = ['Heliotrope Station', 'launch window opens on Tuesday', 'sold by lottery'];
+// The link, the curly apostrophe, the underscore (escaped in markdown) and the emphasis guard against matching raw markdown.
+const facts = ['<a href="/s">Heliotrope</a> Station\u2019s orbital ferry is running.', 'The next launch_window opens on Tuesday.', 'Tickets are sold by <em>lottery</em>.'];
+const contains = ["Heliotrope Station's orbital ferry", 'launch_window opens on Tuesday', 'sold by lottery'];
 const blockMarker = 'manage your cookie preferences';
 
 const task = (id: string, path: string): RefereeTask => ({

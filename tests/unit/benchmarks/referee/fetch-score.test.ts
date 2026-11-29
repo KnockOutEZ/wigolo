@@ -1,11 +1,11 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fetchScorer, scoreFetch } from '../../../../benchmarks/referee/fetch-score.js';
-import { runSet, probeDead } from '../../../../benchmarks/referee/runner.js';
+import { runSet, probeDead, renderMarkdown } from '../../../../benchmarks/referee/runner.js';
 import { compareReports } from '../../../../benchmarks/referee/compare.js';
 import { fetchFixture } from '../../../../benchmarks/referee/sets/fetch-fixture.js';
 import type { RefereeTask, Report, Trace } from '../../../../benchmarks/referee/types.js';
@@ -32,11 +32,60 @@ describe('fetch scorer', () => {
     expect(score(read('Welcome to an unrelated page.'))).toBe('wrongAsSuccess');
   });
 
-  it('counts errors, failing statuses and empty content as honest failure, because wigolo said it failed', () => {
+  it('counts errors and failing statuses as honest failure, because wigolo said it failed', () => {
     expect(score(trace(null, false))).toBe('honestFailure');
     expect(score(trace({ error: 'timeout', markdown: 'Alpha Corp founded in 1999' }))).toBe('honestFailure');
     expect(score(read('Alpha Corp founded in 1999', 503))).toBe('honestFailure');
-    expect(score(read('   '))).toBe('honestFailure');
+    expect(score(trace({ error: 'fetch_failed', markdown: '' }))).toBe('honestFailure');
+  });
+
+  it('counts a claimed success with empty content as wrong-as-success: it said it worked and delivered nothing', () => {
+    expect(score(read(''))).toBe('wrongAsSuccess');
+    expect(score(read('   \n  '))).toBe('wrongAsSuccess');
+    expect(score(trace({ http_status: 200 }))).toBe('wrongAsSuccess');
+  });
+
+  describe('wigolo\'s own do-not-trust signals make it an honest failure, even when the page text looks right', () => {
+    const good = 'Alpha Corp was founded in 1999.';
+    it.each([
+      ['blocked', { blocked: { reason: 'block_page' } }],
+      ['shell completeness', { content_completeness: { level: 'shell', reason: 'app_shell', settled_by: 'budget' } }],
+      ['fetch_failed', { fetch_failed: 'blocked' }],
+      ['browser-engine-installing placeholder warning', { warning: 'browser engine installing in background (~1-2 min); retry shortly, or run `wigolo warmup --browser`' }],
+    ])('%s', (_name, flag) => {
+      expect(score(trace({ markdown: good, http_status: 200, ...flag }))).toBe('honestFailure');
+      // The same flags on a block page must not let it count as wrong-as-success either: wigolo already warned.
+      expect(score(trace({ markdown: 'Accept all cookies to continue.', http_status: 200, ...flag }))).toBe('honestFailure');
+    });
+
+    it('does not treat informational signals as a failure', () => {
+      expect(score(trace({ markdown: good, http_status: 200, warning: 'goto_timeout_partial_content' }))).toBe('correct');
+      expect(score(trace({ markdown: good, http_status: 200, content_completeness: { level: 'partial', reason: 'thin_content', settled_by: 'stability' } }))).toBe('correct');
+    });
+  });
+
+  it('matches expected strings against the visible text, not the markdown syntax', () => {
+    const t: RefereeTask = { id: 't', args: () => [], expected: { contains: ['Heliotrope Station', 'launch_window opens', 'sold by lottery'], blockMarker: 'accept all cookies' } };
+    const md = '# Ferry\n\n- [Heliotrope](http://127.0.0.1/s_(x)) Station runs a ferry.\n- The `launch\\_window` opens.\n\n> Tickets are **sold** by _lottery_. ![logo](http://x/l.png)';
+    expect(scoreFetch(t, read(md), { dead: false })).toBe('correct');
+    expect(scoreFetch(t, read('Heliotrope Station: the launch\\_window opens; sold by *lottery*'), { dead: false })).toBe('correct');
+  });
+
+  it('keeps intraword underscores, so emphasis stripping cannot fake or break a match', () => {
+    const t: RefereeTask = { id: 't', args: () => [], expected: { contains: ['snake_case_name', 'founded in 1999'], blockMarker: 'accept all cookies' } };
+    expect(scoreFetch(t, read('The snake_case_name was founded in 1999.'), { dead: false })).toBe('correct');
+    expect(scoreFetch(t, read('The snakecasename was founded in 1999.'), { dead: false })).toBe('partial');
+  });
+
+  it('finds a block marker hidden behind markdown syntax', () => {
+    expect(score(read('Alpha Corp founded in 1999. [Accept all](http://x/a) **cookies**'))).toBe('wrongAsSuccess');
+  });
+
+  it('folds Unicode forms, curly quotes and dashes on both sides', () => {
+    const t: RefereeTask = { id: 't', args: () => [], expected: { contains: ['Caf\u00e9 opens', "Station's ferry", '9-5 daily'], blockMarker: 'accept all cookies' } };
+    expect(scoreFetch(t, read('Cafe\u0301 opens. Station\u2019s ferry runs 9\u20135 daily.'), { dead: false })).toBe('correct');
+    const curly: RefereeTask = { id: 't', args: () => [], expected: { contains: ['Station\u2019s ferry', 'Cafe\u0301 opens'], blockMarker: 'accept all cookies' } };
+    expect(scoreFetch(curly, read("Station's ferry. Caf\u00e9 opens."), { dead: false })).toBe('correct');
   });
 
   it('lets a dead URL override any read, so a dead link never counts for or against wigolo', () => {
@@ -60,7 +109,7 @@ describe('fetch-fixture set', () => {
       const build = join(root, 'build');
       mkdirSync(build);
       writeFileSync(join(build, 'index.js'), `
-fetch(process.argv[3]).then(async (r) => process.stdout.write(JSON.stringify({ markdown: await r.text(), http_status: r.status })));`);
+fetch(process.argv[3]).then(async (r) => process.stdout.write(JSON.stringify({ markdown: (await r.text()).replace(/<[^>]+>/g, ''), http_status: r.status })));`);
       const { report } = await runSet({ set: fetchFixture, buildDir: build, runsDir: join(root, 'runs') });
       expect(report.tasks.map((t) => t.outcome)).toEqual(['correct', 'partial', 'honestFailure', 'wrongAsSuccess', 'dead']);
       expect(report.summary).toMatchObject({ 'fetch.correct': 1, 'fetch.partial': 1, 'fetch.honestFailure': 1, 'fetch.wrongAsSuccess': 1, 'fetch.dead': 1 });
@@ -107,19 +156,51 @@ describe('dead-URL probe', () => {
 });
 
 describe('expected-string validation', () => {
-  const withExpected = (contains: string[], blockMarker?: string) => ({
-    name: 'v', tasks: [{ id: 'a', args: () => [], expected: { contains, blockMarker } }],
+  const withExpected = (contains: string[], ...marker: [string?]) => ({
+    name: 'v', tasks: [{ id: 'a', args: () => [], expected: { contains, blockMarker: marker.length ? marker[0] : 'accept all cookies' } as { contains: string[]; blockMarker: string } }],
   });
   it.each([[[]], [['only one']], [['a', '']], [['a', '  ']], [['a', 'b', 'c', 'd']]])('rejects %j at set load', async (contains) => {
     await expect(runSet({ set: withExpected(contains), buildDir: '/nonexistent', runsDir: '/nonexistent' })).rejects.toThrow(/2-3 non-empty/);
   });
-  it('rejects an empty block marker', async () => {
-    await expect(runSet({ set: withExpected(['a', 'b'], ''), buildDir: '/nonexistent', runsDir: '/nonexistent' })).rejects.toThrow(/2-3 non-empty/);
+  it.each([[''], ['   '], [undefined]])('rejects a missing or empty block marker (%j), since every fetch task needs one', async (blockMarker) => {
+    await expect(runSet({ set: withExpected(['a', 'b'], blockMarker), buildDir: '/nonexistent', runsDir: '/nonexistent' })).rejects.toThrow(/block marker/);
   });
   it('never scores correct when called with an empty or blank expected list', () => {
     for (const contains of [[], ['']]) {
-      const t: RefereeTask = { id: 't', args: () => [], expected: { contains } };
+      const t: RefereeTask = { id: 't', args: () => [], expected: { contains, blockMarker: 'accept all cookies' } };
       expect(scoreFetch(t, read('anything at all'), { dead: false })).toBe('wrongAsSuccess');
+    }
+  });
+});
+
+describe('mostly-dead warning', () => {
+  const report = (outcomes: string[]): Report => ({
+    runId: 'r', set: 's', date: '', version: '', build: '', machine: { os: '', arch: '', node: '', cpus: 1 },
+    summary: { total: outcomes.length, passed: outcomes.length, failed: 0, durationMs: 0 },
+    tasks: outcomes.map((outcome, i) => ({ taskId: `t${i}`, ok: true, exitCode: 0, durationMs: 1, outcome })),
+  });
+
+  it('warns in report.md when more than half the scored tasks are dead, since an offline run otherwise looks clean', () => {
+    expect(renderMarkdown(report(['dead', 'dead', 'dead', 'correct', 'partial']))).toMatch(/WARNING: 3 of 5 tasks are dead/);
+  });
+
+  it('stays quiet at half or fewer dead', () => {
+    expect(renderMarkdown(report(['dead', 'dead', 'correct', 'correct']))).not.toMatch(/WARNING/);
+  });
+
+  it('also warns on stderr during a run', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'fetch-dead-'));
+    const spy = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    try {
+      const build = join(root, 'build');
+      mkdirSync(build);
+      writeFileSync(join(build, 'index.js'), `process.stdout.write(JSON.stringify({ markdown: '', http_status: 404 }));`);
+      const set = { ...fetchFixture, fixtures: {} };
+      await runSet({ set, buildDir: build, runsDir: join(root, 'runs') });
+      expect(spy.mock.calls.some(([c]) => String(c).includes('WARNING: 5 of 5 tasks are dead'))).toBe(true);
+    } finally {
+      spy.mockRestore();
+      rmSync(root, { recursive: true, force: true });
     }
   });
 });

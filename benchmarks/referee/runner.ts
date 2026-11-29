@@ -195,6 +195,12 @@ function summarize(runId: string, set: RefereeSet, buildDir: string, traces: Tra
   };
 }
 
+/** An offline run scores a clean 0 wrong-as-success, so a mostly-dead scored set is called out rather than trusted. */
+export function deadWarning(r: Report): string | undefined {
+  const dead = r.tasks.filter((t) => t.outcome === 'dead').length;
+  return dead * 2 > r.tasks.length ? `WARNING: ${dead} of ${r.tasks.length} tasks are dead; the scores say little about the build (offline run?)` : undefined;
+}
+
 export function renderMarkdown(r: Report): string {
   const scored = r.tasks.some((t) => t.outcome !== undefined);
   const rows = r.tasks.map((t) => `| ${t.taskId} | ${t.ok ? 'pass' : 'FAIL'} | ${t.exitCode ?? 'killed'} | ${t.durationMs} |${scored ? ` ${t.outcome} |` : ''}`);
@@ -204,6 +210,7 @@ export function renderMarkdown(r: Report): string {
     `- Set: ${r.set}`, `- Date: ${r.date}`, `- Version: ${r.version}`,
     `- Machine: ${r.machine.os} ${r.machine.arch}, node ${r.machine.node}, ${r.machine.cpus} cpus`,
     `- Passed: ${r.summary.passed}/${r.summary.total}`, ...scores, '',
+    ...(deadWarning(r) ? [`**${deadWarning(r)}**`, ''] : []),
     `| Task | Result | Exit | ms |${scored ? ' Outcome |' : ''}`, `| --- | --- | --- | --- |${scored ? ' --- |' : ''}`, ...rows, '',
   ].join('\n');
 }
@@ -213,8 +220,8 @@ export async function runSet(opts: RunOptions): Promise<{ runDir: string; report
   for (const t of set.tasks) {
     if (!SAFE_ID.test(t.id)) throw new Error(`invalid task id "${t.id}" in set ${set.name}`);
     const exp = t.expected;
-    if (exp && (exp.contains.length < 2 || exp.contains.length > 3 || exp.contains.some((c) => c.trim() === '') || exp.blockMarker?.trim() === '')) {
-      throw new Error(`task "${t.id}" in set ${set.name} needs 2-3 non-empty expected strings and no empty block marker`);
+    if (exp && (exp.contains.length < 2 || exp.contains.length > 3 || exp.contains.some((c) => c.trim() === '') || typeof exp.blockMarker !== 'string' || exp.blockMarker.trim() === '')) {
+      throw new Error(`task "${t.id}" in set ${set.name} needs 2-3 non-empty expected strings and one non-empty block marker`);
     }
   }
   const buildDir = resolve(opts.buildDir);
@@ -265,6 +272,8 @@ export async function runSet(opts: RunOptions): Promise<{ runDir: string; report
   }
 
   const report = summarize(runId, set, buildDir, traces);
+  const warning = deadWarning(report);
+  if (warning) process.stderr.write(`${warning}\n`);
   writeAtomic(join(runDir, 'report.md'), renderMarkdown(report));
   writeAtomic(join(runDir, 'report.json'), JSON.stringify(report, null, 2));
   return { runDir, report, skipped };

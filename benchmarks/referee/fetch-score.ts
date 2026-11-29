@@ -1,26 +1,77 @@
 import type { RefereeTask, Scorer, Trace } from './types.js';
 
 /**
- * Fetch outcomes, per task (matching is case-insensitive on whitespace-collapsed text):
+ * Fetch outcomes, per task. Expected strings and the block marker are matched against the visible text of the
+ * markdown (link text kept, URLs/images/emphasis/escapes/code ticks/heading and list markers dropped), with both
+ * sides NFKC-normalised, curly quotes and dashes folded, case-insensitive and whitespace-collapsed.
  * - dead: the referee's own probe got 404/410/no connection. Excluded from every count and time, reported as fetch.dead.
- * - honestFailure: wigolo said it failed (no result, error, http_status >= 400, or empty content).
- * - wrongAsSuccess: wigolo reported success but the content has the block marker or none of the expected strings.
+ * - honestFailure: wigolo said it failed or told the caller not to trust the body: no result, error, http_status >= 400,
+ *   `blocked`, `content_completeness.level === 'shell'`, `fetch_failed`, or the browser-engine-installing placeholder warning.
+ * - wrongAsSuccess: wigolo reported success but the content is empty, has the block marker, or has none of the expected strings.
  * - correct: every expected string present, no block marker.
  * - partial: some but not all expected strings, no block marker.
  */
 export type FetchOutcome = 'correct' | 'partial' | 'honestFailure' | 'wrongAsSuccess' | 'dead';
 
-const norm = (s: string): string => s.replace(/\s+/g, ' ').trim().toLowerCase();
+const fold = (s: string): string =>
+  s.normalize('NFKC')
+    .replace(/[\u2018\u2019\u201A\u201B\u2032]/g, "'")
+    .replace(/[\u201C\u201D\u201E\u201F\u2033]/g, '"')
+    .replace(/[\u2010-\u2015\u2212]/g, '-')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+
+const ESC = '\uE000';
+
+/** What a reader sees once the markdown renders. Backslash escapes are parked first so `launch\_window` is not read as emphasis. */
+export function visibleText(md: string): string {
+  const escaped: string[] = [];
+  return md
+    .replace(/\\([\\`*_{}[\]()#+\-.!|<>~])/g, (_m, c: string) => `${ESC}${escaped.push(c) - 1}${ESC}`)
+    .replace(/!\[[^\]]*\]\((?:[^()]|\([^()]*\))*\)/g, ' ')
+    .replace(/\[([^\]]*)\]\((?:[^()]|\([^()]*\))*\)/g, '$1')
+    .replace(/\[([^\]]*)\]\[[^\]]*\]/g, '$1')
+    .replace(/<(https?:[^>\s]+)>/g, '$1')
+    .replace(/^[ \t]*(?:#{1,6}|>+|[-*+]|\d+[.)])[ \t]+/gm, '')
+    .replace(/[`*]|~~/g, '')
+    .replace(/(^|[^\p{L}\p{N}])_+|_+(?=[^\p{L}\p{N}]|$)/gu, '$1')
+    .replace(new RegExp(`${ESC}(\\d+)${ESC}`, 'g'), (_m, i: string) => escaped[Number(i)]);
+}
+
+/** Only the placeholder note means the body is not the page; other warnings (e.g. a partial render) are informational. */
+const PLACEHOLDER_WARNING = /browser engine installing/i;
+
+interface FetchResult {
+  error?: unknown;
+  http_status?: unknown;
+  markdown?: unknown;
+  blocked?: unknown;
+  content_completeness?: { level?: unknown };
+  fetch_failed?: unknown;
+  warning?: unknown;
+}
+
+function saidFailed(r: FetchResult): boolean {
+  return Boolean(r.error)
+    || (typeof r.http_status === 'number' && r.http_status >= 400)
+    || Boolean(r.blocked)
+    || r.content_completeness?.level === 'shell'
+    || Boolean(r.fetch_failed)
+    || (typeof r.warning === 'string' && PLACEHOLDER_WARNING.test(r.warning));
+}
 
 export function scoreFetch(task: RefereeTask, trace: Trace, probe: { dead: boolean }): FetchOutcome {
   if (probe.dead) return 'dead';
-  const r = (trace.result ?? {}) as { error?: unknown; http_status?: unknown; markdown?: unknown };
-  const text = norm(typeof r.markdown === 'string' ? r.markdown : '');
-  if (!trace.ok || r.error || (typeof r.http_status === 'number' && r.http_status >= 400) || text === '') return 'honestFailure';
-  const { contains = [], blockMarker } = task.expected ?? {};
-  const wanted = contains.map(norm).filter((c) => c !== '');
+  const r = (trace.result ?? {}) as FetchResult;
+  if (!trace.ok || saidFailed(r)) return 'honestFailure';
+  // A claimed success with nothing in it is the gate's business, not an honest failure.
+  const text = fold(visibleText(typeof r.markdown === 'string' ? r.markdown : ''));
+  if (text === '') return 'wrongAsSuccess';
+  const { contains = [], blockMarker = '' } = task.expected ?? {};
+  const wanted = contains.map(fold).filter((c) => c !== '');
   if (wanted.length === 0) return 'wrongAsSuccess';
-  if (blockMarker && norm(blockMarker) !== '' && text.includes(norm(blockMarker))) return 'wrongAsSuccess';
+  if (fold(blockMarker) !== '' && text.includes(fold(blockMarker))) return 'wrongAsSuccess';
   const hits = wanted.filter((c) => text.includes(c)).length;
   if (hits === 0) return 'wrongAsSuccess';
   return hits === wanted.length ? 'correct' : 'partial';
