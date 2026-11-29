@@ -10,7 +10,11 @@ const FAKE_BUILD = `
 const fs = require('fs'); const os = require('os');
 fs.appendFileSync(process.env.CALLS_FILE, process.argv[2 + 1] + '\\n');
 if (process.argv.includes('boom')) { process.stderr.write('bad'); process.exit(3); }
-process.stdout.write(JSON.stringify({ home: os.homedir(), dataDir: process.env.WIGOLO_DATA_DIR, config: process.env.WIGOLO_CONFIG_PATH }));
+if (process.argv.includes('hang')) {
+  require('child_process').spawn(process.execPath, ['-e', 'setInterval(()=>{},1000)'], { stdio: 'inherit' });
+  setInterval(() => {}, 1000);
+} else
+process.stdout.write(JSON.stringify({ plugins: process.env.WIGOLO_PLUGINS_DIR, auth: process.env.WIGOLO_AUTH_STATE_PATH, pw: process.env.PLAYWRIGHT_BROWSERS_PATH, home: os.homedir(), dataDir: process.env.WIGOLO_DATA_DIR, config: process.env.WIGOLO_CONFIG_PATH }));
 `;
 
 const set: RefereeSet = {
@@ -72,6 +76,7 @@ describe('referee runner', () => {
     mkdirSync(join(runDir, 'traces'), { recursive: true });
     const done = { taskId: 'a', args: ['fetch', 'a'], ok: true, exitCode: 0, durationMs: 1, startedAt: 'x', result: { kept: true }, stderrTail: '' };
     writeFileSync(join(runDir, 'traces', 'a.json'), JSON.stringify(done));
+    writeFileSync(join(runDir, 'run.json'), '{"set":"unit"}');
     writeFileSync(join(runDir, 'traces', 'b.json.tmp'), '{"half');
 
     expect(findUnfinishedRun(runsDir, 'unit')).toBe('unit-crashed');
@@ -88,5 +93,65 @@ describe('referee runner', () => {
     const { report } = await runSet({ set: failing, buildDir, runsDir });
     expect(report.summary).toMatchObject({ total: 2, passed: 1, failed: 1 });
     expect(report.tasks[0]).toMatchObject({ taskId: 'bad', ok: false, exitCode: 3 });
+  });
+
+  it('drops inherited WIGOLO_* settings so a child cannot write outside the sandbox', async () => {
+    process.env.WIGOLO_PLUGINS_DIR = join(root, 'elsewhere');
+    process.env.WIGOLO_AUTH_STATE_PATH = join(root, 'auth.json');
+    try {
+      const { runDir } = await runSet({ set, buildDir, runsDir });
+      const { result } = JSON.parse(readFileSync(join(runDir, 'traces', 'a.json'), 'utf8'));
+      expect(result.plugins).toBeUndefined();
+      expect(result.auth).toBeUndefined();
+    } finally {
+      delete process.env.WIGOLO_PLUGINS_DIR;
+      delete process.env.WIGOLO_AUTH_STATE_PATH;
+    }
+  });
+
+  it('points the browser cache at the real one, not the sandboxed HOME, so no per-task browser install', async () => {
+    const saved = process.env.PLAYWRIGHT_BROWSERS_PATH;
+    delete process.env.PLAYWRIGHT_BROWSERS_PATH;
+    try {
+      const { runDir } = await runSet({ set, buildDir, runsDir });
+      const { result } = JSON.parse(readFileSync(join(runDir, 'traces', 'a.json'), 'utf8'));
+      expect(result.pw).toContain('ms-playwright');
+      expect(result.pw.startsWith(runDir)).toBe(false);
+      process.env.PLAYWRIGHT_BROWSERS_PATH = '/custom/browsers';
+      const second = await runSet({ set, buildDir, runsDir, runId: 'unit-custom' });
+      expect(JSON.parse(readFileSync(join(second.runDir, 'traces', 'a.json'), 'utf8')).result.pw).toBe('/custom/browsers');
+    } finally {
+      if (saved === undefined) delete process.env.PLAYWRIGHT_BROWSERS_PATH; else process.env.PLAYWRIGHT_BROWSERS_PATH = saved;
+    }
+  });
+
+  it('resumes only runs of the exact same set, not one whose name merely starts with it', async () => {
+    await runSet({ set: { name: 'toy-big', tasks: [] }, buildDir, runsDir, runId: 'toy-big-1' });
+    rmSync(join(runsDir, 'toy-big-1', 'report.json'));
+    expect(findUnfinishedRun(runsDir, 'toy')).toBeUndefined();
+    expect(findUnfinishedRun(runsDir, 'toy-big')).toBe('toy-big-1');
+  });
+
+  it('reruns a task whose trace is corrupt or empty instead of crashing', async () => {
+    const runDir = join(runsDir, 'unit-corrupt');
+    mkdirSync(join(runDir, 'traces'), { recursive: true });
+    writeFileSync(join(runDir, 'traces', 'a.json'), '');
+    writeFileSync(join(runDir, 'traces', 'b.json'), '{"taskId":');
+    const { skipped } = await runSet({ set, buildDir, runsDir, runId: 'unit-corrupt' });
+    expect(skipped).toEqual([]);
+    expect(invoked().sort()).toEqual(['a', 'b', 'c']);
+  });
+
+  it('kills the whole process group on timeout so a lingering descendant cannot hang the run', async () => {
+    const hang: RefereeSet = { name: 'unit', tasks: [{ id: 'hang', args: () => ['hang'] }] };
+    const t0 = Date.now();
+    const { report } = await runSet({ set: hang, buildDir, runsDir, taskTimeoutMs: 800 });
+    expect(Date.now() - t0).toBeLessThan(10_000);
+    expect(report.tasks[0].ok).toBe(false);
+  });
+
+  it('rejects task ids that are not safe file names', async () => {
+    const bad: RefereeSet = { name: 'unit', tasks: [{ id: '../escape', args: () => [] }] };
+    await expect(runSet({ set: bad, buildDir, runsDir })).rejects.toThrow(/invalid task id/);
   });
 });

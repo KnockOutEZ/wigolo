@@ -1,6 +1,6 @@
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { runSet } from './runner.js';
+import { killInFlight, runSet } from './runner.js';
 import { SETS } from './sets/index.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -8,6 +8,10 @@ const here = dirname(fileURLToPath(import.meta.url));
 function flag(name: string): string | undefined {
   const i = process.argv.indexOf(`--${name}`);
   return i === -1 ? undefined : process.argv[i + 1];
+}
+
+for (const sig of ['SIGINT', 'SIGTERM'] as const) {
+  process.on(sig, () => { killInFlight(); process.exit(130); });
 }
 
 const setName = flag('set');
