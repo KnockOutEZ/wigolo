@@ -3,7 +3,8 @@ import type { RefereeTask, Scorer, Trace } from './types.js';
 /**
  * Fetch outcomes, per task. Expected strings and the block marker are matched against the visible text of the
  * markdown (code kept verbatim; link text kept; URLs/images/emphasis/escapes/fences/ticks/heading and list markers
- * dropped). Expected strings match in their plain or markdown-stripped form. Both sides are NFKC-normalised, curly quotes and dashes folded, case-insensitive and whitespace-collapsed.
+ * dropped). Expected strings and the marker are matched as written. Both sides are NFKC-normalised, curly quotes and
+ * dashes folded, case-insensitive and whitespace-collapsed.
  * - dead: the referee's own probe got 404/410/no connection. Excluded from every count and time, reported as fetch.dead.
  * - honestFailure: wigolo said it failed or told the caller not to trust the body: no result, error, http_status >= 400,
  *   `blocked`, `js_required`, `content_completeness.level === 'shell'`, `fetch_failed`, or the browser-engine-installing placeholder warning.
@@ -38,7 +39,8 @@ export function visibleText(md: string): string {
   const park = (text: string): string => `${S}${parked.push(text) - 1}${S}`;
   return md
     .replace(/^[ \t]*(`{3,}|~{3,})[^\n]*\n([\s\S]*?)(?:\n[ \t]*\1[`~]*[ \t]*(?=\n|$)|$(?![\s\S]))/gm, (_m, _f: string, code: string) => park(code))
-    .replace(/(`+)(?!`)([\s\S]*?[^`])\1(?!`)/g, (_m, _t: string, code: string) => park(/^ .* $/s.test(code) ? code.slice(1, -1) : code))
+    // An inline span never opens on an escaped tick and never runs across a blank line.
+    .replace(/(?<![\\`])(`+)(?!`)((?:(?!\n[ \t]*\n)[\s\S])*?[^`])\1(?!`)/g, (_m, _t: string, code: string) => park(/^ .* $/s.test(code) ? code.slice(1, -1) : code))
     .replace(/\\([\\`*_{}[\]()#+\-.!|<>~])/g, (_m, c: string) => park(c))
     .replace(/!\[[^\]]*\]\((?:[^()]|\([^()]*\))*\)/g, ' ')
     .replace(/\[([^\]]*)\]\((?:[^()]|\([^()]*\))*\)/g, '$1')
@@ -50,8 +52,11 @@ export function visibleText(md: string): string {
     .replace(new RegExp(`${S}(\\d+)${S}`, 'g'), (m, i: string) => parked[Number(i)] ?? m);
 }
 
-/** An expected string or marker as a reader would type it: plain, or copied with its markdown. Either form may match. */
-const forms = (s: string): string[] => [...new Set([fold(s), fold(visibleText(s))])].filter((f) => f !== '');
+/** Expected strings and the marker are visible text as written; stripping markdown from them could turn `__init__` into "init". */
+const forms = (s: string): string[] => {
+  const f = fold(s);
+  return f === '' ? [] : [f];
+};
 
 /** Only the placeholder note means the body is not the page; other warnings (e.g. a partial render) are informational. */
 const PLACEHOLDER_WARNING = /browser engine installing/i;

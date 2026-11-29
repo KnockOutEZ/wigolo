@@ -97,10 +97,21 @@ describe('fetch scorer', () => {
     it('drops only the fences and ticks themselves', () => {
       expect(visibleText('Run `npm test` now.\n\n~~~\nx = a_b * c\n~~~')).toBe('Run npm test now.\n\nx = a_b * c');
     });
-    it('reads expected strings and the block marker the same way as the page', () => {
-      expect(scoreFetch(codeTask(['sold by _lottery_', 'Alpha Corp']), read('Alpha Corp tickets are sold by *lottery*.'), { dead: false })).toBe('correct');
-      const t: RefereeTask = { id: 't', args: () => [], expected: { contains: ['Alpha Corp', 'founded in 1999'], blockMarker: '**Accept all** cookies' } };
-      expect(scoreFetch(t, read('Alpha Corp founded in 1999. Accept all cookies.'), { dead: false })).toBe('wrongAsSuccess');
+    it('matches expected strings exactly as written, never after stripping markdown from them', () => {
+      // Stripping `__init__` to "init" or "- 40 degrees" to "40 degrees" would let a page without the fact count as correct.
+      expect(scoreFetch(codeTask(['__init__', '**kwargs']), read('Initializing the application. Our kwargs-free loader starts shortly.'), { dead: false })).toBe('wrongAsSuccess');
+      expect(scoreFetch(codeTask(['- 40 degrees', 'Alpha Corp']), read('Alpha Corp reports +40 degrees today.'), { dead: false })).toBe('partial');
+      expect(scoreFetch(codeTask(['1. Install the CLI', 'Alpha Corp']), read('Alpha Corp: do not install the CLI.'), { dead: false })).toBe('partial');
+    });
+    it('matches the block marker exactly as written too', () => {
+      const t: RefereeTask = { id: 't', args: () => [], expected: { contains: ['Alpha Corp', 'founded in 1999'], blockMarker: '_Accept_' } };
+      expect(scoreFetch(t, read('Alpha Corp founded in 1999. We accept feedback.'), { dead: false })).toBe('correct');
+    });
+    it('does not read an escaped backtick in prose as the start of a code span', () => {
+      const t: RefereeTask = { id: 't', args: () => [], expected: { contains: ['sold by lottery', 'launch window opens'], blockMarker: 'accept all cookies' } };
+      const md = 'Heliotrope Station don\\`t panic. Tickets are sold by _lottery_ and the `launch` window opens on Tuesday.';
+      expect(scoreFetch(t, read(md), { dead: false })).toBe('correct');
+      expect(visibleText('one `a\n\nb` two')).toBe('one a\n\nb two');
     });
   });
 
