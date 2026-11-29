@@ -42,6 +42,17 @@ jobs:
           fi
           echo "Tag and package.json agree on version $PKG_VERSION"
 
+      # Fail before anything is published when the changelog has no entry for
+      # this tag; the GitHub Release notes are taken from it.
+      - name: Extract release notes from CHANGELOG.md
+        run: |
+          node scripts/changelog-section.mjs "$GITHUB_REF_NAME" > "$RUNNER_TEMP/release-notes.md"
+          SPONSOR_NOTES="$(npx tsx scripts/release-sponsor-notes.ts)"
+          if [ -n "$SPONSOR_NOTES" ]; then
+            printf '%s\n\n' "$SPONSOR_NOTES" | cat - "$RUNNER_TEMP/release-notes.md" > "$RUNNER_TEMP/release-notes.full.md"
+            mv "$RUNNER_TEMP/release-notes.full.md" "$RUNNER_TEMP/release-notes.md"
+          fi
+
       # Beta versions (x.y.z-beta.N) publish to the default `latest` dist-tag so
       # `npm install wigolo` works during the public beta. (For a separate opt-in
       # beta channel instead, add `--tag beta`.)
@@ -69,14 +80,7 @@ jobs:
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
             echo "release $GITHUB_REF_NAME already exists — skipping"
           else
-            # Sponsor credit, prepended to the generated notes (the registry is
-            # site/src/lib/sponsors.ts). Empty when there are no sponsors.
-            SPONSOR_NOTES="$(npx tsx scripts/release-sponsor-notes.ts)"
-            if [ -n "$SPONSOR_NOTES" ]; then
-              gh release create "$GITHUB_REF_NAME" --generate-notes --notes "$SPONSOR_NOTES"
-            else
-              gh release create "$GITHUB_REF_NAME" --generate-notes
-            fi
+            gh release create "$GITHUB_REF_NAME" --notes-file "$RUNNER_TEMP/release-notes.md"
           fi
 
       # ---------------------------------------------------------------------
