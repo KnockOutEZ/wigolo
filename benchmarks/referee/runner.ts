@@ -179,6 +179,12 @@ export async function runSet(opts: RunOptions): Promise<{ runDir: string; report
   mkdirSync(join(runDir, 'traces'), { recursive: true });
   const identity = { set: set.name, build: buildDir, buildVersion: buildVersion(buildDir) };
   const manifest = readJson<typeof identity & { createdAt: string }>(join(runDir, 'run.json'));
+  if (manifest && manifest.set !== identity.set) {
+    throw new Error(`run ${runId} belongs to set ${manifest.set}, not ${identity.set}; use a new run`);
+  }
+  if (!manifest && readdirSync(join(runDir, 'traces')).some((f) => f.endsWith('.json'))) {
+    throw new Error(`run ${runId} has traces but no readable run.json, so its set and build are unknown; use a new run`);
+  }
   if (manifest && (manifest.build !== identity.build || manifest.buildVersion !== identity.buildVersion)) {
     throw new Error(`run ${runId} was started with build ${manifest.build} (${manifest.buildVersion}), not ${identity.build} (${identity.buildVersion}); use a new run`);
   }

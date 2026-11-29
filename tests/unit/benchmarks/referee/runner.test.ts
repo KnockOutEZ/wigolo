@@ -136,6 +136,7 @@ describe('referee runner', () => {
   it('reruns a task whose trace is corrupt or empty instead of crashing', async () => {
     const runDir = join(runsDir, 'unit-corrupt');
     mkdirSync(join(runDir, 'traces'), { recursive: true });
+    writeFileSync(join(runDir, 'run.json'), JSON.stringify({ set: 'unit', build: buildDir, buildVersion: 'unknown+nogit' }));
     writeFileSync(join(runDir, 'traces', 'a.json'), '');
     writeFileSync(join(runDir, 'traces', 'b.json'), '{"taskId":');
     const { skipped } = await runSet({ set, buildDir, runsDir, runId: 'unit-corrupt' });
@@ -167,6 +168,17 @@ describe('referee runner', () => {
     expect(invoked()).toEqual([]);
     const again = await runSet({ set, buildDir, runsDir, runId: 'unit-id' });
     expect(again.skipped).toEqual(['a', 'b', 'c']);
+  });
+});
+
+describe('referee run identity', () => {
+  it('refuses to resume a run under a different set, and one with traces but no manifest', async () => {
+    const { runDir } = await runSet({ set, buildDir, runsDir, runId: 'shared-id' });
+    writeFileSync(calls, '');
+    await expect(runSet({ set: { ...set, name: 'other' }, buildDir, runsDir, runId: 'shared-id' })).rejects.toThrow(/belongs to set unit/);
+    expect(invoked()).toEqual([]);
+    rmSync(join(runDir, 'run.json'));
+    await expect(runSet({ set, buildDir, runsDir, runId: 'shared-id' })).rejects.toThrow(/no readable run\.json/);
   });
 });
 
