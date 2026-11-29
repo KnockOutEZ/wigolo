@@ -4,6 +4,7 @@
 
 ### ⚠️ Breaking
 - **`wigolo search` exits 1 when the search fails.** Search responses carry `status` (`ok`, `partial`, `empty`, `failed`) and a `reason` code whenever the status is not `ok`. A search that returns no results is `failed` when any engine failed, and `empty` when no engine failed (including when every result was filtered out). A one-shot `wigolo search` whose status is `failed` now exits 1 instead of 0, and `--json` still prints the full body. `partial` and `empty` still exit 0. (#735)
+- **A failed search is an error over REST and MCP.** `POST /v1/search` returns HTTP 502 when the search `status` is `failed`, instead of 200. The body keeps the full search response and adds the REST error fields, with `error_reason` set to the same code as `reason`. Over MCP, a `failed` search sets `isError: true` and keeps the same JSON body. `partial` and `empty` stay successful responses on both. The TypeScript and Python SDKs' `search()` now throws on a failed search; the TypeScript error carries the parsed body as `body`. (#736)
 
 ### Changed
 - Mojeek and Marginalia are opt-in. A default search no longer calls them, including the retry rounds that run when other engines fail. Name them in `search_engines` to use them. `docs/configuration.md` lists the default and opt-in engines. (#740)

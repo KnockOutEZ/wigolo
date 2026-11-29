@@ -3,6 +3,8 @@ import { WigoloClient, WigoloApiError } from '../src/index.js';
 import { freePort, makeSeededDataDir, spawnServe, type SpawnedServe } from './serve-harness.js';
 import { scrubWigoloEnv } from './helpers.js';
 
+const FAILED_SEARCH_REASONS = ['all_engines_failed', 'some_engines_failed', 'off_query'];
+
 /**
  * End-to-end against a real spawned serve. The full tool matrix runs TWICE:
  * open mode and token mode (bearer required). Shared warmed data dir; ephemeral
@@ -43,10 +45,20 @@ for (const mode of modes) {
       expect(typeof h.status).toBe('string');
     });
 
+    // Live engines are unreliable here, so a failed search (502, the reason
+    // code as error_reason, the full search body kept) is an accepted outcome.
     it('search', async () => {
-      const res = await client.search({ query: 'wigolo test', max_results: 3 });
+      const res = await client
+        .search({ query: 'wigolo test', max_results: 3 })
+        .catch((e: unknown) => e);
+      if (res instanceof WigoloApiError) {
+        expect(res.status).toBe(502);
+        expect(FAILED_SEARCH_REASONS).toContain(res.error_reason);
+        expect((res.body as { status?: string }).status).toBe('failed');
+        return;
+      }
       expect(res).toBeTypeOf('object');
-      expect('results' in res || 'error' in res || 'warning' in res).toBe(true);
+      expect('results' in (res as object)).toBe(true);
     });
 
     it('fetch', async () => {

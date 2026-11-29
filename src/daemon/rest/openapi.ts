@@ -206,7 +206,7 @@ const STATUS_MAPPING_NOTE =
   'over-cap / semantic-validation; 401 missing or invalid bearer token; 403 host or ' +
   'origin rejected; 404 no such route; 405 wrong method; 413 body over the size cap; ' +
   '429 too many in-flight requests; 500 internal error; 501 route not implemented; ' +
-  '502 upstream fetch failure; 503 a subsystem (browser engine / search sidecar) is ' +
+  '502 upstream fetch failure or a search whose `status` is `failed`; 503 a subsystem (browser engine / search sidecar) is ' +
   'unavailable; 504 the route deadline elapsed. A 504 does not cancel the underlying ' +
   'work. A degraded-but-successful result stays 200 with honest fields (e.g. a ' +
   '`warning`) rather than an error status.';
@@ -224,6 +224,38 @@ function errorResponses(): Record<string, object> {
   return out;
 }
 
+const SEARCH_FAILED_NOTE =
+  'A search whose `status` is `failed` (no results, and the engines failed or answered ' +
+  'off-topic) returns 502. `error_reason` carries the same code as `reason` ' +
+  '(`all_engines_failed`, `some_engines_failed` or `off_query`), and the body keeps the ' +
+  'full search response, including `results`, `status`, `reason` and `engine_telemetry`.';
+
+/** The search route's 502: the error envelope merged over the full search body. */
+function searchFailedResponse(): object {
+  return {
+    description: SEARCH_FAILED_NOTE,
+    content: {
+      'application/json': {
+        schema: {
+          allOf: [
+            { $ref: '#/components/schemas/ErrorEnvelope' },
+            {
+              type: 'object',
+              additionalProperties: true,
+              properties: {
+                status: { type: 'string', enum: ['failed'] },
+                reason: { type: 'string', enum: ['all_engines_failed', 'some_engines_failed', 'off_query'] },
+                results: { type: 'array', maxItems: 0 },
+                engine_telemetry: { type: 'array' },
+              },
+            },
+          ],
+        },
+      },
+    },
+  };
+}
+
 /** Human-readable route summary; capability-sanitized. */
 function summaryFor(tool: ToolName): string {
   // First non-empty line of the tool description, trimmed to a summary.
@@ -238,7 +270,8 @@ function descriptionFor(tool: ToolName): string {
     desc +=
       '\n\nOver REST, `format: \'answer\'` degrades to keyless evidence synthesis: ' +
       'there is no client LLM sampling channel, so the server returns the assembled ' +
-      'evidence rather than a sampled natural-language answer.';
+      'evidence rather than a sampled natural-language answer.\n\n' +
+      SEARCH_FAILED_NOTE + ' `partial` and `empty` stay 200.';
   }
   return desc;
 }
@@ -263,6 +296,7 @@ function buildPaths(): Record<string, object> {
             content: { 'application/json': { schema: responseSchemaFor(tool) } },
           },
           ...errorResponses(),
+          ...(tool === 'search' ? { '502': searchFailedResponse() } : {}),
         },
       },
     };

@@ -118,6 +118,23 @@ describe('OpenAPI document assembly', () => {
     expect(desc).toContain('evidence');
   });
 
+  it('documents a failed search as a 502 that keeps the search body, and partial/empty as 200', () => {
+    const doc = buildOpenApi() as {
+      paths: Record<string, { post: { description: string; responses: Record<string, { description: string; content: { 'application/json': { schema: { allOf?: Array<Record<string, unknown>> } } } }> } }>;
+    };
+    const post = doc.paths['/v1/search'].post;
+    const r502 = post.responses['502'];
+    expect(r502.description).toContain('`failed`');
+    expect(r502.description).toContain('`error_reason`');
+    const parts = r502.content['application/json'].schema.allOf ?? [];
+    expect(parts).toContainEqual({ $ref: '#/components/schemas/ErrorEnvelope' });
+    expect(JSON.stringify(parts)).toContain('engine_telemetry');
+    expect(post.description).toContain('`partial` and `empty` stay 200');
+    // Other tools keep the plain envelope for 502.
+    const fetch502 = (doc.paths['/v1/fetch'].post.responses['502'].content['application/json'].schema as Record<string, unknown>);
+    expect(fetch502).toEqual({ $ref: '#/components/schemas/ErrorEnvelope' });
+  });
+
   it('references a shared ErrorEnvelope component with the documented status codes', () => {
     const doc = buildOpenApi() as {
       components: { schemas: { ErrorEnvelope: { required: string[]; properties: Record<string, unknown> } } };

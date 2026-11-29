@@ -209,6 +209,7 @@ export class WigoloClient {
           error_reason: typeof parsed.error_reason === 'string' ? parsed.error_reason : undefined,
           stage: typeof parsed.stage === 'string' ? parsed.stage : undefined,
           retryAfter,
+          body: parsed,
         });
       } catch {
         // Fall through to raw-snippet path.

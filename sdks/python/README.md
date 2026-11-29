@@ -131,6 +131,10 @@ defaults do not — pass an explicit `timeout` to match.
   effect over this transport** — responses are returned whole.
 - A degraded call stays HTTP 200 with in-body `warning` / `error` fields;
   those are returned verbatim and never raise.
+- A failed search (`status: "failed"`) is HTTP 502, so `search()` raises
+  `WigoloAPIError` with `status` 502 and the reason code as `error_reason`
+  (`all_engines_failed`, `some_engines_failed` or `off_query`). The full search
+  body is in `raw_body` (JSON text). `partial` and `empty` stay HTTP 200.
 - `crawl(strategy="map")` returns `urls` (no `pages`); the other strategies
   return `pages`.
 - The `searxng` field in `health()` is the search-aggregator sidecar status.

@@ -134,6 +134,11 @@ deadline**:
 
 A degraded-but-successful call stays `2xx` and is returned verbatim — inspect
 in-body `warning` / `error` fields; the client never throws on a `2xx`.
+A failed search (`status: "failed"`) is HTTP 502, so `search()` throws a
+`WigoloApiError` with `status` 502 and the reason code as `error_reason`
+(`all_engines_failed`, `some_engines_failed` or `off_query`). The parsed
+search body (`results`, `status`, `reason`, `engine_telemetry`) is on
+`error.body`. `partial` and `empty` searches stay `2xx`.
 
 ## Notes
 

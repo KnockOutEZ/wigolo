@@ -165,12 +165,25 @@ export function statusForCrawlCacheError(errorKey: string): number {
   return 500;
 }
 
+/** Human sentence for each failed-search reason code. */
+const SEARCH_FAILED_SENTENCES: Record<string, string> = {
+  all_engines_failed: 'Every search engine failed',
+  some_engines_failed: 'No results, and some search engines failed',
+  off_query: 'The search engines answered with pages unrelated to the query',
+};
+
+export function searchFailedSentence(reason: string | undefined): string {
+  return (reason ? SEARCH_FAILED_SENTENCES[reason] : undefined) ?? 'Search failed';
+}
+
 /**
- * Search returns `ok:true` with an optional `data.error`. A set `error`
- * (all-engines-failed) is mapped like a failure (500). A `warning`-only /
- * degraded result stays 200 → return null (no remap).
+ * Search returns `ok:true` with a `status`. `failed` (no results, engines
+ * failed upstream) → 502, the same class as an upstream fetch failure.
+ * `ok`/`partial`/`empty` stay 200 → null (no remap). A body without a status
+ * falls back to the older rule: a set `error` → 500.
  */
-export function statusForSearchData(data: { error?: unknown; warning?: unknown }): number | null {
+export function statusForSearchData(data: { status?: unknown; error?: unknown }): number | null {
+  if (data && data.status !== undefined) return data.status === 'failed' ? 502 : null;
   if (data && typeof data.error === 'string' && data.error.length > 0) return 500;
   return null;
 }

@@ -17,6 +17,7 @@ import { initDatabase, closeDatabase } from './cache/db.js';
 import { handleFetch } from './tools/fetch.js';
 import { handleSearch } from './tools/search.js';
 import { buildSearchContentBlocks } from './server/search-response.js';
+import { isSearchError } from './search/status.js';
 import { handleCrawl } from './tools/crawl.js';
 import { handleCache } from './tools/cache.js';
 import { handleExtract } from './tools/extract.js';
@@ -530,7 +531,7 @@ export function createMcpServer(subsystems: Subsystems): Server {
       const blocks = buildSearchContentBlocks(input, r.data);
       return {
         content: blocks,
-        isError: !!r.data.error,
+        isError: isSearchError(r.data),
       };
     }
 

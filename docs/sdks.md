@@ -42,7 +42,7 @@ try {
 }
 ```
 
-Per-call overrides: `client.research({ question }, { timeoutMs: 120_000, signal })`. Errors are typed: `WigoloApiError` (non-2xx, with `status`, `error_reason`, `retryAfter`) and `WigoloConnectionError`; a degraded 2xx never throws — inspect in-body `warning`/`error`.
+Per-call overrides: `client.research({ question }, { timeoutMs: 120_000, signal })`. Errors are typed: `WigoloApiError` (non-2xx, with `status`, `error_reason`, `retryAfter`) and `WigoloConnectionError`; a degraded 2xx never throws — inspect in-body `warning`/`error`. A failed search (`status: "failed"`) is HTTP 502, so `search()` throws `WigoloApiError` with `status` 502 and the reason code as `error_reason`; the full search body is on `error.body` (TypeScript) or `raw_body` (Python).
 
 ## Python — `wigolo`
 
