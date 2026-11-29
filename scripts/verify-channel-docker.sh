@@ -132,10 +132,10 @@ if [[ "$(status_of build:arm64:default)" == "PASS" ]]; then
   head -c 2500 "$WARM_LOG"
   echo
   echo "--- (exit ${WARM_CODE}) ---"
-  # Success: ran as node (uid != 0), playwright installed ok, no missing-libs error.
+  # Success: ran as node (uid != 0), browser engine installed ok, no missing-libs error.
   if [[ $WARM_CODE -eq 0 ]] \
      && grep -q 'whoami=node' "$WARM_LOG" \
-     && grep -q '"playwright":"ok"' "$WARM_LOG" \
+     && grep -q '"browserEngine":"ok"' "$WARM_LOG" \
      && ! grep -qi 'system libraries missing' "$WARM_LOG" ; then
     pass "warmup:arm64:default"
   else
