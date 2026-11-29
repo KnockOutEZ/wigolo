@@ -1,4 +1,4 @@
-import { spawnSync } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { arch, cpus, platform, release, tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
@@ -21,9 +21,10 @@ export interface SizeInput {
   runId: string;
   version: string;
   build: string;
+  npmVersion: string;
   tarballBytes: number;
   packageCount: number;
-  /** Anything the install itself wrote under the temp HOME (postinstall downloads). */
+  /** Tool caches the install wrote under the temp HOME (node-gyp headers etc.); machine-dependent, not wigolo downloads. */
   homeAfterInstallBytes: number;
   steps: SizeStep[];
 }
@@ -74,7 +75,7 @@ export function buildSizeReport(input: SizeInput): Report {
     'size.homeAfterInstallBytes': input.homeAfterInstallBytes,
     ...Object.fromEntries(ok.map((s) => [`size.download.${s.id}Bytes`, s.bytes])),
     ...Object.fromEntries(ok.map((s) => [`size.download.${s.id}Ms`, s.durationMs])),
-    'size.firstUseTotalBytes': ok.reduce((sum, s) => sum + s.bytes, 0),
+    ...(ok.length === COMPONENTS.length ? { 'size.firstUseTotalBytes': ok.reduce((sum, s) => sum + s.bytes, 0) } : {}),
   };
   const failed = input.steps.filter((s) => !s.ok).length;
   return {
@@ -88,7 +89,7 @@ export function buildSizeReport(input: SizeInput): Report {
       taskId: s.id, ok: s.ok, exitCode: s.exitCode, durationMs: s.durationMs, outcome: s.ok ? 'ok' : 'failed',
       detail: [
         s.ok ? MB(s.bytes) : `failed: ${s.error ?? 'unknown error'} (${MB(s.bytes)} written before failing)`,
-        ...(s.id === 'install' ? [`${input.packageCount} packages`, CUDA_NOTE] : []),
+        ...(s.id === 'install' ? [`${input.packageCount} packages`, `npm ${input.npmVersion}`, CUDA_NOTE] : []),
       ].join('; '),
     })),
   };
@@ -105,20 +106,29 @@ export function writeSizeReport(runsDir: string, report: Report): string {
   return runDir;
 }
 
-function run(cmd: string, args: string[], env: NodeJS.ProcessEnv, cwd?: string): { exitCode: number | null; stdout: string; stderr: string; ms: number } {
-  const t0 = Date.now();
-  const r = spawnSync(cmd, args, { env, cwd, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, timeout: 30 * 60_000 });
-  return { exitCode: r.status, stdout: r.stdout ?? '', stderr: (r.stderr ?? '') + (r.error ? String(r.error) : ''), ms: Date.now() - t0 };
+const WARMUP_FIELD: Record<Component, string> = { browser: 'browserEngine', reranker: 'reranker', embeddings: 'embeddings' };
+
+/** `wigolo warmup` exits 0 even when a component fails, so the step passes only when its JSON field says `ok`. */
+export function warmupOutcome(c: Component, stdout: string, exitCode: number | null): { ok: boolean; error?: string } {
+  let json: Record<string, unknown> | undefined;
+  try { json = JSON.parse(stdout.trim().split('\n').pop() ?? '') as Record<string, unknown>; } catch { /* handled below */ }
+  const field = WARMUP_FIELD[c];
+  if (exitCode === 0 && json?.[field] === 'ok') return { ok: true };
+  const reason = typeof json?.[`${field}Error`] === 'string' ? String(json[`${field}Error`]) : undefined;
+  return { ok: false, error: reason ?? (json ? `${field}: ${String(json[field] ?? 'missing')}, exit ${exitCode}` : `exit ${exitCode}, no JSON result`) };
 }
 
-/** Inherited WIGOLO_* settings could point outside the sandbox, so none are passed on. Every cache goes under the temp root. */
-function sandboxEnv(root: string): NodeJS.ProcessEnv {
+const PASS_THROUGH = /^(PATH|Path|TMPDIR|TEMP|TMP|LANG|LC_\w+|SystemRoot|SYSTEMROOT|ComSpec|COMSPEC|PATHEXT)$/;
+
+/** Only an allowlist reaches the child, so a parent proxy, download host or WIGOLO_* setting cannot skew the numbers. Every cache sits in the temp root. */
+export function sandboxEnv(root: string, parent: NodeJS.ProcessEnv = process.env, plat: NodeJS.Platform = process.platform): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {};
-  for (const [k, v] of Object.entries(process.env)) if (!k.startsWith('WIGOLO_') && !k.toLowerCase().startsWith('npm_config_')) env[k] = v;
+  for (const [k, v] of Object.entries(parent)) if (PASS_THROUGH.test(k)) env[k] = v;
   const home = join(root, 'home');
   return {
     ...env,
     HOME: home, USERPROFILE: home, XDG_CACHE_HOME: join(home, '.cache'),
+    ...(plat === 'win32' ? { APPDATA: join(home, 'AppData', 'Roaming'), LOCALAPPDATA: join(home, 'AppData', 'Local') } : {}),
     WIGOLO_DATA_DIR: join(home, '.wigolo'), WIGOLO_CONFIG_PATH: join(home, '.wigolo', 'config.json'),
     PLAYWRIGHT_BROWSERS_PATH: join(home, '.cache', 'ms-playwright'),
     ONNXRUNTIME_NODE_INSTALL_CUDA: 'skip',
@@ -126,12 +136,37 @@ function sandboxEnv(root: string): NodeJS.ProcessEnv {
   };
 }
 
+let child: ChildProcess | undefined;
+
+function run(cmd: string, args: string[], env: NodeJS.ProcessEnv, cwd?: string): Promise<{ exitCode: number | null; stdout: string; stderr: string; ms: number }> {
+  const t0 = Date.now();
+  return new Promise((done) => {
+    // npm is a .cmd shim on Windows, which Node refuses to spawn without a shell.
+    const shell = process.platform === 'win32' && cmd === 'npm';
+    const c = spawn(cmd, args, { env, cwd, shell, stdio: ['ignore', 'pipe', 'pipe'] });
+    child = c;
+    let stdout = '';
+    let stderr = '';
+    c.stdout.on('data', (d) => { stdout += d; });
+    c.stderr.on('data', (d) => { stderr += d; });
+    c.on('error', (e) => { stderr += String(e); });
+    c.on('close', (exitCode) => { child = undefined; done({ exitCode, stdout, stderr, ms: Date.now() - t0 }); });
+  });
+}
+
 const tail = (s: string): string => s.trim().split('\n').slice(-3).join(' ').slice(-300);
 
 /** Installs the build into a fresh temp prefix and HOME, then triggers each first-use download and records what it added. */
-export function measureSize(args: SizeArgs, repoRoot: string, runsDir: string): { runDir: string; report: Report } {
-  const npm = process.platform === 'win32' ? 'npm.cmd' : 'npm';
+export async function measureSize(args: SizeArgs, repoRoot: string, runsDir: string): Promise<{ runDir: string; report: Report }> {
   const root = mkdtempSync(join(tmpdir(), 'wigolo-size-'));
+  // The temp root holds about 1.5 GB, so an interrupted run must not leave it behind.
+  const onSignal = (code: number) => (): void => {
+    child?.kill('SIGKILL');
+    rmSync(root, { recursive: true, force: true });
+    process.exit(code);
+  };
+  const handlers = [['SIGINT', onSignal(130)], ['SIGTERM', onSignal(143)]] as const;
+  for (const [sig, h] of handlers) process.on(sig, h);
   try {
     const env = sandboxEnv(root);
     const home = join(root, 'home');
@@ -143,44 +178,50 @@ export function measureSize(args: SizeArgs, repoRoot: string, runsDir: string): 
     // The tarball is fetched with its own cache so the install below starts cold.
     const packEnv = { ...env, npm_config_cache: join(root, 'pack-cache') };
     const pack = args.mode === 'source'
-      ? run(npm, ['pack', '--json', '--pack-destination', packDir], packEnv, repoRoot)
-      : run(npm, ['pack', `wigolo@${args.version}`, '--json', '--pack-destination', packDir], packEnv, packDir);
+      ? await run('npm', ['pack', '--json', '--pack-destination', packDir], packEnv, repoRoot)
+      : await run('npm', ['pack', `wigolo@${args.version}`, '--json', '--pack-destination', packDir], packEnv, packDir);
     if (pack.exitCode !== 0) throw new Error(`npm pack failed: ${tail(pack.stderr)}`);
     const tarball = join(packDir, (JSON.parse(pack.stdout) as Array<{ filename: string }>)[0].filename);
     const spec = args.mode === 'source' ? tarball : `wigolo@${args.version}`;
+    const npmVersion = (await run('npm', ['--version'], env, prefix)).stdout.trim();
 
-    const inst = run(npm, ['install', spec, '--no-audit', '--no-fund', '--loglevel=error'], env, prefix);
+    const inst = await run('npm', ['install', spec, '--no-audit', '--no-fund', '--loglevel=error'], env, prefix);
     const modules = join(prefix, 'node_modules');
-    const lock = existsSync(join(modules, '.package-lock.json'))
-      ? (JSON.parse(readFileSync(join(modules, '.package-lock.json'), 'utf8')) as { packages?: Record<string, unknown> }) : {};
-    const pkgVersion = (JSON.parse(readFileSync(join(modules, 'wigolo', 'package.json'), 'utf8')) as { version: string }).version;
+    const installed = inst.exitCode === 0 && existsSync(join(modules, 'wigolo', 'package.json'));
     const steps: SizeStep[] = [{
-      id: 'install', ok: inst.exitCode === 0, exitCode: inst.exitCode, durationMs: inst.ms, bytes: dirBytes(modules),
-      ...(inst.exitCode === 0 ? {} : { error: tail(inst.stderr) }),
+      id: 'install', ok: installed, exitCode: inst.exitCode, durationMs: inst.ms, bytes: dirBytes(modules),
+      ...(installed ? {} : { error: tail(inst.stderr) || 'wigolo missing after install' }),
     }];
     const homeAfterInstallBytes = dirBytes(home);
+    const lock = installed && existsSync(join(modules, '.package-lock.json'))
+      ? (JSON.parse(readFileSync(join(modules, '.package-lock.json'), 'utf8')) as { packages?: Record<string, unknown> }) : {};
 
-    const entry = join(modules, 'wigolo', 'dist', 'index.js');
-    for (const c of COMPONENTS) {
-      const before = dirBytes(home) + dirBytes(prefix);
-      const w = run(process.execPath, [entry, 'warmup', `--${c}`, '--json'], env, home);
-      const bytes = dirBytes(home) + dirBytes(prefix) - before;
-      steps.push({ id: c, ok: w.exitCode === 0, exitCode: w.exitCode, durationMs: w.ms, bytes, ...(w.exitCode === 0 ? {} : { error: tail(w.stderr || w.stdout) }) });
+    if (installed) {
+      const entry = join(modules, 'wigolo', 'dist', 'index.js');
+      for (const c of COMPONENTS) {
+        const before = dirBytes(home) + dirBytes(prefix);
+        const w = await run(process.execPath, [entry, 'warmup', `--${c}`, '--json'], env, home);
+        const bytes = dirBytes(home) + dirBytes(prefix) - before;
+        const outcome = warmupOutcome(c, w.stdout, w.exitCode);
+        steps.push({ id: c, ok: outcome.ok, exitCode: w.exitCode, durationMs: w.ms, bytes, ...(outcome.error ? { error: tail(outcome.error) } : {}) });
+      }
     }
 
-    let version = pkgVersion;
+    const pkgVersion = (JSON.parse(readFileSync(join(installed ? join(modules, 'wigolo') : repoRoot, 'package.json'), 'utf8')) as { version: string }).version;
+    let version = args.mode === 'published' ? args.version : pkgVersion;
     if (args.mode === 'source') {
-      const sha = run('git', ['-C', repoRoot, 'rev-parse', '--short', 'HEAD'], process.env);
+      const sha = await run('git', ['-C', repoRoot, 'rev-parse', '--short', 'HEAD'], process.env);
       version = `${pkgVersion}+${sha.exitCode === 0 ? sha.stdout.trim() : 'nogit'}`;
     }
     const runId = args.runId ?? `size-${new Date().toISOString().replace(/[:.]/g, '-')}`;
     const report = buildSizeReport({
-      runId, version, build: args.mode === 'source' ? `source: ${basename(tarball)}` : spec,
+      runId, version, build: args.mode === 'source' ? `source: ${basename(tarball)}` : spec, npmVersion,
       tarballBytes: statSync(tarball).size, packageCount: Object.keys(lock.packages ?? {}).filter((k) => k !== '').length,
       homeAfterInstallBytes, steps,
     });
     return { runDir: writeSizeReport(runsDir, report), report };
   } finally {
+    for (const [sig, h] of handlers) process.off(sig, h);
     rmSync(root, { recursive: true, force: true });
   }
 }

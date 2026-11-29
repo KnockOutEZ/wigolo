@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { linkSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { buildSizeReport, dirBytes, parseSizeArgs, writeSizeReport, type SizeStep } from '../../../../benchmarks/referee/measure-size.js';
+import { buildSizeReport, dirBytes, parseSizeArgs, sandboxEnv, warmupOutcome, writeSizeReport, type SizeStep } from '../../../../benchmarks/referee/measure-size.js';
 import { compareReports, loadReport } from '../../../../benchmarks/referee/compare.js';
 
 let root: string;
@@ -61,7 +61,7 @@ const steps: SizeStep[] = [
   { id: 'embeddings', ok: true, exitCode: 0, durationMs: 8_000, bytes: 130_000_000 },
 ];
 const input = {
-  runId: 'size-x', version: '0.3.4', build: 'wigolo@0.3.4', tarballBytes: 5_000_000, packageCount: 420, homeAfterInstallBytes: 0, steps,
+  runId: 'size-x', version: '0.3.4', build: 'wigolo@0.3.4', npmVersion: '10.9.2', tarballBytes: 5_000_000, packageCount: 420, homeAfterInstallBytes: 0, steps,
 };
 
 describe('buildSizeReport', () => {
@@ -82,13 +82,28 @@ describe('buildSizeReport', () => {
   it('omits a failed download rather than reporting a partial size as if it were the real cost', () => {
     const r = buildSizeReport(input);
     expect(r.summary['size.download.rerankerBytes']).toBeUndefined();
-    expect(r.summary['size.firstUseTotalBytes']).toBe(430_000_000);
+    expect(r.summary['size.firstUseTotalBytes']).toBeUndefined();
     expect(r.tasks.find((t) => t.taskId === 'reranker')).toMatchObject({ ok: false, outcome: 'failed' });
     expect(r.tasks.find((t) => t.taskId === 'reranker')?.detail).toContain('network down');
   });
 
-  it('records that CUDA downloads were skipped, so the numbers are read with that in mind', () => {
-    expect(buildSizeReport(input).tasks.find((t) => t.taskId === 'install')?.detail).toContain('ONNXRUNTIME_NODE_INSTALL_CUDA=skip');
+  it('totals first-use downloads only when every one succeeded, so a partial total never looks like an improvement', () => {
+    const allOk = buildSizeReport({ ...input, steps: steps.map((s) => ({ ...s, ok: true })) });
+    expect(allOk.summary['size.firstUseTotalBytes']).toBe(430_001_000);
+  });
+
+  it('reports a failed install as a failed step with no install metrics, instead of crashing', () => {
+    const r = buildSizeReport({ ...input, steps: [{ id: 'install', ok: false, exitCode: 1, durationMs: 9, bytes: 0, error: 'E404 not found' }] });
+    expect(r.summary.failed).toBe(1);
+    expect(r.summary['size.installBytes']).toBeUndefined();
+    expect(r.summary['size.firstUseTotalBytes']).toBeUndefined();
+    expect(r.tasks[0].detail).toContain('E404 not found');
+  });
+
+  it('records the CUDA skip and the npm version, so the numbers are read with that in mind', () => {
+    const detail = buildSizeReport(input).tasks.find((t) => t.taskId === 'install')?.detail;
+    expect(detail).toContain('ONNXRUNTIME_NODE_INSTALL_CUDA=skip');
+    expect(detail).toContain('npm 10.9.2');
   });
 });
 
@@ -99,5 +114,46 @@ describe('writeSizeReport', () => {
     const rows = compareReports(loadReport(a), loadReport(b)).rows;
     expect(rows.find((r) => r.metric === 'summary.size.installBytes')?.delta).toBe(100_000_000);
     expect(loadReport(a).runId).toBe('size-x');
+  });
+});
+
+describe('warmupOutcome', () => {
+  // warmup exits 0 even when a component fails, so the exit code alone would record a failed download as ok.
+  it('fails a step whose JSON says the component failed, even with exit 0', () => {
+    const out = 'progress\n{"browserEngine":"failed","searchSidecar":"skipped","browserEngineError":"download host unreachable"}\n';
+    expect(warmupOutcome('browser', out, 0)).toEqual({ ok: false, error: 'download host unreachable' });
+  });
+
+  it('passes only when the component field is ok', () => {
+    expect(warmupOutcome('reranker', '{"browserEngine":"skipped","reranker":"ok"}\n', 0)).toEqual({ ok: true });
+    expect(warmupOutcome('embeddings', '{"browserEngine":"skipped"}\n', 0).ok).toBe(false);
+  });
+
+  it('fails on a non-zero exit or unparseable output', () => {
+    expect(warmupOutcome('embeddings', '{"embeddings":"ok"}', 1).ok).toBe(false);
+    expect(warmupOutcome('browser', 'not json', 0).ok).toBe(false);
+  });
+});
+
+describe('sandboxEnv', () => {
+  const parent = {
+    PATH: '/usr/bin', LANG: 'C', LC_ALL: 'C', TMPDIR: '/t', HOME: '/real',
+    PLAYWRIGHT_DOWNLOAD_HOST: 'http://127.0.0.1:9', HTTPS_PROXY: 'http://proxy', NODE_OPTIONS: '--inspect',
+    XDG_CONFIG_HOME: '/real/.config', WIGOLO_PLUGINS_DIR: '/real/plugins', npm_config_registry: 'http://evil',
+  };
+
+  it('passes only an allowlist from the parent, so a parent download host, proxy or wigolo setting cannot skew the numbers', () => {
+    const env = sandboxEnv('/root', parent, 'darwin');
+    expect(env).toMatchObject({ PATH: '/usr/bin', LANG: 'C', LC_ALL: 'C', TMPDIR: '/t', HOME: join('/root', 'home'), ONNXRUNTIME_NODE_INSTALL_CUDA: 'skip' });
+    for (const k of ['PLAYWRIGHT_DOWNLOAD_HOST', 'HTTPS_PROXY', 'NODE_OPTIONS', 'XDG_CONFIG_HOME', 'WIGOLO_PLUGINS_DIR', 'npm_config_registry']) {
+      expect(env[k]).toBeUndefined();
+    }
+  });
+
+  it('points every cache inside the temp root', () => {
+    const env = sandboxEnv('/root', parent, 'win32');
+    for (const k of ['HOME', 'USERPROFILE', 'XDG_CACHE_HOME', 'WIGOLO_DATA_DIR', 'PLAYWRIGHT_BROWSERS_PATH', 'npm_config_cache', 'APPDATA', 'LOCALAPPDATA']) {
+      expect(env[k]?.startsWith('/root')).toBe(true);
+    }
   });
 });
