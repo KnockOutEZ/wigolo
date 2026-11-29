@@ -75,6 +75,8 @@ export interface EngineOutcome {
    * its own abort timeout still fires; a late result may populate cache but
    * is not awaited. */
   timedOut?: boolean;
+  /** True when the engine's results were dropped by the off-query set check. */
+  offQuery?: boolean;
 }
 
 /** Options for {@link runEnginesParallel} that bound how long the pool waits. */

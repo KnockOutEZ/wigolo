@@ -1,0 +1,261 @@
+// Set-level off-query check. Each clause is exercised by a test that fails if
+// that clause is deleted; the must-not-fire cases are the main risk (a false
+// drop hides correct results from the agent).
+import { describe, it, expect } from 'vitest';
+import type { RawSearchResult } from '../../../../src/types.js';
+import type { EngineOutcome } from '../../../../src/search/core/engine-base.js';
+import {
+  isOffQuerySet,
+  guardOffQuery,
+  queryTokens,
+} from '../../../../src/search/core/off-query.js';
+import { buildEngineWarnings } from '../../../../src/search/core/engine-warnings.js';
+
+const r = (title: string, snippet: string, url: string): RawSearchResult => ({
+  title,
+  snippet,
+  url,
+  relevance_score: 1,
+  engine: 'e',
+});
+
+const JUNK = [
+  r('Best lasagna recipe', 'Layer pasta, ricotta and sauce.', 'https://food.test/lasagna'),
+  r('Cheap flights to Lisbon', 'Compare fares and book today.', 'https://travel.test/lisbon'),
+  r('Garden furniture sale', 'Patio sets up to half price.', 'https://shop.test/garden'),
+  r('Celebrity gossip roundup', 'Who wore what this week.', 'https://gossip.test/week'),
+];
+
+describe('isOffQuerySet — fires', () => {
+  it('flags a set unrelated to the query', () => {
+    expect(isOffQuerySet('typescript generics tutorial', JUNK)).toBe(true);
+  });
+
+  it('flags a set when query stopwords are the only overlap', () => {
+    const set = JUNK.map((x) => ({ ...x, snippet: `${x.snippet} the of and how` }));
+    expect(isOffQuerySet('how the of rust', set)).toBe(true);
+  });
+
+  it('flags when only a minority (<20%) of a larger set touches the query', () => {
+    const set = [
+      ...JUNK,
+      r('Stamp collecting', 'x', 'https://b.test/2'),
+      r('Bread baking', 'x', 'https://c.test/3'),
+      r('Yoga basics', 'x', 'https://d.test/4'),
+      r('Tax filing', 'x', 'https://e.test/5'),
+      r('Rust notes', 'x', 'https://a.test/1'),
+    ];
+    expect(isOffQuerySet('rust', set)).toBe(true);
+  });
+});
+
+describe('isOffQuerySet — must not fire', () => {
+  it('passes correct English results', () => {
+    const set = [
+      r('TypeScript: Documentation', 'Generics let you write reusable code.', 'https://www.typescriptlang.org/docs/handbook/2/generics.html'),
+      r('TypeScript generics tutorial', 'Learn generics.', 'https://blog.test/ts-generics'),
+      r('Understanding generics', 'In TypeScript, a generic...', 'https://dev.test/generics'),
+    ];
+    expect(isOffQuerySet('typescript generics tutorial', set)).toBe(false);
+  });
+
+  it('passes Cyrillic results', () => {
+    const set = [
+      r('Погода в Москве', 'Прогноз погоды на неделю', 'https://p.test/1'),
+      r('Погода Москва сегодня', 'Температура', 'https://p.test/2'),
+      r('Москва: погода', 'Осадки', 'https://p.test/3'),
+    ];
+    expect(isOffQuerySet('погода москва', set)).toBe(false);
+  });
+
+  it('passes Arabic results', () => {
+    const set = [
+      r('الطقس في القاهرة', 'حالة الطقس', 'https://a.test/1'),
+      r('طقس القاهرة اليوم', 'درجات الحرارة', 'https://a.test/2'),
+      r('القاهرة', 'الطقس غدا', 'https://a.test/3'),
+    ];
+    expect(isOffQuerySet('طقس القاهرة', set)).toBe(false);
+  });
+
+  it('matches unspaced CJK through bigrams, not whole-run equality (issue #230 shape)', () => {
+    const set = [
+      r('東京の天気', '週間予報', 'https://j.test/1'),
+      r('今日の東京の天気予報', '雨', 'https://j.test/2'),
+      r('東京天気', '晴れ', 'https://j.test/3'),
+    ];
+    expect(isOffQuerySet('東京天気予報', set)).toBe(false);
+    expect(isOffQuerySet('東京 天気', set)).toBe(false);
+  });
+
+  it('passes a one-word query', () => {
+    const set = [
+      r('Rust Programming Language', 'A language empowering everyone', 'https://www.rust-lang.org/'),
+      r('Learn Rust', 'The Book', 'https://doc.rust-lang.org/book/'),
+      r('Rust (programming language) - Wikipedia', 'Rust is...', 'https://en.wikipedia.org/wiki/Rust_(programming_language)'),
+    ];
+    expect(isOffQuerySet('rust', set)).toBe(false);
+  });
+
+  it.each([
+    ['useEffect', 'React useEffect hook'],
+    ['std::vector', 'std::vector - cppreference'],
+    ['__init__', 'Python __init__ method'],
+    ['Array.prototype.flatMap', 'Array.prototype.flatMap() - MDN'],
+  ])('passes code-symbol query %s', (q, title) => {
+    const set = [
+      r(title, 'reference', 'https://docs.test/a'),
+      r(title, 'guide', 'https://docs.test/b'),
+      r(title, 'faq', 'https://docs.test/c'),
+    ];
+    expect(isOffQuerySet(q, set)).toBe(false);
+  });
+
+  it('counts a URL-only match as relevant (title and snippet never mention it)', () => {
+    const set = [
+      r('Home', 'Overview', 'https://github.com/acme/widgetron'),
+      r('Issues', 'Open issues', 'https://github.com/acme/widgetron/issues'),
+      r('Releases', 'Latest releases', 'https://github.com/acme/widgetron/releases'),
+    ];
+    expect(isOffQuerySet('widgetron', set)).toBe(false);
+  });
+
+  it('matches percent-encoded URLs', () => {
+    const set = [1, 2, 3].map((i) =>
+      r('大阪', '観光', `https://wiki.test/${encodeURIComponent('東京')}/${i}`),
+    );
+    expect(isOffQuerySet('東京', set)).toBe(false);
+  });
+
+  it('keeps a set whose top hit is the answer even when the fuzzy tail is junk', () => {
+    const set = [
+      r('Std::vector', '', 'https://en.wikipedia.org/wiki/Std::vector'),
+      ...JUNK,
+      r('Stamp collecting', 'x', 'https://b.test/2'),
+      r('Bread baking', 'x', 'https://c.test/3'),
+    ];
+    expect(isOffQuerySet('std::vector', set)).toBe(false);
+  });
+
+  it.each([
+    ['한국어', ['한국의 언어', 'x', 'x']],
+    ['서울에서 갈만한 곳', ['서울 가볼만한 곳', '서울 여행 추천', '서울 명소']],
+    ['먹었습니다', ['먹다 활용', '먹다 변형', '동사 활용']],
+  ])('passes Korean query %s whose results inflect it differently', (q, titles) => {
+    expect(isOffQuerySet(q, titles.map((t, i) => r(t, 'x', `https://k.test/${i}`)))).toBe(false);
+  });
+
+  it.each([
+    ['café', 'Cafe'],
+    ['Zürich', 'Zurich'],
+    ['phở', 'Pho'],
+    ['résumé', 'Resume'],
+    ['straße', 'Strasse'],
+  ])('folds diacritics: %s matches %s', (q, title) => {
+    const set = [1, 2, 3].map((i) => r(`${title} guide ${i}`, 'x', `https://d.test/${i}`));
+    expect(isOffQuerySet(q, set)).toBe(false);
+  });
+
+  it('keeps symbol-bearing language names as signal (c++, c#, .net)', () => {
+    const cpp = [1, 2, 3].map((i) => r('Move semantics in C++', 'x', `https://cpp.test/${i}`));
+    expect(isOffQuerySet('C++ move', cpp)).toBe(false);
+    expect(queryTokens('C++ move')).toContain('c++');
+    expect(queryTokens('c# and .net')).toEqual(expect.arrayContaining(['c#', '.net']));
+    // the symbol token alone still lets a junk set be judged and dropped
+    expect(isOffQuerySet('C++', JUNK)).toBe(true);
+  });
+
+  it('exempts Lao and Hangul queries against an English-only set (cross-language)', () => {
+    const english = [1, 2, 3].map((i) => r('Weather forecast', 'Rain', `https://w.test/${i}`));
+    expect(isOffQuerySet('ອາກາດ', english)).toBe(false);
+    expect(isOffQuerySet('날씨', english)).toBe(false);
+  });
+
+  it('does not let Latin URLs make a Latin query judgeable against a Japanese-only set', () => {
+    const ja = [1, 2, 3].map((i) => r('東京の天気', '週間予報', `https://site.example.jp/${i}`));
+    expect(isOffQuerySet('weather', ja)).toBe(false);
+  });
+
+  it('does not let the URL scheme or www. touch a query like "http 502"', () => {
+    const set = JUNK.map((x) => ({ ...x, url: x.url.replace('https://', 'https://www.') }));
+    expect(isOffQuerySet('HTTP 502', set)).toBe(true);
+  });
+
+  it('keeps Devanagari vowel signs: a different word is not touched', () => {
+    const set = [1, 2, 3].map((i) => r('कुतुब मीनार', 'दिल्ली', `https://h.test/${i}`));
+    expect(isOffQuerySet('किताब', set)).toBe(true);
+    expect(isOffQuerySet('कुतुब', set)).toBe(false);
+  });
+
+  it('does not judge a set too small to be a set', () => {
+    expect(isOffQuerySet('typescript generics', JUNK.slice(0, 2))).toBe(false);
+  });
+
+  it('does not judge a query with no meaningful token', () => {
+    expect(isOffQuerySet('the of and', JUNK)).toBe(false);
+    expect(isOffQuerySet('a', JUNK)).toBe(false);
+    expect(isOffQuerySet('', JUNK)).toBe(false);
+  });
+
+  it('does not count a query token whose script the set never uses (cross-language results)', () => {
+    const english = [
+      r('Tokyo weather forecast', 'Rain tomorrow', 'https://w.test/1'),
+      r('Weather in Tokyo', 'Sunny', 'https://w.test/2'),
+      r('Tokyo 14 day forecast', 'Cloudy', 'https://w.test/3'),
+    ];
+    expect(isOffQuerySet('東京 天気', english)).toBe(false);
+  });
+
+  it('still judges the tokens it can read in a mixed-script query', () => {
+    expect(isOffQuerySet('東京 weather', JUNK)).toBe(true);
+  });
+});
+
+describe('queryTokens', () => {
+  it('drops stopwords and single letters but keeps code identifiers split on punctuation', () => {
+    expect(queryTokens('the C std::vector')).toEqual(['std', 'vector']);
+  });
+  it('emits bigrams for unspaced scripts and a single char as itself', () => {
+    expect(queryTokens('東京天')).toEqual(['東京', '京天']);
+    expect(queryTokens('猫')).toEqual(['猫']);
+  });
+});
+
+describe('guardOffQuery', () => {
+  const outcome = (engine: string, results: RawSearchResult[]): EngineOutcome => ({
+    engine,
+    ok: true,
+    results,
+    latencyMs: 5,
+  });
+
+  it('drops only the off-query set and records the engine as failed with the reason', () => {
+    const good = [1, 2, 3].map((i) => r('Rust book', 'x', `https://r.test/${i}`));
+    const out = guardOffQuery('rust', [outcome('a', good), outcome('b', JUNK)]);
+    expect(out[0].ok).toBe(true);
+    expect(out[0].results).toHaveLength(3);
+    expect(out[1]).toMatchObject({ engine: 'b', ok: false, results: [], offQuery: true });
+    expect(out[1].error).toMatch(/^off_query/);
+  });
+
+  it('surfaces the drop as an engine warning coded off_query', () => {
+    const out = guardOffQuery('rust', [outcome('b', JUNK)]);
+    const warnings = buildEngineWarnings(
+      out.map((o) => ({
+        name: o.engine,
+        latency_ms: o.latencyMs,
+        result_count: o.results.length,
+        outcome: o.ok ? 'ok' : 'error',
+        dedup_kept: 0,
+        error: o.error,
+      })),
+    );
+    expect(warnings).toEqual([expect.objectContaining({ engine: 'b', code: 'off_query' })]);
+  });
+
+  it('leaves failed and empty outcomes alone', () => {
+    const failed: EngineOutcome = { engine: 'x', ok: false, results: [], error: 'boom', latencyMs: 1 };
+    const out = guardOffQuery('rust', [failed, outcome('y', [])]);
+    expect(out[0]).toBe(failed);
+    expect(out[1].offQuery).toBeUndefined();
+  });
+});
