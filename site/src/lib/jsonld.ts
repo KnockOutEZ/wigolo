@@ -1,4 +1,5 @@
 import { SITE_URL, GH } from "@/lib/site";
+import { VERSION } from "@/lib/version";
 
 // schema.org blocks shared across pages. Only facts that are true of the
 // project today — no ratings, reviews or download counts we can't source.
@@ -39,7 +40,7 @@ export const softwareApplication = (description: string) => ({
   url: `${SITE_URL}/`,
   downloadUrl: "https://www.npmjs.com/package/wigolo",
   installUrl: `${SITE_URL}/docs/getting-started/`,
-  softwareVersion: "0.2.x (public beta)",
+  softwareVersion: VERSION,
   releaseNotes: `${GH}/releases`,
   license: "https://www.gnu.org/licenses/agpl-3.0.html",
   isAccessibleForFree: true,

@@ -150,17 +150,17 @@ One cold query ran live inside a single **Claude Fable 5** session, fanned out t
 
 | | wigolo | Firecrawl | Exa | Tavily |
 |---|:---:|:---:|:---:|:---:|
-| Multi-engine web search | ✅ | ✅ | ✅ | ✅ |
+| Web search | ✅ | ✅ | ✅ | ✅ |
 | Fetch & structured extraction | ✅ | ✅ | ✅ | ✅ |
 | Whole-site crawl & map | ✅ | ✅ | — | ✅ |
 | Verbatim excerpts pinned to byte-offset source spans | ✅ | — | — | — |
 | Explainable per-result score decomposition | ✅ | — | — | — |
 | Persistent local memory — re-query instantly, offline | ✅ | — | — | — |
-| Query data stays on your machine | ✅ | — | — | — |
-| API key / account | none | required | required | required |
-| Cost per query | $0 | metered | metered | metered |
+| Query data stays on your machine | ✅ | local binary: by default search and pages it cannot fetch go to the cloud; can be turned off | — | — |
+| API key / account | none | optional (rate-capped keyless tier for search and scrape) | required | optional for search and extract (fair-use limit) |
+| Cost per query | $0 | free tier, then credits | metered | free tier, then credits |
 
-<sub>Feature standing as of July 2026 — check each vendor's docs for current state.</sub>
+<sub>Checked against each vendor's public docs and pricing pages on 29 November 2026. “—” means the feature is not listed there. Check each vendor's docs for current state.</sub>
 
 That last row compounds, because agents ask in bursts:
 
@@ -331,7 +331,7 @@ export WIGOLO_EAGER_WARMUP=1                        # pay the ~1s model load up 
 
 ## Beta & feedback
 
-wigolo is in **public beta**. Everything documented here works and is held to a 7,600-test suite; it's stable, and beta is about the polish bar. It stays beta until enough people have used it, kicked it, and starred it that calling it v1 means something. Your feedback shapes what comes next, and every report is read, usually the same day:
+wigolo is in **public beta**. Everything documented here works and is covered by an automated test suite; it's stable, and beta is about the polish bar. It stays beta until enough people have used it, kicked it, and starred it that calling it v1 means something. Your feedback shapes what comes next, and every report is read, usually the same day:
 
 - 🐛 **[Report a bug](https://github.com/KnockOutEZ/wigolo/issues/new?template=bug_report.yml)** — broke, misbehaved, surprised you
 - 💡 **[Request a feature](https://github.com/KnockOutEZ/wigolo/issues/new?template=feature_request.yml)** — something it should do

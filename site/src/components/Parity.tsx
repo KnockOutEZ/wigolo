@@ -95,8 +95,8 @@ export default function Parity() {
             </tbody>
           </table>
           <p className={styles.foot}>
-            Feature standing as of July 2026 — check each vendor&apos;s docs
-            for current state. One cold query, four tools, judged on the
+            Checked against each vendor&apos;s public docs and pricing
+            pages on 29 November 2026 — check them for current state. One cold query, four tools, judged on the
             evidence alone —{" "}
             <a
               href="https://github.com/KnockOutEZ/wigolo#benchmark"

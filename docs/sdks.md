@@ -1,6 +1,6 @@
 # SDKs & integrations
 
-Thin clients over the [REST API](./rest-api.md) for TypeScript and Python, plus ready-made tool wrappers for four agent frameworks. Thin is the design: no client-side retries, reranking, or interpretation — the server does the intelligence, the SDK gets requests there and typed responses back. All packages are published at version 0.2.0 and track the server's OpenAPI contract.
+Thin clients over the [REST API](./rest-api.md) for TypeScript and Python, plus ready-made tool wrappers for four agent frameworks. Thin is the design: no client-side retries, reranking, or interpretation — the server does the intelligence, the SDK gets requests there and typed responses back. All packages are versioned with the release and track the server's OpenAPI contract.
 
 | Package | Registry | What it is |
 | --- | --- | --- |

@@ -7,7 +7,7 @@
  * checks. Framework-free: rendered by app/alternatives, read by sitemap/llms.
  */
 
-export const CHECKED = "September 2026";
+export const CHECKED = "November 2026";
 
 export interface Row {
   label: string;
@@ -96,15 +96,15 @@ export const ALTERNATIVES: readonly Alternative[] = [
       "Firecrawl is a web data API for scraping, crawling, mapping, searching and interacting with pages, sold as a hosted service on monthly credits. Its core is open source (AGPL-3.0) and can be self-hosted with Docker Compose.",
     rows: [
       ...sharedRows({
-        "Where it runs": "Their cloud, or self-hosted with Docker Compose",
-        "Account / API key": "Required for the hosted API",
-        "Cost per query": "Metered on the hosted API (see pricing below)",
-        "Where your queries go": "To the vendor on the hosted API, tied to your account",
+        "Where it runs": "Their cloud, a local binary (by default search and pages it cannot fetch go to their cloud; can be turned off), or self-hosted with Docker Compose",
+        "Account / API key": "Optional: a rate-capped keyless tier for search and scrape, or an API key",
+        "Cost per query": "Free tier, then credits on the hosted API (see pricing below)",
+        "Where your queries go": "To the vendor on the hosted API; from the local binary, by default search and pages it cannot fetch (can be turned off)",
       }),
       {
         label: "Pricing",
         wigolo: "Free",
-        them: "Free plan: 1,000 credits a month. Hobby from $16/month billed yearly. 1 credit per scraped page; search is 2 credits per 10 results",
+        them: "Free plan: 1,000 credits a month. Hobby $19/month, or $16/month billed yearly, for 5,000 credits. 1 credit per scraped page; search is 2 credits per 10 results",
       },
       { label: "Licence", wigolo: "AGPL-3.0", them: "AGPL-3.0 (self-hosted core)" },
       { label: "Web search", wigolo: "18 engines fused, reranked on-device", them: "Search endpoint" },
@@ -153,7 +153,7 @@ export const ALTERNATIVES: readonly Alternative[] = [
       {
         label: "Pricing",
         wigolo: "Free",
-        them: "$10 in free credits a month. Search $7 per 1,000 requests, contents $1 per 1,000 pages, deep search $12–15 per 1,000",
+        them: "$10 in free credits a month. Search from $4 per 1,000 requests (Auto $7), contents $1 per 1,000 pages, deep search $12 per 1,000",
       },
       {
         label: "Search index",
@@ -196,7 +196,11 @@ export const ALTERNATIVES: readonly Alternative[] = [
     about:
       "Tavily is a hosted search API for AI agents and RAG, with search, extract, crawl, map and research endpoints billed in credits.",
     rows: [
-      ...sharedRows(),
+      ...sharedRows({
+        "Account / API key": "Search and extract work keyless within a fair-use limit; crawl, map and research need a key",
+        "Cost per query": "Free tier, then credits (see pricing below)",
+        "Where your queries go": "To the vendor; tied to your account when you use a key",
+      }),
       {
         label: "Pricing",
         wigolo: "Free",
