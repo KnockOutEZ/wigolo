@@ -105,7 +105,7 @@ function makeMockEngine(cfg: MockEngineConfig): {
 }
 
 function makeEntry(
-  cfg: MockEngineConfig & { weight?: number; supportsDateFilter?: boolean; probeOnly?: boolean },
+  cfg: MockEngineConfig & { weight?: number; supportsDateFilter?: boolean; optIn?: boolean },
 ): { entry: EngineEntry; spy: ReturnType<typeof vi.fn> } {
   const { engine, spy } = makeMockEngine(cfg);
   return {
@@ -113,7 +113,7 @@ function makeEntry(
       engine,
       weight: cfg.weight,
       supportsDateFilter: cfg.supportsDateFilter,
-      probeOnly: cfg.probeOnly,
+      optIn: cfg.optIn,
     },
     spy,
   };
@@ -1552,7 +1552,7 @@ describe('runV1Search — engineFilter (search_engines parameter)', () => {
     expect(ddgSpy).toHaveBeenCalledOnce();
   });
 
-  it('dispatches a configured probe-only engine when it is the only filter match (no full-roster fallback)', async () => {
+  it('dispatches a configured opt-in engine when it is the only filter match (no full-roster fallback)', async () => {
     const { entry: bing, spy: bingSpy } = makeEntry({
       name: 'bing',
       results: [makeResult('bing', 'https://bing.test/x')],
@@ -1561,12 +1561,12 @@ describe('runV1Search — engineFilter (search_engines parameter)', () => {
       name: 'duckduckgo',
       results: [makeResult('duckduckgo', 'https://ddg.test/y')],
     });
-    // Mojeek configured probe-only (searchMojeekProbeOnly enabled): held back
-    // from the primary wave, but an explicit selection must dispatch it — not
-    // be treated as "unknown engine" and restore the whole primary roster.
+    // Mojeek is opt-in: never in a default search, but an explicit selection
+    // must dispatch it — not be treated as "unknown engine" and restore the
+    // whole default roster.
     const { entry: mojeek, spy: mojeekSpy } = makeEntry({
       name: 'mojeek',
-      probeOnly: true,
+      optIn: true,
       results: [makeResult('mojeek', 'https://mojeek.test/z')],
     });
     verticalState.general = [bing, ddg, mojeek];
@@ -1588,7 +1588,7 @@ describe('runV1Search — engineFilter (search_engines parameter)', () => {
     });
     const { entry: mojeek, spy: mojeekSpy } = makeEntry({
       name: 'mojeek',
-      probeOnly: true,
+      optIn: true,
       results: [makeResult('mojeek', 'https://mojeek.test/z')],
     });
     verticalState.general = [bing, mojeek];
@@ -1597,12 +1597,12 @@ describe('runV1Search — engineFilter (search_engines parameter)', () => {
       query: 'test query',
       engineFilter: ['nonexistent-engine'],
     });
-    // Unknown name: full primary roster restored (probe-only still held back).
+    // Unknown name: full default roster restored (opt-in still held back).
     expect(bingSpy).toHaveBeenCalledOnce();
     expect(mojeekSpy).not.toHaveBeenCalled();
   });
 
-  it('holds probe-only engines back when the filter also matches a primary engine', async () => {
+  it('dispatches a named opt-in engine alongside a named default engine in the first wave', async () => {
     const { entry: bing, spy: bingSpy } = makeEntry({
       name: 'bing',
       results: [makeResult('bing', 'https://bing.test/x')],
@@ -1613,7 +1613,7 @@ describe('runV1Search — engineFilter (search_engines parameter)', () => {
     });
     const { entry: mojeek, spy: mojeekSpy } = makeEntry({
       name: 'mojeek',
-      probeOnly: true,
+      optIn: true,
       results: [makeResult('mojeek', 'https://mojeek.test/z')],
     });
     verticalState.general = [bing, ddg, mojeek];
@@ -1624,9 +1624,8 @@ describe('runV1Search — engineFilter (search_engines parameter)', () => {
     });
     expect(ddgSpy).toHaveBeenCalledOnce();
     expect(bingSpy).not.toHaveBeenCalled();
-    expect(mojeekSpy).not.toHaveBeenCalled();
-    // Probe-only selection is honoured via its intended wave, not the primary.
-    expect(out.enginesUsed).not.toContain('bing');
+    expect(mojeekSpy).toHaveBeenCalledOnce();
+    expect(out.enginesUsed.sort()).toEqual(['duckduckgo', 'mojeek']);
   });
 
   it('treats a whitespace-padded valid engine name as its trimmed value', async () => {
@@ -1673,8 +1672,8 @@ describe('runV1Search — engineFilter (search_engines parameter)', () => {
     expect(ddgSpy).toHaveBeenCalledOnce();
   });
 
-  it('does not re-dispatch a zero-result probe-only engine selected as the primary wave', async () => {
-    // Selecting a probe-only engine dispatches it as the primary wave. If it
+  it('does not re-dispatch a zero-result opt-in engine selected as the primary wave', async () => {
+    // Selecting an opt-in engine dispatches it as the primary wave. If it
     // returns zero results, the pool is below the health floor and the
     // recovery wave fires — but it must NOT re-dispatch the same engine
     // (second external request + recovery wait without probing a new one).
@@ -1688,7 +1687,7 @@ describe('runV1Search — engineFilter (search_engines parameter)', () => {
     });
     const { entry: mojeek, spy: mojeekSpy } = makeEntry({
       name: 'mojeek',
-      probeOnly: true,
+      optIn: true,
       results: [],
     });
     verticalState.general = [bing, ddg, mojeek];
@@ -1698,7 +1697,7 @@ describe('runV1Search — engineFilter (search_engines parameter)', () => {
       engineFilter: ['mojeek'],
     });
     // Exactly one dispatch: the primary attempt. The recovery wave (which
-    // triggers on 0 healthy < floor 1) excludes the already-attempted probe.
+    // triggers on 0 healthy < floor 1) retries only breaker-skipped engines.
     expect(mojeekSpy).toHaveBeenCalledOnce();
     expect(bingSpy).not.toHaveBeenCalled();
     expect(ddgSpy).not.toHaveBeenCalled();

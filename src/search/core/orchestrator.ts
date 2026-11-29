@@ -103,9 +103,8 @@ const STARVATION_FLOOR = 3;
 // primary engines returned results (rounded up), the pool has degraded under
 // burst — breakers tripped mid-burst, or engines returned empty on this query
 // class. Below this floor the orchestrator runs ONE recovery wave that
-// dispatches the held-back probe-only roster plus any breaker-open primary
-// engine, force-probing them so the pool can recover WITHIN the burst instead
-// of waiting out the full cooldown. Half is the natural collapse signal: a
+// retries any breaker-open primary engine so the pool can recover WITHIN the
+// burst instead of waiting out the full cooldown. Half is the natural collapse signal: a
 // 5-engine pool down to 2 healthy is limping, down to 1 is collapsed.
 function poolHealthFloor(dispatchedCount: number): number {
   return Math.ceil(dispatchedCount / 2);
@@ -309,6 +308,10 @@ interface RunV1SearchOptions {
   _isFallback?: boolean;
 }
 
+function withoutOptIn(entries: EngineEntry[]): EngineEntry[] {
+  return entries.filter((e) => e.optIn !== true);
+}
+
 function applyEngineAllowlist(entries: EngineEntry[], allowlist: string[]): EngineEntry[] {
   const lowered = allowlist.map((n) => n.toLowerCase());
   const filtered = entries.filter((e) => lowered.includes(e.engine.name.toLowerCase()));
@@ -416,54 +419,37 @@ export async function runV1Search(
   // within-window AND undated ones — so recall isn't sacrificed for results
   // that merely lack a parseable published_date.
   //
-  // Probe-only engines are held back from the primary wave: they are a
-  // per-call latency/failure tax on the happy path but still an independent
-  // signal the degraded-recovery wave can pull in when the pool collapses.
-  let entries = allEntries.filter((e) => e.probeOnly !== true);
-  const probeEntries = allEntries.filter((e) => e.probeOnly === true);
+  // Opt-in engines join only when named in the allowlist below. Every later
+  // wave reuses `entries` or filters the same way, so none can pull them in.
+  let entries = withoutOptIn(allEntries);
 
   // Apply caller-supplied engine allowlist (SearchInput.search_engines).
   // Normalise ONCE up front (trim, lowercase, dedupe, sort) and use that
-  // normalised list at every gate below — primary, probe fallback, recovery,
-  // and starvation backfill. Normalising at the gates (rather than raw-matching)
-  // keeps the orchestrator consistent with the cache-key fingerprint in
+  // normalised list at every gate below — primary and starvation backfill.
+  // Normalising at the gates (rather than raw-matching) keeps the orchestrator consistent with the cache-key fingerprint in
   // cache/store.ts, which trims the same value: a whitespace-padded valid name
   // like [' duckduckgo '] must dispatch ONLY that engine, not miss the
   // allowlist and dispatch the full roster (which would then be cached under
   // the trimmed single-engine key). An all-blank list normalises to null,
   // i.e. treated as "no filter". Case-insensitive match against engine name.
-  // For the primary wave, if no entries match the allowlist, fall back to the
-  // full roster (the caller likely made a typo or passed an unknown engine
-  // name). For recovery and backfill waves, an empty result means those waves
-  // run nothing — which is correct: if the caller explicitly filtered out all
-  // probe/backfill engines, we don't secretly re-introduce them.
+  // Named engines match the whole roster, opt-in ones included. If no entry
+  // matches, check GLOBAL recognition: a filter naming an engine configured
+  // only in ANOTHER vertical (e.g. a code-vertical engine requested on a
+  // general search) dispatches nothing rather than the full roster — the
+  // caller selected engines this vertical cannot provide, not "every engine".
+  // Fall back to the default roster ONLY when the filter matches no configured
+  // engine anywhere (caller typo or unknown engine name).
   const engineAllowlist = normaliseEngineList(input.engineFilter);
   if (engineAllowlist && engineAllowlist.length > 0) {
-    const allowlisted = applyEngineAllowlist(entries, engineAllowlist);
+    const allowlisted = applyEngineAllowlist(allEntries, engineAllowlist);
     if (allowlisted.length > 0) {
       entries = allowlisted;
-    } else {
-      // No NON-probe entry matched. Distinguish a caller typo from an explicit
-      // probe-only selection: if the filter names a configured probe-only
-      // engine (e.g. Mojeek with searchMojeekProbeOnly enabled), dispatch those
-      // probe-only engines rather than silently restoring the full primary
-      // roster and dispatching unselected engines. Then check GLOBAL
-      // recognition: if the filter names an engine configured only in ANOTHER
-      // vertical (e.g. a code-vertical engine requested on a general search),
-      // dispatch nothing rather than the full roster — the caller selected
-      // engines that this vertical cannot provide, not "every engine".
-      // Fall back to the full roster ONLY when the filter matches no
-      // configured engine anywhere (caller typo or unknown engine name).
-      const probeAllowlisted = applyEngineAllowlist(probeEntries, engineAllowlist);
-      if (probeAllowlisted.length > 0) {
-        entries = probeAllowlisted;
-      } else if (isEngineFilterRecognisedAnywhere(engineAllowlist)) {
-        log.warn(
-          'engineFilter matches configured engines in other verticals but none here — dispatching nothing to keep the selection restricted',
-          { vertical, engineAllowlist },
-        );
-        entries = [];
-      }
+    } else if (isEngineFilterRecognisedAnywhere(engineAllowlist)) {
+      log.warn(
+        'engineFilter matches configured engines in other verticals but none here — dispatching nothing to keep the selection restricted',
+        { vertical, engineAllowlist },
+      );
+      entries = [];
     }
   }
 
@@ -710,9 +696,8 @@ export async function runV1Search(
 
   // Degraded-dispatch recovery wave (burst-load resilience). When the primary
   // wave leaves fewer than half the DISPATCHED primary engines healthy — the
-  // burst-collapse signal — run ONE recovery wave that force-probes the engines
-  // the primary wave did NOT use: the held-back probe-only roster plus any
-  // primary engine whose breaker tripped mid-burst (recorded as skipped). This
+  // burst-collapse signal — run ONE recovery wave that retries any primary
+  // engine whose breaker tripped mid-burst (recorded as skipped). This
   // lets the pool recover within the burst rather than being hostage to a full
   // breaker cooldown. Gated PER-DISPATCH on the observed healthy count of THIS
   // wave (never a query-wide boolean, never an engine name); a healthy pool
@@ -721,33 +706,10 @@ export async function runV1Search(
   // recovery wave itself does not recurse). Skipped for empty verticals, which
   // the query-wide degraded fallback handles.
   const primaryHealthy = outcomes.filter((o) => o.ok && o.results.length > 0).length;
-  const skippedPrimary = outcomes
-    .filter((o) => o.skipped)
-    .map((o) => o.engine);
-  // Engines that received an ATTEMPTED (non-skipped) primary dispatch. A
-  // probe-only engine selected via engineFilter and dispatched as the primary
-  // wave that returns zero results must NOT re-enter the recovery roster via
-  // probeEntries — that would fire a second external request and recovery wait
-  // against the same engine without probing a new one. Engines SKIPPED in the
-  // primary wave (breaker open) stay eligible: recovery is their retry path.
-  const attemptedPrimary = new Set(
-    outcomes.filter((o) => !o.skipped).map((o) => o.engine),
+  const skippedPrimary = new Set(
+    outcomes.filter((o) => o.skipped).map((o) => o.engine),
   );
-  let recoveryEntries = [
-    ...probeEntries.filter((e) => !attemptedPrimary.has(e.engine.name)),
-    ...entries.filter((e) => skippedPrimary.includes(e.engine.name)),
-  ];
-  // Dedupe by engine name: a probe-only engine selected via engineFilter and
-  // skipped (breaker open) appears in both lists above.
-  const seenRecovery = new Set<string>();
-  recoveryEntries = recoveryEntries.filter((e) => {
-    if (seenRecovery.has(e.engine.name)) return false;
-    seenRecovery.add(e.engine.name);
-    return true;
-  });
-  if (engineAllowlist && engineAllowlist.length > 0) {
-    recoveryEntries = applyEngineAllowlist(recoveryEntries, engineAllowlist);
-  }
+  const recoveryEntries = entries.filter((e) => skippedPrimary.has(e.engine.name));
   if (
     outcomes.length > 0 &&
     primaryHealthy < poolHealthFloor(outcomes.length) &&
@@ -805,10 +767,10 @@ export async function runV1Search(
     vertical !== 'images' &&
     !opts._isFallback
   ) {
-    let generalEntries = getGeneralEngines();
-    if (engineAllowlist && engineAllowlist.length > 0) {
-      generalEntries = applyEngineAllowlist(generalEntries, engineAllowlist);
-    }
+    const generalEntries =
+      engineAllowlist && engineAllowlist.length > 0
+        ? applyEngineAllowlist(getGeneralEngines(), engineAllowlist)
+        : withoutOptIn(getGeneralEngines());
     if (generalEntries.length > 0) {
       log.info('vertical starved below floor, backfilling from general', {
         from: vertical,

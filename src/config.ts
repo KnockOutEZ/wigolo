@@ -59,14 +59,6 @@ export interface Config {
    * hydration fetch doesn't pay the browser cold-start inline. Latency-only —
    * no change to results. Defaults on; set false to disable. */
   searchPrewarmBrowser: boolean;
-  /** Hold mojeek out of the primary search dispatch wave (probe-only). mojeek
-   * reputation-blocks (403) most callers, contributing 0 results while burning
-   * retry latency and tripping its breaker — a per-call tax that cascades the
-   * pool toward bing-only under burst. Probe-only keeps it available to the
-   * degraded-recovery wave (when the pool collapses and needs every signal)
-   * without paying its cost on the happy path. Defaults on; set false
-   * (WIGOLO_MOJEEK_PROBE_ONLY=false) to restore it to the primary wave. */
-  searchMojeekProbeOnly: boolean;
   validateTimeoutMs: number;
   maxBrowsers: number;
   browserIdleTimeoutMs: number;
@@ -119,6 +111,9 @@ export interface Config {
   validateLinks: boolean;
   respectRobotsTxt: boolean;
   braveApiKey: string | null;
+  /** Your own Marginalia API key, sent instead of the shared rate-limited
+   * `public` key when the opt-in marginalia engine is selected. */
+  marginaliaApiKey: string | null;
   /** GitHub API personal access token. When set, the github-code adapter
    * passes it as a Bearer token so search calls run authenticated. Lifts
    * the 10 req/min unauthed cap to 30 req/min, eliminates the most common
@@ -669,7 +664,6 @@ export function getConfig(): Config {
     searchNarrowSetBudgetMs: envInt('SEARCH_NARROW_SET_BUDGET_MS', 8000, settings, 'searchNarrowSetBudgetMs'),
     searchNarrowRenderMaxCandidates: envInt('SEARCH_NARROW_RENDER_MAX_CANDIDATES', 3, settings, 'searchNarrowRenderMaxCandidates'),
     searchPrewarmBrowser: envBool('SEARCH_PREWARM_BROWSER', true, settings, 'searchPrewarmBrowser'),
-    searchMojeekProbeOnly: envBool('WIGOLO_MOJEEK_PROBE_ONLY', true, settings, 'searchMojeekProbeOnly'),
     validateTimeoutMs: envInt('VALIDATE_TIMEOUT_MS', 5000, settings, 'validateTimeoutMs'),
     maxBrowsers: envInt('MAX_BROWSERS', 3, settings, 'maxBrowsers'),
     browserIdleTimeoutMs: envInt('BROWSER_IDLE_TIMEOUT', 60000, settings, 'browserIdleTimeoutMs'),
@@ -704,6 +698,7 @@ export function getConfig(): Config {
     validateLinks: envBool('VALIDATE_LINKS', true, settings, 'validateLinks'),
     respectRobotsTxt: envBool('RESPECT_ROBOTS_TXT', true, settings, 'respectRobotsTxt'),
     braveApiKey: envStr('BRAVE_API_KEY', null, settings, 'braveApiKey'),
+    marginaliaApiKey: envStr('WIGOLO_MARGINALIA_API_KEY', null, settings, 'marginaliaApiKey'),
     githubToken: envStr('WIGOLO_GITHUB_TOKEN', null, settings, 'githubToken'),
     logLevel: (envStr('LOG_LEVEL', 'info', settings, 'logLevel') as Config['logLevel']),
     logFormat: (envStr('LOG_FORMAT', 'json', settings, 'logFormat') as Config['logFormat']),

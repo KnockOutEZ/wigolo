@@ -1,5 +1,6 @@
 import type { SearchEngine, SearchEngineOptions, RawSearchResult } from '../../types.js';
 import { createLogger } from '../../logger.js';
+import { getConfig } from '../../config.js';
 
 const log = createLogger('search');
 
@@ -19,10 +20,11 @@ interface MarginaliaBody {
 // Marginalia is a non-commercial search engine focused on the long-tail
 // small web — pages the major engines either deprioritize or don't crawl.
 // Adding it to the general vertical broadens recall for niche / legacy
-// queries that S11a is designed to surface. Free JSON API, no key.
+// queries that S11a is designed to surface. Free JSON API; the shared
+// `public` key is rate-limited, so WIGOLO_MARGINALIA_API_KEY overrides it.
 //
 // Endpoint shape: `https://api2.marginalia-search.com/search?query=<q>&count=N&dc=N`
-// with header `API-Key: public` (the legacy api.marginalia-search.com
+// with header `API-Key: <key>` (the legacy api.marginalia-search.com
 // path-segment API now 404s). 503 means rate-limited — let it throw so the
 // breaker counts it.
 // Returns `{ results: [{ url, title, description, quality, rankingScore }] }`.
@@ -45,7 +47,7 @@ export class MarginaliaEngine implements SearchEngine {
       headers: {
         'User-Agent': 'wigolo/0.1 (https://github.com/KnockOutEZ/wigolo)',
         Accept: 'application/json',
-        'API-Key': 'public',
+        'API-Key': getConfig().marginaliaApiKey ?? 'public',
       },
     });
     if (!response.ok) throw new Error(`Marginalia returned ${response.status}`);
