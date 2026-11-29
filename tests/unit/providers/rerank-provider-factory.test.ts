@@ -135,6 +135,40 @@ describe('getRerankProvider', () => {
     expect(await p).toBeInstanceOf(TransformersRerankProvider);
     vi.useRealTimers();
   });
+
+  it('does not retry the warmup after the readiness budget expires', async () => {
+    // WHY: the budget can expire while the retry loop sits in its backoff
+    // delay. The provider is released at that point, so a retry that started
+    // afterwards would warm up an already-released provider and load a model
+    // that no owner is left to unload.
+    vi.useFakeTimers();
+    process.env.WIGOLO_RERANKER_READY_TIMEOUT_MS = '100';
+    resetConfig();
+    let warmups = 0;
+    const dispose = vi.fn(async () => {});
+    vi.mocked(TransformersRerankProvider).mockImplementationOnce(function (
+      this: Record<string, unknown>,
+    ) {
+      this.modelId = 'Xenova/ms-marco-MiniLM-L-6-v2';
+      this.rerank = vi.fn().mockResolvedValue([]);
+      // A transient failure, so the retry loop would try again.
+      this.warmup = vi.fn(async () => {
+        warmups += 1;
+        throw new Error('fetch failed');
+      });
+      this.dispose = dispose;
+    } as unknown as () => void);
+
+    const outcome = getRerankProvider().catch(() => undefined);
+    // Past the 100 ms budget AND past the 400 ms retry delay.
+    await vi.advanceTimersByTimeAsync(1000);
+    await outcome;
+    // The provider was released at the budget expiry...
+    expect(dispose).toHaveBeenCalled();
+    // ...and the retry that would have warmed it again never started.
+    expect(warmups).toBe(1);
+    vi.useRealTimers();
+  });
 });
 
 describe('withReadyTimeout (rerankerReadyTimeoutMs)', () => {
@@ -209,5 +243,26 @@ describe('withFetchRetry (3d)', () => {
     });
     await expect(withFetchRetry(op, { attempts: 2, sleep: noSleep })).rejects.toThrow(/fetch failed/);
     expect(op).toHaveBeenCalledTimes(2);
+  });
+
+  it('a cancelled budget stops the retry loop before the next attempt', async () => {
+    // WHY: the readiness budget aborts the retry loop. Without that, a retry
+    // that started after the provider was released would warm up a provider
+    // nobody can unload any more — and the model it loaded would leak.
+    const controller = new AbortController();
+    let attempts = 0;
+    const op = vi.fn(async () => {
+      attempts += 1;
+      if (attempts === 1) throw new Error('fetch failed');
+      return 'ok';
+    });
+    const sleep = async () => {
+      controller.abort(new Error('readiness budget expired'));
+    };
+    await expect(
+      withFetchRetry(op, { attempts: 3, sleep, signal: controller.signal }),
+    ).rejects.toThrow(/readiness budget expired/);
+    // The second attempt never started.
+    expect(op).toHaveBeenCalledTimes(1);
   });
 });

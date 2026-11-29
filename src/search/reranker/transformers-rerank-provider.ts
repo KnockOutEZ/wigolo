@@ -51,6 +51,14 @@ function wrapLoadError(err: unknown): Error {
 export class TransformersRerankProvider implements RerankProvider {
   private tokenizer: Tokenizer | null = null;
   private model: Model | null = null;
+  /**
+   * A model whose download finished while the tokenizer load was still
+   * pending. The load only completes when BOTH are ready, so without this the
+   * weights would sit resident with nobody able to release them.
+   */
+  private acquiredModel: Model | null = null;
+  /** Models already released, so a second release is a no-op. */
+  private released = new WeakSet<object>();
   private loadPromise: Promise<{ tokenizer: Tokenizer; model: Model }> | null = null;
   /** Bumped by `dispose()`; a load that resolves late must not store weights. */
   private loadGeneration = 0;
@@ -76,6 +84,10 @@ export class TransformersRerankProvider implements RerankProvider {
    */
   private async releaseModel(model: Model | null): Promise<void> {
     if (!model) return;
+    // Releasing twice is a no-op: the stale-load path and dispose() can both
+    // reach the same model, and the ONNX session must be torn down once.
+    if (this.released.has(model as object)) return;
+    this.released.add(model as object);
     try {
       const m = model as unknown as { dispose?: () => Promise<unknown> };
       if (typeof m.dispose === 'function') await m.dispose();
@@ -97,10 +109,20 @@ export class TransformersRerankProvider implements RerankProvider {
     env.cacheDir = cacheDir;
 
     const generation = this.loadGeneration;
-    this.loadPromise = Promise.all([
-      AutoTokenizer.from_pretrained(this.modelId),
-      AutoModelForSequenceClassification.from_pretrained(this.modelId),
-    ])
+    // The two halves are tracked separately: the model can finish downloading
+    // while the tokenizer is still loading, and a dispose in that window must
+    // release the model even though the load never completes.
+    const modelPromise = AutoModelForSequenceClassification.from_pretrained(this.modelId).then(async (model) => {
+      if (generation !== this.loadGeneration) {
+        // A dispose landed while the model was downloading. Nobody else will
+        // release it, so do it here.
+        await this.releaseModel(model);
+        throw new Error('reranker disposed during initialization');
+      }
+      this.acquiredModel = model;
+      return model;
+    });
+    this.loadPromise = Promise.all([AutoTokenizer.from_pretrained(this.modelId), modelPromise])
       .then(async ([tokenizer, model]) => {
         if (generation !== this.loadGeneration) {
           // A dispose landed while this load was in flight — the readiness
@@ -112,6 +134,7 @@ export class TransformersRerankProvider implements RerankProvider {
         }
         this.tokenizer = tokenizer;
         this.model = model;
+        this.acquiredModel = null;
         return { tokenizer, model };
       })
       .catch((err: unknown) => {
@@ -174,8 +197,12 @@ export class TransformersRerankProvider implements RerankProvider {
     // Bump the generation first: a load that is still in flight must not
     // publish its model after this release.
     this.loadGeneration += 1;
-    const model = this.model;
+    // Release the published model, or the one whose download finished while
+    // the tokenizer was still pending — the load never completed in that
+    // case, so `this.model` is still null and the weights would leak.
+    const model = this.model ?? this.acquiredModel;
     this.model = null;
+    this.acquiredModel = null;
     this.tokenizer = null;
     this.loadPromise = null;
     this.loadPromiseGeneration = -1;

@@ -92,4 +92,31 @@ describe('TransformersRerankProvider error wrapping', () => {
     // The late-resolved model was released, not kept resident.
     expect(model.dispose).toHaveBeenCalledTimes(1);
   });
+
+  it('releases an acquired model when dispose() lands while the tokenizer is still pending', async () => {
+    // WHY: the load completes only when BOTH the tokenizer and the model are
+    // ready. If the model finishes downloading first and dispose() lands
+    // while the tokenizer is still loading, the published model is still
+    // null — so a dispose that only looks at the published model releases
+    // nothing and the weights leak. The acquired model must be released even
+    // though the load never completed.
+    const model = { dispose: vi.fn(async () => undefined) };
+    const tokenizer = { some: 'tokenizer' };
+    let releaseTokenizer: () => void = () => {};
+    const tokenizerGate = new Promise<void>((r) => { releaseTokenizer = r; });
+    tk.mockImplementation(() => tokenizerGate.then(() => tokenizer) as never);
+    mdl.mockResolvedValue(model as never);
+
+    const provider = new TransformersRerankProvider();
+    const warmup = provider.warmup();
+    // Let the model resolve while the tokenizer stays pending.
+    await new Promise((r) => setTimeout(r, 0));
+    await provider.dispose();
+    // The acquired model was released even though the load never completed.
+    expect(model.dispose).toHaveBeenCalledTimes(1);
+    releaseTokenizer();
+    await expect(warmup).rejects.toThrow(/disposed during initialization/);
+    // Releasing twice is a no-op: the ONNX session is torn down once.
+    expect(model.dispose).toHaveBeenCalledTimes(1);
+  });
 });

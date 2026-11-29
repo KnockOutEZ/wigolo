@@ -63,6 +63,12 @@ export interface FetchRetryOptions {
   attempts?: number;
   delayMs?: number;
   sleep?: (ms: number) => Promise<void>;
+  /**
+   * Cancels the retry loop between attempts. Used by the readiness bound: once
+   * the budget expires the provider is released, and a retry that started
+   * afterwards would warm a provider nobody can unload any more.
+   */
+  signal?: AbortSignal;
 }
 
 /**
@@ -123,6 +129,13 @@ export async function withFetchRetry<T>(
   const sleep = opts.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
   let lastErr: unknown;
   for (let i = 1; i <= attempts; i++) {
+    // A cancelled budget must not START another attempt. The caller releases
+    // the provider when its budget expires, so a retry that ran afterwards
+    // would warm up an already-released provider and load a model that no
+    // owner is left to unload.
+    if (opts.signal?.aborted) {
+      throw opts.signal.reason instanceof Error ? opts.signal.reason : new Error('operation aborted');
+    }
     try {
       return await op();
     } catch (err) {
@@ -153,14 +166,23 @@ export function getRerankProvider(): Promise<RerankProvider> {
     } else {
       const { TransformersRerankProvider } = await import('../search/reranker/transformers-rerank-provider.js');
       provider = new TransformersRerankProvider();
+      // The readiness bound owns a controller of its own: when it expires the
+      // retry loop must stop BEFORE the provider is released, so no further
+      // warmup attempt starts against a provider that is about to be unloaded.
+      const readiness = new AbortController();
       try {
         await withReadyTimeout(
-          () => withFetchRetry(() => (provider as unknown as { warmup(): Promise<void> }).warmup()),
+          () =>
+            withFetchRetry(() => (provider as unknown as { warmup(): Promise<void> }).warmup(), {
+              signal: readiness.signal,
+            }),
           config.rerankerReadyTimeoutMs,
         );
       } catch (err) {
-        // The warmup may still be in flight: release the provider so a late
-        // resolve cannot leave the model resident with nobody to unload it.
+        // Stop any pending retry first, then release the provider so a warmup
+        // still in flight cannot leave the model resident with nobody to
+        // unload it.
+        readiness.abort(err);
         await releaseRerankProvider(provider);
         throw err;
       }

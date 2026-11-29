@@ -45,9 +45,9 @@ export const searchCategory: CategoryDef = {
       label: 'Reranker ready timeout (ms)',
       kind: 'number',
       default: 60000,
-      min: 1000,
+      min: 0,
       max: 600000,
-      help: 'How long the bundled reranker may take to load before the search fails.',
+      help: 'How long the bundled reranker may take to load before the search fails. 0 disables the bound.',
     },
     {
       key: 'WIGOLO_RERANK_API_BASE',

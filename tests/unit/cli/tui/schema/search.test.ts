@@ -43,6 +43,13 @@ describe('searchCategory', () => {
     expect(f?.default).toBe(60000);
   });
 
+  it('WIGOLO_RERANKER_READY_TIMEOUT_MS accepts 0, the documented disable value', () => {
+    // The docs say 0 disables the bound, so the TUI must be able to enter it:
+    // with min 1000 the number editor silently discarded 0.
+    const f = searchCategory.fields.find((x) => x.key === 'WIGOLO_RERANKER_READY_TIMEOUT_MS');
+    expect(f?.min).toBe(0);
+  });
+
   it('WIGOLO_EMBEDDING_MODEL defaults to BAAI/bge-small-en-v1.5', () => {
     const f = searchCategory.fields.find((x) => x.key === 'WIGOLO_EMBEDDING_MODEL');
     expect(f?.kind).toBe('text');
