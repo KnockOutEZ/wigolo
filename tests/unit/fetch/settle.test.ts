@@ -18,6 +18,7 @@ function makeFakePage(script: {
   probeResolvesAtMs?: number;
   metrics: Array<{ textLen: number; nodes: number }>;
   networkidleRejects?: boolean;
+  networkidleNeverIdles?: boolean;
   verdict?: DomVerdict;
 }) {
   let evalCalls = 0;
@@ -25,9 +26,18 @@ function makeFakePage(script: {
     // Count only the metrics (stability-poller) evaluate calls — the single
     // final DOM_VERDICT_SOURCE read must not inflate the poller-sample count.
     evalCallCount: () => evalCalls,
-    waitForLoadState: vi.fn().mockImplementation(() => {
+    waitForLoadState: vi.fn().mockImplementation((_state: string, opts: { timeout: number }) => {
       if (script.networkidleRejects) {
         return Promise.reject(Object.assign(new Error('networkidle timeout'), { name: 'TimeoutError' }));
+      }
+      if (script.networkidleNeverIdles) {
+        // Playwright rejects with a TimeoutError once the wait times out.
+        return new Promise((_res, rej) =>
+          setTimeout(
+            () => rej(Object.assign(new Error('networkidle timeout'), { name: 'TimeoutError' })),
+            opts.timeout,
+          ),
+        );
       }
       return Promise.resolve(undefined);
     }),
@@ -267,23 +277,20 @@ describe('settlePage — hybrid probe + stability gate', () => {
     });
   });
 
-  it('abort DURING the networkidle slice rejects with the reason, before the gate', async () => {
-    // Deferred Task-3 coverage: the networkidle wait (before the gate phase)
-    // must honor abort. The fake networkidle never resolves; abort fires during
-    // it → settlePage rejects with the reason and never enters the gate.
+  it('abort DURING the networkidle wait rejects with the reason and tears the gate down', async () => {
+    // The networkidle wait and the hydration gate now run ALONGSIDE each
+    // other, so the gate is already running when the abort lands. What must
+    // still hold: settlePage rejects with the abort reason, and the gate
+    // stops sampling the moment the abort wins — it must not keep calling
+    // evaluate against a page the caller is closing.
     vi.useFakeTimers();
-    let gateEntered = false;
     const controller = new AbortController();
     const reason = new Error('caller budget exhausted mid-networkidle');
     const page = {
       waitForLoadState: vi.fn().mockImplementation(() => new Promise(() => {})), // never resolves
-      waitForFunction: vi.fn().mockImplementation(() => {
-        gateEntered = true;
-        return new Promise(() => {});
-      }),
+      waitForFunction: vi.fn().mockImplementation(() => new Promise(() => {})),
       evaluate: vi.fn().mockImplementation((src: string) => {
         if (src === DOM_VERDICT_SOURCE) return Promise.resolve({ hasContent: false, hasSpaRoot: false, hasNavChrome: false, nearEmpty: true });
-        gateEntered = true;
         return Promise.resolve({ textLen: 0, nodes: 0 });
       }),
     };
@@ -292,14 +299,15 @@ describe('settlePage — hybrid probe + stability gate', () => {
       (r) => ({ resolved: true as const, r }),
       (e) => ({ resolved: false as const, e }),
     );
-    await vi.advanceTimersByTimeAsync(5);
+    await vi.advanceTimersByTimeAsync(STABILITY_TICK_MS * 2 + 10);
+    const callsAtAbort = page.evaluate.mock.calls.length;
     controller.abort(reason);
-    await vi.advanceTimersByTimeAsync(5);
     const o = await outcome;
     expect(o.resolved).toBe(false);
     if (!o.resolved) expect(o.e).toBe(reason);
-    // The abort during networkidle short-circuited before any gate work.
-    expect(gateEntered).toBe(false);
+    // The poller stopped sampling the moment abort won the race.
+    await vi.advanceTimersByTimeAsync(STABILITY_TICK_MS * 5);
+    expect(page.evaluate.mock.calls.length).toBe(callsAtAbort);
   });
 });
 
@@ -354,6 +362,34 @@ describe('settlePage — load timeout wiring (playwrightLoadTimeoutMs)', () => {
     await vi.advanceTimersByTimeAsync(10);
     await p;
     expect(page.waitForLoadState).toHaveBeenCalledWith('networkidle', { timeout: POST_GOTO_CAP_MS });
+  });
+
+  it('the gate keeps sampling content growth while the networkidle wait runs', async () => {
+    // WHY: the networkidle wait used to run BEFORE the gate, so a page that
+    // never reached network idle spent the whole settle budget on that one
+    // wait — with the default 15 s load timeout that is the entire 6 s window.
+    // The gate then found no time left, took no growth sample at all, and a
+    // page that was still mounting was labelled as stable content. The wait
+    // and the gate now share the deadline, so growth is sampled either way.
+    vi.useFakeTimers();
+    const grow = Array.from({ length: 50 }, (_v, i) => ({ textLen: 500 + i * 500, nodes: 10 + i }));
+    const page = makeFakePage({
+      metrics: grow,
+      networkidleNeverIdles: true,
+      verdict: { hasContent: true, hasSpaRoot: false, hasNavChrome: false, nearEmpty: false },
+    });
+    const p = settlePage(page, { loadTimeoutMs: 15000 });
+    await vi.advanceTimersByTimeAsync(POST_GOTO_CAP_MS + 100);
+    const result = await p;
+    expect(result.settledBy).toBe('budget');
+    // Growth was sampled during the idle wait, so the verdict is honest:
+    // content that was still mounting is NOT labelled as stable.
+    expect(result.stillGrowing).toBe(true);
+    expect(result.completeness).toEqual({
+      level: 'partial',
+      reason: 'never_settled',
+      settled_by: 'budget',
+    });
   });
 });
 

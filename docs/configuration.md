@@ -79,7 +79,7 @@ The legacy sidecar has its own knobs when you opt in: `WIGOLO_SEARXNG_URL` (use 
 | `WIGOLO_BROWSER_TYPES` | `chromium` | Comma list of browser families to pool. |
 | `BROWSER_IDLE_TIMEOUT` | `60000` | Idle ms before a pooled browser is released. |
 | `PLAYWRIGHT_NAV_TIMEOUT_MS` | `30000` | Navigation timeout for the browser tier, in milliseconds. |
-| `PLAYWRIGHT_LOAD_TIMEOUT_MS` | `15000` | How long the browser tier waits for a page to reach network idle after navigation, in milliseconds. The wait is also capped by the fetch budget and by the shared post-goto settle window, so raising it never pushes a fetch past its own budget. |
+| `PLAYWRIGHT_LOAD_TIMEOUT_MS` | `15000` | How long the browser tier waits for a page to reach network idle after navigation, in milliseconds. The wait is capped by the remaining fetch budget and by the shared 6 s post-goto settle window, so raising it never pushes a fetch past its own budget. A page that never reaches network idle no longer starves the hydration gate: the gate samples content growth while the idle wait runs. |
 | `USER_AGENT` | unset | Override the outgoing user agent. |
 | `RESPECT_ROBOTS_TXT` | `true` | Honor robots.txt on crawls (on by default; be a good citizen). |
 | `CRAWL_CONCURRENCY` | `2` | Parallel fetches per crawl. |

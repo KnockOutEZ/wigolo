@@ -93,14 +93,30 @@ export async function settlePage(
     opts.loadTimeoutMs !== undefined && opts.loadTimeoutMs > 0 ? opts.loadTimeoutMs : NETWORKIDLE_SLICE_MS;
 
   // Best-effort network settle; bounded slice, never fatal. Abort still wins.
-  if (remaining() > 0) {
-    await Promise.race([
-      page
-        .waitForLoadState('networkidle', { timeout: Math.min(remaining(), loadTimeoutMs) })
-        .catch(() => undefined),
-      abortRejection(opts.signal),
-    ]);
-  }
+  //
+  // The wait runs ALONGSIDE the hydration gate below, not before it. When it
+  // ran first, a page that never reached network idle spent the whole settle
+  // budget on that one wait: the gate then found no time left, took no growth
+  // sample at all, and a page that was still mounting was labelled as stable
+  // content. The gate now samples while the wait runs.
+  //
+  // The CAPTURE still waits for the wait to settle, exactly as before: the
+  // page must be idle before it is captured, and the gate never short-circuits
+  // that wait. Only the sampling moved.
+  const idleWait =
+    remaining() > 0
+      ? Promise.race([
+          page
+            .waitForLoadState('networkidle', { timeout: Math.min(remaining(), loadTimeoutMs) })
+            .catch(() => undefined),
+          abortRejection(opts.signal),
+        ])
+      : Promise.resolve(undefined);
+  // The idle wait is never a gate winner: it settles when the page idles OR
+  // when its own timeout expires, and neither outcome ends the settle. Only
+  // the probe, the stability poller, the shared budget or an abort do. Its
+  // rejection (abort) is handled here so it never surfaces as unhandled.
+  idleWait.catch(() => undefined);
 
   let settledBy: SettledBy = 'budget';
   const metricsRef: { last: ContentMetrics | null } = { last: null };
@@ -180,6 +196,12 @@ export async function settlePage(
       settledBy = winner;
       stillGrowing = false;
     }
+
+    // The capture waits for the page to settle. The gate ran alongside the
+    // networkidle wait, so a page that never idles still had its growth
+    // sampled; but the page must be idle before it is captured, so the wait
+    // is joined here rather than before the gate.
+    await idleWait;
   }
 
   // Final DOM verdict, read ONCE after the gate exits — the basis for the

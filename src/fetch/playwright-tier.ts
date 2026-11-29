@@ -78,6 +78,7 @@ export async function fetchWithPlaywright(url: string, opts: { timeoutMs?: numbe
 
   try {
     const overall = opts.timeoutMs ?? 30000;
+    const startedAt = Date.now();
     // Race the navigation against the caller's abort signal.
     // abortRejection never settles when no signal is given (safe loser in race).
     await Promise.race([
@@ -88,8 +89,12 @@ export async function fetchWithPlaywright(url: string, opts: { timeoutMs?: numbe
     // bail before entering the post-goto waits so a never-idling SPA can't
     // hold the slot past the budget.
     if (opts.signal?.aborted) throw opts.signal.reason;
+    // The settle draws from what is LEFT of the fetch budget, not the whole of
+    // it. Navigation already spent part of it, and handing the settle a fresh
+    // full budget let a fetch run past its own timeout.
+    const remainingBudgetMs = Math.max(0, overall - (Date.now() - startedAt));
     const settle = await settlePage(page, {
-      budgetMs: Math.min(overall, POST_GOTO_CAP_MS),
+      budgetMs: Math.min(remainingBudgetMs, POST_GOTO_CAP_MS),
       loadTimeoutMs: getConfig().playwrightLoadTimeoutMs,
       signal: opts.signal,
       url,

@@ -42,7 +42,7 @@ export const browserCategory: CategoryDef = {
       default: 15000,
       min: 1000,
       max: 120000,
-      help: 'How long the browser tier waits for a page to reach network idle after navigation.',
+      help: 'How long the browser tier waits for a page to reach network idle after navigation. Capped at 6000 ms or the remaining settle budget.',
     },
   ],
 };
