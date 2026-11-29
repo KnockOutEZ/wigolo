@@ -74,7 +74,7 @@ curl -s -X POST http://127.0.0.1:3477/v1/search \
 ```
 
 ```json
-{"results":[{"title":"...","url":"https://github.com/KnockOutEZ/wigolo",
+{"status":"ok","results":[{"title":"...","url":"https://github.com/KnockOutEZ/wigolo",
   "snippet":"wigolo runs on your machine as an MCP server ...",
   "relevance_score":0.968,
   "evidence_score":{"final":0.224,"components":{"base_rrf":0.023,"domain_quality":1,

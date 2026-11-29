@@ -46,6 +46,7 @@ import {
 import { getConfig } from '../../config.js';
 import { createLogger } from '../../logger.js';
 import type { Citation } from '../../types.js';
+import { withSearchStatus } from '../status.js';
 
 const log = createLogger('search');
 
@@ -931,6 +932,6 @@ export class CoreSearchProvider implements SearchProvider {
       }
     }
 
-    return { ok: true, data };
+    return withSearchStatus({ ok: true, data });
   }
 }

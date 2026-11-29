@@ -213,6 +213,51 @@ describe('runTool', () => {
     expect(code).toBe(1);
   });
 
+  describe('search status → exit code (#735)', () => {
+    const withStatus = (status: SearchOutput['status'], reason?: SearchOutput['reason']): StageResult<SearchOutput> => ({
+      ok: true,
+      data: {
+        results: status === 'ok' || status === 'partial' ? (okSearch.ok ? okSearch.data.results : []) : [],
+        query: 'q', engines_used: [], total_time_ms: 1, status, ...(reason ? { reason } : {}),
+      },
+    });
+
+    async function run(args: string[]): Promise<{ code: number; text: string }> {
+      const cap = captureStdout();
+      try {
+        const code = await runTool('search', args);
+        return { code, text: cap.text() };
+      } finally {
+        cap.restore();
+      }
+    }
+
+    it('WHY: a failed search exits 1 so scripts stop, and --json still prints the body with the reason', async () => {
+      vi.mocked(handleSearch).mockResolvedValue(withStatus('failed', 'all_engines_failed'));
+      const { code, text } = await run(['q', '--json']);
+      expect(code).toBe(1);
+      const parsed = JSON.parse(text);
+      expect(parsed.status).toBe('failed');
+      expect(parsed.reason).toBe('all_engines_failed');
+    });
+
+    it('a failed search exits 1 without --json too', async () => {
+      vi.mocked(handleSearch).mockResolvedValue(withStatus('failed', 'off_query'));
+      expect((await run(['q'])).code).toBe(1);
+    });
+
+    it.each([
+      ['ok', undefined],
+      ['partial', 'some_engines_failed'],
+      ['empty', 'no_results'],
+    ] as const)('%s stays a success: exit 0', async (status, reason) => {
+      vi.mocked(handleSearch).mockResolvedValue(withStatus(status, reason));
+      const { code, text } = await run(['q', '--json']);
+      expect(code).toBe(0);
+      expect(JSON.parse(text).status).toBe(status);
+    });
+  });
+
   describe('configured search engine instance (#685)', () => {
     const saved = { url: process.env.WIGOLO_SEARXNG_URL, legacy: process.env.SEARXNG_URL, backend: process.env.WIGOLO_SEARCH };
     afterEach(() => {

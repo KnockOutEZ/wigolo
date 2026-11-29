@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+### ⚠️ Breaking
+- **`wigolo search` exits 1 when the search fails.** Search responses carry `status` (`ok`, `partial`, `empty`, `failed`) and a `reason` code whenever the status is not `ok`. A one-shot `wigolo search` whose status is `failed` now exits 1 instead of 0, and `--json` still prints the full body. `partial` and `empty` still exit 0. (#735)
+
 ## v0.3.4 — 2026-11-25
 
 Search and HTTP fetches honour the configured proxy, `WIGOLO_SERVE_ALLOWED_ORIGINS` for token-gated MCP clients, steadier search on a degraded engine pool, and link fixes for `crawl`.

@@ -31,6 +31,7 @@ Multi-engine web search: query variants dispatched in parallel across direct eng
 
 Notable response fields:
 
+- `status` — `ok`, `partial` (some engines failed, usable results remain; still a success), `empty` (engines answered with nothing) or `failed` (no results and no engine answered). `reason` gives a short code whenever `status` is not `ok`: `some_engines_failed`, `no_results`, `all_engines_failed`, or `off_query` (every engine answered with pages unrelated to the query). A cache-only (`ultra-fast`) miss is `empty`.
 - `results[]` — `title`, `url`, `snippet`, `relevance_score`, and per-result:
   - `evidence_score` — explainable breakdown: `final` plus `components` (`base_rrf`, `context_cosine`, `domain_quality`, `lexical_alignment`, `recency_boost`, `engine_consensus`, `rare_terms`) and a one-line `explanation`.
   - `freshness_signal` — `published_date`, `inferred` flag, `confidence`.

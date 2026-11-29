@@ -327,6 +327,24 @@ describe('HybridSearchProvider', () => {
     expect(out.data.fallback_signal).toBeNull();
   });
 
+  it('WHY: a fallback that rescues a failed core search reports partial, not the stale failed', async () => {
+    const core = mockProvider('core', () =>
+      ok({
+        status: 'failed',
+        reason: 'all_engines_failed',
+        engine_telemetry: [{ name: 'bing', latency_ms: 1, result_count: 0, outcome: 'error', dedup_kept: 0 }],
+      }),
+    );
+    const sx = mockProvider('searxng', () =>
+      ok({ results: [makeResult('b', 'https://example.com/b')], engines_used: ['searxng:google'] }),
+    );
+    const out = await new HybridSearchProvider(core, sx).search({ query: 'q', include_domains: ['example.com'] }, ctx);
+
+    expect(out.ok && out.data.results.length).toBe(1);
+    expect(out.ok && out.data.status).toBe('partial');
+    expect(out.ok && out.data.reason).toBe('some_engines_failed');
+  });
+
   it('passes the same context through to both providers', async () => {
     const core = mockProvider('core', () =>
       ok({

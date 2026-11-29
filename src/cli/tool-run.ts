@@ -65,6 +65,8 @@ const log = createLogger('cli');
  */
 interface ExecResult {
   error?: string;
+  /** Search outcome; `failed` exits non-zero while the body is still printed. */
+  status?: string;
 }
 
 function writeOut(text: string): void {
@@ -175,7 +177,8 @@ async function dispatch(
  *
  * Contract: RESULT → stdout, ALL logs → stderr. `--json` emits the tool's
  * MCP-shape JSON on stdout (exit 0), a failure exits 1, and under `--json` a
- * failure prints a JSON error object on stdout.
+ * failure prints a JSON error object on stdout. A search whose `status` is
+ * `failed` also exits 1, with its full body on stdout.
  */
 export async function runTool(command: string, rawArgs: string[]): Promise<number> {
   if (!isToolCommand(command)) {
@@ -225,7 +228,7 @@ export async function runTool(command: string, rawArgs: string[]): Promise<numbe
     } else {
       emit(command, result, parsed, useJson);
     }
-    return failed ? 1 : 0;
+    return failed || (command === 'search' && result.status === 'failed') ? 1 : 0;
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     log.error('one-shot tool failed', { command, error: msg });

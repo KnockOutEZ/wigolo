@@ -10,6 +10,7 @@ import type {
 import { createLogger } from '../../logger.js';
 import { evaluateSignals } from './signals.js';
 import { mergeResults } from './merge.js';
+import { withSearchStatus } from '../status.js';
 
 const log = createLogger('hybrid');
 
@@ -130,6 +131,6 @@ export class HybridSearchProvider implements SearchProvider {
       data.warning = searxngResult.data.warning;
     }
 
-    return { ok: true, data };
+    return withSearchStatus({ ok: true, data });
   }
 }

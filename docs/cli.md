@@ -167,6 +167,12 @@ JSON-valued flags (`--schema`, `--headers`, `--actions`, `--agent-context`) acce
 wigolo extract https://example.com/pricing --mode=schema --schema=@pricing-schema.json --json
 ```
 
+A one-shot tool exits 1 when it fails and 0 otherwise. A search fails when its `status` is `failed`; `--json` still prints the full body, so you can read `reason`:
+
+```bash
+wigolo search "zig comptime" --json 2>/dev/null | jq '{status, reason}'
+```
+
 Note on `watch`: a one-shot process can register and list jobs, but checks only run while a daemon (`wigolo serve`) or MCP session is alive.
 
 ## Interactive shell
