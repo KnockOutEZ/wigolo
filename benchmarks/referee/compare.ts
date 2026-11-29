@@ -21,7 +21,12 @@ export interface Comparison {
 
 export function loadReport(path: string): Report {
   const file = statSync(path).isDirectory() ? join(path, 'report.json') : path;
-  return JSON.parse(readFileSync(file, 'utf8')) as Report;
+  const parsed: unknown = JSON.parse(readFileSync(file, 'utf8'));
+  const summary = (parsed as { summary?: unknown } | null)?.summary;
+  if (typeof parsed !== 'object' || parsed === null || typeof summary !== 'object' || summary === null) {
+    throw new Error(`${file} is not a referee report (no summary)`);
+  }
+  return parsed as Report;
 }
 
 function numbers(report: Report): Record<string, number> {
