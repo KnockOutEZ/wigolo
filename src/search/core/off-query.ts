@@ -153,14 +153,27 @@ function editDistance(a: string, b: string, max: number): number {
   return prev[b.length];
 }
 
+// One insertion, deletion or adjacent transposition; a substituted letter
+// usually makes a different word (react/reach, spring/string).
+function oneSlip(a: string, b: string): boolean {
+  if (a === b) return false;
+  const [s, l] = a.length <= b.length ? [a, b] : [b, a];
+  if (l.length - s.length > 1) return false;
+  let i = 0;
+  while (i < s.length && s[i] === l[i]) i++;
+  if (s.length < l.length) return s.slice(i) === l.slice(i + 1);
+  return s[i] === l[i + 1] && s[i + 1] === l[i] && s.slice(i + 2) === l.slice(i + 2);
+}
+
 const NUMERONYM_RE = /^([a-z])(\d+)([a-z])$/;
 
 function tokenPresent(tok: string, text: string, words: Set<string>): boolean {
   if (UNSPACED_TEST_RE.test(tok)) return text.includes(tok);
   if (words.has(tok)) return true;
-  // k8s = kubernetes, i18n = internationalization
+  // k8s = kubernetes, i18n = internationalization; low counts (e2e, b2b, k3s)
+  // are ordinary abbreviations.
   const num = NUMERONYM_RE.exec(tok);
-  if (num) {
+  if (num && Number(num[2]) >= 5) {
     const len = Number(num[2]) + 2;
     for (const w of words) if (w.length === len && w[0] === num[1] && w[len - 1] === num[3]) return true;
     return false;
@@ -168,11 +181,14 @@ function tokenPresent(tok: string, text: string, words: Set<string>): boolean {
   // Short Latin tokens (new, os, api) only as whole words: "new" is not "news".
   if (/^\p{Script=Latin}{1,3}$/u.test(tok)) return false;
   if (text.includes(tok)) return true;
-  // Engines silently correct typos (pyhton, javascirpt); allow an edit or two on long words.
+  // Engines silently correct typos (pyhton, javascirpt). Numbers are never
+  // typos of each other, and the first letter is rarely the slip.
   const len = Array.from(tok).length;
-  if (len < 5) return false;
-  const max = len >= 8 ? 2 : 1;
-  for (const w of words) if (editDistance(tok, w, max) <= max) return true;
+  if (len < 5 || /\p{N}/u.test(tok)) return false;
+  for (const w of words) {
+    if (w[0] !== tok[0]) continue;
+    if (len >= 9 ? editDistance(tok, w, 2) <= 2 : oneSlip(tok, w)) return true;
+  }
   return false;
 }
 

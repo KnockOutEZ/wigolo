@@ -202,6 +202,9 @@ describe('isOffQuerySet — recall (#766): corrected, reordered and variant-spel
   it.each([
     ['pyhton', ['Python (programming language) - Wikipedia', 'Welcome to Python.org', 'Python Tutorial']],
     ['javascirpt', ['JavaScript | MDN', 'JavaScript Guide', 'JavaScript reference']],
+    ['reqeusts', ['Requests: HTTP for Humans', 'Requests quickstart', 'Requests API']],
+    ['djnago', ['Django documentation', 'The web framework for perfectionists', 'Django tutorial']],
+    ['kubernetis', ['Kubernetes', 'Production-Grade Container Orchestration', 'Kubernetes Documentation']],
     ['k8s', ['Kubernetes', 'Production-Grade Container Orchestration', 'Kubernetes Documentation']],
     ['k8s cheatsheet', ['kubectl Quick Reference | Kubernetes', 'kubectl commands', 'Kubernetes docs']],
     ['i18n', ['Internationalization guide', 'Locale formats', 'Translations']],
@@ -229,6 +232,47 @@ describe('isOffQuerySet — recall (#766): corrected, reordered and variant-spel
 });
 
 describe('isOffQuerySet — precision (#766): junk sets are dropped', () => {
+  const titled = (titles: string[]) => titles.map((t, i) => r(t, 'x', `https://j.test/${i}`));
+
+  it.each([
+    ['k3s', ['Kings of Leon tour', 'Kids crafts', 'Kitchen gadgets']],
+    ['e2e', ['Microsoft Edge download', 'What else to do', 'Edge of tomorrow']],
+    ['b2b', ['Bob the builder', 'Bulb shop', 'Blob storage pricing']],
+    ['c4d', ['Who called me', 'Closed on Sunday', 'Cloud weather']],
+  ])('does not expand a low-number letter-digit-letter token as a numeronym: %s', (q, titles) => {
+    expect(isOffQuerySet(q, titled(titles))).toBe(true);
+  });
+
+  it.each([
+    ['0x80070005', ['Fix error 0x80070057', 'Error 0x80070057 parameter is incorrect', '0x80070057 in Windows Update']],
+    ['ticket 123456', ['Order 123465 shipped', 'Invoice 123465', 'Order 123465 tracking']],
+  ])('never fuzzes a token with digits: %s', (q, titles) => {
+    expect(isOffQuerySet(q, titled(titles))).toBe(true);
+  });
+
+  it.each([
+    ['react', ['How to reach us', 'Reach your goals', 'Out of reach']],
+    ['flask', ['Flash sale today', 'Camera flash tips', 'Flash flood warning']],
+    ['spring', ['String instruments', 'Guitar string gauge', 'String theory']],
+    ['internet', ['Internal medicine', 'Internal audit jobs', 'Internal revenue']],
+    ['password', ['Passport renewal', 'Passport photo size', 'Lost passport']],
+    ['checker', ['Checked baggage fees', 'Checked luggage rules', 'Checked out books']],
+  ])('does not fuzz a mid-length word by a letter substitution: %s', (q, titles) => {
+    expect(isOffQuerySet(q, titled(titles))).toBe(true);
+  });
+
+  it('does not fuzz away the first letter (shell is not hell, trusts is not rusts)', () => {
+    expect(isOffQuerySet('shell', titled(['Hell or high water', 'Hell week', 'Highway to hell']))).toBe(true);
+    expect(isOffQuerySet('trusts', titled(['Rusts on cars', 'Rusts and fungi', 'Iron rusts fast']))).toBe(true);
+  });
+
+  it.each([
+    ['먹었습니다', ['먹다 활용', '먹다 변형', '동사 활용']],
+    ['moskva', ['Moscow - Wikipedia', 'Moscow travel guide', 'Moscow weather']],
+  ])('known limit: %s no longer matches its stem or transliteration and is dropped', (q, titles) => {
+    expect(isOffQuerySet(q, titled(titles))).toBe(true);
+  });
+
   const PRINTER = [
     r('HP LaserJet driver download', 'Install the latest printer driver.', 'https://support.test/1'),
     r('Canon printer drivers', 'Download drivers for Windows.', 'https://canon.test/2'),
