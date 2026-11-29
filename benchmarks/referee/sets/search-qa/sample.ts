@@ -9,7 +9,14 @@ export const MAX_ANSWER_WORDS = 5;
 export const FILTER = `non-empty question and answer; answer at most ${MAX_ANSWER_WORDS} words`;
 
 export interface Question { id: string; question: string; answer: string; topic: string }
-export interface QuestionFile { seed: number; count: number; filter: string; sourceSha256: string; questions: Question[] }
+export interface QuestionFile { seed: number; count: number; filter: string; excluded: number; sourceSha256: string; questions: Question[] }
+
+/** Rows removed before sampling, keyed by sha256 of the trimmed question text (stable across resamples, unlike ids). */
+export const EXCLUDED: Record<string, string> = {
+  '85cef7770302a147715fc1ca70ec0977a2e4ff86584f14cad6ba5754a3a1b78d': 'ambiguous answer',
+  '561827e4321d86eab602307fe3f8635e87479addeaee506df85c7cd594c9d394': 'sensitive personal case',
+};
+const sha256 = (s: string): string => createHash('sha256').update(s).digest('hex');
 
 /** RFC 4180 style: quoted fields may hold commas, newlines and doubled quotes. */
 export function parseCsv(text: string): string[][] {
@@ -50,7 +57,7 @@ function topicOf(metadata: string): string {
   return /'topic':\s*'([^']*)'/.exec(metadata)?.[1] ?? 'unknown';
 }
 
-export function sample(csvText: string, seed: number = SEED, count: number = COUNT): QuestionFile {
+export function sample(csvText: string, seed: number = SEED, count: number = COUNT, excludedRows: Record<string, string> = EXCLUDED): QuestionFile {
   const [header, ...rows] = parseCsv(csvText);
   const col = (name: string): number => {
     const i = header.indexOf(name);
@@ -58,9 +65,10 @@ export function sample(csvText: string, seed: number = SEED, count: number = COU
     return i;
   };
   const [m, p, a] = [col('metadata'), col('problem'), col('answer')];
-  const eligible = rows
+  const candidates = rows
     .map((r) => ({ question: (r[p] ?? '').trim(), answer: (r[a] ?? '').trim(), topic: topicOf(r[m] ?? '') }))
     .filter((r) => r.question && r.answer && r.answer.split(/\s+/).length <= MAX_ANSWER_WORDS);
+  const eligible = candidates.filter((r) => !(sha256(r.question) in excludedRows));
   if (eligible.length < count) throw new Error(`only ${eligible.length} eligible rows, need ${count}`);
   const rand = mulberry32(seed);
   for (let i = 0; i < count; i++) {
@@ -71,7 +79,8 @@ export function sample(csvText: string, seed: number = SEED, count: number = COU
     seed,
     count,
     filter: FILTER,
-    sourceSha256: createHash('sha256').update(csvText).digest('hex'),
+    excluded: candidates.length - eligible.length,
+    sourceSha256: sha256(csvText),
     questions: eligible.slice(0, count).map((r, i) => ({ id: `q${String(i + 1).padStart(3, '0')}`, ...r })),
   };
 }

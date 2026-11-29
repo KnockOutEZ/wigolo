@@ -2,6 +2,7 @@
   "seed": 741,
   "count": 100,
   "filter": "non-empty question and answer; answer at most 5 words",
+  "excluded": 2,
   "sourceSha256": "feee3f7e7db3617e94e8fcf1977b756ec420ef8568f4e0fcbbe0e92e9d5fc032",
   "questions": [
     {
@@ -30,20 +31,20 @@
     },
     {
       "id": "q005",
-      "question": "What was the hexadecimal assigned to the Crayola color known as \"Lemon Yellow\"?",
-      "answer": "#FFFF9F",
+      "question": "Who carved the headstone for Edward Frank Willis James?",
+      "answer": "John Skelton",
       "topic": "Art"
     },
     {
       "id": "q006",
-      "question": "In which year did William Hammon at the University of Pittsburgh purify the gamma globulin component of the blood plasma of polio survivors?",
-      "answer": "1950",
-      "topic": "Science and technology"
+      "question": "In which city and country was Yasir Naqvi, a Canadian politician, born?",
+      "answer": "Karachi, Pakistan",
+      "topic": "Politics"
     },
     {
       "id": "q007",
-      "question": "What was the memory clock of the Nvidia GPU Vanta LT (2000) in MHz?",
-      "answer": "100 MHz",
+      "question": "On which day, month, and year was the SROSS-C satellite launched from the Satish Dhawan Space Centre in India?",
+      "answer": "20 May 1992",
       "topic": "Science and technology"
     },
     {
@@ -60,8 +61,8 @@
     },
     {
       "id": "q010",
-      "question": "In which state of the U.S. was Michael John Creutz born in 1944?",
-      "answer": "New Mexico",
+      "question": "What year was the municipality of Venecia, Antioquia, Colombia, founded?",
+      "answer": "1898",
       "topic": "Geography"
     },
     {
@@ -84,9 +85,9 @@
     },
     {
       "id": "q014",
-      "question": "How many million viewers of the inaugural season of Ultimate Kho Kho (UKK) were from India?",
-      "answer": "41 million",
-      "topic": "Sports"
+      "question": "In what year did Eilenberg, in a joint paper with Chevalley, give an algebraic approach to the cohomology of Lie groups using the Lie algebra as the basic object?",
+      "answer": "1948",
+      "topic": "Science and technology"
     },
     {
       "id": "q015",
@@ -102,21 +103,21 @@
     },
     {
       "id": "q017",
-      "question": "In 1981, in what Broadway musical did Janet Hubert make her debut?",
-      "answer": "\"The First\"",
-      "topic": "Art"
-    },
-    {
-      "id": "q018",
-      "question": "What was the day, month, and year when BSNL (Bharat Sanchar Nigam Limited) launched \"BSNL Wings Services\" in 22 telecom circles, in which there is no need for a SIM card or cable wiring as it is a VoIP (Voice Over Internet Protocol) service through an app throughout India?",
-      "answer": "16 August 2018",
+      "question": "Which scientist received the Gregori Aminoff Prize in 1981?",
+      "answer": "Charles Frank",
       "topic": "Science and technology"
     },
     {
+      "id": "q018",
+      "question": "Who was awarded the Stampacchia Gold Medal in 2012?",
+      "answer": "Ovidiu Savin",
+      "topic": "Other"
+    },
+    {
       "id": "q019",
-      "question": "According to the 2011 census, what was the population of Anantnag district?",
-      "answer": "1,078,692",
-      "topic": "Geography"
+      "question": "What is the name of track number 6 on disc 1 of the Sen no Kiseki IV - The End of Saga - original soundtrack?",
+      "answer": "\"Saint-Gral Labyrinth\"",
+      "topic": "Music"
     },
     {
       "id": "q020",
@@ -138,8 +139,8 @@
     },
     {
       "id": "q023",
-      "question": "What does the band name Shai mean in Swahili?",
-      "answer": "Personification of destiny",
+      "question": "Who wrote the lyrics for the official anthem of the state of Hesse, Germany?",
+      "answer": "Carl Preser",
       "topic": "Music"
     },
     {
@@ -162,9 +163,9 @@
     },
     {
       "id": "q027",
-      "question": "What day, month, and year did Gavin McInnes's personal Twitter account get permanently suspended?",
-      "answer": "August 10, 2018",
-      "topic": "Politics"
+      "question": "What was James Zwerg's father's profession?",
+      "answer": "Dentist",
+      "topic": "History"
     },
     {
       "id": "q028",
@@ -210,8 +211,8 @@
     },
     {
       "id": "q035",
-      "question": "On which day, month, and year did the Ministry of Road Transport and Highways (MoRTH), Government of India, promulgate the Green Highways (Plantations, Transplantations, Beautification and Maintenance) Policy – 2015?",
-      "answer": "September 29 2015",
+      "question": "Who was the chief guest of the first convocation of Indira Gandhi National Open University, New Delhi, held in 1989?",
+      "answer": "Rajiv Gandhi",
       "topic": "Politics"
     },
     {
@@ -252,15 +253,15 @@
     },
     {
       "id": "q042",
-      "question": "In the paper \"Aluminium Metal Matrix Composites – A Review,\" which alloy of aluminium was evaluated for physical properties by Mahendra Boopathi M. et al.?",
-      "answer": "2024",
-      "topic": "Science and technology"
+      "question": "What EP did Machine Girl release in 2016?",
+      "answer": "MACHINE GIRL VS MACHINE GIRL",
+      "topic": "Music"
     },
     {
       "id": "q043",
-      "question": "In the match between Spain and the Netherlands, which was played on 5 February 2022 as part of the 2022 Rugby Europe Championship, in which minute did the Netherlands get their only yellow card?",
-      "answer": "22nd minute",
-      "topic": "Sports"
+      "question": "What was the population of Konaruiyeh, a village in Esfandaqeh Rural District, in the Central District of Jiroft County, Kerman Province, Iran, at the 2006 census?",
+      "answer": "219",
+      "topic": "Geography"
     },
     {
       "id": "q044",
@@ -342,9 +343,9 @@
     },
     {
       "id": "q057",
-      "question": "What patch for the original PS3 Dark Souls added 3 Humanities to the Firelink well?",
-      "answer": "1.06",
-      "topic": "Video games"
+      "question": "What was the halftime score between Liverpool and Leicester in the game from December 30, 2022?",
+      "answer": "Liverpool 2 - 1 Leicester",
+      "topic": "Sports"
     },
     {
       "id": "q058",
@@ -366,15 +367,15 @@
     },
     {
       "id": "q061",
-      "question": "What were the month and year when it was announced that the EA-200 Tornado had completed operational testing of the AGM-88E AARGM?",
-      "answer": "October 2018",
-      "topic": "Science and technology"
+      "question": "How many children did José Figueres Ferrer have with his first wife, Henrietta Boggs?",
+      "answer": "Two.",
+      "topic": "Politics"
     },
     {
       "id": "q062",
-      "question": "On what day, month, and year was Javier Zanetti's first daughter born?",
-      "answer": "11 June 2005",
-      "topic": "Sports"
+      "question": "Who was awarded the Darwin Medal in 1952?",
+      "answer": "J.B.S. Haldane",
+      "topic": "Science and technology"
     },
     {
       "id": "q063",
@@ -414,9 +415,9 @@
     },
     {
       "id": "q069",
-      "question": "Who was the first to describe Pterolophia exigua?",
-      "answer": "Stephan von Breuning",
-      "topic": "Science and technology"
+      "question": "In which city of Pakistan is Gasho Lake located?",
+      "answer": "Gilgit",
+      "topic": "Geography"
     },
     {
       "id": "q070",
@@ -480,9 +481,9 @@
     },
     {
       "id": "q080",
-      "question": "Who made an assassination attempt on President Mikhail Gorbachev's life in 1990?",
-      "answer": "Alexandr Shmonov",
-      "topic": "Politics"
+      "question": "In which year was John B. Goodenough elected a Foreign Member of the Royal Society?",
+      "answer": "2010",
+      "topic": "Science and technology"
     },
     {
       "id": "q081",
@@ -492,9 +493,9 @@
     },
     {
       "id": "q082",
-      "question": "In which village was the victim of the 2019 Hyderabad gang rape and murder case working as a veterinary assistant surgeon at the state-run hospital?",
-      "answer": "Kollur",
-      "topic": "Other"
+      "question": "What was the 2014 Word of the Year according to the American Dialect Society?",
+      "answer": "#blacklivesmatter",
+      "topic": "Politics"
     },
     {
       "id": "q083",
@@ -504,9 +505,9 @@
     },
     {
       "id": "q084",
-      "question": "In which year did Dina Nath Walli (an Indian watercolor artist and poet from Srinagar City) receive the AIFACS Veteran Artist Award?",
-      "answer": "1996",
-      "topic": "Art"
+      "question": "In what year did the Pittsburgh Bankers of the Western Pennsylvania Hockey League sign William Hodgson \"Hod\" Stuart to a professional contract?",
+      "answer": "1902",
+      "topic": "Sports"
     },
     {
       "id": "q085",
@@ -516,9 +517,9 @@
     },
     {
       "id": "q086",
-      "question": "In what year did Moses Cone and Bertha Lindau begin their year-long trip around the world?",
-      "answer": "1906",
-      "topic": "History"
+      "question": "In which year was the municipality of Motavita, Boyacá, Colombia, founded?",
+      "answer": "1816",
+      "topic": "Geography"
     },
     {
       "id": "q087",
@@ -528,8 +529,8 @@
     },
     {
       "id": "q088",
-      "question": "What month, day, and year did Feodor Timofeyev, consul for the Soviet Union in Georgetown, visit Jonestown for two days and give a speech?",
-      "answer": "2 October 1978",
+      "question": "Who was the Deputy Speaker of the Tamil Nadu Legislative Assembly when D. Jayakumar was the Speaker during 2011-2012?",
+      "answer": "P. Dhanapal",
       "topic": "Politics"
     },
     {
@@ -540,9 +541,9 @@
     },
     {
       "id": "q090",
-      "question": "In what year was John Lennon's psychedelic Rolls-Royce shown at the Pacific National Exhibition?",
-      "answer": "2014",
-      "topic": "Music"
+      "question": "Name the Prime Minister who laid the foundation stone of the Government Medical College located in Srinagar, Kashmir, on 13 June 1957?",
+      "answer": "Jawaharlal Nehru",
+      "topic": "Politics"
     },
     {
       "id": "q091",
@@ -564,9 +565,9 @@
     },
     {
       "id": "q094",
-      "question": "In what year was the Kingston Symphony Association, a Canadian arts organization, formed?",
-      "answer": "1963",
-      "topic": "Music"
+      "question": "What is the name of the village where Rolf Zurbrügg, the Swiss ski mountaineer, was born?",
+      "answer": "Adelboden",
+      "topic": "Sports"
     },
     {
       "id": "q095",
@@ -582,9 +583,9 @@
     },
     {
       "id": "q097",
-      "question": "What was the cause of death for Tom Van Meter, a former member of the Ohio General Assembly?",
-      "answer": "Cancer",
-      "topic": "Politics"
+      "question": "In what year was Peter Scholze appointed the Chancellor's Professor at the University of California, Berkeley?",
+      "answer": "2014",
+      "topic": "Other"
     },
     {
       "id": "q098",
@@ -594,14 +595,14 @@
     },
     {
       "id": "q099",
-      "question": "In the show Severance, what year was Kier Eagan born?",
-      "answer": "1841",
-      "topic": "TV shows"
+      "question": "From which university did the chemist Allene Rosalind Jeanes obtain a Master's degree in organic chemistry in 1929?",
+      "answer": "University of California, Berkeley",
+      "topic": "Science and technology"
     },
     {
       "id": "q100",
-      "question": "What is the full name of the 37th mayor of San Francisco in California from the 1900s?",
-      "answer": "George Richard Moscone",
+      "question": "What is the first and last name of the longest-serving prime minister of Israel?",
+      "answer": "Benjamin Netanyahu",
       "topic": "Politics"
     }
   ]

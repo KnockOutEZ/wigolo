@@ -25,6 +25,16 @@ describe('sample', () => {
     expect(out.questions).toEqual([{ id: 'q001', question: 'Question number 3, with a comma?', answer: 'Paris', topic: 'T0' }]);
   });
 
+  it('never emits an excluded row, whatever the seed, and counts it', () => {
+    const csv = fixture(12);
+    const key = createHash('sha256').update('Question number 3, with a comma?').digest('hex');
+    for (const seed of [1, 2, 3]) {
+      const out = sample(csv, seed, 11, { [key]: 'ambiguous answer' });
+      expect(out.questions.map((q) => q.question)).not.toContain('Question number 3, with a comma?');
+      expect(out.excluded).toBe(1);
+    }
+  });
+
   it('fails loudly when too few rows qualify', () => {
     expect(() => sample(fixture(5), 1, 10)).toThrow(/eligible/);
   });

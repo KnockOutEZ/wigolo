@@ -5,8 +5,9 @@
 distributed under the MIT licence below. `sample.ts` reproduces the sample from the
 published CSV with a fixed seed; the CSV's sha256 is recorded in `questions.json`.
 
-Only the question text, the short answer and the topic label are kept. Nothing was
-otherwise altered.
+Only the question text, the short answer and the topic label are kept. A short list
+of rows is excluded before sampling (`EXCLUDED` in `sample.ts`, with a reason each);
+the number removed is recorded in `questions.json`. Nothing else was altered.
 
 ---
 
