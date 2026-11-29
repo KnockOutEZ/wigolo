@@ -30,6 +30,12 @@ export class WigoloApiError extends WigoloError {
   readonly stage: string | undefined;
   /** Parsed `Retry-After` header (seconds), present on 429 responses. */
   readonly retryAfter: number | undefined;
+  /**
+   * The parsed JSON response body, when it was JSON. A failed search (502)
+   * keeps the full search response here: `results`, `status`, `reason`,
+   * `engine_telemetry`.
+   */
+  readonly body: unknown;
 
   constructor(init: {
     status: number;
@@ -37,6 +43,7 @@ export class WigoloApiError extends WigoloError {
     error_reason?: string;
     stage?: string;
     retryAfter?: number;
+    body?: unknown;
   }) {
     const detail = init.error ?? init.error_reason ?? `HTTP ${init.status}`;
     super(`Wigolo request failed (${init.status}): ${detail}`);
@@ -46,6 +53,7 @@ export class WigoloApiError extends WigoloError {
     this.error_reason = init.error_reason;
     this.stage = init.stage;
     this.retryAfter = init.retryAfter;
+    this.body = init.body;
   }
 }
 

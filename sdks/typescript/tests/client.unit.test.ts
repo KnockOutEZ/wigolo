@@ -70,6 +70,26 @@ describe('error envelope mapping', () => {
     expect(api.stage).toBe('validate');
   });
 
+  it('keeps the parsed body of a failed search so results, status and telemetry stay readable', async () => {
+    const failed = {
+      status: 'failed',
+      reason: 'all_engines_failed',
+      results: [],
+      engine_telemetry: [{ name: 'bing', outcome: 'error' }],
+      ok: false,
+      error: 'Every search engine failed',
+      error_reason: 'all_engines_failed',
+      stage: 'search',
+    };
+    const { fetch } = stubFetch({ status: 502, ok: false, body: JSON.stringify(failed) });
+    const client = new WigoloClient({ fetch });
+    const err = (await client.search({ query: 'x' }).catch((e: unknown) => e)) as WigoloApiError;
+    expect(err).toBeInstanceOf(WigoloApiError);
+    expect(err.status).toBe(502);
+    expect(err.error_reason).toBe('all_engines_failed');
+    expect(err.body).toEqual(failed);
+  });
+
   it('parses Retry-After (case-insensitive) on a 429', async () => {
     const { fetch } = stubFetch({
       status: 429,

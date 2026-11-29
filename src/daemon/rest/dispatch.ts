@@ -130,9 +130,11 @@ async function dispatchSearch(input: SearchInput, ctx: DispatchContext): Promise
   const remap = statusForSearchData(r.data);
   if (remap !== null && r.data.status === 'failed') {
     // The full search body stays, so a client still reads reason + telemetry.
+    // A synthesis hint ("broaden the query") does not apply to engine failure.
+    const { hint: _hint, ...data } = r.data as typeof r.data & { hint?: string };
     return {
       status: remap,
-      body: { ...r.data, ...errorEnvelope(r.data.reason ?? 'search_failed', searchFailedSentence(r.data.reason), { stage: 'search' }) },
+      body: { ...data, ...errorEnvelope(r.data.reason ?? 'search_failed', searchFailedSentence(r.data.reason), { stage: 'search' }) },
     };
   }
   if (remap !== null) {

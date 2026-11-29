@@ -250,6 +250,30 @@ describe('firecrawl-compat — search', () => {
   });
 });
 
+describe('firecrawl-compat — search status', () => {
+  // A failed search must not reach a compat client as {success:true, web:[]}.
+  const base = { query: 'q', engines_used: [], total_time_ms: 1 };
+
+  it('status failed → 502 {success:false} with the reason sentence', async () => {
+    mockHandleSearch.mockResolvedValue({ ok: true, data: { ...base, results: [], status: 'failed', reason: 'all_engines_failed' } });
+    const { handleCompatRequest } = await importShim();
+    const { ctx, captured } = makeCtx('/v1/search');
+    await handleCompatRequest(fakeReq('POST', { query: 'q' }), FAKE_RES, ctx);
+    expect(captured[0].status).toBe(502);
+    expect(captured[0].body).toEqual({ success: false, error: 'Every search engine failed' });
+  });
+
+  it.each(['partial', 'empty'] as const)('status %s stays 200 even with a synthesis data.error', async (status) => {
+    const results = status === 'partial' ? [{ url: 'https://a.com', title: 'A', snippet: 's' }] : [];
+    mockHandleSearch.mockResolvedValue({ ok: true, data: { ...base, results, status, reason: 'x', error: 'no_content' } });
+    const { handleCompatRequest } = await importShim();
+    const { ctx, captured } = makeCtx('/v1/search');
+    await handleCompatRequest(fakeReq('POST', { query: 'q' }), FAKE_RES, ctx);
+    expect(captured[0].status).toBe(200);
+    expect((captured[0].body as { data: { web: unknown[] } }).data.web).toHaveLength(results.length);
+  });
+});
+
 describe('firecrawl-compat — map', () => {
   it('maps crawl(map) output → {success:true, data:{links:[…]}}', async () => {
     mockHandleCrawl.mockResolvedValue({

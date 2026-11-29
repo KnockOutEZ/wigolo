@@ -102,6 +102,17 @@ describe('dispatchTool — search', () => {
     expect(r.status).toBe(500);
   });
 
+  it('a failed search drops the answer-synthesis hint, which would misdirect the caller', async () => {
+    vi.mocked(handleSearch).mockResolvedValue({
+      ok: true,
+      data: { results: [], status: 'failed', reason: 'all_engines_failed', error: 'no_content', hint: 'Broaden the query' },
+    } as never);
+    const r = await dispatchTool('search', { query: 'x' }, fakeCtx());
+    expect(r.status).toBe(502);
+    expect(r.body).toMatchObject({ error_reason: 'all_engines_failed', status: 'failed' });
+    expect((r.body as { hint?: string }).hint).toBeUndefined();
+  });
+
   it('warning-only search result stays 200', async () => {
     vi.mocked(handleSearch).mockResolvedValue({ ok: true, data: { results: [], warning: 'degraded' } } as never);
     const r = await dispatchTool('search', { query: 'x' }, fakeCtx());

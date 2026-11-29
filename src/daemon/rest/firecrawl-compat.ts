@@ -19,6 +19,8 @@ import { readJsonBodyCapped, bodyCapFor, BodyTooLargeError, CLAMP_TABLE } from '
 import {
   statusForStageResult,
   statusForCrawlCacheError,
+  statusForSearchData,
+  searchFailedSentence,
   type StageFailure,
 } from './errors.js';
 import { guardServeTarget } from './target-guard.js';
@@ -331,8 +333,9 @@ async function handleSearchRoute(req: IncomingMessage, ctx: CompatContext): Prom
     return fail(ctx, statusForStageResult(r), stageFailureMessage(r));
   }
   const out = r.data as SearchOutput;
-  if (typeof out.error === 'string' && out.error.length > 0) {
-    return fail(ctx, 500, out.error);
+  const status = statusForSearchData(out);
+  if (status !== null) {
+    return fail(ctx, status, out.status === 'failed' ? searchFailedSentence(out.reason) : (out.error ?? 'search failed'));
   }
   const web = mapSearchToWeb(out, limit);
   ctx.respond(200, { success: true, data: { web } });
