@@ -3,11 +3,14 @@ import { join } from "node:path";
 import { ALTERNATIVES } from "@/content/alternatives";
 import { source } from "@/lib/source";
 import { SITE_URL } from "@/lib/site";
+import { VERSION } from "@/lib/version";
 
 // Hand-written product summary (install steps, MCP setup, positioning) that
 // leads both files; the docs sections below it are generated from content.
 const preamble = () =>
-  readFileSync(join(process.cwd(), "src", "content", "llms-preamble.md"), "utf8").trimEnd();
+  readFileSync(join(process.cwd(), "src", "content", "llms-preamble.md"), "utf8")
+    .replaceAll("{{version}}", VERSION)
+    .trimEnd();
 
 type TreeNode = { type: string; url?: string; index?: { url: string }; children?: TreeNode[] };
 

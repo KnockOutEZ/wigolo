@@ -1,6 +1,6 @@
 # wigolo
 
-> Free, open-source (AGPL-3.0) server that gives any AI agent local-first web intelligence — in an editor over MCP, in a framework through an SDK, or in a self-hosted stack over REST: multi-engine search (18 engines, rank fusion, on-device ML reranking with explainable per-result scores), tiered page fetching (HTTP → TLS-impersonation → headless browser), whole-site crawling, structured extraction, a persistent local cache with keyword + semantic re-query, find-similar, multi-step research briefs, and an autonomous gather agent. Runs entirely on the user's machine: no API keys, no cloud, no metered billing. Currently in public beta (v0.2.x).
+> Free, open-source (AGPL-3.0) server that gives any AI agent local-first web intelligence — in an editor over MCP, in a framework through an SDK, or in a self-hosted stack over REST: multi-engine search (18 engines, rank fusion, on-device ML reranking with explainable per-result scores), tiered page fetching (HTTP → TLS-impersonation → headless browser), whole-site crawling, structured extraction, a persistent local cache with keyword + semantic re-query, find-similar, multi-step research briefs, and an autonomous gather agent. Runs entirely on the user's machine: no API keys, no cloud, no metered billing. Currently in public beta (v{{version}}).
 
 Website: https://wigolo.app/ · Docs: https://wigolo.app/docs/
 
