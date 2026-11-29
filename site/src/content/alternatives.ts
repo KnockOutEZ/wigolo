@@ -96,10 +96,10 @@ export const ALTERNATIVES: readonly Alternative[] = [
       "Firecrawl is a web data API for scraping, crawling, mapping, searching and interacting with pages, sold as a hosted service on monthly credits. Its core is open source (AGPL-3.0) and can be self-hosted with Docker Compose.",
     rows: [
       ...sharedRows({
-        "Where it runs": "Their cloud, a local binary (search, and pages it cannot fetch, go to their cloud), or self-hosted with Docker Compose",
+        "Where it runs": "Their cloud, a local binary (by default search and pages it cannot fetch go to their cloud; can be turned off), or self-hosted with Docker Compose",
         "Account / API key": "Optional: a rate-capped keyless tier for search and scrape, or an API key",
         "Cost per query": "Free tier, then credits on the hosted API (see pricing below)",
-        "Where your queries go": "To the vendor on the hosted API, and for search and unfetchable pages from the local binary",
+        "Where your queries go": "To the vendor on the hosted API; from the local binary, by default search and pages it cannot fetch (can be turned off)",
       }),
       {
         label: "Pricing",
@@ -199,6 +199,7 @@ export const ALTERNATIVES: readonly Alternative[] = [
       ...sharedRows({
         "Account / API key": "Search and extract work keyless within a fair-use limit; crawl, map and research need a key",
         "Cost per query": "Free tier, then credits (see pricing below)",
+        "Where your queries go": "To the vendor; tied to your account when you use a key",
       }),
       {
         label: "Pricing",
