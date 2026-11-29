@@ -46,14 +46,17 @@ const SCRIPTS: Array<[string, RegExp]> = [
   ['thai', /\p{Script=Thai}/u],
 ];
 
-// Fold case, ß and diacritics (café = Cafe) on both sides. Hangul is left
-// composed so its syllable bigrams stay meaningful.
+// Fold case, ß and diacritics (café = Cafe) on both sides, for Latin, Greek
+// and Cyrillic letters only. Other scripts keep their marks (Devanagari vowel
+// signs, Thai tones, kana dakuten change the word) and Hangul stays composed.
 function normalise(text: string): string {
   return text
     .normalize('NFKC')
     .toLowerCase()
     .replace(/ß/g, 'ss')
-    .replace(/[^\p{Script=Hangul}]+/gu, (seg) => seg.normalize('NFD').replace(/\p{M}/gu, ''));
+    .replace(/[\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}]\p{M}*/gu, (c) =>
+      c.normalize('NFD').replace(/\p{M}/gu, ''),
+    );
 }
 
 // Symbol-bearing names (c++, c#, f#, .net) lose their meaning when split.
@@ -94,7 +97,9 @@ function urlText(r: RawSearchResult): string {
   } catch {
     // keep the raw URL
   }
-  return normalise(url);
+  // The scheme and www. are on every URL; matching them would make a query
+  // like "http 502" touch every result.
+  return normalise(url.replace(/^[a-z][a-z0-9+.-]*:\/\/(www\.)?/i, ''));
 }
 
 export function isOffQuerySet(query: string, results: RawSearchResult[]): boolean {

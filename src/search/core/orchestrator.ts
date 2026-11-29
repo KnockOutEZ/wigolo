@@ -975,7 +975,10 @@ export async function runV1Search(
       // Keep this vertical's dropped sets visible; the reason follows the combined result.
       const dropped = allOutcomes.filter((o) => o.offQuery);
       const outcomes = [...dropped, ...fb.outcomes];
-      const pool = withOffQueryReason(fb.results, outcomes, fb.pool_degraded);
+      const counted = fb.pool_degraded
+        ? { ...fb.pool_degraded, total: fb.pool_degraded.total + dropped.length }
+        : undefined;
+      const pool = withOffQueryReason(fb.results, outcomes, counted);
       return { ...fb, outcomes, ...(pool ? { pool_degraded: pool } : {}) };
     }
     log.info(

@@ -175,6 +175,17 @@ describe('isOffQuerySet — must not fire', () => {
     expect(isOffQuerySet('weather', ja)).toBe(false);
   });
 
+  it('does not let the URL scheme or www. touch a query like "http 502"', () => {
+    const set = JUNK.map((x) => ({ ...x, url: x.url.replace('https://', 'https://www.') }));
+    expect(isOffQuerySet('HTTP 502', set)).toBe(true);
+  });
+
+  it('keeps Devanagari vowel signs: a different word is not touched', () => {
+    const set = [1, 2, 3].map((i) => r('कुतुब मीनार', 'दिल्ली', `https://h.test/${i}`));
+    expect(isOffQuerySet('किताब', set)).toBe(true);
+    expect(isOffQuerySet('कुतुब', set)).toBe(false);
+  });
+
   it('does not judge a set too small to be a set', () => {
     expect(isOffQuerySet('typescript generics', JUNK.slice(0, 2))).toBe(false);
   });

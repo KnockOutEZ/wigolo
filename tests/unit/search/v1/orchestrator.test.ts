@@ -1695,6 +1695,8 @@ describe('runV1Search — off-query drops across the general fallback', () => {
     expect(out.results).toEqual([]);
     expect(out.outcomes.filter((o) => o.offQuery).map((o) => o.engine).sort()).toEqual(['codeeng', 'geneng']);
     expect(out.pool_degraded?.reasons).toContain('off_query');
+    // both dispatched engines count, not just the fallback's
+    expect(out.pool_degraded?.total).toBe(2);
   });
 
   it('does not report off_query when the fallback finds real results', async () => {
