@@ -72,6 +72,9 @@ export function stripMarkdownBodiesForAnswerMode(
  * so every result came from the fallback engines. Say so instead of serving
  * them silently. An instance that answered with zero results stays quiet.
  */
+/** The reason on a zero-result error when no engine failed: the engines answered with nothing. */
+export const LEGACY_NO_RESULTS_REASON = 'No results found';
+
 function instanceFailureWarning(
   engines: SearchEngine[],
   enginesUsed: Iterable<string>,
@@ -296,7 +299,7 @@ export async function runSearxngSearch(
       return {
         ok: false,
         error: 'no_results',
-        error_reason: errors.length > 0 ? errors.join('; ') : 'No results found',
+        error_reason: errors.length > 0 ? errors.join('; ') : LEGACY_NO_RESULTS_REASON,
         stage: 'search',
       };
     }
@@ -525,7 +528,7 @@ export async function runSearxngSearch(
     return {
       ok: false,
       error: 'no_results',
-      error_reason: errors.length > 0 ? errors.join('; ') : 'No results found',
+      error_reason: errors.length > 0 ? errors.join('; ') : LEGACY_NO_RESULTS_REASON,
       stage: 'search',
     };
   }
