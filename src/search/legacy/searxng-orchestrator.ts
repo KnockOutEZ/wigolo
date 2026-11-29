@@ -16,6 +16,7 @@ import { applyAllFilters } from '../filters.js';
 import { runSynthesis } from '../answer-synthesis.js';
 import { applyEvidenceDefault } from '../evidence.js';
 import { normalizeQueries, fanOutSearch, synthesizeIntent, expandIfSingle } from '../multi-query.js';
+import { withSearchStatus, type EngineCounts } from '../status.js';
 import { filterByLanguageWithFallback } from '../language-filter.js';
 import { hasRecencyIntent } from '../reranker/recency.js';
 import { cacheSearchResults, getCachedSearchResults } from '../../cache/store.js';
@@ -71,6 +72,9 @@ export function stripMarkdownBodiesForAnswerMode(
  * so every result came from the fallback engines. Say so instead of serving
  * them silently. An instance that answered with zero results stays quiet.
  */
+/** The reason on a zero-result error when no engine failed: the engines answered with nothing. */
+export const LEGACY_NO_RESULTS_REASON = 'No results found';
+
 function instanceFailureWarning(
   engines: SearchEngine[],
   enginesUsed: Iterable<string>,
@@ -82,6 +86,13 @@ function instanceFailureWarning(
   if (!failure) return undefined;
   const reason = failure.slice(failure.indexOf(':') + 1).trim();
   return `Search engine instance failed (${reason}); results come from fallback engines only.`;
+}
+
+// The legacy fan-out keeps no per-engine telemetry; its error strings start
+// with the engine name ("bing: ..." or "bing(query): ...").
+function legacyEngineCounts(attempted: number, errors: string[]): EngineCounts {
+  const failed = new Set(errors.map((e) => /^[^(:]+/.exec(e)?.[0] ?? e)).size;
+  return { total: Math.max(attempted, failed), failed };
 }
 
 export async function runSearxngSearch(
@@ -247,7 +258,7 @@ export async function runSearxngSearch(
       } else if (output.results.length > 0 && mode !== 'cache') {
         await applyEvidenceDefault(input, output, output.results, displayQuery);
       }
-      return { ok: true, data: output };
+      return withSearchStatus({ ok: true, data: output });
     }
 
     let activeEngines = engines;
@@ -261,7 +272,7 @@ export async function runSearxngSearch(
 
     await emit(1, 5, `Running ${normalizedQueries.length} search queries across engines...`);
 
-    const { results: rawResults, enginesUsed, errors } = await fanOutSearch(
+    const { results: rawResults, enginesUsed, errors, attempted } = await fanOutSearch(
       normalizedQueries,
       mode === 'cache' ? activeEngines.slice(0, 1) : activeEngines,
       {
@@ -288,7 +299,7 @@ export async function runSearxngSearch(
       return {
         ok: false,
         error: 'no_results',
-        error_reason: errors.length > 0 ? errors.join('; ') : 'No results found',
+        error_reason: errors.length > 0 ? errors.join('; ') : LEGACY_NO_RESULTS_REASON,
         stage: 'search',
       };
     }
@@ -395,7 +406,7 @@ export async function runSearxngSearch(
     } else if (results.length > 0 && mode !== 'cache') {
       await applyEvidenceDefault(input, output, results, displayQuery);
     }
-    return { ok: true, data: output };
+    return withSearchStatus({ ok: true, data: output }, legacyEngineCounts(attempted, errors));
   }
 
   // --- Single-query path ---
@@ -452,7 +463,7 @@ export async function runSearxngSearch(
     } else if (output.results.length > 0 && mode !== 'cache') {
       await applyEvidenceDefault(input, output, output.results, queryStr);
     }
-    return { ok: true, data: output };
+    return withSearchStatus({ ok: true, data: output });
   }
 
   let activeEngines = engines;
@@ -517,7 +528,7 @@ export async function runSearxngSearch(
     return {
       ok: false,
       error: 'no_results',
-      error_reason: errors.length > 0 ? errors.join('; ') : 'No results found',
+      error_reason: errors.length > 0 ? errors.join('; ') : LEGACY_NO_RESULTS_REASON,
       stage: 'search',
     };
   }
@@ -623,6 +634,6 @@ export async function runSearxngSearch(
   } else if (results.length > 0 && mode !== 'cache') {
     await applyEvidenceDefault(input, output, results, queryStr);
   }
-  return { ok: true, data: output };
+  return withSearchStatus({ ok: true, data: output }, legacyEngineCounts(effectiveEngines.length, errors));
 }
 

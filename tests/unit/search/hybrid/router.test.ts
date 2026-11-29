@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { HybridSearchProvider } from '../../../../src/search/hybrid/router.js';
+import { LEGACY_NO_RESULTS_REASON } from '../../../../src/search/legacy/searxng-orchestrator.js';
 import type {
   SearchProvider,
   SearchContext,
@@ -325,6 +326,101 @@ describe('HybridSearchProvider', () => {
     expect(sx.search).not.toHaveBeenCalled();
     expect(out.data.warning).toBeUndefined();
     expect(out.data.fallback_signal).toBeNull();
+  });
+
+  it('WHY: a fallback that rescues a failed core search reports partial, not the stale failed', async () => {
+    const core = mockProvider('core', () =>
+      ok({
+        status: 'failed',
+        reason: 'all_engines_failed',
+        engine_telemetry: [{ name: 'bing', latency_ms: 1, result_count: 0, outcome: 'error', dedup_kept: 0 }],
+      }),
+    );
+    const sx = mockProvider('searxng', () =>
+      ok({ results: [makeResult('b', 'https://example.com/b')], engines_used: ['searxng:google'] }),
+    );
+    const out = await new HybridSearchProvider(core, sx).search({ query: 'q', include_domains: ['example.com'] }, ctx);
+
+    expect(out.ok && out.data.results.length).toBe(1);
+    expect(out.ok && out.data.status).toBe('partial');
+    expect(out.ok && out.data.reason).toBe('some_engines_failed');
+  });
+
+  it('WHY: a fallback that answers with nothing counts as an answering engine (failed/some_engines_failed)', async () => {
+    const core = mockProvider('core', () =>
+      ok({ engine_telemetry: [{ name: 'bing', latency_ms: 1, result_count: 0, outcome: 'error', dedup_kept: 0 }] }),
+    );
+    const sx = mockProvider('searxng', () => ok({ status: 'empty', reason: 'no_results' }));
+    const out = await new HybridSearchProvider(core, sx).search({ query: 'q', include_domains: ['example.com'] }, ctx);
+
+    expect(sx.search).toHaveBeenCalledTimes(1);
+    expect(out.ok && out.data.status).toBe('failed');
+    expect(out.ok && out.data.reason).toBe('some_engines_failed');
+  });
+
+  it('a fallback whose engines all failed leaves the core failure as all_engines_failed', async () => {
+    const core = mockProvider('core', () =>
+      ok({ engine_telemetry: [{ name: 'bing', latency_ms: 1, result_count: 0, outcome: 'error', dedup_kept: 0 }] }),
+    );
+    const sx = mockProvider('searxng', () => ok({ status: 'failed', reason: 'all_engines_failed' }));
+    const out = await new HybridSearchProvider(core, sx).search({ query: 'q', include_domains: ['example.com'] }, ctx);
+
+    expect(out.ok && out.data.status).toBe('failed');
+    expect(out.ok && out.data.reason).toBe('all_engines_failed');
+  });
+
+  describe('WHY: a fallback that is down counts as a failed engine, so the status never claims ok', () => {
+    const healthyCore = () =>
+      mockProvider('core', () =>
+        ok({
+          status: 'ok',
+          results: [makeResult('a', 'https://example.com/a')],
+          engine_telemetry: [{ name: 'bing', latency_ms: 1, result_count: 1, outcome: 'ok', dedup_kept: 1 }],
+        }),
+      );
+    const run = (sx: MockProvider) =>
+      new HybridSearchProvider(healthyCore(), sx).search({ query: 'q', include_domains: ['example.com'] }, ctx);
+
+    it('a fallback that throws makes the core result partial', async () => {
+      const sx = mockProvider('searxng', () => {
+        throw new Error('ECONNREFUSED');
+      });
+      const out = await run(sx);
+      expect(sx.search).toHaveBeenCalledTimes(1);
+      expect(out.ok && out.data.status).toBe('partial');
+      expect(out.ok && out.data.reason).toBe('some_engines_failed');
+    });
+
+    it('a fallback that returns an engine error makes the core result partial', async () => {
+      const sx = mockProvider('searxng', () => ({
+        ok: false,
+        error: 'no_results',
+        error_reason: 'searxng: ECONNREFUSED; bing: HTTP 429',
+        stage: 'search',
+      }));
+      const out = await run(sx);
+      expect(out.ok && out.data.status).toBe('partial');
+    });
+
+    it('a fallback whose own engines partly failed makes a healthy core result partial', async () => {
+      const sx = mockProvider('searxng', () =>
+        ok({ status: 'partial', reason: 'some_engines_failed', results: [makeResult('b', 'https://example.com/b')] }),
+      );
+      const out = await run(sx);
+      expect(out.ok && out.data.status).toBe('partial');
+      expect(out.ok && out.data.reason).toBe('some_engines_failed');
+    });
+
+    it('a fallback that answered with nothing is not a failure', async () => {
+      const sx = mockProvider('searxng', () => ({
+        ok: false,
+        error: 'no_results',
+        error_reason: LEGACY_NO_RESULTS_REASON,
+        stage: 'search',
+      }));
+      const out = await run(sx);
+      expect(out.ok && out.data.status).toBe('ok');
+    });
   });
 
   it('passes the same context through to both providers', async () => {

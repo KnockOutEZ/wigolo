@@ -10,6 +10,8 @@ import type {
 import { createLogger } from '../../logger.js';
 import { evaluateSignals } from './signals.js';
 import { mergeResults } from './merge.js';
+import { withSearchStatus, engineCountsFromTelemetry } from '../status.js';
+import { LEGACY_NO_RESULTS_REASON } from '../legacy/searxng-orchestrator.js';
 
 const log = createLogger('hybrid');
 
@@ -77,6 +79,15 @@ export class HybridSearchProvider implements SearchProvider {
 
     log.info('fallback signal fired; running searxng', { signals: fired });
 
+    // The fallback counts as one more engine in the status.
+    const withFallback = (data: SearchOutput, fallbackFailed: boolean): StageResult<SearchOutput> => {
+      const core = engineCountsFromTelemetry(data);
+      return withSearchStatus(
+        { ok: true, data },
+        { total: core.total + 1, failed: core.failed + (fallbackFailed ? 1 : 0) },
+      );
+    };
+
     let searxngResult: StageResult<SearchOutput>;
     try {
       searxngResult = await this.searxng.search(input, ctx);
@@ -85,10 +96,7 @@ export class HybridSearchProvider implements SearchProvider {
         error: String(err),
         signals: fired,
       });
-      return {
-        ok: true,
-        data: { ...coreResult.data, fallback_signal: signalLabel },
-      };
+      return withFallback({ ...coreResult.data, fallback_signal: signalLabel }, true);
     }
 
     if (!searxngResult.ok) {
@@ -97,10 +105,10 @@ export class HybridSearchProvider implements SearchProvider {
         reason: searxngResult.error_reason,
         signals: fired,
       });
-      return {
-        ok: true,
-        data: { ...coreResult.data, fallback_signal: signalLabel },
-      };
+      // A zero-result error with no engine errors means the fallback answered with nothing.
+      const answeredEmpty =
+        searxngResult.error === 'no_results' && searxngResult.error_reason === LEGACY_NO_RESULTS_REASON;
+      return withFallback({ ...coreResult.data, fallback_signal: signalLabel }, !answeredEmpty);
     }
 
     const merged = mergeResults(coreResult.data, searxngResult.data, {
@@ -130,6 +138,9 @@ export class HybridSearchProvider implements SearchProvider {
       data.warning = searxngResult.data.warning;
     }
 
-    return { ok: true, data };
+    // On the merge path the fallback counts as failed when any of its own
+    // engines failed; a fallback that answered cleanly, even with nothing, did not.
+    const fbReason = searxngResult.data.reason;
+    return withFallback(data, fbReason === 'all_engines_failed' || fbReason === 'some_engines_failed');
   }
 }

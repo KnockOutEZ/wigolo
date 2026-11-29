@@ -52,7 +52,7 @@ const RESPONSE_FIELDS: Record<ToolName, Record<string, string>> = {
   search: {
     results: 'array', query: 'string', engines_used: 'array', total_time_ms: 'number',
     response_time_ms: 'number', evidence: 'array', citations: 'array', highlights: 'array',
-    answer: 'string', warning: 'string', error: 'string',
+    answer: 'string', warning: 'string', error: 'string', status: 'string', reason: 'string',
   },
   fetch: {
     url: 'string', title: 'string', markdown: 'string', metadata: 'object', links: 'array',

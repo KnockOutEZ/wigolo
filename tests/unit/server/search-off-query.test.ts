@@ -107,6 +107,8 @@ describe('search tools/call — off-query result sets', () => {
     state.general = [engine('bing', junk('bing')), engine('duckduckgo', junk('duckduckgo'))];
     const out = await callSearch('typescript generics tutorial');
     expect(out.results).toEqual([]);
+    expect(out.status).toBe('failed');
+    expect(out.reason).toBe('off_query');
     expect(out.engine_pool.reasons).toContain('off_query');
     expect(out.engine_warnings.map((w: { code: string }) => w.code)).toContain('off_query');
   });
@@ -119,6 +121,8 @@ describe('search tools/call — off-query result sets', () => {
     const out = await callSearch('typescript generics tutorial');
     expect(out.results.length).toBeGreaterThan(0);
     expect(out.results.every((x: { url: string }) => x.url.includes('ts.test'))).toBe(true);
+    expect(out.status).toBe('partial');
+    expect(out.reason).toBe('some_engines_failed');
     expect(out.engine_pool.reasons ?? []).not.toContain('off_query');
     expect(out.engine_warnings).toEqual([
       expect.objectContaining({ engine: 'duckduckgo', code: 'off_query' }),
