@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { linkSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { linkSync, mkdirSync, realpathSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { buildSizeReport, dirBytes, parseSizeArgs, sandboxEnv, warmupOutcome, writeSizeReport, type SizeStep } from '../../../../benchmarks/referee/measure-size.js';
+import { join, resolve } from 'node:path';
+import { buildSizeReport, dirBytes, npmCliPath, parseSizeArgs, sandboxEnv, stepCommand, warmupOutcome, writeSizeReport, type SizeStep } from '../../../../benchmarks/referee/measure-size.js';
 import { compareReports, loadReport } from '../../../../benchmarks/referee/compare.js';
 
 let root: string;
@@ -104,6 +104,7 @@ describe('buildSizeReport', () => {
     const detail = buildSizeReport(input).tasks.find((t) => t.taskId === 'install')?.detail;
     expect(detail).toContain('ONNXRUNTIME_NODE_INSTALL_CUDA=skip');
     expect(detail).toContain('npm 10.9.2');
+    expect(buildSizeReport(input).tasks.find((t) => t.taskId === 'browser')?.detail).toContain('host dependency installation excluded');
   });
 });
 
@@ -120,8 +121,8 @@ describe('writeSizeReport', () => {
 describe('warmupOutcome', () => {
   // warmup exits 0 even when a component fails, so the exit code alone would record a failed download as ok.
   it('fails a step whose JSON says the component failed, even with exit 0', () => {
-    const out = 'progress\n{"browserEngine":"failed","searchSidecar":"skipped","browserEngineError":"download host unreachable"}\n';
-    expect(warmupOutcome('browser', out, 0)).toEqual({ ok: false, error: 'download host unreachable' });
+    const out = 'progress\n{"browserEngine":"skipped","searchSidecar":"skipped","reranker":"failed","rerankerError":"model host unreachable"}\n';
+    expect(warmupOutcome('reranker', out, 0)).toEqual({ ok: false, error: 'model host unreachable' });
   });
 
   it('passes only when the component field is ok', () => {
@@ -131,7 +132,7 @@ describe('warmupOutcome', () => {
 
   it('fails on a non-zero exit or unparseable output', () => {
     expect(warmupOutcome('embeddings', '{"embeddings":"ok"}', 1).ok).toBe(false);
-    expect(warmupOutcome('browser', 'not json', 0).ok).toBe(false);
+    expect(warmupOutcome('reranker', 'not json', 0).ok).toBe(false);
   });
 });
 
@@ -143,17 +144,52 @@ describe('sandboxEnv', () => {
   };
 
   it('passes only an allowlist from the parent, so a parent download host, proxy or wigolo setting cannot skew the numbers', () => {
-    const env = sandboxEnv('/root', parent, 'darwin');
-    expect(env).toMatchObject({ PATH: '/usr/bin', LANG: 'C', LC_ALL: 'C', TMPDIR: '/t', HOME: join('/root', 'home'), ONNXRUNTIME_NODE_INSTALL_CUDA: 'skip' });
+    const env = sandboxEnv(join(root, 'r'), parent, 'darwin');
+    expect(env).toMatchObject({ PATH: '/usr/bin', LANG: 'C', LC_ALL: 'C', TMPDIR: '/t', HOME: join(root, 'r', 'home'), ONNXRUNTIME_NODE_INSTALL_CUDA: 'skip' });
     for (const k of ['PLAYWRIGHT_DOWNLOAD_HOST', 'HTTPS_PROXY', 'NODE_OPTIONS', 'XDG_CONFIG_HOME', 'WIGOLO_PLUGINS_DIR', 'npm_config_registry']) {
       expect(env[k]).toBeUndefined();
     }
   });
 
   it('points every cache inside the temp root', () => {
-    const env = sandboxEnv('/root', parent, 'win32');
+    const tempRoot = join(root, 'r');
+    const env = sandboxEnv(tempRoot, parent, 'win32');
     for (const k of ['HOME', 'USERPROFILE', 'XDG_CACHE_HOME', 'WIGOLO_DATA_DIR', 'PLAYWRIGHT_BROWSERS_PATH', 'npm_config_cache', 'APPDATA', 'LOCALAPPDATA']) {
-      expect(env[k]?.startsWith('/root')).toBe(true);
+      expect(resolve(env[k] ?? '').startsWith(resolve(tempRoot))).toBe(true);
     }
+  });
+});
+
+describe('stepCommand', () => {
+  const tree = (): string => {
+    const modules = join(root, 'node_modules');
+    mkdirSync(join(modules, 'wigolo', 'dist'), { recursive: true });
+    mkdirSync(join(modules, 'playwright'), { recursive: true });
+    writeFileSync(join(modules, 'wigolo', 'package.json'), '{"name":"wigolo"}');
+    writeFileSync(join(modules, 'playwright', 'package.json'), '{"name":"playwright","bin":{"playwright":"cli.js"}}');
+    return modules;
+  };
+
+  // warmup --browser can run install-deps as root or with passwordless sudo, which changes the host; the benchmark only downloads.
+  it('downloads the browser with the installed browser engine CLI, never through warmup', () => {
+    const modules = tree();
+    expect(stepCommand('browser', modules)).toEqual([join(realpathSync(modules), 'playwright', 'cli.js'), 'install', 'chromium']);
+  });
+
+  it('runs the model downloads through warmup like a user would', () => {
+    const modules = tree();
+    expect(stepCommand('reranker', modules)).toEqual([join(modules, 'wigolo', 'dist', 'index.js'), 'warmup', '--reranker', '--json']);
+  });
+});
+
+describe('npmCliPath', () => {
+  // Spawning npm's JS entry with node avoids a shell, which on Windows would split a temp path containing spaces.
+  it('prefers npm_execpath when it is npm itself', () => {
+    expect(npmCliPath('/opt/node/bin/node', 'darwin', { npm_execpath: '/x/npm/bin/npm-cli.js' })).toBe('/x/npm/bin/npm-cli.js');
+  });
+
+  it('ignores npm_execpath from another package manager and finds npm next to node', () => {
+    expect(npmCliPath('/opt/node/bin/node', 'linux', { npm_execpath: '/x/pnpm.cjs' })).toBe('/opt/node/lib/node_modules/npm/bin/npm-cli.js');
+    expect(npmCliPath('C:\\Program Files\\nodejs\\node.exe', 'win32', {})).toBe('C:\\Program Files\\nodejs\\node_modules\\npm\\bin\\npm-cli.js');
   });
 });

@@ -1,7 +1,8 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { arch, cpus, platform, release, tmpdir } from 'node:os';
-import { basename, join } from 'node:path';
+import { createRequire } from 'node:module';
+import { basename, dirname, join, posix, win32 } from 'node:path';
 import { renderMarkdown } from './runner.js';
 import type { Report } from './types.js';
 
@@ -89,6 +90,7 @@ export function buildSizeReport(input: SizeInput): Report {
       taskId: s.id, ok: s.ok, exitCode: s.exitCode, durationMs: s.durationMs, outcome: s.ok ? 'ok' : 'failed',
       detail: [
         s.ok ? MB(s.bytes) : `failed: ${s.error ?? 'unknown error'} (${MB(s.bytes)} written before failing)`,
+        ...(s.id === 'browser' ? ['download only; host dependency installation excluded'] : []),
         ...(s.id === 'install' ? [`${input.packageCount} packages`, `npm ${input.npmVersion}`, CUDA_NOTE] : []),
       ].join('; '),
     })),
@@ -107,6 +109,27 @@ export function writeSizeReport(runsDir: string, report: Report): string {
 }
 
 const WARMUP_FIELD: Record<Component, string> = { browser: 'browserEngine', reranker: 'reranker', embeddings: 'embeddings' };
+
+/**
+ * The node arguments for one download step. The browser uses the same bundled browser engine CLI and browser warmup
+ * installs, but download-only: warmup itself may install OS packages (install-deps) as root or with passwordless sudo.
+ */
+export function stepCommand(c: Component, modules: string): string[] {
+  const wigolo = join(modules, 'wigolo');
+  if (c !== 'browser') return [join(wigolo, 'dist', 'index.js'), 'warmup', `--${c}`, '--json'];
+  const req = createRequire(join(wigolo, 'package.json'));
+  const pkgPath = req.resolve('playwright/package.json');
+  const bin = (JSON.parse(readFileSync(pkgPath, 'utf8')) as { bin?: string | Record<string, string> }).bin;
+  return [join(dirname(pkgPath), typeof bin === 'string' ? bin : bin?.playwright ?? 'cli.js'), 'install', 'chromium'];
+}
+
+/** npm's JS entry, run with node directly so no shell splits a path containing spaces (Windows `.cmd` shims need one). */
+export function npmCliPath(execPath: string, plat: NodeJS.Platform, parent: NodeJS.ProcessEnv): string {
+  const p = plat === 'win32' ? win32 : posix;
+  if (parent.npm_execpath && p.basename(parent.npm_execpath) === 'npm-cli.js') return parent.npm_execpath;
+  const dir = p.dirname(execPath);
+  return plat === 'win32' ? p.join(dir, 'node_modules', 'npm', 'bin', 'npm-cli.js') : p.join(dir, '..', 'lib', 'node_modules', 'npm', 'bin', 'npm-cli.js');
+}
 
 /** `wigolo warmup` exits 0 even when a component fails, so the step passes only when its JSON field says `ok`. */
 export function warmupOutcome(c: Component, stdout: string, exitCode: number | null): { ok: boolean; error?: string } {
@@ -141,9 +164,7 @@ let child: ChildProcess | undefined;
 function run(cmd: string, args: string[], env: NodeJS.ProcessEnv, cwd?: string): Promise<{ exitCode: number | null; stdout: string; stderr: string; ms: number }> {
   const t0 = Date.now();
   return new Promise((done) => {
-    // npm is a .cmd shim on Windows, which Node refuses to spawn without a shell.
-    const shell = process.platform === 'win32' && cmd === 'npm';
-    const c = spawn(cmd, args, { env, cwd, shell, stdio: ['ignore', 'pipe', 'pipe'] });
+    const c = spawn(cmd, args, { env, cwd, stdio: ['ignore', 'pipe', 'pipe'] });
     child = c;
     let stdout = '';
     let stderr = '';
@@ -167,6 +188,8 @@ export async function measureSize(args: SizeArgs, repoRoot: string, runsDir: str
   };
   const handlers = [['SIGINT', onSignal(130)], ['SIGTERM', onSignal(143)]] as const;
   for (const [sig, h] of handlers) process.on(sig, h);
+  const npmCli = npmCliPath(process.execPath, process.platform, process.env);
+  const npm = (npmArgs: string[], env: NodeJS.ProcessEnv, cwd: string) => run(process.execPath, [npmCli, ...npmArgs], env, cwd);
   try {
     const env = sandboxEnv(root);
     const home = join(root, 'home');
@@ -178,14 +201,14 @@ export async function measureSize(args: SizeArgs, repoRoot: string, runsDir: str
     // The tarball is fetched with its own cache so the install below starts cold.
     const packEnv = { ...env, npm_config_cache: join(root, 'pack-cache') };
     const pack = args.mode === 'source'
-      ? await run('npm', ['pack', '--json', '--pack-destination', packDir], packEnv, repoRoot)
-      : await run('npm', ['pack', `wigolo@${args.version}`, '--json', '--pack-destination', packDir], packEnv, packDir);
+      ? await npm(['pack', '--json', '--pack-destination', packDir], packEnv, repoRoot)
+      : await npm(['pack', `wigolo@${args.version}`, '--json', '--pack-destination', packDir], packEnv, packDir);
     if (pack.exitCode !== 0) throw new Error(`npm pack failed: ${tail(pack.stderr)}`);
     const tarball = join(packDir, (JSON.parse(pack.stdout) as Array<{ filename: string }>)[0].filename);
     const spec = args.mode === 'source' ? tarball : `wigolo@${args.version}`;
-    const npmVersion = (await run('npm', ['--version'], env, prefix)).stdout.trim();
+    const npmVersion = (await npm(['--version'], env, prefix)).stdout.trim();
 
-    const inst = await run('npm', ['install', spec, '--no-audit', '--no-fund', '--loglevel=error'], env, prefix);
+    const inst = await npm(['install', spec, '--no-audit', '--no-fund', '--loglevel=error'], env, prefix);
     const modules = join(prefix, 'node_modules');
     const installed = inst.exitCode === 0 && existsSync(join(modules, 'wigolo', 'package.json'));
     const steps: SizeStep[] = [{
@@ -197,12 +220,13 @@ export async function measureSize(args: SizeArgs, repoRoot: string, runsDir: str
       ? (JSON.parse(readFileSync(join(modules, '.package-lock.json'), 'utf8')) as { packages?: Record<string, unknown> }) : {};
 
     if (installed) {
-      const entry = join(modules, 'wigolo', 'dist', 'index.js');
       for (const c of COMPONENTS) {
         const before = dirBytes(home) + dirBytes(prefix);
-        const w = await run(process.execPath, [entry, 'warmup', `--${c}`, '--json'], env, home);
+        const w = await run(process.execPath, stepCommand(c, modules), env, home);
         const bytes = dirBytes(home) + dirBytes(prefix) - before;
-        const outcome = warmupOutcome(c, w.stdout, w.exitCode);
+        const outcome = c === 'browser'
+          ? (w.exitCode === 0 ? { ok: true } : { ok: false, error: w.stderr || `exit ${w.exitCode}` })
+          : warmupOutcome(c, w.stdout, w.exitCode);
         steps.push({ id: c, ok: outcome.ok, exitCode: w.exitCode, durationMs: w.ms, bytes, ...(outcome.error ? { error: tail(outcome.error) } : {}) });
       }
     }
