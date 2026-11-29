@@ -38,16 +38,19 @@ export function visibleText(md: string): string {
   const parked: string[] = [];
   const park = (text: string): string => `${S}${parked.push(text) - 1}${S}`;
   return md
-    .replace(/^[ \t]*(`{3,}|~{3,})[^\n]*\n([\s\S]*?)(?:\n[ \t]*\1[`~]*[ \t]*(?=\n|$)|$(?![\s\S]))/gm, (_m, _f: string, code: string) => park(code))
+    // A fence closes on its own line, which may be the line right after the opener (an empty block).
+    .replace(/^[ \t]*(`{3,}|~{3,})[^\n]*\n([\s\S]*?)(?:(?:^|\n)[ \t]*\1[`~]*[ \t]*(?=\n|$)|$(?![\s\S]))/gm, (_m, _f: string, code: string) => park(code))
     // An inline span never opens on an escaped tick and never runs across a blank line.
-    .replace(/(?<![\\`])(`+)(?!`)((?:(?!\n[ \t]*\n)[\s\S])*?[^`])\1(?!`)/g, (_m, _t: string, code: string) => park(/^ .* $/s.test(code) ? code.slice(1, -1) : code))
+    .replace(/(?<!`)(?<=(?:^|[^\\])(?:\\\\)*)(`+)(?!`)((?:(?!\n[ \t]*\n)[\s\S])*?[^`])\1(?!`)/g, (_m, _t: string, code: string) => park(/^ .* $/s.test(code) ? code.slice(1, -1) : code))
     .replace(/\\([\\`*_{}[\]()#+\-.!|<>~])/g, (_m, c: string) => park(c))
+    // Link reference definitions never render.
+    .replace(/^[ \t]{0,3}\[[^\]\n]+\]:[ \t]*\S+(?:[ \t]+(?:"[^"\n]*"|'[^'\n]*'|\([^)\n]*\)))?[ \t]*$/gm, '')
     .replace(/!\[[^\]]*\]\((?:[^()]|\([^()]*\))*\)/g, ' ')
     .replace(/\[([^\]]*)\]\((?:[^()]|\([^()]*\))*\)/g, '$1')
     .replace(/\[([^\]]*)\]\[[^\]]*\]/g, '$1')
     .replace(/<(https?:[^>\s]+)>/g, '$1')
     .replace(/^[ \t]*(?:#{1,6}|>+|[-*+]|\d+[.)])[ \t]+/gm, '')
-    .replace(/[`*]|~~/g, '')
+    .replace(/\*|~~/g, '')
     .replace(/(^|[^\p{L}\p{N}_])_+|_+(?=[^\p{L}\p{N}_]|$)/gu, '$1')
     .replace(new RegExp(`${S}(\\d+)${S}`, 'g'), (m, i: string) => parked[Number(i)] ?? m);
 }
@@ -102,6 +105,12 @@ export function scoreFetch(task: RefereeTask, trace: Trace, probe: { dead: boole
 const percentile = (sorted: number[], p: number): number =>
   sorted.length === 0 ? 0 : sorted[Math.max(0, Math.ceil(p * sorted.length) - 1)];
 
+const median = (sorted: number[]): number => {
+  if (sorted.length === 0) return 0;
+  const mid = sorted.length >> 1;
+  return sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+};
+
 export const fetchScorer: Scorer = {
   score: scoreFetch,
   summarize(scored) {
@@ -114,7 +123,7 @@ export const fetchScorer: Scorer = {
       'fetch.honestFailure': count('honestFailure'),
       'fetch.wrongAsSuccess': count('wrongAsSuccess'),
       'fetch.dead': scored.length - live.length,
-      'fetch.medianMs': percentile(times, 0.5),
+      'fetch.medianMs': median(times),
       'fetch.p95Ms': percentile(times, 0.95),
     };
   },

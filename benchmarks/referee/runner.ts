@@ -220,6 +220,9 @@ export async function runSet(opts: RunOptions): Promise<{ runDir: string; report
   for (const t of set.tasks) {
     if (!SAFE_ID.test(t.id)) throw new Error(`invalid task id "${t.id}" in set ${set.name}`);
     const exp = t.expected;
+    if (set.scorer && !exp) {
+      throw new Error(`task "${t.id}" in set ${set.name} needs 2-3 non-empty expected strings and one non-empty block marker`);
+    }
     if (exp && (exp.contains.length < 2 || exp.contains.length > 3 || exp.contains.some((c) => c.trim() === '') || typeof exp.blockMarker !== 'string' || exp.blockMarker.trim() === '')) {
       throw new Error(`task "${t.id}" in set ${set.name} needs 2-3 non-empty expected strings and one non-empty block marker`);
     }

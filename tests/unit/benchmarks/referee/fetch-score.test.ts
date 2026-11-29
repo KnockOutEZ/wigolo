@@ -78,6 +78,11 @@ describe('fetch scorer', () => {
     expect(scoreFetch(t, read('The snakecasename was founded in 1999.'), { dead: false })).toBe('partial');
   });
 
+  it('does not read link reference definitions as page text, since they never render', () => {
+    expect(score(read('Read [details][ref].\n\n[ref]: /missing "Alpha Corp founded in 1999"'))).toBe('wrongAsSuccess');
+    expect(score(read('Alpha Corp [founded in 1999][r].\n\n[r]: https://x.test/a'))).toBe('correct');
+  });
+
   it('finds a block marker hidden behind markdown syntax', () => {
     expect(score(read('Alpha Corp founded in 1999. [Accept all](http://x/a) **cookies**'))).toBe('wrongAsSuccess');
   });
@@ -97,6 +102,21 @@ describe('fetch scorer', () => {
     it('drops only the fences and ticks themselves', () => {
       expect(visibleText('Run `npm test` now.\n\n~~~\nx = a_b * c\n~~~')).toBe('Run npm test now.\n\nx = a_b * c');
     });
+    it('closes an empty fenced block, so the text after it is not read as code', () => {
+      expect(score(read('```\n```\nAlpha **Corp** founded in 1999'))).toBe('correct');
+    });
+    it('keeps an unmatched backtick as visible text', () => {
+      const t: RefereeTask = { id: 't', args: () => [], expected: { contains: ['Alpha Corp', 'Use the ` key'], blockMarker: 'accept all cookies' } };
+      expect(scoreFetch(t, read('Alpha Corp: Use the ` key.'), { dead: false })).toBe('correct');
+    });
+    it('reads escaped backticks as literal ticks around ordinary text', () => {
+      const t: RefereeTask = { id: 't', args: () => [], expected: { contains: ['Alpha Corp', 'sold by lottery'], blockMarker: 'accept all cookies' } };
+      expect(scoreFetch(t, read('Alpha Corp: \\`sold by *lottery*\\`.'), { dead: false })).toBe('correct');
+    });
+    it('opens a code span after an escaped backslash (an even run of backslashes)', () => {
+      const t: RefereeTask = { id: 't', args: () => [], expected: { contains: ['Alpha Corp', 'sold by lottery'], blockMarker: 'accept all cookies' } };
+      expect(scoreFetch(t, read('Alpha Corp \\\\`sold by *lottery*`'), { dead: false })).toBe('partial');
+    });
     it('matches expected strings exactly as written, never after stripping markdown from them', () => {
       // Stripping `__init__` to "init" or "- 40 degrees" to "40 degrees" would let a page without the fact count as correct.
       expect(scoreFetch(codeTask(['__init__', '**kwargs']), read('Initializing the application. Our kwargs-free loader starts shortly.'), { dead: false })).toBe('wrongAsSuccess');
@@ -111,7 +131,8 @@ describe('fetch scorer', () => {
       const t: RefereeTask = { id: 't', args: () => [], expected: { contains: ['sold by lottery', 'launch window opens'], blockMarker: 'accept all cookies' } };
       const md = 'Heliotrope Station don\\`t panic. Tickets are sold by _lottery_ and the `launch` window opens on Tuesday.';
       expect(scoreFetch(t, read(md), { dead: false })).toBe('correct');
-      expect(visibleText('one `a\n\nb` two')).toBe('one a\n\nb two');
+      // A span cannot cross a blank line, so these ticks never pair and stay visible.
+      expect(visibleText('one `a\n\nb` two')).toBe('one `a\n\nb` two');
     });
   });
 
@@ -137,6 +158,12 @@ describe('fetch scorer', () => {
       { outcome: 'wrongAsSuccess', durationMs: 300 }, { outcome: 'dead', durationMs: 99999 },
     ]);
     expect(s).toMatchObject({ 'fetch.correct': 2, 'fetch.wrongAsSuccess': 1, 'fetch.dead': 1, 'fetch.medianMs': 200, 'fetch.p95Ms': 300 });
+  });
+
+  it('averages the two middle durations for the median of an even count, and keeps nearest-rank p95', () => {
+    const s = fetchScorer.summarize([100, 200, 300, 400].map((d) => ({ outcome: 'correct', durationMs: d })));
+    expect(s).toMatchObject({ 'fetch.medianMs': 250, 'fetch.p95Ms': 400 });
+    expect(fetchScorer.summarize([])).toMatchObject({ 'fetch.medianMs': 0, 'fetch.p95Ms': 0 });
   });
 });
 
@@ -203,6 +230,14 @@ describe('expected-string validation', () => {
   });
   it.each([[''], ['   '], [undefined]])('rejects a missing or empty block marker (%j), since every fetch task needs one', async (blockMarker) => {
     await expect(runSet({ set: withExpected(['a', 'b'], blockMarker), buildDir: '/nonexistent', runsDir: '/nonexistent' })).rejects.toThrow(/block marker/);
+  });
+  it('rejects a scored set whose task has no expected strings, so bad config never becomes a result', async () => {
+    const set = { name: 'v', scorer: fetchScorer, tasks: [{ id: 'a', args: () => [] }] };
+    await expect(runSet({ set, buildDir: '/nonexistent', runsDir: '/nonexistent' })).rejects.toThrow(/2-3 non-empty/);
+  });
+  it('still accepts an unscored set without expected strings', async () => {
+    const set = { name: 'v', tasks: [{ id: 'a', args: () => [] }] };
+    await expect(runSet({ set, buildDir: '/nonexistent', runsDir: '/nonexistent' })).rejects.not.toThrow(/2-3 non-empty/);
   });
   it('never scores correct when called with an empty or blank expected list', () => {
     for (const contains of [[], ['']]) {
