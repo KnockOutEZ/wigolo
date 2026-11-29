@@ -143,7 +143,7 @@ describe.runIf(HAS_PS)('runStep', () => {
   });
 });
 
-describe('cleanup', () => {
+describe.runIf(HAS_PS)('cleanup', () => {
   it('kills a child that keeps writing into the temp root before removing it, so nothing recreates the root', async () => {
     const out = join(root, 'home', 'out.log');
     fake(`const c = require('child_process').spawn(process.execPath, ['-e',
