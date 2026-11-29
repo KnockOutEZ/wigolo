@@ -20,6 +20,7 @@ export const METRICS: Record<string, MetricRule> = {
   'summary.fetch.p95Ms': { direction: 'lower-better', gate: false },
   'summary.offtopic.offTopic': { direction: 'lower-better', gate: true },
   'summary.offtopic.onTopic': { direction: 'higher-better', gate: false },
+  'summary.offtopic.unjudged': { direction: 'lower-better', gate: false },
   'summary.offtopic.noResults': { direction: 'lower-better', gate: false },
   'summary.offtopic.failed': { direction: 'lower-better', gate: false },
 };

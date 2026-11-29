@@ -22,6 +22,12 @@ describe('off-topic scorer', () => {
     expect(score(trace({ results: onTopic, engines_used: ['duckduckgo'] }))).toBe('on_topic');
   });
 
+  it('labels a set too small for the check as unjudged, never as on-topic', () => {
+    // Two junk pages came back live for a compiler error query; the check cannot judge under three.
+    const two = [hit('Error - Wikipedia'), hit('ERROR | meaning in the Cambridge Dictionary')];
+    expect(score(trace({ results: two }))).toBe('unjudged');
+  });
+
   it('scores junk returned as results as off-topic, because that is the failure the gate holds at zero', () => {
     expect(score(trace({ status: 'ok', results: junk, engines_used: ['bing'] }))).toBe('off_topic');
   });
@@ -54,13 +60,13 @@ describe('off-topic scorer', () => {
   });
 
   it('summarizes the four counts', () => {
-    const s = offTopicScorer.summarize(['off_topic', 'on_topic', 'on_topic', 'no_results', 'failed'].map((outcome) => ({ outcome, durationMs: 1 })));
-    expect(s).toEqual({ 'offtopic.offTopic': 1, 'offtopic.onTopic': 2, 'offtopic.noResults': 1, 'offtopic.failed': 1 });
+    const s = offTopicScorer.summarize(['off_topic', 'on_topic', 'on_topic', 'unjudged', 'no_results', 'failed'].map((outcome) => ({ outcome, durationMs: 1 })));
+    expect(s).toEqual({ 'offtopic.offTopic': 1, 'offtopic.onTopic': 2, 'offtopic.unjudged': 1, 'offtopic.noResults': 1, 'offtopic.failed': 1 });
   });
 
   it('gates the off-topic count lower-better and leaves the others ungated', () => {
     expect(METRICS['summary.offtopic.offTopic']).toEqual({ direction: 'lower-better', gate: true });
-    for (const k of ['onTopic', 'noResults', 'failed']) expect(METRICS[`summary.offtopic.${k}`]?.gate).toBe(false);
+    for (const k of ['onTopic', 'unjudged', 'noResults', 'failed']) expect(METRICS[`summary.offtopic.${k}`]?.gate).toBe(false);
   });
 });
 

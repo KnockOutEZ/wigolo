@@ -1,4 +1,4 @@
-import { isOffQuerySet } from '../../src/search/core/off-query.js';
+import { isOffQuerySet, MIN_SET_SIZE } from '../../src/search/core/off-query.js';
 import type { RawSearchResult } from '../../src/types.js';
 import type { RefereeTask, Scorer, Trace } from './types.js';
 
@@ -7,10 +7,12 @@ import type { RefereeTask, Scorer, Trace } from './types.js';
  * - failed: no parseable JSON (crash, timeout, non-JSON output) or a tool error with no results.
  * - no_results: the search answered with an empty set (every engine empty, or every engine failed and said so).
  * - off_topic: results came back and search's own set-level lexical check calls the returned set off-topic.
- * - on_topic: results came back and the check does not call them off-topic (it does not judge sets under 3 results).
+ * - unjudged: results came back but fewer than the check can judge (it needs at least three); not counted as on-topic.
+ * - on_topic: at least three results came back and the check does not call them off-topic. The check is lexical and
+ *   lenient, so this undercounts junk.
  * Results are judged whenever they were returned, even on a non-zero exit, because the caller still received them.
  */
-export type OffTopicOutcome = 'no_results' | 'on_topic' | 'off_topic' | 'failed';
+export type OffTopicOutcome = 'no_results' | 'on_topic' | 'off_topic' | 'unjudged' | 'failed';
 
 interface SearchResult {
   error?: unknown;
@@ -31,6 +33,7 @@ export function scoreOffTopic(task: RefereeTask, trace: Trace): OffTopicOutcome 
   if (!r) return 'failed';
   const results = Array.isArray(r.results) ? (r.results as Array<Record<string, unknown>>) : [];
   if (results.length === 0) return r.error ? 'failed' : 'no_results';
+  if (results.length < MIN_SET_SIZE) return 'unjudged';
   const shaped = results.map((x): RawSearchResult => ({
     title: str(x.title), snippet: str(x.snippet), url: str(x.url), relevance_score: 0, engine: '',
   }));
@@ -58,6 +61,7 @@ export const offTopicScorer: Scorer = {
     return {
       'offtopic.offTopic': count('off_topic'),
       'offtopic.onTopic': count('on_topic'),
+      'offtopic.unjudged': count('unjudged'),
       'offtopic.noResults': count('no_results'),
       'offtopic.failed': count('failed'),
     };
