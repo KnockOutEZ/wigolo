@@ -139,7 +139,7 @@ describe('isOffQuerySet — must not fire', () => {
   it.each([
     ['한국어', ['한국의 언어', 'x', 'x']],
     ['서울에서 갈만한 곳', ['서울 가볼만한 곳', '서울 여행 추천', '서울 명소']],
-    ['먹었습니다', ['먹다 활용', '먹다 변형', '동사 활용']],
+    ['먹었습니다', ['밥을 먹었어요', '먹었다 활용', '동사 활용']],
   ])('passes Korean query %s whose results inflect it differently', (q, titles) => {
     expect(isOffQuerySet(q, titles.map((t, i) => r(t, 'x', `https://k.test/${i}`)))).toBe(false);
   });
@@ -164,11 +164,6 @@ describe('isOffQuerySet — must not fire', () => {
     expect(isOffQuerySet('C++', JUNK)).toBe(true);
   });
 
-  it('exempts Lao and Hangul queries against an English-only set (cross-language)', () => {
-    const english = [1, 2, 3].map((i) => r('Weather forecast', 'Rain', `https://w.test/${i}`));
-    expect(isOffQuerySet('ອາກາດ', english)).toBe(false);
-    expect(isOffQuerySet('날씨', english)).toBe(false);
-  });
 
   it('does not let Latin URLs make a Latin query judgeable against a Japanese-only set', () => {
     const ja = [1, 2, 3].map((i) => r('東京の天気', '週間予報', `https://site.example.jp/${i}`));
@@ -196,17 +191,108 @@ describe('isOffQuerySet — must not fire', () => {
     expect(isOffQuerySet('', JUNK)).toBe(false);
   });
 
-  it('does not count a query token whose script the set never uses (cross-language results)', () => {
-    const english = [
-      r('Tokyo weather forecast', 'Rain tomorrow', 'https://w.test/1'),
-      r('Weather in Tokyo', 'Sunny', 'https://w.test/2'),
-      r('Tokyo 14 day forecast', 'Cloudy', 'https://w.test/3'),
-    ];
-    expect(isOffQuerySet('東京 天気', english)).toBe(false);
-  });
-
   it('still judges the tokens it can read in a mixed-script query', () => {
     expect(isOffQuerySet('東京 weather', JUNK)).toBe(true);
+  });
+});
+
+describe('isOffQuerySet — recall (#766): corrected, reordered and variant-spelled sets are kept', () => {
+  const set3 = (titles: string[]) => titles.map((t, i) => r(t, 'x', `https://v.test/${i}`));
+
+  it.each([
+    ['pyhton', ['Python (programming language) - Wikipedia', 'Welcome to Python.org', 'Python Tutorial']],
+    ['javascirpt', ['JavaScript | MDN', 'JavaScript Guide', 'JavaScript reference']],
+    ['k8s', ['Kubernetes', 'Production-Grade Container Orchestration', 'Kubernetes Documentation']],
+    ['k8s cheatsheet', ['kubectl Quick Reference | Kubernetes', 'kubectl commands', 'Kubernetes docs']],
+    ['i18n', ['Internationalization guide', 'Locale formats', 'Translations']],
+  ])('keeps an engine-corrected spelling: %s', (q, titles) => {
+    expect(isOffQuerySet(q, set3(titles))).toBe(false);
+  });
+
+  it.each([1, 2])('keeps a set whose correct hit sits at index %i ahead of a junk tail', (at) => {
+    const set = [...JUNK, r('Stamp collecting', 'x', 'https://b.test/2'), r('Bread baking', 'x', 'https://c.test/3')];
+    set.splice(at, 0, r('Rust programming language', 'x', 'https://rust.test/'));
+    expect(isOffQuerySet('rust', set)).toBe(false);
+  });
+
+  it.each([
+    ['مَدْرَسَة', 'مدرسة'],
+    ['اسعار', 'أسعار'],
+    ['احمد', 'أحمد'],
+    ['שָׁלוֹם', 'שלום'],
+    ['kirmizi', 'Kırmızı'],
+    ['KIRMIZI', 'İstanbul kırmızı'],
+    ['rechtsschutzversicherung', 'Rechtsschutz-Versicherung'],
+  ])('folds spelling variants: %s matches %s', (q, title) => {
+    expect(isOffQuerySet(q, set3([1, 2, 3].map((i) => `${title} ${i}`)))).toBe(false);
+  });
+});
+
+describe('isOffQuerySet — precision (#766): junk sets are dropped', () => {
+  const PRINTER = [
+    r('HP LaserJet driver download', 'Install the latest printer driver.', 'https://support.test/1'),
+    r('Canon printer drivers', 'Download drivers for Windows.', 'https://canon.test/2'),
+    r('Fix printer offline error', 'Troubleshooting steps.', 'https://help.test/3'),
+  ];
+
+  it.each(['서울 날씨', 'كيفية تثبيت بايثون', '東京 天気', 'Погода в Москве', 'ອາກາດ'])(
+    'drops a set with none of the script of an all-%s query',
+    (q) => {
+      expect(isOffQuerySet(q, PRINTER)).toBe(true);
+    },
+  );
+
+  it.each([
+    ['new rust release notes', ['Breaking news today', 'World news roundup', 'Local news and weather']],
+    ['macos os version check', ['Latest posts', 'Hidden costs of owning a car', 'Popular posts this week']],
+  ])('matches short tokens as whole words only: %s', (q, titles) => {
+    expect(isOffQuerySet(q, titles.map((t, i) => r(t, 'x', `https://n.test/${i}`)))).toBe(true);
+  });
+
+  it('drops two-letter words when the query has longer ones', () => {
+    const titles = ['Go karting near you', 'Where to go this summer', 'Go big or go home'];
+    expect(isOffQuerySet('go struct tags', titles.map((t, i) => r(t, 'x', `https://g.test/${i}`)))).toBe(true);
+  });
+
+  it.each([
+    ['https://github.com/vercel/next.js/issues/48748', '.com'],
+    ['https://www.python.org/downloads/release/python-3120/', '.org'],
+  ])('ignores URL parts in a pasted URL query: %s', (q, tld) => {
+    const set = JUNK.map((x) => ({ ...x, url: x.url.replace('.test', tld) }));
+    expect(isOffQuerySet(q, set)).toBe(true);
+  });
+
+  it.each([
+    'comment configurer le pare-feu de linux',
+    'configurer le pare-feu pour les serveurs linux',
+    'como instalar el controlador de la impresora',
+    'can you tell me if my rust code is safe',
+    'wie installiere ich docker auf ubuntu',
+    'onde comprar notebook barato',
+    'come configurare il router wifi',
+  ])('does not let function words carry the set: %s', (q) => {
+    // ("Compare fares" is left out: a 4-letter token like "pare" still matches inside "compare".)
+    const set = JUNK.filter((_, i) => i !== 1).map((x) => ({
+      ...x,
+      snippet: `${x.snippet} Pour les vacances avec des amis. Cómo llegar: los mejores precios para la ciudad. You can tell me if my order is late. Wie ich auf Reisen Geld behalte. Onde ficar. Come arrivare.`,
+    }));
+    expect(isOffQuerySet(q, set)).toBe(true);
+  });
+
+  it('does not let Russian function words carry a Russian set', () => {
+    const set = [
+      r('Как приготовить борщ', 'Рецепт на каждый день', 'https://ru.test/1'),
+      r('Погода на неделю', 'Прогноз и осадки', 'https://ru.test/2'),
+      r('Купить диван в рассрочку', 'Скидки на мебель', 'https://ru.test/3'),
+    ];
+    expect(isOffQuerySet('как установить и настроить nginx на ubuntu', set)).toBe(true);
+  });
+
+  it.each([
+    ['서울 오류 해결', ['서비스 이용 안내', '오늘의 운세', '해외 여행 정보', '서비스 요금', '오늘 뉴스', '서울에서 맛집']],
+    ['리액트 상태 관리', ['상승 종목 분석', '리그 순위', '관광 명소']],
+  ])('does not match a Korean query on a shared first syllable: %s', (q, titles) => {
+    expect(isOffQuerySet(q, titles.map((t, i) => r(t, 'x', `https://k.test/${i}`)))).toBe(true);
   });
 });
 
