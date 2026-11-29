@@ -101,4 +101,11 @@ curl -s -H "Authorization: Bearer $WIGOLO_API_TOKEN" http://<host>:3333/v1/tools
 
 Non-2xx responses carry a consistent JSON body: `error` (message), `error_reason` (stable machine code, e.g. `unauthorized`, `host_not_allowed`), and where relevant a `hint` naming the exact env var or flag to fix it. Degraded-but-successful tool calls stay 2xx with in-body `warning`/`error` fields — inspect those rather than relying on status codes alone.
 
+`POST /v1/search` maps the search `status` to the HTTP status:
+
+| `status` | HTTP | Body |
+|---|---|---|
+| `ok`, `partial`, `empty` | 200 | The search response. `partial` and `empty` carry a `reason`. |
+| `failed` | 502 | The full search response (`results`, `status`, `reason`, `engine_telemetry`, ...) plus `ok: false`, `error` (message), `error_reason` (the same code as `reason`: `all_engines_failed`, `some_engines_failed` or `off_query`) and `stage: "search"`. |
+
 [← Docs index](./README.md) · [Next: SDKs](./sdks.md)

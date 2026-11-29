@@ -43,3 +43,9 @@ export function withSearchStatus(
   const { status: _s, reason: _r, ...rest } = r.data;
   return { ok: true, data: { ...computeSearchStatus(rest, counts), ...rest } };
 }
+
+// A search is a tool error only when it failed; partial and empty are
+// successes. A body without a status keeps the older rule (a set `error`).
+export function isSearchError(data: Pick<SearchOutput, 'status' | 'error'>): boolean {
+  return data.status !== undefined ? data.status === 'failed' : !!data.error;
+}

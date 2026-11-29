@@ -30,6 +30,7 @@ import {
   notImplemented,
   statusForStageResult,
   statusForSearchData,
+  searchFailedSentence,
   statusForCrawlCacheError,
 } from './errors.js';
 
@@ -126,7 +127,14 @@ async function dispatchSearch(input: SearchInput, ctx: DispatchContext): Promise
   // keyless ladder inside the handler.
   const r = await handleSearch(input, searchEngines, router, backendStatus, undefined as unknown as SamplingCapableServer);
   if (!r.ok) return stageFailure(r);
-  const remap = statusForSearchData(r.data as { error?: unknown; warning?: unknown });
+  const remap = statusForSearchData(r.data);
+  if (remap !== null && r.data.status === 'failed') {
+    // The full search body stays, so a client still reads reason + telemetry.
+    return {
+      status: remap,
+      body: { ...r.data, ...errorEnvelope(r.data.reason ?? 'search_failed', searchFailedSentence(r.data.reason), { stage: 'search' }) },
+    };
+  }
   if (remap !== null) {
     const data = r.data as { error?: string };
     return {
