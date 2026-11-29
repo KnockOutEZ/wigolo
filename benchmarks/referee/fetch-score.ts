@@ -18,10 +18,12 @@ export function scoreFetch(task: RefereeTask, trace: Trace, probe: { dead: boole
   const text = norm(typeof r.markdown === 'string' ? r.markdown : '');
   if (!trace.ok || r.error || (typeof r.http_status === 'number' && r.http_status >= 400) || text === '') return 'honestFailure';
   const { contains = [], blockMarker } = task.expected ?? {};
-  if (blockMarker && text.includes(norm(blockMarker))) return 'wrongAsSuccess';
-  const hits = contains.filter((c) => text.includes(norm(c))).length;
+  const wanted = contains.map(norm).filter((c) => c !== '');
+  if (wanted.length === 0) return 'wrongAsSuccess';
+  if (blockMarker && norm(blockMarker) !== '' && text.includes(norm(blockMarker))) return 'wrongAsSuccess';
+  const hits = wanted.filter((c) => text.includes(c)).length;
   if (hits === 0) return 'wrongAsSuccess';
-  return hits === contains.length ? 'correct' : 'partial';
+  return hits === wanted.length ? 'correct' : 'partial';
 }
 
 const percentile = (sorted: number[], p: number): number =>

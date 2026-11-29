@@ -149,14 +149,29 @@ function runTask(buildDir: string, runDir: string, taskId: string, args: string[
   });
 }
 
-/** Dead means the referee itself got 404/410 or no connection. A timeout proves nothing, so it is not dead. */
+const DEAD_CODES = new Set(['ENOTFOUND', 'ECONNREFUSED']);
+
+function errorCodes(e: unknown): string[] {
+  const err = e as { code?: unknown; cause?: unknown; errors?: unknown[] } | undefined;
+  if (!err || typeof err !== 'object') return [];
+  return [
+    ...(typeof err.code === 'string' ? [err.code] : []),
+    ...errorCodes(err.cause),
+    ...(Array.isArray(err.errors) ? err.errors.flatMap(errorCodes) : []),
+  ];
+}
+
+/**
+ * Dead means the referee itself got 404/410, an unknown host (ENOTFOUND) or a refused connection.
+ * Timeouts, resets, TLS failures, redirect loops and transient DNS errors (EAI_AGAIN) prove nothing, so they are not dead.
+ */
 export async function probeDead(url: string): Promise<boolean> {
   try {
     const res = await fetch(url, { redirect: 'follow', signal: AbortSignal.timeout(10_000) });
     await res.body?.cancel();
     return res.status === 404 || res.status === 410;
   } catch (e) {
-    return (e as Error).name !== 'TimeoutError';
+    return errorCodes(e).some((c) => DEAD_CODES.has(c));
   }
 }
 
@@ -195,7 +210,13 @@ export function renderMarkdown(r: Report): string {
 
 export async function runSet(opts: RunOptions): Promise<{ runDir: string; report: Report; skipped: string[] }> {
   const { set } = opts;
-  for (const t of set.tasks) if (!SAFE_ID.test(t.id)) throw new Error(`invalid task id "${t.id}" in set ${set.name}`);
+  for (const t of set.tasks) {
+    if (!SAFE_ID.test(t.id)) throw new Error(`invalid task id "${t.id}" in set ${set.name}`);
+    const exp = t.expected;
+    if (exp && (exp.contains.length < 2 || exp.contains.length > 3 || exp.contains.some((c) => c.trim() === '') || exp.blockMarker?.trim() === '')) {
+      throw new Error(`task "${t.id}" in set ${set.name} needs 2-3 non-empty expected strings and no empty block marker`);
+    }
+  }
   const buildDir = resolve(opts.buildDir);
   const runId = opts.runId ?? findUnfinishedRun(opts.runsDir, set.name) ?? `${set.name}-${new Date().toISOString().replace(/[:.]/g, '-')}`;
   const runDir = join(opts.runsDir, runId);

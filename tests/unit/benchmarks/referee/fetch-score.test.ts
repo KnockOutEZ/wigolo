@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest';
+import { createServer, type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fetchScorer, scoreFetch } from '../../../../benchmarks/referee/fetch-score.js';
-import { runSet } from '../../../../benchmarks/referee/runner.js';
+import { runSet, probeDead } from '../../../../benchmarks/referee/runner.js';
 import { compareReports } from '../../../../benchmarks/referee/compare.js';
 import { fetchFixture } from '../../../../benchmarks/referee/sets/fetch-fixture.js';
 import type { RefereeTask, Report, Trace } from '../../../../benchmarks/referee/types.js';
@@ -69,6 +71,55 @@ fetch(process.argv[3]).then(async (r) => process.stdout.write(JSON.stringify({ m
       expect(cmp.rows.find((r) => r.metric === 'summary.fetch.wrongAsSuccess')?.mark).toBe('regression');
     } finally {
       rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
+
+const listen = (handler: Parameters<typeof createServer>[1]): Promise<Server> =>
+  new Promise((ok) => { const srv = createServer(handler); srv.listen(0, '127.0.0.1', () => ok(srv)); });
+const urlOf = (srv: Server): string => `http://127.0.0.1:${(srv.address() as AddressInfo).port}/x`;
+
+describe('dead-URL probe', () => {
+  it('treats 404 and 410 as dead but a 500 as alive', async () => {
+    const srv = await listen((req, res) => res.writeHead(req.url === '/x' ? 410 : 500).end());
+    try {
+      expect(await probeDead(urlOf(srv))).toBe(true);
+      expect(await probeDead(urlOf(srv).replace('/x', '/y'))).toBe(false);
+    } finally { srv.close(); }
+  });
+
+  it('does not call a reset connection dead, since anti-bot walls do that to live pages', async () => {
+    const srv = await listen((req) => req.socket.destroy());
+    try { expect(await probeDead(urlOf(srv))).toBe(false); } finally { srv.close(); }
+  });
+
+  it('does not call a redirect loop dead', async () => {
+    const srv = await listen((_req, res) => res.writeHead(302, { location: '/x' }).end());
+    try { expect(await probeDead(urlOf(srv))).toBe(false); } finally { srv.close(); }
+  });
+
+  it('calls a refused connection dead', async () => {
+    const srv = await listen((_req, res) => res.end());
+    const url = urlOf(srv);
+    await new Promise((ok) => srv.close(ok));
+    expect(await probeDead(url)).toBe(true);
+  });
+});
+
+describe('expected-string validation', () => {
+  const withExpected = (contains: string[], blockMarker?: string) => ({
+    name: 'v', tasks: [{ id: 'a', args: () => [], expected: { contains, blockMarker } }],
+  });
+  it.each([[[]], [['only one']], [['a', '']], [['a', '  ']], [['a', 'b', 'c', 'd']]])('rejects %j at set load', async (contains) => {
+    await expect(runSet({ set: withExpected(contains), buildDir: '/nonexistent', runsDir: '/nonexistent' })).rejects.toThrow(/2-3 non-empty/);
+  });
+  it('rejects an empty block marker', async () => {
+    await expect(runSet({ set: withExpected(['a', 'b'], ''), buildDir: '/nonexistent', runsDir: '/nonexistent' })).rejects.toThrow(/2-3 non-empty/);
+  });
+  it('never scores correct when called with an empty or blank expected list', () => {
+    for (const contains of [[], ['']]) {
+      const t: RefereeTask = { id: 't', args: () => [], expected: { contains } };
+      expect(scoreFetch(t, read('anything at all'), { dead: false })).toBe('wrongAsSuccess');
     }
   });
 });
