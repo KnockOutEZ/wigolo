@@ -12,4 +12,10 @@ export const METRICS: Record<string, MetricRule> = {
   'summary.failed': { direction: 'lower-better', gate: true },
   'summary.total': { direction: 'higher-better', gate: false },
   'summary.durationMs': { direction: 'lower-better', gate: false },
+  'summary.fetch.wrongAsSuccess': { direction: 'lower-better', gate: true },
+  'summary.fetch.correct': { direction: 'higher-better', gate: true },
+  'summary.fetch.partial': { direction: 'higher-better', gate: false },
+  'summary.fetch.honestFailure': { direction: 'lower-better', gate: false },
+  'summary.fetch.medianMs': { direction: 'lower-better', gate: false },
+  'summary.fetch.p95Ms': { direction: 'lower-better', gate: false },
 };

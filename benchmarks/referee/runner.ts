@@ -149,24 +149,47 @@ function runTask(buildDir: string, runDir: string, taskId: string, args: string[
   });
 }
 
+/** Dead means the referee itself got 404/410 or no connection. A timeout proves nothing, so it is not dead. */
+export async function probeDead(url: string): Promise<boolean> {
+  try {
+    const res = await fetch(url, { redirect: 'follow', signal: AbortSignal.timeout(10_000) });
+    await res.body?.cancel();
+    return res.status === 404 || res.status === 410;
+  } catch (e) {
+    return (e as Error).name !== 'TimeoutError';
+  }
+}
+
 function summarize(runId: string, set: RefereeSet, buildDir: string, traces: Trace[]): Report {
   const failed = traces.filter((t) => !t.ok).length;
+  const outcomes = new Map<string, string>();
+  if (set.scorer) {
+    for (const task of set.tasks) {
+      const trace = traces.find((t) => t.taskId === task.id);
+      if (trace) outcomes.set(task.id, set.scorer.score(task, trace, { dead: trace.dead === true }));
+    }
+  }
+  const scores = set.scorer
+    ? set.scorer.summarize(traces.map((t) => ({ outcome: outcomes.get(t.taskId) ?? '', durationMs: t.durationMs })))
+    : {};
   return {
     runId, set: set.name, date: new Date().toISOString(), version: buildVersion(buildDir), build: buildDir,
     machine: { os: `${platform()} ${release()}`, arch: arch(), node: process.version, cpus: cpus().length },
-    summary: { total: traces.length, passed: traces.length - failed, failed, durationMs: traces.reduce((s, t) => s + t.durationMs, 0) },
-    tasks: traces.map(({ taskId, ok, exitCode, durationMs }) => ({ taskId, ok, exitCode, durationMs })),
+    summary: { total: traces.length, passed: traces.length - failed, failed, durationMs: traces.reduce((s, t) => s + t.durationMs, 0), ...scores },
+    tasks: traces.map(({ taskId, ok, exitCode, durationMs }) => ({ taskId, ok, exitCode, durationMs, ...(outcomes.has(taskId) ? { outcome: outcomes.get(taskId) } : {}) })),
   };
 }
 
 export function renderMarkdown(r: Report): string {
-  const rows = r.tasks.map((t) => `| ${t.taskId} | ${t.ok ? 'pass' : 'FAIL'} | ${t.exitCode ?? 'killed'} | ${t.durationMs} |`);
+  const scored = r.tasks.some((t) => t.outcome !== undefined);
+  const rows = r.tasks.map((t) => `| ${t.taskId} | ${t.ok ? 'pass' : 'FAIL'} | ${t.exitCode ?? 'killed'} | ${t.durationMs} |${scored ? ` ${t.outcome} |` : ''}`);
+  const scores = Object.entries(r.summary).filter(([k]) => k.includes('.')).map(([k, v]) => `- ${k}: ${v}`);
   return [
     `# Referee run ${r.runId}`, '',
     `- Set: ${r.set}`, `- Date: ${r.date}`, `- Version: ${r.version}`,
     `- Machine: ${r.machine.os} ${r.machine.arch}, node ${r.machine.node}, ${r.machine.cpus} cpus`,
-    `- Passed: ${r.summary.passed}/${r.summary.total}`, '',
-    '| Task | Result | Exit | ms |', '| --- | --- | --- | --- |', ...rows, '',
+    `- Passed: ${r.summary.passed}/${r.summary.total}`, ...scores, '',
+    `| Task | Result | Exit | ms |${scored ? ' Outcome |' : ''}`, `| --- | --- | --- | --- |${scored ? ' --- |' : ''}`, ...rows, '',
   ].join('\n');
 }
 
@@ -192,8 +215,9 @@ export async function runSet(opts: RunOptions): Promise<{ runDir: string; report
   seedModels(runDir);
 
   const server = createServer((req, res) => {
-    const body = set.fixtures?.[req.url ?? ''];
-    res.writeHead(body === undefined ? 404 : 200, { 'content-type': 'text/html' }).end(body ?? '');
+    const fx = set.fixtures?.[req.url ?? ''];
+    const { status, body } = fx === undefined ? { status: 404, body: '' } : typeof fx === 'string' ? { status: 200, body: fx } : fx;
+    res.writeHead(status, { 'content-type': 'text/html' }).end(body);
   });
   await new Promise<void>((ok) => server.listen(0, '127.0.0.1', ok));
   const baseUrl = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
@@ -209,7 +233,9 @@ export async function runSet(opts: RunOptions): Promise<{ runDir: string; report
         skipped.push(task.id);
         continue;
       }
+      const dead = task.url ? await probeDead(task.url({ baseUrl })) : undefined;
       const trace = await runTask(buildDir, runDir, task.id, task.args({ baseUrl }), opts.taskTimeoutMs ?? 120_000);
+      if (dead) trace.dead = true;
       writeAtomic(file, JSON.stringify(trace, null, 2));
       traces.push(trace);
     }
