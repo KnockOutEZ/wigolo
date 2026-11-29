@@ -66,6 +66,7 @@ function classifyError(message: string | undefined): { code: string; httpStatus:
   if (typeof message !== 'string' || message.length === 0) {
     return { code: 'error', httpStatus: null };
   }
+  if (message.startsWith('off_query')) return { code: 'off_query', httpStatus: null };
   const httpMatch = message.match(/\b(\d{3})\b/);
   if (httpMatch) {
     const status = Number(httpMatch[1]);

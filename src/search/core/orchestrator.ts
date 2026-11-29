@@ -25,6 +25,7 @@ import { lexicalAlignment } from './lexical-alignment.js';
 import { detectRareTerms, rareTermFactor, isRareTermMiss } from './rare-terms.js';
 import { resolveTimeRange, isDatedOutOfWindow, type TimeRange } from './time-range.js';
 import { getConfig } from '../../config.js';
+import { guardOffQuery, OFF_QUERY_REASON } from './off-query.js';
 
 // Hosts matching this regex are demoted when the query is ≤2 tokens — short
 // brand-name queries like "next" tend to surface retail collisions
@@ -335,6 +336,27 @@ function isEngineFilterRecognisedAnywhere(allowlist: string[]): boolean {
   );
 }
 
+function withOffQueryReason(
+  results: RawSearchResult[],
+  outcomes: EngineOutcome[],
+  pool: EnginePoolHealth | undefined,
+): EnginePoolHealth | undefined {
+  if (
+    results.length > 0 ||
+    !outcomes.some((o) => o.offQuery) ||
+    outcomes.some((o) => o.ok && o.results.length > 0)
+  ) {
+    return pool;
+  }
+  const reasons = pool?.reasons ?? [];
+  return {
+    healthy: pool?.healthy ?? 0,
+    total: pool?.total ?? outcomes.length,
+    degraded: true,
+    reasons: reasons.includes(OFF_QUERY_REASON) ? reasons : [...reasons, OFF_QUERY_REASON],
+  };
+}
+
 export async function runV1Search(
   input: OrchestratorInput,
   opts: RunV1SearchOptions = {},
@@ -478,7 +500,9 @@ export async function runV1Search(
   // so engines that honour it narrow at the source; applyDomainFilters below is
   // still the hard post-filter safety net.
   const primaryDispatchQuery = engineQuery + siteScopeSuffix(input.includeDomains);
-  const outcomes = await runEnginesParallel(entries, primaryDispatchQuery, options, runOptions);
+  const runGuarded = async (...a: Parameters<typeof runEnginesParallel>) =>
+    guardOffQuery(query, await runEnginesParallel(...a));
+  const outcomes = await runGuarded(entries, primaryDispatchQuery, options, runOptions);
 
   const wantsRecency =
     vertical === 'news' || hasDateBound || hasTemporalIntent(query);
@@ -656,7 +680,7 @@ export async function runV1Search(
       input.excludeDomains,
     );
     if (preBackfill.length < requestedMax) {
-      const backfillOutcomes = await runEnginesParallel(entries, engineQuery, options, runOptions);
+      const backfillOutcomes = await runGuarded(entries, engineQuery, options, runOptions);
       allOutcomes.push(...backfillOutcomes);
       wavedEntries.push(...entries);
     }
@@ -735,7 +759,7 @@ export async function runV1Search(
       dispatched: outcomes.length,
       recoveryEngines: recoveryEntries.map((e) => e.engine.name),
     });
-    const recoveryOutcomes = await runEnginesParallel(
+    const recoveryOutcomes = await runGuarded(
       recoveryEntries,
       primaryDispatchQuery,
       options,
@@ -791,7 +815,7 @@ export async function runV1Search(
         count: merged.length,
         floor: starvationFloor,
       });
-      const generalOutcomes = await runEnginesParallel(
+      const generalOutcomes = await runGuarded(
         generalEntries,
         engineQuery,
         options,
@@ -947,13 +971,23 @@ export async function runV1Search(
     }
     if (!skipFallback) {
       log.info('vertical degraded, falling back to general', { from: vertical });
-      return runV1Search({ ...input, category: 'general' }, { _isFallback: true });
+      const fb = await runV1Search({ ...input, category: 'general' }, { _isFallback: true });
+      // Keep this vertical's dropped sets visible; the reason follows the combined result.
+      const dropped = allOutcomes.filter((o) => o.offQuery);
+      const outcomes = [...dropped, ...fb.outcomes];
+      const counted = fb.pool_degraded
+        ? { ...fb.pool_degraded, total: fb.pool_degraded.total + dropped.length }
+        : undefined;
+      const pool = withOffQueryReason(fb.results, outcomes, counted);
+      return { ...fb, outcomes, ...(pool ? { pool_degraded: pool } : {}) };
     }
     log.info(
       'vertical degraded; engineFilter matches no general engine — skipping fallback to keep the filter restricted',
       { from: vertical },
     );
   }
+
+  poolDegraded = withOffQueryReason(results, allOutcomes, poolDegraded);
 
   return {
     vertical,

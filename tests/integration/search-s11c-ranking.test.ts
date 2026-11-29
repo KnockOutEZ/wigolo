@@ -142,13 +142,13 @@ describe('S11c integration — tool-boundary observable behaviour', () => {
           seenQueries.push(q);
           if (callCount === 1) {
             // Sparse initial result
-            return [makeResult('mock', 'https://result.test/a', 'a', 'body')];
+            return [makeResult('mock', 'https://result.test/a', 'a', 'RAG tutorial body')];
           }
           // Expanded query brings in more results
           return [
-            makeResult('mock', 'https://result.test/b', 'b', 'body'),
-            makeResult('mock', 'https://result.test/c', 'c', 'body'),
-            makeResult('mock', 'https://result.test/d', 'd', 'body'),
+            makeResult('mock', 'https://result.test/b', 'b', 'RAG tutorial body'),
+            makeResult('mock', 'https://result.test/c', 'c', 'RAG tutorial body'),
+            makeResult('mock', 'https://result.test/d', 'd', 'RAG tutorial body'),
           ];
         }),
       };
@@ -185,11 +185,11 @@ describe('S11c integration — tool-boundary observable behaviour', () => {
         search: vi.fn(async () => {
           callCount += 1;
           return [
-            makeResult('mock', 'https://r.test/1', '1', 'body'),
-            makeResult('mock', 'https://r.test/2', '2', 'body'),
-            makeResult('mock', 'https://r.test/3', '3', 'body'),
-            makeResult('mock', 'https://r.test/4', '4', 'body'),
-            makeResult('mock', 'https://r.test/5', '5', 'body'),
+            makeResult('mock', 'https://r.test/1', '1', 'RAG tutorial body'),
+            makeResult('mock', 'https://r.test/2', '2', 'RAG tutorial body'),
+            makeResult('mock', 'https://r.test/3', '3', 'RAG tutorial body'),
+            makeResult('mock', 'https://r.test/4', '4', 'RAG tutorial body'),
+            makeResult('mock', 'https://r.test/5', '5', 'RAG tutorial body'),
           ];
         }),
       };
@@ -223,7 +223,7 @@ describe('S11c integration — tool-boundary observable behaviour', () => {
           // Sparse return so the threshold *would* trigger if a rewrite were
           // available — but the query has no expandable token, so the
           // provider must not retry.
-          return [makeResult('mock', 'https://r.test/lonely', 'a', 'body')];
+          return [makeResult('mock', 'https://r.test/lonely', 'a', 'RAG tutorial body')];
         }),
       };
       verticalState.general = [{ engine }];
@@ -244,10 +244,10 @@ describe('S11c integration — tool-boundary observable behaviour', () => {
     it('utm-tagged and untagged variants merge into one row in the final result list', async () => {
       verticalState.general = [
         makeEntry('a', [
-          makeResult('a', 'https://foo.test/x?utm_source=alpha', 'page x', 'body'),
+          makeResult('a', 'https://foo.test/x?utm_source=alpha', 'page x', 'RAG tutorial body'),
         ]),
         makeEntry('b', [
-          makeResult('b', 'https://foo.test/x', 'page x', 'body'),
+          makeResult('b', 'https://foo.test/x', 'page x', 'RAG tutorial body'),
         ]),
       ];
 
@@ -266,13 +266,13 @@ describe('S11c integration — tool-boundary observable behaviour', () => {
     it('AMP, mobile, trailing-slash, and protocol variants all merge across engines', async () => {
       verticalState.general = [
         makeEntry('a', [
-          makeResult('a', 'https://foo.test/amp/x', 'amp', 'body'),
+          makeResult('a', 'https://foo.test/amp/x', 'amp', 'RAG tutorial body'),
         ]),
         makeEntry('b', [
-          makeResult('b', 'http://m.foo.test/x/', 'mobile', 'body'),
+          makeResult('b', 'http://m.foo.test/x/', 'mobile', 'RAG tutorial body'),
         ]),
         makeEntry('c', [
-          makeResult('c', 'https://www.foo.test/x', 'desktop', 'body'),
+          makeResult('c', 'https://www.foo.test/x', 'desktop', 'RAG tutorial body'),
         ]),
       ];
 
@@ -291,8 +291,8 @@ describe('S11c integration — tool-boundary observable behaviour', () => {
     it('distinct paths under the same host stay separate (negative case)', async () => {
       verticalState.general = [
         makeEntry('a', [
-          makeResult('a', 'https://foo.test/x', 'x', 'body'),
-          makeResult('a', 'https://foo.test/y', 'y', 'body'),
+          makeResult('a', 'https://foo.test/x', 'x', 'RAG tutorial body'),
+          makeResult('a', 'https://foo.test/y', 'y', 'RAG tutorial body'),
         ]),
       ];
 

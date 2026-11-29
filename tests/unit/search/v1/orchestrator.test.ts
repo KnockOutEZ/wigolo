@@ -84,7 +84,7 @@ function makeMockEngine(cfg: MockEngineConfig): {
   spy: ReturnType<typeof vi.fn>;
 } {
   const spy = vi.fn(
-    async (_q: string, _opts?: SearchEngineOptions): Promise<RawSearchResult[]> => {
+    async (q: string, _opts?: SearchEngineOptions): Promise<RawSearchResult[]> => {
       if (cfg.shouldSkip) {
         const err = new Error(`breaker open for engine ${cfg.name}`);
         err.name = 'BreakerOpenError';
@@ -93,7 +93,9 @@ function makeMockEngine(cfg: MockEngineConfig): {
       if (cfg.shouldFail) {
         throw new Error(cfg.failError ?? 'engine failed');
       }
-      return cfg.results ?? [];
+      // A real engine's hits relate to the query; the off-query set check
+      // would otherwise (correctly) drop these synthetic placeholder sets.
+      return (cfg.results ?? []).map((r) => ({ ...r, snippet: `${r.snippet} ${q}` }));
     },
   );
   return {
@@ -1674,5 +1676,37 @@ describe('runV1Search — engineFilter (search_engines parameter)', () => {
     expect(mojeekSpy).toHaveBeenCalledOnce();
     expect(bingSpy).not.toHaveBeenCalled();
     expect(ddgSpy).not.toHaveBeenCalled();
+  });
+});
+
+describe('runV1Search — off-query drops across the general fallback', () => {
+  const junk = (e: string) =>
+    ['Best lasagna recipe', 'Cheap flights to Lisbon', 'Garden furniture sale', 'Celebrity gossip'].map(
+      (t, i) => makeResult(e, `https://junk.test/${e}/${i}`, t),
+    );
+  const raw = (name: string, results: RawSearchResult[]): EngineEntry => ({
+    engine: { name, search: vi.fn(async () => results) },
+  });
+
+  it('keeps the vertical\'s dropped sets and reports off_query when the fallback is empty too', async () => {
+    verticalState.code = [raw('codeeng', junk('codeeng'))];
+    verticalState.general = [raw('geneng', junk('geneng'))];
+    const out = await runV1Search({ query: 'typescript generics tutorial', category: 'code', maxResults: 10 });
+    expect(out.results).toEqual([]);
+    expect(out.outcomes.filter((o) => o.offQuery).map((o) => o.engine).sort()).toEqual(['codeeng', 'geneng']);
+    expect(out.pool_degraded?.reasons).toContain('off_query');
+    // both dispatched engines count, not just the fallback's
+    expect(out.pool_degraded?.total).toBe(2);
+  });
+
+  it('does not report off_query when the fallback finds real results', async () => {
+    verticalState.code = [raw('codeeng', junk('codeeng'))];
+    verticalState.general = [
+      raw('geneng', [1, 2, 3].map((i) => makeResult('geneng', `https://ts.test/${i}`, `TypeScript generics tutorial ${i}`))),
+    ];
+    const out = await runV1Search({ query: 'typescript generics tutorial', category: 'code', maxResults: 10 });
+    expect(out.results.length).toBeGreaterThan(0);
+    expect(out.outcomes.some((o) => o.engine === 'codeeng' && o.offQuery)).toBe(true);
+    expect(out.pool_degraded?.reasons ?? []).not.toContain('off_query');
   });
 });
