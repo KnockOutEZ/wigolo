@@ -4,7 +4,10 @@ export interface RefereeTask {
   args: (ctx: { baseUrl: string }) => string[];
   /** The page under test. When given, the referee probes it directly to tell a dead URL from a bad read. */
   url?: (ctx: { baseUrl: string }) => string;
-  /** 2-3 strings a correct read must contain, and the one string that marks a block or consent page. Used by scorers. */
+  /**
+   * 2-3 strings a correct read must contain, and the one string that marks a block or consent page. Used by scorers.
+   * Write them as the text a reader sees on the page, never as markdown: `sold by lottery`, not `sold by _lottery_`.
+   */
   expected?: { contains: string[]; blockMarker: string };
 }
 
