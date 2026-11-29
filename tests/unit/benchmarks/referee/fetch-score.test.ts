@@ -237,7 +237,13 @@ describe('expected-string validation', () => {
   });
   it('still accepts an unscored set without expected strings', async () => {
     const set = { name: 'v', tasks: [{ id: 'a', args: () => [] }] };
-    await expect(runSet({ set, buildDir: '/nonexistent', runsDir: '/nonexistent' })).rejects.not.toThrow(/2-3 non-empty/);
+    const runsDir = mkdtempSync(join(tmpdir(), 'referee-unscored-'));
+    try {
+      const err = await runSet({ set, buildDir: join(runsDir, 'no-build'), runsDir }).then(() => null, (e: Error) => e);
+      expect(err?.message ?? '').not.toMatch(/2-3 non-empty/);
+    } finally {
+      rmSync(runsDir, { recursive: true, force: true });
+    }
   });
   it('never scores correct when called with an empty or blank expected list', () => {
     for (const contains of [[], ['']]) {
