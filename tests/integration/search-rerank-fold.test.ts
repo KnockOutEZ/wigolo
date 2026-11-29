@@ -81,13 +81,6 @@ function emptyEntry(name: string): EngineEntry {
   const engine: SearchEngine = { name, search: vi.fn(async () => []) };
   return { engine };
 }
-// A probe-only engine held out of the primary wave. Returning empty here means
-// the degraded-recovery wave fires (setting pool_degraded) without adding
-// results — isolating the single junk survivor for the mechanism fixture.
-function emptyProbe(name: string): EngineEntry {
-  const engine: SearchEngine = { name, search: vi.fn(async () => []) };
-  return { engine, quality: 'low', secondary: true, probeOnly: true };
-}
 
 beforeEach(() => {
   verticalState.general = []; verticalState.news = []; verticalState.code = [];
@@ -118,7 +111,6 @@ describe('rerank-fold — D4 junk-floor mechanism fixture (degraded single-junk 
       ]),
       emptyEntry('ddg'),
       emptyEntry('wikipedia'),
-      emptyProbe('mojeek'),
     ];
     rerankScores['driving school reservation lessons'] = 9;
 
@@ -146,7 +138,6 @@ describe('rerank-fold — D4 junk-floor mechanism fixture (degraded single-junk 
       ]),
       emptyEntry('ddg'),
       emptyEntry('wikipedia'),
-      emptyProbe('mojeek'),
     ];
     rerankScores['kubernetes ingress controller setup'] = 6;
 

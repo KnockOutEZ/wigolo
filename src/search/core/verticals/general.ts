@@ -43,18 +43,16 @@ function getBuiltInGeneralEngines(): EngineEntry[] {
     // outcomes from the existing major-engine pool. Weight stays low and the
     // engine is marked `secondary` so it cannot dominate consensus when its
     // alignment with the query is weak. Quality tier `low` matches the
-    // long-tail role from the registry convention. Held out of the primary
-    // wave by default (probeOnly): it reputation-blocks (403) most callers so
-    // it is a per-call tax that cascades the pool under burst; the
-    // degraded-recovery wave still pulls it when the pool collapses.
-    { engine: wrapWithRetryAndBreaker(new MojeekEngine()), weight: 0.8, supportsDateFilter: false, secondary: true, quality: 'low', probeOnly: getConfig().searchMojeekProbeOnly },
+    // long-tail role from the registry convention. Opt-in: it answers most
+    // keyless callers with a challenge page, so it runs only when named.
+    { engine: wrapWithRetryAndBreaker(new MojeekEngine()), weight: 0.8, supportsDateFilter: false, secondary: true, quality: 'low', optIn: true },
     // Marginalia indexes the long-tail small web that the major
     // engines deprioritize. Same `secondary` rule as Mojeek — adds a niche
-    // signal without dominating consensus.
-    { engine: wrapWithRetryAndBreaker(new MarginaliaEngine()), weight: 0.6, supportsDateFilter: false, secondary: true, quality: 'low' },
+    // signal without dominating consensus. Opt-in: the shared public key is
+    // rate-limited for everyone; WIGOLO_MARGINALIA_API_KEY sends your own.
+    { engine: wrapWithRetryAndBreaker(new MarginaliaEngine()), weight: 0.6, supportsDateFilter: false, secondary: true, quality: 'low', optIn: true },
     // Wiby was removed here: it errored / opened its circuit breaker on every
-    // run — a pure latency tax that contributed no results. Its long-tail role
-    // is covered by Mojeek + Marginalia, which respond.
+    // run — a pure latency tax that contributed no results.
   ];
 
   if (getConfig().braveApiKey) {

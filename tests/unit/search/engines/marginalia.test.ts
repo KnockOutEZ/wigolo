@@ -7,8 +7,23 @@
 
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { MarginaliaEngine } from '../../../../src/search/engines/marginalia.js';
+import { resetConfig } from '../../../../src/config.js';
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.unstubAllGlobals();
+  delete process.env.WIGOLO_MARGINALIA_API_KEY;
+  resetConfig();
+});
+
+async function apiKeyHeaderSent(): Promise<string> {
+  const fetchMock = vi.fn().mockResolvedValue(
+    new Response(JSON.stringify({ results: [] }), { status: 200 }),
+  );
+  vi.stubGlobal('fetch', fetchMock);
+  await new MarginaliaEngine().search('small web', { maxResults: 5 });
+  const [, init] = fetchMock.mock.calls[0];
+  return (init.headers as Record<string, string>)['API-Key'];
+}
 
 describe('MarginaliaEngine', () => {
   const engine = new MarginaliaEngine();
@@ -35,6 +50,20 @@ describe('MarginaliaEngine', () => {
     expect(parsed.searchParams.get('query')).toBe('sqlite-vec knn');
     expect(parsed.searchParams.get('count')).toBe('5');
     expect((init.headers as Record<string, string>)['API-Key']).toBe('public');
+  });
+
+  // WHY: the shared `public` key is rate-limited across every caller, so a
+  // user who selects marginalia needs a way to send their own key.
+  it('sends WIGOLO_MARGINALIA_API_KEY as the API-Key header when set', async () => {
+    process.env.WIGOLO_MARGINALIA_API_KEY = 'my-own-key';
+    resetConfig();
+    expect(await apiKeyHeaderSent()).toBe('my-own-key');
+  });
+
+  it('falls back to the shared public key when WIGOLO_MARGINALIA_API_KEY is unset', async () => {
+    delete process.env.WIGOLO_MARGINALIA_API_KEY;
+    resetConfig();
+    expect(await apiKeyHeaderSent()).toBe('public');
   });
 
   it('parses the documented Marginalia JSON shape into normalized RawSearchResult', () => {

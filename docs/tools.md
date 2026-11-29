@@ -18,6 +18,7 @@ Multi-engine web search: query variants dispatched in parallel across direct eng
 | `max_results` | number | Default 5, max 20. |
 | `max_fetches` | number | Cap content enrichment to the top N results. |
 | `category` | enum | `general`, `news`, `code`, `docs`, `papers`, `images`. |
+| `search_engines` | string[] | Run only these engines. The only way to run opt-in engines such as `mojeek` and `marginalia` ([list](./configuration.md#default-and-opt-in-engines)). A list with no recognized engine name runs the default engines, which never include opt-in ones. |
 | `include_domains` / `exclude_domains` | string[] | Domain allow/deny lists. |
 | `time_range` | enum | `day`/`week`/`month`/`year` — precision filter; undated pages pass through. |
 | `from_date` / `to_date` | string | Strict ISO date bounds (pair with a date-aware category). |
