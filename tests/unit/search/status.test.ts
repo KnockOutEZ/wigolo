@@ -39,10 +39,37 @@ describe('computeSearchStatus', () => {
     }))).toEqual({ status: 'partial', reason: 'some_engines_failed' });
   });
 
-  it('empty: engines answered but nothing survived', () => {
+  it('empty: every engine that ran answered ok and none had results', () => {
     expect(computeSearchStatus(out({
-      engine_telemetry: [row('bing', 'ok'), row('duckduckgo', 'error')],
+      engine_telemetry: [row('bing', 'ok'), row('wikipedia', 'ok')],
     }))).toEqual({ status: 'empty', reason: 'no_results' });
+  });
+
+  it('WHY: no results while most engines errored is a failure, not an honest empty answer', () => {
+    // Live case: four engines errored, one answered with nothing. Calling that
+    // "empty" let a script exit 0 on a collapsed pool.
+    expect(computeSearchStatus(out({
+      engine_telemetry: [row('bing', 'error'), row('duckduckgo', 'error'), row('wikipedia', 'ok')],
+      engine_pool: { healthy: 0, total: 3, degraded: true, reasons: ['pool_collapsed'] },
+    }))).toEqual({ status: 'failed', reason: 'some_engines_failed' });
+  });
+
+  it('off_query wins over the failure count when no results remain', () => {
+    expect(computeSearchStatus(out({
+      engine_telemetry: [row('bing', 'error'), row('wikipedia', 'ok')],
+      engine_pool: { healthy: 0, total: 2, degraded: true, reasons: ['off_query'] },
+    }))).toEqual({ status: 'failed', reason: 'off_query' });
+  });
+
+  it('a backend without telemetry passes its own engine counts', () => {
+    expect(computeSearchStatus(out({ results: [result] }), { total: 3, failed: 1 }))
+      .toEqual({ status: 'partial', reason: 'some_engines_failed' });
+    expect(computeSearchStatus(out({}), { total: 3, failed: 2 }))
+      .toEqual({ status: 'failed', reason: 'some_engines_failed' });
+    expect(computeSearchStatus(out({}), { total: 3, failed: 3 }))
+      .toEqual({ status: 'failed', reason: 'all_engines_failed' });
+    expect(computeSearchStatus(out({}), { total: 3, failed: 0 }))
+      .toEqual({ status: 'empty', reason: 'no_results' });
   });
 
   it('failed: every engine errored', () => {

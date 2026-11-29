@@ -10,7 +10,7 @@ import type {
 import { createLogger } from '../../logger.js';
 import { evaluateSignals } from './signals.js';
 import { mergeResults } from './merge.js';
-import { withSearchStatus } from '../status.js';
+import { withSearchStatus, engineCountsFromTelemetry } from '../status.js';
 
 const log = createLogger('hybrid');
 
@@ -131,6 +131,13 @@ export class HybridSearchProvider implements SearchProvider {
       data.warning = searxngResult.data.warning;
     }
 
-    return withSearchStatus({ ok: true, data });
+    // The fallback counts as one more engine: it failed only when every one
+    // of its own engines failed, otherwise it answered (even with nothing).
+    const core = engineCountsFromTelemetry(data);
+    const fallbackFailed = searxngResult.data.reason === 'all_engines_failed' ? 1 : 0;
+    return withSearchStatus(
+      { ok: true, data },
+      { total: core.total + 1, failed: core.failed + fallbackFailed },
+    );
   }
 }

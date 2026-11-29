@@ -52,6 +52,8 @@ export interface FanOutResult {
   results: RawSearchResult[];
   enginesUsed: string[];
   errors: string[];
+  /** Engines dispatched (after the per-query engine cap). */
+  attempted: number;
 }
 
 export async function fanOutSearch(
@@ -62,9 +64,10 @@ export async function fanOutSearch(
   const allResults: RawSearchResult[] = [];
   const enginesUsed = new Set<string>();
   const errors: string[] = [];
+  let attempted = 0;
 
   if (queries.length === 0 || engines.length === 0) {
-    return { results: [], enginesUsed: [], errors: [] };
+    return { results: [], enginesUsed: [], errors: [], attempted: 0 };
   }
 
   try {
@@ -91,6 +94,7 @@ export async function fanOutSearch(
     const effEngines = queries.length >= 3 && engines.length > 2
       ? engines.slice(0, 2)
       : engines;
+    attempted = effEngines.length;
 
     const tasks: Array<{ engine: SearchEngine; query: string }> = [];
     for (const engine of effEngines) {
@@ -126,6 +130,7 @@ export async function fanOutSearch(
       results: allResults,
       enginesUsed: [...enginesUsed],
       errors,
+      attempted,
     };
   } catch (err) {
     log.error('fanOutSearch failed', { error: String(err) });
@@ -133,6 +138,7 @@ export async function fanOutSearch(
       results: allResults,
       enginesUsed: [...enginesUsed],
       errors: [...errors, `fanOutSearch: ${String(err)}`],
+      attempted,
     };
   }
 }

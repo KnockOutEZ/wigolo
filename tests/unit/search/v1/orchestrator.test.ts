@@ -966,6 +966,32 @@ describe('runV1Search — degraded fallback to general', () => {
     expect(out.degraded).toBe(true);
   });
 
+  it('WHY: keeps the vertical\'s failed engines in the outcomes so a rescued search is not reported healthy', async () => {
+    const codeBad = makeEntry({ name: 'github-code', shouldFail: true });
+    verticalState.code = [codeBad.entry];
+    const generalOk = makeEntry({
+      name: 'bing',
+      results: [makeResult('bing', 'https://example.com/hnsw')],
+    });
+    verticalState.general = [generalOk.entry];
+
+    const out = await runV1Search({ query: 'fix typescript HNSW tuning' });
+    expect(out.vertical).toBe('general');
+    expect(out.outcomes.map((o) => [o.engine, o.ok])).toEqual([['github-code', false], ['bing', true]]);
+  });
+
+  it('counts the kept vertical failures in a degraded fallback pool total', async () => {
+    verticalState.code = [makeEntry({ name: 'github-code', shouldFail: true }).entry];
+    verticalState.general = [
+      makeEntry({ name: 'bing', results: [makeResult('bing', 'https://example.com/hnsw')] }).entry,
+      makeEntry({ name: 'duckduckgo', results: [] }).entry,
+    ];
+
+    const out = await runV1Search({ query: 'fix typescript HNSW tuning' });
+    expect(out.outcomes).toHaveLength(3);
+    expect(out.pool_degraded?.total).toBe(3);
+  });
+
   it('reports the fallback vertical (general) in the returned output', async () => {
     const codeBad = makeEntry({ name: 'github-code', shouldFail: true });
     verticalState.code = [codeBad.entry];

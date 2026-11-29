@@ -620,8 +620,9 @@ export type SearchStatusReason = 'some_engines_failed' | 'no_results' | 'all_eng
 
 export interface SearchOutput {
   /** Outcome of the search. `partial` = some engines failed but results
-   * remain (a success); `empty` = engines answered with nothing; `failed` =
-   * no results and no engine answered. Set by every search provider. */
+   * remain (a success); `empty` = every engine that ran answered with
+   * nothing; `failed` = no results and at least one engine failed. Set by
+   * every search provider. */
   status?: SearchStatus;
   /** Short code explaining any status other than `ok`. */
   reason?: SearchStatusReason;

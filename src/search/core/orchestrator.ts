@@ -972,11 +972,13 @@ export async function runV1Search(
     if (!skipFallback) {
       log.info('vertical degraded, falling back to general', { from: vertical });
       const fb = await runV1Search({ ...input, category: 'general' }, { _isFallback: true });
-      // Keep this vertical's dropped sets visible; the reason follows the combined result.
-      const dropped = allOutcomes.filter((o) => o.offQuery);
-      const outcomes = [...dropped, ...fb.outcomes];
+      // Keep this vertical's failed engines (errors, skips, off-query drops)
+      // visible so the response still reports them; the reason follows the
+      // combined result.
+      const failed = allOutcomes.filter((o) => !o.ok);
+      const outcomes = [...failed, ...fb.outcomes];
       const counted = fb.pool_degraded
-        ? { ...fb.pool_degraded, total: fb.pool_degraded.total + dropped.length }
+        ? { ...fb.pool_degraded, total: fb.pool_degraded.total + failed.length }
         : undefined;
       const pool = withOffQueryReason(fb.results, outcomes, counted);
       return { ...fb, outcomes, ...(pool ? { pool_degraded: pool } : {}) };
