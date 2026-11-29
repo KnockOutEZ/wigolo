@@ -72,9 +72,9 @@ function makeEntry(
 ): EngineEntry {
   const engine: SearchEngine = {
     name,
-    search: vi.fn(async (_q: string, opts?: SearchEngineOptions) => {
+    search: vi.fn(async (q: string, opts?: SearchEngineOptions) => {
       capture?.(opts);
-      return results;
+      return results.map((r) => ({ ...r, snippet: `${r.snippet} ${q}` }));
     }),
   };
   return { engine };

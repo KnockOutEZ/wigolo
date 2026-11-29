@@ -25,6 +25,7 @@ import { lexicalAlignment } from './lexical-alignment.js';
 import { detectRareTerms, rareTermFactor, isRareTermMiss } from './rare-terms.js';
 import { resolveTimeRange, isDatedOutOfWindow, type TimeRange } from './time-range.js';
 import { getConfig } from '../../config.js';
+import { guardOffQuery, OFF_QUERY_REASON } from './off-query.js';
 
 // Hosts matching this regex are demoted when the query is ≤2 tokens — short
 // brand-name queries like "next" tend to surface retail collisions
@@ -478,7 +479,9 @@ export async function runV1Search(
   // so engines that honour it narrow at the source; applyDomainFilters below is
   // still the hard post-filter safety net.
   const primaryDispatchQuery = engineQuery + siteScopeSuffix(input.includeDomains);
-  const outcomes = await runEnginesParallel(entries, primaryDispatchQuery, options, runOptions);
+  const runGuarded = async (...a: Parameters<typeof runEnginesParallel>) =>
+    guardOffQuery(query, await runEnginesParallel(...a));
+  const outcomes = await runGuarded(entries, primaryDispatchQuery, options, runOptions);
 
   const wantsRecency =
     vertical === 'news' || hasDateBound || hasTemporalIntent(query);
@@ -656,7 +659,7 @@ export async function runV1Search(
       input.excludeDomains,
     );
     if (preBackfill.length < requestedMax) {
-      const backfillOutcomes = await runEnginesParallel(entries, engineQuery, options, runOptions);
+      const backfillOutcomes = await runGuarded(entries, engineQuery, options, runOptions);
       allOutcomes.push(...backfillOutcomes);
       wavedEntries.push(...entries);
     }
@@ -735,7 +738,7 @@ export async function runV1Search(
       dispatched: outcomes.length,
       recoveryEngines: recoveryEntries.map((e) => e.engine.name),
     });
-    const recoveryOutcomes = await runEnginesParallel(
+    const recoveryOutcomes = await runGuarded(
       recoveryEntries,
       primaryDispatchQuery,
       options,
@@ -791,7 +794,7 @@ export async function runV1Search(
         count: merged.length,
         floor: starvationFloor,
       });
-      const generalOutcomes = await runEnginesParallel(
+      const generalOutcomes = await runGuarded(
         generalEntries,
         engineQuery,
         options,
@@ -953,6 +956,20 @@ export async function runV1Search(
       'vertical degraded; engineFilter matches no general engine — skipping fallback to keep the filter restricted',
       { from: vertical },
     );
+  }
+
+  if (
+    results.length === 0 &&
+    allOutcomes.some((o) => o.offQuery) &&
+    !allOutcomes.some((o) => o.ok && o.results.length > 0)
+  ) {
+    const reasons = poolDegraded?.reasons ?? [];
+    poolDegraded = {
+      healthy: poolDegraded?.healthy ?? 0,
+      total: poolDegraded?.total ?? allOutcomes.length,
+      degraded: true,
+      reasons: reasons.includes(OFF_QUERY_REASON) ? reasons : [...reasons, OFF_QUERY_REASON],
+    };
   }
 
   return {

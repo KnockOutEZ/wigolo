@@ -84,7 +84,7 @@ function makeMockEngine(cfg: MockEngineConfig): {
   spy: ReturnType<typeof vi.fn>;
 } {
   const spy = vi.fn(
-    async (_q: string, _opts?: SearchEngineOptions): Promise<RawSearchResult[]> => {
+    async (q: string, _opts?: SearchEngineOptions): Promise<RawSearchResult[]> => {
       if (cfg.shouldSkip) {
         const err = new Error(`breaker open for engine ${cfg.name}`);
         err.name = 'BreakerOpenError';
@@ -93,7 +93,9 @@ function makeMockEngine(cfg: MockEngineConfig): {
       if (cfg.shouldFail) {
         throw new Error(cfg.failError ?? 'engine failed');
       }
-      return cfg.results ?? [];
+      // A real engine's hits relate to the query; the off-query set check
+      // would otherwise (correctly) drop these synthetic placeholder sets.
+      return (cfg.results ?? []).map((r) => ({ ...r, snippet: `${r.snippet} ${q}` }));
     },
   );
   return {
