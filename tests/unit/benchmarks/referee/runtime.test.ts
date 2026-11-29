@@ -146,7 +146,8 @@ describe('cleanup', () => {
     expect(alive(sibling.pid!)).toBe(true);
     sibling.kill('SIGKILL');
     // A signal mid-run sets the stop flag, so no further step is spawned during cleanup.
-    expect(await measureAll(buildDir, mkdtempSync(join(tmpdir(), 'runtime-test-')))).toEqual([]);
+    expect(await measureAll(buildDir, join(root, 'after-stop'))).toEqual([]);
+    rmSync(root, { recursive: true, force: true });
   });
 });
 
