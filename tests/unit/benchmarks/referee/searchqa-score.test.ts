@@ -3,13 +3,13 @@ import { createServer, type Server } from 'node:http';
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { containsAnswer, normalize, pageText, scoreSearchQa, searchQaScorer } from '../../../../benchmarks/referee/searchqa-score.js';
+import { containsAnswer, normalize, pageHasAnswer, pageText, scoreSearchQa, searchQaScorer } from '../../../../benchmarks/referee/searchqa-score.js';
 import { runSet } from '../../../../benchmarks/referee/runner.js';
 import { METRICS } from '../../../../benchmarks/referee/gates.js';
 import { SETS } from '../../../../benchmarks/referee/sets/index.js';
 import type { RefereeTask, Trace } from '../../../../benchmarks/referee/types.js';
 
-const task = (answer: string): RefereeTask => ({ id: 'q', args: () => ['search', 'question'], answer });
+const task = (answer: string, query = 'question'): RefereeTask => ({ id: 'q', args: () => ['search', query, '--force-refresh'], answer });
 const trace = (result: unknown, exitCode: number | null = 0): Trace => ({
   taskId: 'q', args: [], ok: exitCode === 0 && result !== null, exitCode, durationMs: 9000, startedAt: '', result, stderrTail: '',
 });
@@ -45,6 +45,16 @@ describe('normalize', () => {
     expect(normalize('21 May 1992')).not.toBe(normalize('20 May 1992'));
   });
 
+  it('reads a month-year answer inside a full date, since "March 1925" is answered by "25 March 1925"', () => {
+    expect(containsAnswer('On 25 March 1925 the bill passed.', 'March 1925')).toBe(true);
+    expect(containsAnswer('It opened on 1 March 1958 to the public.', 'March 1958.')).toBe(true);
+    expect(containsAnswer('It opened on 1 April 1958.', 'March 1958')).toBe(false);
+  });
+
+  it('strips diacritics, so a plain-letter answer matches the accented spelling', () => {
+    expect(containsAnswer('Damir Džumhur won the match.', 'Damir Dzumhur')).toBe(true);
+  });
+
   it('does not equate number words with digits: the check is strict on purpose', () => {
     expect(containsAnswer('he won 4 times', 'four times')).toBe(false);
   });
@@ -67,6 +77,44 @@ describe('pageText', () => {
     expect(t).not.toContain('Paris');
     expect(t).toContain("& Lima's A");
   });
+
+  it('decodes named entities, and drops unknown ones, so curly apostrophes and dashes still match', () => {
+    expect(containsAnswer(pageText('<p>Wolf&rsquo;s Prairie</p>'), "Wolf's Prairie")).toBe(true);
+    expect(containsAnswer(pageText('<p>Liverpool 2&ndash;1 Leicester</p>'), 'Liverpool 2 - 1 Leicester')).toBe(true);
+    expect(pageText('a&bogus;b')).toBe('a b');
+  });
+
+  it('keeps an ordinal split by a superscript tag attached to its day', () => {
+    expect(containsAnswer(pageText('<p>on 24<sup>th</sup> August 1942</p>'), '24 August 1942')).toBe(true);
+  });
+});
+
+/** Unrelated prose full of small numbers, common years and plain words: the text that made page matching over-count. */
+const UNRELATED = Array.from({ length: 4 }, () => `Bananas are grown in 135 countries. A plant bears fruit after 9 to 12 months, and none of the
+fruit ripens on the stalk. In 1898 exports reached 7 million bunches; by 1948 the figure was 15 times higher, and 0 farms
+reported loss in 2010, 2014 and 2022. Nine varieties, 4 grades, 3 sizes and 5 colours are traded. The physics of ripening
+involves ethylene. A dentist, an eagle, Ecuador and the Philippines appear in trade reports from 1986, 1996,
+2001 and 2005; 78 ships, 219 crates, 221 boxes, 48 ports and 1,270 mm of rain are recorded.`).join(' ');
+
+describe('pageHasAnswer', () => {
+  const qa = SETS['search-qa'].tasks.map((t) => ({ answer: t.answer ?? '', query: t.args({ baseUrl: '' })[1] }));
+
+  it('finds no answer in an unrelated page, though a bare string match would find many', () => {
+    expect(qa.filter((q) => containsAnswer(UNRELATED, q.answer)).length).toBeGreaterThan(15);
+    expect(qa.filter((q) => pageHasAnswer(UNRELATED, q.answer, q.query))).toEqual([]);
+  });
+
+  const query = 'On which day, month, and year was the SROSS-C satellite launched from the Satish Dhawan Space Centre in India?';
+  const filler = 'lorem ipsum '.repeat(40);
+
+  it('counts an answer that sits within 30 words of two distinctive query terms', () => {
+    expect(pageHasAnswer(`${filler} The SROSS-C satellite lifted off on 20 May 1992. ${filler}`, '20 May 1992', query)).toBe(true);
+  });
+
+  it('does not count an answer far from the query terms, or near only one of them', () => {
+    expect(pageHasAnswer(`SROSS-C satellite. ${filler} It happened on 20 May 1992.`, '20 May 1992', query)).toBe(false);
+    expect(pageHasAnswer(`${filler} A satellite flew on 20 May 1992. ${filler}`, '20 May 1992', query)).toBe(false);
+  });
 });
 
 describe('search-qa scorer', () => {
@@ -86,8 +134,9 @@ describe('search-qa scorer', () => {
     const { server, base } = await serve({ '/one': '<p>Nothing here</p>', '/two': '<p>The total was 1,078,692 people.</p>' });
     try {
       const t = trace({ results: [hit(`${base}/one`), hit(`${base}/missing`), hit(`${base}/two`)] });
-      expect(await scoreSearchQa(task('1078692'), t)).toBe('found_page');
-      expect(searchQaScorer.detail?.(task('1078692'), t, 'found_page')).toMatch(/^page 3;/);
+      const q = task('1078692', 'What total of people was counted?');
+      expect(await scoreSearchQa(q, t)).toBe('found_page');
+      expect(searchQaScorer.detail?.(q, t, 'found_page')).toMatch(/^page 3;/);
     } finally {
       server.close();
     }
