@@ -175,7 +175,7 @@ export async function probeDead(url: string): Promise<boolean> {
   }
 }
 
-function summarize(runId: string, set: RefereeSet, buildDir: string, traces: Trace[]): Report {
+async function summarize(runId: string, set: RefereeSet, buildDir: string, traces: Trace[]): Promise<Report> {
   const failed = traces.filter((t) => !t.ok).length;
   const outcomes = new Map<string, string>();
   const details = new Map<string, string>();
@@ -183,18 +183,19 @@ function summarize(runId: string, set: RefereeSet, buildDir: string, traces: Tra
     for (const task of set.tasks) {
       const trace = traces.find((t) => t.taskId === task.id);
       if (!trace) continue;
-      const outcome = set.scorer.score(task, trace, { dead: trace.dead === true });
+      const outcome = await set.scorer.score(task, trace, { dead: trace.dead === true });
       outcomes.set(task.id, outcome);
       const detail = set.scorer.detail?.(task, trace, outcome);
       if (detail) details.set(task.id, detail);
     }
   }
   const scores = set.scorer
-    ? set.scorer.summarize(traces.map((t) => ({ outcome: outcomes.get(t.taskId) ?? '', durationMs: t.durationMs })))
+    ? set.scorer.summarize(traces.map((t) => ({ outcome: outcomes.get(t.taskId) ?? '', durationMs: set.scorer?.timeMs?.(t) ?? t.durationMs })))
     : {};
   return {
     runId, set: set.name, date: new Date().toISOString(), version: buildVersion(buildDir), build: buildDir,
     machine: { os: `${platform()} ${release()}`, arch: arch(), node: process.version, cpus: cpus().length },
+    ...(set.scorer?.notes ? { notes: set.scorer.notes } : {}),
     summary: { total: traces.length, passed: traces.length - failed, failed, durationMs: traces.reduce((s, t) => s + t.durationMs, 0), ...scores },
     tasks: traces.map(({ taskId, ok, exitCode, durationMs }) => ({
       taskId, ok, exitCode, durationMs,
@@ -220,6 +221,7 @@ export function renderMarkdown(r: Report): string {
     `- Set: ${r.set}`, `- Date: ${r.date}`, `- Version: ${r.version}`,
     `- Machine: ${r.machine.os} ${r.machine.arch}, node ${r.machine.node}, ${r.machine.cpus} cpus`,
     `- Passed: ${r.summary.passed}/${r.summary.total}`, ...scores, '',
+    ...(r.notes?.length ? ['## Method', '', ...r.notes.map((n) => `- ${n}`), ''] : []),
     ...(deadWarning(r) ? [`**${deadWarning(r)}**`, ''] : []),
     `| Task | Result | Exit | ms |${scored ? ' Outcome |' : ''}`, `| --- | --- | --- | --- |${scored ? ' --- |' : ''}`, ...rows, '',
     ...(details.length ? ['## Details', '', ...details, ''] : []),
@@ -285,7 +287,7 @@ export async function runSet(opts: RunOptions): Promise<{ runDir: string; report
     server.close();
   }
 
-  const report = summarize(runId, set, buildDir, traces);
+  const report = await summarize(runId, set, buildDir, traces);
   const warning = deadWarning(report);
   if (warning) process.stderr.write(`${warning}\n`);
   writeAtomic(join(runDir, 'report.md'), renderMarkdown(report));

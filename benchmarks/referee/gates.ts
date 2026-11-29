@@ -23,4 +23,9 @@ export const METRICS: Record<string, MetricRule> = {
   'summary.offtopic.unjudged': { direction: 'lower-better', gate: false },
   'summary.offtopic.noResults': { direction: 'lower-better', gate: false },
   'summary.offtopic.failed': { direction: 'lower-better', gate: false },
+  'summary.searchqa.found': { direction: 'higher-better', gate: true },
+  'summary.searchqa.notFound': { direction: 'lower-better', gate: false },
+  'summary.searchqa.failed': { direction: 'lower-better', gate: false },
+  'summary.searchqa.medianMs': { direction: 'lower-better', gate: false },
+  'summary.searchqa.p95Ms': { direction: 'lower-better', gate: false },
 };
