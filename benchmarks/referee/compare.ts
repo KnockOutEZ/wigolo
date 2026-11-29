@@ -1,0 +1,72 @@
+import { readFileSync, statSync } from 'node:fs';
+import { join } from 'node:path';
+import { METRICS } from './gates.js';
+import type { Report } from './types.js';
+
+export interface Row {
+  metric: string;
+  a?: number;
+  b?: number;
+  delta?: number;
+  mark: 'regression' | 'improvement' | '';
+  gated: boolean;
+}
+
+export interface Comparison {
+  rows: Row[];
+  warnings: string[];
+  /** True when a gated metric got worse, or is missing from one side. */
+  failed: boolean;
+}
+
+export function loadReport(path: string): Report {
+  const file = statSync(path).isDirectory() ? join(path, 'report.json') : path;
+  return JSON.parse(readFileSync(file, 'utf8')) as Report;
+}
+
+function numbers(report: Report): Record<string, number> {
+  const out: Record<string, number> = {};
+  for (const [k, v] of Object.entries(report.summary ?? {})) {
+    if (typeof v === 'number') out[`summary.${k}`] = v;
+  }
+  return out;
+}
+
+export function compareReports(a: Report, b: Report): Comparison {
+  const na = numbers(a);
+  const nb = numbers(b);
+  const names = [...new Set([...Object.keys(METRICS), ...Object.keys(na), ...Object.keys(nb)])];
+  const warnings: string[] = [];
+  if (a.set !== b.set) warnings.push(`warning: reports are from different sets ("${a.set}" vs "${b.set}")`);
+
+  const rows = names.flatMap((metric): Row[] => {
+    const rule = METRICS[metric];
+    const x = na[metric];
+    const y = nb[metric];
+    if (x === undefined && y === undefined) return [];
+    const gated = rule?.gate ?? false;
+    if (x === undefined || y === undefined) {
+      return [{ metric, a: x, b: y, mark: gated ? 'regression' : '', gated }];
+    }
+    const delta = y - x;
+    const worse = rule && (rule.direction === 'higher-better' ? delta < 0 : delta > 0);
+    const better = rule && (rule.direction === 'higher-better' ? delta > 0 : delta < 0);
+    return [{ metric, a: x, b: y, delta, mark: worse ? 'regression' : better ? 'improvement' : '', gated }];
+  });
+  return { rows, warnings, failed: rows.some((r) => r.gated && r.mark === 'regression') };
+}
+
+export function formatTable(rows: Row[]): string {
+  const cell = (n?: number) => (n === undefined ? 'missing' : String(n));
+  const sign = (n?: number) => (n === undefined ? '-' : n > 0 ? `+${n}` : String(n));
+  const body = rows.map((r) => [
+    r.metric,
+    cell(r.a),
+    cell(r.b),
+    sign(r.delta),
+    r.mark === 'regression' ? (r.gated ? 'REGRESSION (gate)' : 'regression') : r.mark,
+  ]);
+  const table = [['metric', 'A', 'B', 'delta', 'mark'], ...body];
+  const widths = table[0].map((_, i) => Math.max(...table.map((r) => r[i].length)));
+  return table.map((r) => r.map((c, i) => c.padEnd(widths[i])).join('  ').trimEnd()).join('\n') + '\n';
+}

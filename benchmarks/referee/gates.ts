@@ -1,0 +1,15 @@
+export type Direction = 'higher-better' | 'lower-better';
+
+export interface MetricRule {
+  direction: Direction;
+  /** A worse gated metric makes `referee:compare` exit 1. */
+  gate: boolean;
+}
+
+/** Keyed by dotted path into the report. Adding a metric later is one line. */
+export const METRICS: Record<string, MetricRule> = {
+  'summary.passed': { direction: 'higher-better', gate: true },
+  'summary.failed': { direction: 'lower-better', gate: true },
+  'summary.total': { direction: 'higher-better', gate: false },
+  'summary.durationMs': { direction: 'lower-better', gate: false },
+};
