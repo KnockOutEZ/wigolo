@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { runSet, findUnfinishedRun } from '../../../../benchmarks/referee/runner.js';
+import { runSet, findUnfinishedRun, browserCachePath } from '../../../../benchmarks/referee/runner.js';
 import { parseArgs } from '../../../../benchmarks/referee/args.js';
 import type { RefereeSet } from '../../../../benchmarks/referee/types.js';
 
@@ -175,5 +175,29 @@ describe('referee args', () => {
     expect(() => parseArgs(['--set', 'toy', '--build'])).toThrow(/--build needs a value/);
     expect(() => parseArgs(['--set', '--run', 'x'])).toThrow(/--set needs a value/);
     expect(parseArgs(['--set', 'toy', '--run', 'r1'])).toEqual({ set: 'toy', run: 'r1' });
+  });
+});
+
+describe('referee run discovery and cache path', () => {
+  it('resumes the newest unfinished run by creation time, not by id order', () => {
+    const runsDir = mkdtempSync(join(tmpdir(), 'referee-ids-'));
+    try {
+      for (const [id, createdAt] of [['z-trial', '2026-01-01T00:00:00Z'], ['a-trial', '2026-02-01T00:00:00Z']]) {
+        mkdirSync(join(runsDir, id));
+        writeFileSync(join(runsDir, id, 'run.json'), JSON.stringify({ set: 'toy', createdAt }));
+      }
+      expect(findUnfinishedRun(runsDir, 'toy')).toBe('a-trial');
+    } finally {
+      rmSync(runsDir, { recursive: true, force: true });
+    }
+  });
+
+  it('resolves the real browser cache per platform, honouring overrides and XDG_CACHE_HOME', () => {
+    const h = join('/', 'home', 'u');
+    expect(browserCachePath('linux', { PLAYWRIGHT_BROWSERS_PATH: '/pw' }, h)).toBe('/pw');
+    expect(browserCachePath('linux', { XDG_CACHE_HOME: '/xdg' }, h)).toBe(join('/xdg', 'ms-playwright'));
+    expect(browserCachePath('linux', {}, h)).toBe(join(h, '.cache', 'ms-playwright'));
+    expect(browserCachePath('darwin', {}, h)).toBe(join(h, 'Library', 'Caches', 'ms-playwright'));
+    expect(browserCachePath('win32', { LOCALAPPDATA: '/la' }, h)).toBe(join('/la', 'ms-playwright'));
   });
 });

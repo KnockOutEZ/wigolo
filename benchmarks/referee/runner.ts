@@ -1,4 +1,4 @@
-import { spawn, type ChildProcess } from 'node:child_process';
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { createServer } from 'node:http';
 import { execFileSync } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, symlinkSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs';
@@ -33,17 +33,18 @@ function readJson<T>(path: string): T | undefined {
 export function findUnfinishedRun(runsDir: string, setName: string): string | undefined {
   if (!existsSync(runsDir)) return undefined;
   return readdirSync(runsDir)
-    .filter((d) => readJson<{ set?: string }>(join(runsDir, d, 'run.json'))?.set === setName && !existsSync(join(runsDir, d, 'report.json')))
-    .sort()
-    .pop();
+    .map((id) => ({ id, manifest: readJson<{ set?: string; createdAt?: string }>(join(runsDir, id, 'run.json')) }))
+    .filter((r) => r.manifest?.set === setName && !existsSync(join(runsDir, r.id, 'report.json')))
+    .sort((a, b) => (a.manifest?.createdAt ?? '').localeCompare(b.manifest?.createdAt ?? '') || a.id.localeCompare(b.id))
+    .pop()?.id;
 }
 
 /** The browser cache lives under HOME, which the sandbox replaces, so pin it to the real one to avoid a per-task browser install. */
-function browserCachePath(): string {
-  if (process.env.PLAYWRIGHT_BROWSERS_PATH) return process.env.PLAYWRIGHT_BROWSERS_PATH;
-  if (platform() === 'darwin') return join(homedir(), 'Library', 'Caches', 'ms-playwright');
-  if (platform() === 'win32') return join(process.env.LOCALAPPDATA ?? join(homedir(), 'AppData', 'Local'), 'ms-playwright');
-  return join(homedir(), '.cache', 'ms-playwright');
+export function browserCachePath(plat: NodeJS.Platform = platform(), env: NodeJS.ProcessEnv = process.env, home: string = homedir()): string {
+  if (env.PLAYWRIGHT_BROWSERS_PATH) return env.PLAYWRIGHT_BROWSERS_PATH;
+  if (plat === 'darwin') return join(home, 'Library', 'Caches', 'ms-playwright');
+  if (plat === 'win32') return join(env.LOCALAPPDATA ?? join(home, 'AppData', 'Local'), 'ms-playwright');
+  return join(env.XDG_CACHE_HOME || join(home, '.cache'), 'ms-playwright');
 }
 
 /** Inherited WIGOLO_* settings (plugins, auth state, CDP, daemon...) could reach outside the sandbox, so none are passed on. */
@@ -81,7 +82,8 @@ let inFlight: ChildProcess | undefined;
 
 function killGroup(child: ChildProcess): void {
   try {
-    if (process.platform !== 'win32' && child.pid) process.kill(-child.pid, 'SIGKILL');
+    if (process.platform === 'win32' && child.pid) spawnSync('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore' });
+    else if (child.pid) process.kill(-child.pid, 'SIGKILL');
     else child.kill('SIGKILL');
   } catch { /* already gone */ }
 }
@@ -109,7 +111,7 @@ function runTask(buildDir: string, runDir: string, taskId: string, args: string[
   mkdirSync(join(home, '.wigolo'), { recursive: true });
   for (const name of MODEL_DIRS) {
     const link = join(home, '.wigolo', name);
-    if (!existsSync(link)) symlinkSync(join(runDir, 'models', name), link, 'dir');
+    if (!existsSync(link)) symlinkSync(join(runDir, 'models', name), link, process.platform === 'win32' ? 'junction' : 'dir');
   }
   const startedAt = new Date().toISOString();
   const t0 = Date.now();
@@ -124,8 +126,11 @@ function runTask(buildDir: string, runDir: string, taskId: string, args: string[
     let err = '';
     child.stdout.on('data', (c) => { out += c; });
     child.stderr.on('data', (c) => { err += c; });
-    const timer = setTimeout(() => killGroup(child), timeoutMs);
-    child.on('close', (exitCode) => {
+    let settled = false;
+    let timer: NodeJS.Timeout;
+    const finish = (exitCode: number | null): void => {
+      if (settled) return;
+      settled = true;
       clearTimeout(timer);
       inFlight = undefined;
       let result: unknown = null;
@@ -134,7 +139,13 @@ function runTask(buildDir: string, runDir: string, taskId: string, args: string[
         taskId, args, exitCode, startedAt, durationMs: Date.now() - t0,
         ok: exitCode === 0 && result !== null, result, stderrTail: err.slice(-1000),
       });
-    });
+    };
+    child.on('close', (exitCode) => finish(exitCode));
+    // A descendant holding the pipes open can keep `close` from firing; give up on it shortly after the kill.
+    timer = setTimeout(() => {
+      killGroup(child);
+      timer = setTimeout(() => finish(null), 3000);
+    }, timeoutMs);
   });
 }
 
@@ -167,11 +178,11 @@ export async function runSet(opts: RunOptions): Promise<{ runDir: string; report
   const runDir = join(opts.runsDir, runId);
   mkdirSync(join(runDir, 'traces'), { recursive: true });
   const identity = { set: set.name, build: buildDir, buildVersion: buildVersion(buildDir) };
-  const manifest = readJson<typeof identity>(join(runDir, 'run.json'));
+  const manifest = readJson<typeof identity & { createdAt: string }>(join(runDir, 'run.json'));
   if (manifest && (manifest.build !== identity.build || manifest.buildVersion !== identity.buildVersion)) {
     throw new Error(`run ${runId} was started with build ${manifest.build} (${manifest.buildVersion}), not ${identity.build} (${identity.buildVersion}); use a new run`);
   }
-  if (!manifest) writeAtomic(join(runDir, 'run.json'), JSON.stringify(identity));
+  if (!manifest) writeAtomic(join(runDir, 'run.json'), JSON.stringify({ ...identity, createdAt: new Date().toISOString() }));
   seedModels(runDir);
 
   const server = createServer((req, res) => {
