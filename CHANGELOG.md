@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+### Removed
+- The Chrome profile copy path is removed. Set `WIGOLO_AUTH_STATE_PATH` to use a saved session instead.
+
 ## v0.3.5 — 2026-11-30
 
 Search says when it failed: responses carry `status` and `reason`, a failed search is an error on the CLI, REST, MCP and the SDKs, and `wigolo warmup` exits 1 when a component fails. Search now refuses result sets that share almost no words with the query instead of returning them as success; sets that match the query only by chance can still come back (#788).

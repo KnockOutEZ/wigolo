@@ -145,7 +145,6 @@ export class ChallengeBlockedError extends Error {
 export interface BrowserFetchOptions {
   timeoutMs?: number;
   storageStatePath?: string;
-  userDataDir?: string;
   headers?: Record<string, string>;
   screenshot?: boolean;
   actions?: BrowserAction[];
@@ -674,7 +673,6 @@ export class MultiBrowserPool {
         !options.actions?.length &&
         !options.cdpUrl &&
         !options.storageStatePath &&
-        !options.userDataDir &&
         !options.screenshot &&
         !config.scrapingBrowserWss;
       const engage = config.cdpDirect === 'on' || (config.cdpDirect === 'auto' && options.stealth === true);

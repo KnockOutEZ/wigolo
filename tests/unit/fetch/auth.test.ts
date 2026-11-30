@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readdirSync, writeFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { resetConfig } from '../../../src/config.js';
@@ -48,7 +48,7 @@ describe('getAuthOptions()', () => {
     const result = await getAuthOptions();
     expect(result).not.toBeNull();
     expect(result?.storageStatePath).toBe(stateFile);
-    expect(result?.userDataDir).toBeUndefined();
+    expect((result as Record<string, unknown> | null)?.userDataDir).toBeUndefined();
   });
 
   it('throws when auth state file does not exist', async () => {
@@ -59,24 +59,28 @@ describe('getAuthOptions()', () => {
     await expect(getAuthOptions()).rejects.toThrow();
   });
 
-  it('returns userDataDir as a temp copy when WIGOLO_CHROME_PROFILE_PATH is set', async () => {
+  it('creates no temp directory and returns null when only the legacy variable is set', async () => {
+    writeFileSync(join(tempDir, 'Preferences'), '{}');
     process.env.WIGOLO_CHROME_PROFILE_PATH = tempDir;
     resetConfig();
 
+    const before = new Set(readdirSync(tmpdir()).filter((entry) => entry.startsWith('wigolo-chrome-')));
     const result = await getAuthOptions();
-    expect(result).not.toBeNull();
-    expect(result?.userDataDir).toBeDefined();
-    expect(result?.userDataDir).not.toBe(tempDir);
-    expect(result?.userDataDir).toContain('wigolo-chrome-');
-    expect(result?.storageStatePath).toBeUndefined();
+    const after = new Set(readdirSync(tmpdir()).filter((entry) => entry.startsWith('wigolo-chrome-')));
+
+    expect(result).toBeNull();
+    expect(after).toEqual(before);
   });
 
-  it('logs warning when Chrome lock file is present', async () => {
-    const lockFile = join(tempDir, 'SingletonLock');
-    writeFileSync(lockFile, '');
-
+  it('warns once about the removed variable', async () => {
+    vi.resetModules();
+    delete process.env.WIGOLO_TUI_MODE;
+    delete process.env.LOG_LEVEL;
     process.env.WIGOLO_CHROME_PROFILE_PATH = tempDir;
-    resetConfig();
+
+    const { resetConfig: freshResetConfig } = await import('../../../src/config.js');
+    const { getAuthOptions: freshGetAuthOptions } = await import('../../../src/fetch/auth.js');
+    freshResetConfig();
 
     const warnings: string[] = [];
     const originalStderrWrite = process.stderr.write.bind(process.stderr);
@@ -86,16 +90,19 @@ describe('getAuthOptions()', () => {
     };
 
     try {
-      await getAuthOptions();
+      await freshGetAuthOptions();
+      await freshGetAuthOptions();
     } finally {
       process.stderr.write = originalStderrWrite;
     }
 
     const combined = warnings.join('');
-    expect(combined).toMatch(/chrome.*running|running.*chrome|SingletonLock/i);
+    const matches = combined.match(/WIGOLO_CHROME_PROFILE_PATH/g) ?? [];
+    expect(matches).toHaveLength(1);
+    expect(combined).toContain('WIGOLO_AUTH_STATE_PATH');
   });
 
-  it('prefers authStatePath over chromeProfilePath when both are set', async () => {
+  it('prefers authStatePath over the legacy profile variable when both are set', async () => {
     const stateFile = join(tempDir, 'state.json');
     writeFileSync(stateFile, JSON.stringify({ cookies: [] }));
 
@@ -105,7 +112,7 @@ describe('getAuthOptions()', () => {
 
     const result = await getAuthOptions();
     expect(result?.storageStatePath).toBe(stateFile);
-    expect(result?.userDataDir).toBeUndefined();
+    expect((result as Record<string, unknown> | null)?.userDataDir).toBeUndefined();
   });
 });
 
@@ -260,15 +267,17 @@ describe('getAuthOptions --- CDP fallback', () => {
     expect(vi.mocked(isCDPReachable)).not.toHaveBeenCalled();
   });
 
-  it('prefers Chrome profile over CDP', async () => {
+  it('does not let legacy WIGOLO_CHROME_PROFILE_PATH override CDP', async () => {
     process.env.WIGOLO_CHROME_PROFILE_PATH = tempDir;
     process.env.WIGOLO_CDP_URL = 'http://localhost:9222';
     resetConfig();
 
+    vi.mocked(isCDPReachable).mockResolvedValue(true);
+
     const result = await getAuthOptions();
-    expect(result?.userDataDir).toBeDefined();
-    expect(result?.cdpUrl).toBeUndefined();
-    expect(vi.mocked(isCDPReachable)).not.toHaveBeenCalled();
+    expect(result).toEqual({ cdpUrl: 'http://localhost:9222' });
+    expect((result as Record<string, unknown> | null)?.userDataDir).toBeUndefined();
+    expect(vi.mocked(isCDPReachable)).toHaveBeenCalledWith('http://localhost:9222');
   });
 
   it('returns null when no auth method is available', async () => {
