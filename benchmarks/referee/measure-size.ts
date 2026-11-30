@@ -3,7 +3,7 @@ import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSyn
 import { arch, cpus, platform, release, tmpdir } from 'node:os';
 import { createRequire } from 'node:module';
 import { basename, dirname, join, posix, win32 } from 'node:path';
-import { renderMarkdown } from './runner.js';
+import { killGroup, renderMarkdown } from './runner.js';
 import type { Report } from './types.js';
 
 export type SizeArgs = ({ mode: 'source' } | { mode: 'published'; version: string }) & { runId?: string };
@@ -159,37 +159,105 @@ export function sandboxEnv(root: string, parent: NodeJS.ProcessEnv = process.env
   };
 }
 
-let child: ChildProcess | undefined;
+/** A step that runs longer is killed and marked failed; the slowest real step (the browser) took about 35 s. */
+export const STEP_TIMEOUT_MS = 15 * 60_000;
 
-function run(cmd: string, args: string[], env: NodeJS.ProcessEnv, cwd?: string): Promise<{ exitCode: number | null; stdout: string; stderr: string; ms: number }> {
+const sleep = (ms: number) => new Promise<void>((ok) => setTimeout(ok, ms));
+const active = new Set<ChildProcess>();
+let tempRoot: string | undefined;
+let stopping = false;
+
+export function setRoot(root: string): void {
+  tempRoot = root;
+  stopping = false;
+}
+
+/** Kill the child's whole process group and wait for it to close; if it has not closed in time, kill the group again. */
+async function stop(c: ChildProcess): Promise<void> {
+  const closed = new Promise<boolean>((ok) => c.once('close', () => ok(true)));
+  killGroup(c);
+  if (await Promise.race([closed, sleep(5000).then(() => false)])) return;
+  killGroup(c);
+  await Promise.race([closed, sleep(1000)]);
+}
+
+/**
+ * Stop starting steps, kill every running step's group, wait until each has exited (npm keeps writing its cache and
+ * logs until it is gone), then remove the temp root.
+ */
+export async function cleanup(): Promise<void> {
+  stopping = true;
+  await Promise.all([...active].map(stop));
+  if (tempRoot) rmSync(tempRoot, { recursive: true, force: true, maxRetries: 5 });
+}
+
+export interface ChildResult { exitCode: number | null; stdout: string; stderr: string; ms: number; timedOut: boolean }
+
+/**
+ * Runs one step in its own process group (POSIX), so a stop or timeout reaches npm's and the browser engine's children
+ * too. Once cleanup has begun it never starts a child and never resolves: the signal handler owns the exit.
+ */
+export function runChild(cmd: string, args: string[], env: NodeJS.ProcessEnv, cwd: string | undefined, timeoutMs: number): Promise<ChildResult> {
+  if (stopping) return new Promise(() => {});
   const t0 = Date.now();
   return new Promise((done) => {
-    const c = spawn(cmd, args, { env, cwd, stdio: ['ignore', 'pipe', 'pipe'] });
-    child = c;
+    const c = spawn(cmd, args, { env, cwd, stdio: ['ignore', 'pipe', 'pipe'], detached: process.platform !== 'win32' });
+    active.add(c);
     let stdout = '';
     let stderr = '';
-    c.stdout.on('data', (d) => { stdout += d; });
-    c.stderr.on('data', (d) => { stderr += d; });
-    c.on('error', (e) => { stderr += String(e); });
-    c.on('close', (exitCode) => { child = undefined; done({ exitCode, stdout, stderr, ms: Date.now() - t0 }); });
+    let timedOut = false;
+    const timer = setTimeout(() => { timedOut = true; killGroup(c); }, timeoutMs);
+    c.stdout?.on('data', (d) => { stdout += d; });
+    c.stderr?.on('data', (d) => { stderr += d; });
+    const closed = new Promise((ok) => c.once('close', ok));
+    let finished = false;
+    const finish = (exitCode: number | null, wait: Promise<unknown>): void => {
+      if (finished) return;
+      finished = true;
+      clearTimeout(timer);
+      // A descendant holding the pipes open can keep `close` from firing; the group is ours, so end it.
+      void Promise.race([wait, sleep(2000)]).then(() => {
+        killGroup(c);
+        active.delete(c);
+        if (!stopping) done({ exitCode, stdout, stderr, ms: Date.now() - t0, timedOut });
+      });
+    };
+    // A child that never started (missing binary or cwd) emits `error` and no `exit`.
+    c.on('error', (e) => { stderr += String(e); if (c.pid === undefined) finish(null, Promise.resolve()); });
+    c.once('exit', (exitCode) => finish(exitCode, closed));
   });
 }
 
 const tail = (s: string): string => s.trim().split('\n').slice(-3).join(' ').slice(-300);
 
+/** The browser engine CLI prints download errors on stdout, and an exit 0 that wrote nothing is not a download. */
+export function browserOutcome(exitCode: number | null, stdout: string, stderr: string, bytes: number): { ok: boolean; error?: string } {
+  if (exitCode !== 0) return { ok: false, error: tail(stderr) || tail(stdout) || `exit ${exitCode}` };
+  return bytes > 0 ? { ok: true } : { ok: false, error: 'exit 0 but nothing was downloaded' };
+}
+
+/** Triggers one first-use download and records what it added to the temp HOME and the install tree. */
+export async function measureStep(c: Component, prefix: string, env: NodeJS.ProcessEnv, home: string, timeoutMs = STEP_TIMEOUT_MS): Promise<SizeStep> {
+  const before = dirBytes(home) + dirBytes(prefix);
+  const w = await runChild(process.execPath, stepCommand(c, join(prefix, 'node_modules')), env, home, timeoutMs);
+  const bytes = dirBytes(home) + dirBytes(prefix) - before;
+  const outcome = w.timedOut
+    ? { ok: false, error: `timed out after ${timeoutMs} ms` }
+    : c === 'browser' ? browserOutcome(w.exitCode, w.stdout, w.stderr, bytes) : warmupOutcome(c, w.stdout, w.exitCode);
+  return { id: c, ok: outcome.ok, exitCode: w.exitCode, durationMs: w.ms, bytes, ...(outcome.error ? { error: tail(outcome.error) } : {}) };
+}
+
 /** Installs the build into a fresh temp prefix and HOME, then triggers each first-use download and records what it added. */
 export async function measureSize(args: SizeArgs, repoRoot: string, runsDir: string): Promise<{ runDir: string; report: Report }> {
   const root = mkdtempSync(join(tmpdir(), 'wigolo-size-'));
+  setRoot(root);
   // The temp root holds about 1.5 GB, so an interrupted run must not leave it behind.
-  const onSignal = (code: number) => (): void => {
-    child?.kill('SIGKILL');
-    rmSync(root, { recursive: true, force: true });
-    process.exit(code);
-  };
+  const onSignal = (code: number) => (): void => { void cleanup().finally(() => process.exit(code)); };
   const handlers = [['SIGINT', onSignal(130)], ['SIGTERM', onSignal(143)]] as const;
   for (const [sig, h] of handlers) process.on(sig, h);
   const npmCli = npmCliPath(process.execPath, process.platform, process.env);
-  const npm = (npmArgs: string[], env: NodeJS.ProcessEnv, cwd: string) => run(process.execPath, [npmCli, ...npmArgs], env, cwd);
+  const npm = (npmArgs: string[], env: NodeJS.ProcessEnv, cwd: string, ms = STEP_TIMEOUT_MS) =>
+    runChild(process.execPath, [npmCli, ...npmArgs], env, cwd, ms);
   try {
     const env = sandboxEnv(root);
     const home = join(root, 'home');
@@ -203,38 +271,30 @@ export async function measureSize(args: SizeArgs, repoRoot: string, runsDir: str
     const pack = args.mode === 'source'
       ? await npm(['pack', '--json', '--pack-destination', packDir], packEnv, repoRoot)
       : await npm(['pack', `wigolo@${args.version}`, '--json', '--pack-destination', packDir], packEnv, packDir);
-    if (pack.exitCode !== 0) throw new Error(`npm pack failed: ${tail(pack.stderr)}`);
+    if (pack.exitCode !== 0) throw new Error(`npm pack failed: ${pack.timedOut ? `timed out after ${STEP_TIMEOUT_MS} ms` : tail(pack.stderr)}`);
     const tarball = join(packDir, (JSON.parse(pack.stdout) as Array<{ filename: string }>)[0].filename);
     const spec = args.mode === 'source' ? tarball : `wigolo@${args.version}`;
-    const npmVersion = (await npm(['--version'], env, prefix)).stdout.trim();
+    const npmVersion = (await npm(['--version'], env, prefix, 60_000)).stdout.trim();
 
     const inst = await npm(['install', spec, '--no-audit', '--no-fund', '--loglevel=error'], env, prefix);
     const modules = join(prefix, 'node_modules');
     const installed = inst.exitCode === 0 && existsSync(join(modules, 'wigolo', 'package.json'));
     const steps: SizeStep[] = [{
       id: 'install', ok: installed, exitCode: inst.exitCode, durationMs: inst.ms, bytes: dirBytes(modules),
-      ...(installed ? {} : { error: tail(inst.stderr) || 'wigolo missing after install' }),
+      ...(installed ? {} : { error: inst.timedOut ? `timed out after ${STEP_TIMEOUT_MS} ms` : tail(inst.stderr) || 'wigolo missing after install' }),
     }];
     const homeAfterInstallBytes = dirBytes(home);
     const lock = installed && existsSync(join(modules, '.package-lock.json'))
       ? (JSON.parse(readFileSync(join(modules, '.package-lock.json'), 'utf8')) as { packages?: Record<string, unknown> }) : {};
 
     if (installed) {
-      for (const c of COMPONENTS) {
-        const before = dirBytes(home) + dirBytes(prefix);
-        const w = await run(process.execPath, stepCommand(c, modules), env, home);
-        const bytes = dirBytes(home) + dirBytes(prefix) - before;
-        const outcome = c === 'browser'
-          ? (w.exitCode === 0 ? { ok: true } : { ok: false, error: w.stderr || `exit ${w.exitCode}` })
-          : warmupOutcome(c, w.stdout, w.exitCode);
-        steps.push({ id: c, ok: outcome.ok, exitCode: w.exitCode, durationMs: w.ms, bytes, ...(outcome.error ? { error: tail(outcome.error) } : {}) });
-      }
+      for (const c of COMPONENTS) steps.push(await measureStep(c, prefix, env, home));
     }
 
     const pkgVersion = (JSON.parse(readFileSync(join(installed ? join(modules, 'wigolo') : repoRoot, 'package.json'), 'utf8')) as { version: string }).version;
     let version = args.mode === 'published' ? args.version : pkgVersion;
     if (args.mode === 'source') {
-      const sha = await run('git', ['-C', repoRoot, 'rev-parse', '--short', 'HEAD'], process.env);
+      const sha = await runChild('git', ['-C', repoRoot, 'rev-parse', '--short', 'HEAD'], process.env, undefined, 60_000);
       version = `${pkgVersion}+${sha.exitCode === 0 ? sha.stdout.trim() : 'nogit'}`;
     }
     const runId = args.runId ?? `size-${new Date().toISOString().replace(/[:.]/g, '-')}`;
@@ -246,6 +306,6 @@ export async function measureSize(args: SizeArgs, repoRoot: string, runsDir: str
     return { runDir: writeSizeReport(runsDir, report), report };
   } finally {
     for (const [sig, h] of handlers) process.off(sig, h);
-    rmSync(root, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true, maxRetries: 5 });
   }
 }

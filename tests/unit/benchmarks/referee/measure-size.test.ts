@@ -1,8 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { linkSync, mkdirSync, realpathSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { spawn } from 'node:child_process';
+import { existsSync, linkSync, mkdirSync, readFileSync, readdirSync, realpathSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { buildSizeReport, dirBytes, npmCliPath, parseSizeArgs, sandboxEnv, stepCommand, warmupOutcome, writeSizeReport, type SizeStep } from '../../../../benchmarks/referee/measure-size.js';
+import {
+  browserOutcome, buildSizeReport, cleanup, dirBytes, measureStep, npmCliPath, parseSizeArgs, runChild, sandboxEnv, setRoot, stepCommand, warmupOutcome,
+  writeSizeReport, type SizeStep,
+} from '../../../../benchmarks/referee/measure-size.js';
 import { compareReports, loadReport } from '../../../../benchmarks/referee/compare.js';
 
 let root: string;
@@ -116,6 +120,15 @@ describe('writeSizeReport', () => {
     expect(rows.find((r) => r.metric === 'summary.size.installBytes')?.delta).toBe(100_000_000);
     expect(loadReport(a).runId).toBe('size-x');
   });
+
+  // Install size is the Phase 2 target, so a bigger install fails the compare; a slower (network-bound) install does not.
+  it('gates a larger install but not a slower one', () => {
+    const base = buildSizeReport(input);
+    const bigger = buildSizeReport({ ...input, runId: 'size-big', steps: [{ ...steps[0], bytes: 900_000_000 }, ...steps.slice(1)] });
+    const slower = buildSizeReport({ ...input, runId: 'size-slow', steps: [{ ...steps[0], durationMs: 90_000 }, ...steps.slice(1)] });
+    expect(compareReports(base, bigger).failed).toBe(true);
+    expect(compareReports(base, slower).failed).toBe(false);
+  });
 });
 
 describe('warmupOutcome', () => {
@@ -192,4 +205,96 @@ describe('npmCliPath', () => {
     expect(npmCliPath('/opt/node/bin/node', 'linux', { npm_execpath: '/x/pnpm.cjs' })).toBe('/opt/node/lib/node_modules/npm/bin/npm-cli.js');
     expect(npmCliPath('C:\\Program Files\\nodejs\\node.exe', 'win32', {})).toBe('C:\\Program Files\\nodejs\\node_modules\\npm\\bin\\npm-cli.js');
   });
+});
+
+describe('browserOutcome', () => {
+  it('fails a download that exited 0 but wrote nothing, since 0 bytes cannot be the real browser cost', () => {
+    expect(browserOutcome(0, '', '', 0)).toEqual({ ok: false, error: 'exit 0 but nothing was downloaded' });
+    expect(browserOutcome(0, '', '', 558_000_000)).toEqual({ ok: true });
+  });
+
+  it('takes the error from stdout when stderr is empty, since the browser engine CLI prints download errors there', () => {
+    expect(browserOutcome(1, 'Downloading chromium\nError: download failed: host unreachable\n', '', 0).error).toContain('host unreachable');
+    expect(browserOutcome(1, 'noise', 'real error', 0).error).toBe('real error');
+    expect(browserOutcome(1, '', '', 0).error).toBe('exit 1');
+  });
+});
+
+const alive = (pid: number): boolean => { try { process.kill(pid, 0); return true; } catch { return false; } };
+const until = async (cond: () => boolean, ms = 5000): Promise<void> => {
+  for (const end = Date.now() + ms; !cond(); ) {
+    if (Date.now() > end) throw new Error('condition not met');
+    await new Promise((r) => setTimeout(r, 25));
+  }
+};
+const sleep = (ms: number) => new Promise<'slept'>((r) => setTimeout(() => r('slept'), ms));
+
+describe('per-step timeout', () => {
+  // A hung download (stalled mirror, a prompt) must not hang the benchmark forever.
+  it('marks a hung step failed at its timeout instead of waiting for it', async () => {
+    setRoot(root);
+    const prefix = join(root, 'install');
+    mkdirSync(join(prefix, 'node_modules', 'wigolo', 'dist'), { recursive: true });
+    writeFileSync(join(prefix, 'node_modules', 'wigolo', 'dist', 'index.js'), 'setInterval(() => {}, 1000);');
+    mkdirSync(join(root, 'home'));
+    const t0 = Date.now();
+    const s = await measureStep('reranker', prefix, { PATH: process.env.PATH }, join(root, 'home'), 500);
+    expect(Date.now() - t0).toBeLessThan(5000);
+    expect(s).toMatchObject({ id: 'reranker', ok: false });
+    expect(s.error).toMatch(/timed out after 500 ms/);
+  });
+
+  it('resolves a step whose process could not start, instead of waiting for an exit that never comes', async () => {
+    setRoot(root);
+    const r = await runChild(process.execPath, ['-e', '0'], { PATH: process.env.PATH }, join(root, 'missing-cwd'), 10_000);
+    expect(r.exitCode).toBeNull();
+    expect(r.stderr).toMatch(/ENOENT/);
+  });
+});
+
+describe('stopping', () => {
+  it('starts no new step once cleanup has begun, so nothing writes into the root while it is removed', async () => {
+    setRoot(join(root, 'r'));
+    await cleanup();
+    const marker = join(root, 'started');
+    const r = runChild(process.execPath, ['-e', `require('fs').writeFileSync(${JSON.stringify(marker)}, 'x')`], { PATH: process.env.PATH }, undefined, 10_000);
+    expect(await Promise.race([r, sleep(1000)])).toBe('slept');
+    expect(existsSync(marker)).toBe(false);
+    setRoot(root);
+  });
+});
+
+describe.runIf(process.platform !== 'win32')('referee:size signal handling', () => {
+  // npm keeps writing its cache and logs (and its own children keep running) after the kill call returns, so removing
+  // the root at once left 6-42 MB behind. The CLI must kill the whole group and wait for it before removing the root.
+  it('on SIGTERM kills npm and its children, leaves no temp root and exits 143', async () => {
+    const tmp = join(root, 'tmp');
+    const fakeDir = join(root, 'fake-npm');
+    mkdirSync(tmp);
+    mkdirSync(fakeDir);
+    const pidFile = join(root, 'writer.pid');
+    // A fake npm whose own child keeps writing into the npm cache inside the temp root.
+    writeFileSync(join(fakeDir, 'npm-cli.js'), `
+      const { spawn } = require('child_process');
+      const w = spawn(process.execPath, ['-e', ${JSON.stringify(
+        "const fs=require('fs'),p=require('path');const d=process.argv[1];setInterval(()=>{fs.mkdirSync(d,{recursive:true});fs.appendFileSync(p.join(d,'log'),'x')},10)",
+      )}, process.env.npm_config_cache], { stdio: 'ignore' });
+      require('fs').writeFileSync(${JSON.stringify(pidFile)}, String(w.pid));
+      setInterval(() => {}, 1000);`);
+    const cli = spawn(process.execPath, ['--import', 'tsx', join(__dirname, '../../../../benchmarks/referee/measure-size-cli.ts')], {
+      env: { PATH: process.env.PATH, TMPDIR: tmp, npm_execpath: join(fakeDir, 'npm-cli.js') }, stdio: 'ignore',
+    });
+    const exited = new Promise<number | null>((ok) => cli.once('exit', ok));
+    try {
+      await until(() => readdirSync(tmp).some((d) => existsSync(join(tmp, d, 'pack-cache', 'log'))), 15_000);
+      cli.kill('SIGTERM');
+      expect(await exited).toBe(143);
+      await sleep(300);
+      expect(readdirSync(tmp).filter((d) => d.startsWith('wigolo-size-'))).toEqual([]);
+      expect(alive(Number(readFileSync(pidFile, 'utf8')))).toBe(false);
+    } finally {
+      cli.kill('SIGKILL');
+      try { process.kill(Number(readFileSync(pidFile, 'utf8')), 'SIGKILL'); } catch { /* gone */ }
+    }
+  }, 30_000);
 });
