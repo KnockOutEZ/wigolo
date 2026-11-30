@@ -110,7 +110,7 @@ describe('pageDoc', () => {
     expect(docHasAnswer(doc, '20 May 1992', q)).toBe(false);
   });
 
-  it('skips elements marked hidden, which a reader never sees', () => {
+  it('skips elements with the hidden attribute, which a reader never sees', () => {
     const doc = pageDoc('<body><div hidden><p>Clint Eastwood</p></div><p data-hidden="1">kept</p><p class="a hidden b">shown</p></body>');
     const body = doc.sections.map((s) => s.text).join(' ');
     expect(body).not.toContain('Eastwood');
@@ -343,6 +343,7 @@ describe('search-qa set with the scorer', () => {
       const md = readFileSync(join(runDir, 'report.md'), 'utf8');
       expect(md).toContain('strict proxy');
       expect(md).toContain('no model judges it');
+      expect(md).toContain('pages count only toward the upper bound');
       expect(md).toMatch(/thousands separators/);
       expect(md).toContain('upper bound');
       expect(md).toContain('11 of 29');

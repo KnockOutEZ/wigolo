@@ -60,8 +60,9 @@ export interface Report {
   version: string;
   build: string;
   machine: { os: string; arch: string; node: string; cpus: number };
-  /** Scorer metrics (e.g. `fetch.correct`) sit beside the base counts so compare reads them like any other number. */
+  /** The scorer's method notes, printed at the top of report.md. */
   notes?: string[];
+  /** Scorer metrics (e.g. `fetch.correct`) sit beside the base counts so compare reads them like any other number. */
   summary: { total: number; passed: number; failed: number; durationMs: number } & Record<string, number>;
   tasks: Array<Pick<Trace, 'taskId' | 'ok' | 'exitCode' | 'durationMs'> & { outcome?: string; detail?: string }>;
 }
