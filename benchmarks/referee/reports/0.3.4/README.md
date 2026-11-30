@@ -39,8 +39,8 @@ Every referee task runs in its own temp home and data folder, so no earlier wigo
 - **Browser engine on CI Ubuntu.** On the CI Ubuntu image, 0.3.4 could not install its browser engine (the bundled
   version does not support that OS release). The Ubuntu fetch runs therefore
   used HTTP only, and pages that need a browser failed there. Search sets are not affected.
-- **No fetch-docs-news report for CI Ubuntu.** That job's runner shut down about two minutes into the run, on the
-  first attempt and on a re-run, so no report was written.
+- **No fetch-docs-news report for CI Ubuntu.** That job's runner shut down about two minutes into the run, on all
+  three attempts, so no report was written. The other sets ran on the same image without this.
 - **Search reports on the developer Mac come later.** On 2026-11-30 most search engines were refusing that
   connection (challenge pages, rate limits, refusals), so the developer-machine search reports will be added in a
   later run. Until then the CI-machine search reports stand in. The developer-machine surface report (tool list and
@@ -60,9 +60,13 @@ Every referee task runs in its own temp home and data folder, so no earlier wigo
 - **The `toy` and `fetch-fixture` sets are left out on purpose.** They are offline self-checks of the referee against a
   local page server and say nothing about a wigolo version.
 - **Runtime on the developer Mac.** `macos-arm64-dev/runtime.report.*` was recorded with the 1-minute load average
-  at 3.6 when it started and about 14 by the end, because other work was running on the machine. Its search step is a
-  refused search: most search engines were refusing that connection on the day, so the search memory, time and exit
-  lag describe a search that got few or no relevant results, not a normal one.
+  at 3.4. Its search step is a refused search: most search engines were refusing that connection on the day, so the
+  search memory, time and exit lag describe a search that got few or no relevant results, not a normal one.
+- **The runtime search step varies a lot between runs.** Three runs of this measurement on the day gave two kinds of
+  result. In two of them (this report, and an earlier one recorded under heavier load) the search step used about
+  2.0 to 2.3 GB across the main and child processes and the process stayed alive for 60 s after printing its results.
+  In the third, the search step's child processes peaked at 158 MB and the process exited within about 1 s. Compare
+  a later release's search-step numbers with that spread in mind. The version and fetch numbers were steady.
 - **Timing depends on the machine and the network.** Durations, medians and p95 values vary between runs and
   machines; compare timings only between runs on the same machine type.
 - **Live web.** The fetch and search sets hit live sites, so a page that changes or blocks automated clients can

@@ -1,7 +1,7 @@
 {
-  "runId": "runtime-2026-11-30T10-25-51-839Z",
+  "runId": "runtime-rerun-b",
   "set": "runtime",
-  "date": "2026-11-30T10:25:51.840Z",
+  "date": "2026-11-30T13:29:42.277Z",
   "version": "0.3.4+nogit",
   "build": "/tmp/wigolo-034/node_modules/wigolo/dist",
   "machine": {
@@ -14,15 +14,15 @@
     "total": 4,
     "passed": 4,
     "failed": 0,
-    "durationMs": 104585,
-    "runtime.versionPeakRssBytes": 246693888,
-    "runtime.fetchPeakRssBytes": 511328256,
-    "runtime.fetchChildRssBytes": 305741824,
-    "runtime.searchPeakRssBytes": 738263040,
-    "runtime.searchChildRssBytes": 1232322560,
-    "runtime.firstFetchMs": 34329,
-    "runtime.warmFetchMs": 2309,
-    "runtime.exitLagMs": 60045,
+    "durationMs": 111709,
+    "runtime.versionPeakRssBytes": 245137408,
+    "runtime.fetchPeakRssBytes": 541081600,
+    "runtime.fetchChildRssBytes": 305807360,
+    "runtime.searchPeakRssBytes": 1592967168,
+    "runtime.searchChildRssBytes": 714194944,
+    "runtime.firstFetchMs": 36161,
+    "runtime.warmFetchMs": 2017,
+    "runtime.exitLagMs": 60036,
     "runtime.leftoverProcesses": 0
   },
   "tasks": [
@@ -30,33 +30,33 @@
       "taskId": "version",
       "ok": true,
       "exitCode": 0,
-      "durationMs": 817,
+      "durationMs": 1313,
       "outcome": "ok",
-      "detail": "main 235.3 MB, children 0.0 MB, work 790 ms, exit lag 27 ms"
+      "detail": "main 233.8 MB, children 0.0 MB, work 1285 ms, exit lag 28 ms"
     },
     {
       "taskId": "first-fetch",
       "ok": true,
       "exitCode": 0,
-      "durationMs": 34434,
+      "durationMs": 36246,
       "outcome": "ok",
-      "detail": "main 447.4 MB, children 327.1 MB, work 34329 ms, exit lag 105 ms"
+      "detail": "main 385.2 MB, children 284.5 MB, work 36161 ms, exit lag 85 ms"
     },
     {
       "taskId": "warm-fetch",
       "ok": true,
       "exitCode": 0,
-      "durationMs": 2380,
+      "durationMs": 2081,
       "outcome": "ok",
-      "detail": "main 487.6 MB, children 291.6 MB, work 2309 ms, exit lag 71 ms"
+      "detail": "main 516.0 MB, children 291.6 MB, work 2017 ms, exit lag 64 ms"
     },
     {
       "taskId": "search",
       "ok": true,
       "exitCode": 0,
-      "durationMs": 66954,
+      "durationMs": 72069,
       "outcome": "ok",
-      "detail": "main 704.1 MB, children 1175.2 MB, work 6909 ms, exit lag 60045 ms"
+      "detail": "main 1519.2 MB, children 681.1 MB, work 12033 ms, exit lag 60036 ms"
     }
   ]
 }
