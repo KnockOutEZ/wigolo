@@ -1,0 +1,39 @@
+# Referee baseline: wigolo 0.3.4
+
+Reports from running the referee against the published `wigolo@0.3.4` from npm, recorded on 2026-11-30. Later
+releases are compared against these with `npm run referee:compare -- <this report.json> <new report.json>`.
+
+Each file is `<set>.report.md` (readable summary) and `<set>.report.json` (the same numbers, for compare). Raw
+traces and page bodies are not kept.
+
+## Folders
+
+| Folder | Machine | How the reports were produced |
+| --- | --- | --- |
+| `macos-arm64-dev/` | A developer Mac (Apple silicon) | Locally, one run at a time, from this repository with 0.3.4 installed in a temp folder (see below). |
+| `ci-ubuntu-x64/` | CI, `ubuntu-latest` | The manual "Referee" workflow, inputs `set=<set>`, `version=0.3.4`, `os=all`. |
+| `ci-macos-arm64/` | CI, `macos-latest` | Same workflow run as above. |
+| `ci-windows-x64/` | CI, `windows-latest` | Same workflow run as above. |
+
+## Commands (developer Mac)
+
+```bash
+npm install --prefix /tmp/wigolo-034 wigolo@0.3.4     # with ONNXRUNTIME_NODE_INSTALL_CUDA=skip, as CI does
+npm run referee -- --set fetch-docs-news  --build /tmp/wigolo-034/node_modules/wigolo/dist
+npm run referee -- --set fetch-apps-shops --build /tmp/wigolo-034/node_modules/wigolo/dist
+npm run referee:size -- --published 0.3.4
+```
+
+Every referee task runs in its own temp home and data folder, so no earlier wigolo data on the machine is used.
+
+## Notes
+
+- **Browser engine on CI Ubuntu.** On the CI Ubuntu image, 0.3.4 could not install its browser engine (the bundled
+  version does not support that OS release; troubleshooting: Playwright, Chromium). The Ubuntu fetch runs therefore
+  used HTTP only, and pages that need a browser failed there. Search sets are not affected.
+- **No fetch-docs-news report for CI Ubuntu.** That job's runner shut down about two minutes into the run, on the
+  first attempt and on a re-run, so no report was written.
+- **Timing depends on the machine and the network.** Durations, medians and p95 values vary between runs and
+  machines; compare timings only between runs on the same machine type.
+- **Live web.** The fetch and search sets hit live sites, so a page that changes or blocks automated clients can
+  change a result between runs without any change in wigolo.
