@@ -15,6 +15,10 @@ traces and page bodies are not kept.
 | `ci-macos-arm64/` | CI, `macos-latest` | Same workflow run as above. |
 | `ci-windows-x64/` | CI, `windows-latest` | Same workflow run as above. |
 
+The `search-qa` and `surface` CI reports come from the same workflow run from this branch, where the job time limit
+is 85 minutes instead of 30: the `search-qa` jobs took about 32 minutes on the Ubuntu runner, 72 on Windows and 84
+on macOS.
+
 ## Commands (developer Mac)
 
 ```bash
@@ -36,7 +40,13 @@ Every referee task runs in its own temp home and data folder, so no earlier wigo
   first attempt and on a re-run, so no report was written.
 - **Search reports on the developer Mac come later.** On 2026-11-30 most search engines were refusing that
   connection (challenge pages, rate limits, refusals), so the developer-machine search reports will be added in a
-  later run. Until then the CI-machine search reports stand in.
+  later run. Until then the CI-machine search reports stand in. The developer-machine surface report (tool list and
+  search response size) comes in that same later run.
+- **Search engines refused the CI runners too.** In every CI `search-qa` report, every question carries at least one
+  engine warning (`searchqa.engineWarnings` is 100 of 100): most general search engines refused, rate-limited or
+  timed out, and nearly all results came from a single engine. In the `surface` reports, about two thirds of the
+  searches carry engine warnings (63 to 68 of 100), and on CI macOS 16 of 100 searches returned no results. Read these
+  search numbers as 0.3.4 under heavy refusal, not as its best case.
 - **Runtime on the developer Mac.** `macos-arm64-dev/runtime.report.*` was recorded with the 1-minute load average
   at 3.6 when it started and about 14 by the end, because other work was running on the machine. Its search step is a
   refused search: most search engines were refusing that connection on the day, so the search memory, time and exit
