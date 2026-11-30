@@ -28,7 +28,7 @@ How a run behaves:
 - `referee:size`, `referee:runtime` and `referee:surface` use a temp folder for everything, including models and the browser engine, and delete it at the end.
 - Each run writes `report.md` (readable) and `report.json` (for compare) to `benchmarks/referee/runs/RUN_ID/`. The command prints that folder on its last line.
 - A set run stopped with Ctrl-C picks up where it stopped the next time you run the same set: finished tasks are skipped.
-- The command exits 0 when every task passed, 1 otherwise, 2 on a usage error, and 130 when stopped with Ctrl-C. A task passes when the wigolo process exits 0 and prints a JSON result. Its outcome, such as `honestFailure`, comes separately from the set's scorer, so an honest failure can still be a passed task. Live sets usually exit 1, because wigolo often exits non-zero when it reports a failed fetch: the baseline `fetch-docs-news` run on the developer Mac passed 23 of 25.
+- The command exits 0 when every task passed, 1 otherwise, 2 on a usage error, and 130 when stopped with Ctrl-C. In a set run (`npm run referee`), a task passes when the wigolo process exits 0 and prints a JSON result; `referee:size`, `referee:runtime` and `referee:surface` decide pass or fail per step and say how in their own sections. Its outcome, such as `honestFailure`, comes separately from the set's scorer, so an honest failure can still be a passed task. Live sets usually exit 1, because wigolo often exits non-zero when it reports a failed fetch: the baseline `fetch-docs-news` run on the developer Mac passed 23 of 25.
 
 ## The 0.3.4 baseline
 
