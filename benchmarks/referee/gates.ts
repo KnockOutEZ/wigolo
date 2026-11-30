@@ -40,4 +40,14 @@ export const METRICS: Record<string, MetricRule> = {
   'summary.runtime.firstFetchMs': { direction: 'lower-better', gate: false },
   'summary.runtime.warmFetchMs': { direction: 'lower-better', gate: false },
   'summary.runtime.exitLagMs': { direction: 'lower-better', gate: false },
+  // Size (referee:size). Install size is the Phase 2 target; timings depend on the network, so only bytes are gated.
+  'summary.size.installBytes': { direction: 'lower-better', gate: true },
+  'summary.size.tarballBytes': { direction: 'lower-better', gate: false },
+  'summary.size.installMs': { direction: 'lower-better', gate: false },
+  'summary.size.packageCount': { direction: 'lower-better', gate: false },
+  'summary.size.homeAfterInstallBytes': { direction: 'lower-better', gate: false },
+  'summary.size.download.browserBytes': { direction: 'lower-better', gate: false },
+  'summary.size.download.rerankerBytes': { direction: 'lower-better', gate: false },
+  'summary.size.download.embeddingsBytes': { direction: 'lower-better', gate: false },
+  'summary.size.firstUseTotalBytes': { direction: 'lower-better', gate: false },
 };
