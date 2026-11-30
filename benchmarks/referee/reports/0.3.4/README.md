@@ -33,6 +33,9 @@ Every referee task runs in its own temp home and data folder, so no earlier wigo
   used HTTP only, and pages that need a browser failed there. Search sets are not affected.
 - **No fetch-docs-news report for CI Ubuntu.** That job's runner shut down about two minutes into the run, on the
   first attempt and on a re-run, so no report was written.
+- **Search reports on the developer Mac come later.** On 2026-11-30 most search engines were refusing that
+  connection (challenge pages, rate limits, refusals), so the developer-machine search reports will be added in a
+  later run. Until then the CI-machine search reports stand in.
 - **Timing depends on the machine and the network.** Durations, medians and p95 values vary between runs and
   machines; compare timings only between runs on the same machine type.
 - **Live web.** The fetch and search sets hit live sites, so a page that changes or blocks automated clients can
