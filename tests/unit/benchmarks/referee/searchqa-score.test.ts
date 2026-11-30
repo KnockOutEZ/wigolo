@@ -3,7 +3,7 @@ import { createServer, type Server } from 'node:http';
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { containsAnswer, normalize, pageHasAnswer, pageText, scoreSearchQa, searchQaScorer } from '../../../../benchmarks/referee/searchqa-score.js';
+import { containsAnswer, docHasAnswer, normalize, pageDoc, pageHasAnswer, pageText, scoreSearchQa, searchQaScorer } from '../../../../benchmarks/referee/searchqa-score.js';
 import { runSet } from '../../../../benchmarks/referee/runner.js';
 import { METRICS } from '../../../../benchmarks/referee/gates.js';
 import { SETS } from '../../../../benchmarks/referee/sets/index.js';
@@ -114,6 +114,51 @@ describe('pageHasAnswer', () => {
   it('does not count an answer far from the query terms, or near only one of them', () => {
     expect(pageHasAnswer(`SROSS-C satellite. ${filler} It happened on 20 May 1992.`, '20 May 1992', query)).toBe(false);
     expect(pageHasAnswer(`${filler} A satellite flew on 20 May 1992. ${filler}`, '20 May 1992', query)).toBe(false);
+  });
+});
+
+/** Long enough that a term before it is more than 30 words from anything after it. */
+const PAD = '<p>' + 'The committee reviewed nominations from members and published its decision in the society journal. '.repeat(6) + '</p>';
+const awardList = (title: string, rows: Array<[string, string]>, heading = 'Recipients'): string =>
+  `<html><head><title>${title} - Wikipedia</title></head><body><h1>${title}</h1>${PAD}<h2>${heading}</h2>${PAD}<table>`
+  + rows.map(([y, n]) => `<tr><td>${y}</td><td>${n}</td><td>For work on genetics and evolution</td></tr>`).join('') + '</table></body></html>';
+
+describe('page title and heading as context', () => {
+  const darwin = awardList('Darwin Medal', [['1950', 'Ronald Fisher'], ['1952', 'J.B.S. Haldane'], ['1954', 'Julian Huxley']]);
+  const darwinQ = 'Who was awarded the Darwin Medal in 1952?';
+
+  it('finds the answer in a table row of a list page whose title names the award, the usual page for "who won X in year Y"', () => {
+    expect(pageHasAnswer(pageText(darwin), 'J.B.S. Haldane', darwinQ)).toBe(false);
+    expect(docHasAnswer(pageDoc(darwin), 'J.B.S. Haldane', darwinQ)).toBe(true);
+  });
+
+  it('uses the nearest preceding heading, so a year heading over a long list supplies the year', () => {
+    const items = (n: string) => `<li>Medicine: a pioneering study of digestion that the panel called remarkable. ${PAD}</li><li>${n}, for lifelong efforts to change the meaning of the word.</li>`;
+    const html = `<html><head><title>List of prize winners - Wikipedia</title></head><body><h2>1991</h2><ul>${items('Edward Teller')}</ul><h2>1992</h2><ul>${items('Daryl Gates')}</ul></body></html>`;
+    const q = 'Who won the 1991 Ig Nobel Prize for Peace?';
+    expect(pageHasAnswer(pageText(html), 'Edward Teller', q, 'List of prize winners')).toBe(false);
+    expect(docHasAnswer(pageDoc(html), 'Edward Teller', q)).toBe(true);
+    expect(docHasAnswer(pageDoc(html), 'Daryl Gates', q)).toBe(false);
+  });
+
+  it('never finds an answer the body does not contain, however well the title matches the question', () => {
+    const page = awardList('Darwin Medal 1952', [['1950', 'Ronald Fisher'], ['1954', 'Julian Huxley']]);
+    expect(docHasAnswer(pageDoc(page), 'J.B.S. Haldane', darwinQ)).toBe(false);
+  });
+
+  it('still finds no answer in an unrelated page that carries a title and headings', () => {
+    const qa = SETS['search-qa'].tasks.map((t) => ({ answer: t.answer ?? '', query: t.args({ baseUrl: '' })[1] }));
+    const html = `<html><head><title>Banana - Wikipedia</title></head><body><h1>Banana</h1><h2>History</h2><p>${UNRELATED}</p><h2>Trade</h2><p>${UNRELATED}</p></body></html>`;
+    expect(qa.filter((q) => docHasAnswer(pageDoc(html), q.answer, q.query))).toEqual([]);
+  });
+
+  it('scores a fetched list page as found through its title', async () => {
+    const { server, base } = await serve({ '/medal': darwin });
+    try {
+      expect(await scoreSearchQa(task('J.B.S. Haldane', darwinQ), trace({ results: [hit(`${base}/medal`)] }))).toBe('found_page');
+    } finally {
+      server.close();
+    }
   });
 });
 

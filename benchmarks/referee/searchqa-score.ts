@@ -4,7 +4,8 @@ import { median, percentile } from './fetch-score.js';
 /**
  * Search-answer outcomes, per task. The top five results are read; the answer is matched after `normalize`.
  * - found_snippet: the answer is in one of the top five snippets.
- * - found_page: no snippet has it, but one of those five pages has it within 30 words of two distinctive question terms. The referee fetches the pages itself
+ * - found_page: no snippet has it, but one of those five pages has it within 30 words of two distinctive question terms, counting the page
+ *   title and the nearest heading above it as part of every window. The referee fetches the pages itself
  *   (plain GET, short timeout, size cap, no browser), so the score does not depend on whether search returned page text.
  * - not_found: results (or none) came back and none of them contain the answer.
  * - failed: no parseable JSON (crash, timeout, non-JSON output) or a tool error with no results.
@@ -14,6 +15,7 @@ export type SearchQaOutcome = 'found_snippet' | 'found_page' | 'not_found' | 'fa
 export const NOTES = [
   'This check is a strict proxy: it needs the exact answer string in a top-five snippet or page, and no model judges it.',
   'A snippet hit needs only the answer. A page hit also needs the answer within 30 words of two distinctive question terms (question words minus a small English stopword list, words under three letters and the answer\'s own words; all of them if the question has fewer than two), so a bare "7" or "none" elsewhere on the page does not count.',
+  'On a list or table page the award or year is often only in the page title or a section heading, far from the row that answers. So the distinctive words of the page `<title>` and of the nearest h1-h3 heading above the answer count as present in every window. They never stand in for the answer itself, which must be in the page body.',
   'Remaining risk: a short answer can still match by chance when it sits near two question terms, and a correct page that words the context differently is missed. A paraphrase or a number written as a word counts as not found.',
   'Search time is the search\'s own reported `total_time_ms` (else `response_time_ms`); process start and the referee\'s page fetches are not in it. Searches that crashed, timed out or returned a tool error are left out of the times; a search that answered with an empty set is timed.',
   'Normalisation, applied to the answer and the text alike: compatibility decomposition with diacritics removed (Džumhur = Dzumhur); lowercase; HTML entities decoded and superscript tags joined (24<sup>th</sup>); dates in the forms "20 May 1992", "20th (of) May, 1992", "May 20(th), 1992" and "1992-05-20" read as one date, and "March 1925" reads as that month, so it is found inside "25 March 1925" (English month names and three-letter abbreviations only); thousands separators dropped (1,078,692 = 1078692); all punctuation removed except a decimal point between digits, which also drops surrounding quotes and a trailing period; whitespace collapsed. The answer must appear as whole words.',
@@ -62,16 +64,20 @@ export function queryTerms(query: string, answer: string): string[] {
   return [...new Set(normalize(query).split(' '))].filter((t) => t.length >= 3 && !STOPWORDS.has(t) && !own.has(t));
 }
 
-/** A page supports the answer only where it sits within WINDOW words of two distinctive question terms. */
-export function pageHasAnswer(text: string, answer: string, query: string): boolean {
+/**
+ * A page supports the answer only where it sits within WINDOW words of two distinctive question terms. Terms in `context`
+ * (the page title, a heading) count as present in every window.
+ */
+export function pageHasAnswer(text: string, answer: string, query: string, context = ''): boolean {
   const a = normalize(answer).split(' ').filter(Boolean);
   const terms = new Set(queryTerms(query, answer));
   const need = Math.min(2, terms.size);
   if (a.length === 0 || need === 0) return false;
+  const always = normalize(context).split(' ').filter((w) => terms.has(w));
   const words = normalize(text).split(' ');
   for (let i = 0; i + a.length <= words.length; i++) {
     if (!a.every((w, j) => words[i + j] === w)) continue;
-    const near = new Set(words.slice(Math.max(0, i - WINDOW), i + a.length + WINDOW).filter((w) => terms.has(w)));
+    const near = new Set([...always, ...words.slice(Math.max(0, i - WINDOW), i + a.length + WINDOW).filter((w) => terms.has(w))]);
     if (near.size >= need) return true;
   }
   return false;
@@ -96,14 +102,42 @@ export function pageText(html: string): string {
     });
 }
 
+/** A page's `<title>` and its body split at each h1-h3 heading; text before the first heading has an empty heading. */
+export interface PageDoc { title: string; sections: Array<{ heading: string; text: string }> }
+
+export function pageDoc(html: string): PageDoc {
+  const visible = html.replace(/<(script|style|noscript|template)\b[\s\S]*?<\/\1\s*>/gi, ' ').replace(/<!--[\s\S]*?-->/g, ' ');
+  const title = pageText(/<title\b[^>]*>([\s\S]*?)<\/title\s*>/i.exec(visible)?.[1] ?? '');
+  const sections: PageDoc['sections'] = [];
+  const heading = /<h([1-3])\b[^>]*>([\s\S]*?)<\/h\1\s*>/gi;
+  let last = 0;
+  let current = '';
+  for (let m = heading.exec(visible); m; m = heading.exec(visible)) {
+    sections.push({ heading: current, text: pageText(visible.slice(last, m.index)) });
+    current = pageText(m[2]);
+    last = m.index + m[0].length;
+  }
+  sections.push({ heading: current, text: pageText(visible.slice(last)) });
+  return { title, sections };
+}
+
+/** `pageHasAnswer` over the whole page with its title as context, or over one section with its title and heading. */
+export function docHasAnswer(doc: PageDoc, answer: string, query: string): boolean {
+  const all = doc.sections.map((s) => `${s.heading} ${s.text}`).join(' ');
+  return pageHasAnswer(all, answer, query, doc.title)
+    || doc.sections.some((s) => s.heading !== '' && pageHasAnswer(s.text, answer, query, `${doc.title} ${s.heading}`));
+}
+
+const EMPTY_DOC: PageDoc = { title: '', sections: [] };
+
 const PAGE_TIMEOUT_MS = 10_000;
 const PAGE_MAX_BYTES = 3_000_000;
 
-async function fetchText(url: string): Promise<string> {
+async function fetchDoc(url: string): Promise<PageDoc> {
   try {
     const res = await fetch(url, { redirect: 'follow', signal: AbortSignal.timeout(PAGE_TIMEOUT_MS) });
     const type = res.headers.get('content-type') ?? '';
-    if (!res.ok || !res.body || (type && !/text\/|html|xml/i.test(type))) { await res.body?.cancel(); return ''; }
+    if (!res.ok || !res.body || (type && !/text\/|html|xml/i.test(type))) { await res.body?.cancel(); return EMPTY_DOC; }
     const chunks: Uint8Array[] = [];
     let size = 0;
     for await (const chunk of res.body) {
@@ -111,9 +145,9 @@ async function fetchText(url: string): Promise<string> {
       size += chunk.length;
       if (size >= PAGE_MAX_BYTES) break;
     }
-    return pageText(Buffer.concat(chunks).toString('utf8'));
+    return pageDoc(Buffer.concat(chunks).toString('utf8'));
   } catch {
-    return '';
+    return EMPTY_DOC;
   }
 }
 
@@ -135,9 +169,9 @@ export async function scoreSearchQa(task: RefereeTask, trace: Trace): Promise<Se
   const answer = task.answer ?? '';
   const snip = hits.findIndex((h) => containsAnswer(str(h.snippet), answer));
   if (snip >= 0) { where.set(trace, `snippet ${snip + 1}`); return 'found_snippet'; }
-  const pages = await Promise.all(hits.map((h) => (/^https?:/i.test(str(h.url)) ? fetchText(str(h.url)) : Promise.resolve(''))));
+  const pages = await Promise.all(hits.map((h) => (/^https?:/i.test(str(h.url)) ? fetchDoc(str(h.url)) : Promise.resolve(EMPTY_DOC))));
   const query = task.args({ baseUrl: '' })[1] ?? '';
-  const page = pages.findIndex((t) => pageHasAnswer(t, answer, query));
+  const page = pages.findIndex((d) => docHasAnswer(d, answer, query));
   if (page >= 0) { where.set(trace, `page ${page + 1}`); return 'found_page'; }
   where.set(trace, 'not found');
   return 'not_found';
