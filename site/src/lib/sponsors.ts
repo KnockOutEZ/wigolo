@@ -67,7 +67,7 @@ export const SPONSORS: readonly Sponsor[] = [
     slug: "agentapigate",
     name: "AgentAPIGate",
     description:
-      "Real-time X/Twitter, Reddit, LinkedIn, YouTube and TikTok data over MCP: 300+ APIs for platforms that need a login. $5 free credit with code WIGOLO.",
+      "Data from platforms that need a login, such as X/Twitter, LinkedIn and TikTok, over MCP. $5 free credit with code WIGOLO.",
     url: "https://agentapigate.ai/?utm_source=wigolo&utm_medium=sponsor&utm_campaign=strat029",
     logo: {
       light: "/sponsors/agentapigate.svg",
