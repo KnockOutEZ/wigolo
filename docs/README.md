@@ -17,11 +17,11 @@ Everything the server returns is transparent: per-result evidence scores, per-en
 | [SDKs](./sdks.md) | TypeScript and Python clients, plus LangChain, CrewAI, LlamaIndex, and Vercel AI SDK integrations. |
 | [Self-hosting](./self-hosting.md) | Running wigolo where your agents run: VPS, Docker, tokens, reverse proxies, and honest notes on datacenter IPs. |
 | [Skills](./skills.md) | Agent skill packs: the 11-pack catalog, install scopes, and the receipts model. |
-| [Gated social & B2B companion](./gated-social-mcp.md) | Optional remote MCP companion for authenticated social, ATS job, and e-commerce endpoints alongside local wigolo search/crawl. |
 | [Plugins](./plugins.md) | Extending wigolo with your own search engines and content extractors. |
 | [Troubleshooting](./troubleshooting.md) | Symptom-to-fix table, platform notes, and the FAQ. |
 | [Privacy & security](./privacy-security.md) | What lives on disk, what leaves your machine, credential handling, and responsible disclosure. |
 | [Licensing](../LICENSING.md) | AGPL-3.0 for everyone, plus commercial license terms for companies. |
+| [Second MCP server for logins](./gated-social-mcp.md) | (sponsored) Running AgentAPIGate next to wigolo for platforms that need a login. |
 
 ## Getting help
 

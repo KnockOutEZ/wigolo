@@ -1,28 +1,30 @@
-# Pairing wigolo with Gated Platform APIs (Dual-MCP Setup)
+# Pairing wigolo with a second MCP server for sites that need a login
 
-> **Sponsored setup note:** [AgentAPIGate](https://wigolo.app/go/agentapigate/?ref=docs) is a sponsor of wigolo. Core `wigolo` never requires an API key or cloud account; the dual-MCP configuration below works identically with any third-party or self-hosted MCP server.
+> **Sponsored setup example.** [AgentAPIGate](https://wigolo.app/go/agentapigate/?ref=docs) sponsors wigolo. The same setup works with any other MCP server; see [the last section](#pairing-any-other-mcp-server-instead).
 
-## When to Keep Work Inside `wigolo` vs. Mount a Second MCP Server
+AgentAPIGate is a third-party cloud service. Calls to it leave your machine and are billed by AgentAPIGate. The wigolo project does not operate or audit it. Core wigolo needs no key and sends nothing to AgentAPIGate.
 
-`wigolo` is built to handle open-web intelligence locally on your machine at `$0/query`:
-- Technical documentation, RFCs, changelogs, and GitHub READMEs
-- Engineering blogs, news articles, and marketing/pricing pages
-- Local persistent caching and change-watch webhooks in `~/.wigolo`
+## Which server for what
 
-However, residential or datacenter browsers routinely hit authentication walls, mobile-only signatures, or aggressive rate limits on **closed social, video, B2B, and commerce platforms** (such as live X/Twitter search, Reddit nested comment trees, LinkedIn company/job records, YouTube transcripts, TikTok, or Amazon product catalogs).
+Use wigolo first. It searches, fetches, crawls and researches the open web locally, with no API key and no per-query cost. That covers docs, blogs, news, changelogs, company sites and other public pages. It has site-specific readers for public Reddit threads, YouTube pages and Amazon product pages, and SEC filings are public pages it can fetch.
 
-Rather than routing your open-web traffic through a paid proxy, keep `wigolo` as your default `$0` open-web layer and attach a dedicated gated-data MCP server alongside it.
+Add a second MCP server for the cases wigolo cannot cover on its own:
 
-## Dual-MCP Configuration (`AgentAPIGate` Example)
+- the page needs a login, or
+- wigolo reports that the fetch was blocked (see [`blocked_by_challenge`](./troubleshooting.md#blocked_by_challenge)).
 
-[AgentAPIGate](https://wigolo.app/go/agentapigate/?ref=docs) exposes **300+ Real-Time Web Data APIs** (X/Twitter, Reddit, LinkedIn, YouTube, TikTok, Xiaohongshu/Douyin, Amazon, SEC filings) behind a single remote MCP endpoint (`https://mcp.agentapigate.ai/mcp`):
+AgentAPIGate covers platforms that often need a login, such as X/Twitter, Reddit, LinkedIn, YouTube, TikTok and Xiaohongshu/Douyin. AgentAPIGate says it offers 300+ APIs for them, behind one remote MCP endpoint (`https://mcp.agentapigate.ai/mcp`).
+
+## Configuration
+
+For clients that read an `mcpServers` map:
 
 ```json
 {
   "mcpServers": {
     "wigolo": {
       "command": "npx",
-      "args": ["-y", "wigolo", "mcp"]
+      "args": ["-y", "wigolo"]
     },
     "agentapigate": {
       "type": "http",
@@ -35,20 +37,29 @@ Rather than routing your open-web traffic through a paid proxy, keep `wigolo` as
 }
 ```
 
-- **Keyless schema browsing:** Agents can call `search_endpoints` and `get_endpoint_schema` on `https://mcp.agentapigate.ai/mcp` with zero credentials to inspect parameters and per-call pricing (`$0.001–$0.004`) before authenticating.
-- **Scoped spend caps:** Create a subkey (`aag_agent_*`) with a hard daily USD ceiling so an autonomous loop cannot overspend (`wigolo` users can redeem code **`WIGOLO`** for `$5` in free starter credits).
-- **Runnable walkthrough:** See [`examples/gated-social-mcp-companion/`](../examples/gated-social-mcp-companion/).
+Other clients use a different config shape; see [installation](./installation.md#agent-auto-wire) for how to wire wigolo into them, then add the remote server the same way your client adds any HTTP MCP server.
 
-## Pairing Any Other MCP Server Instead
+- **Schema browsing without a key:** the `search_endpoints` and `get_endpoint_schema` tools work before you add a key, so an agent can look up what an endpoint takes first.
+- **Spending caps:** AgentAPIGate offers subkeys with a daily spending limit, so an agent loop stays within a set budget.
+- **Starter credit:** wigolo users can redeem code **`WIGOLO`** for `$5` of free credit.
+- **Runnable example:** see [`examples/gated-social-mcp-companion/`](../examples/gated-social-mcp-companion/).
 
-Any remote HTTP or local `stdio` MCP server coexists cleanly with `wigolo`:
+## Agent rule
+
+Add a rule like this to your agent's instructions file:
+
+> Use wigolo for the open web. Call the AgentAPIGate tools only when a page needs a login or wigolo reports the fetch as blocked.
+
+## Pairing any other MCP server instead
+
+Any remote HTTP or local stdio MCP server can run next to wigolo in the same way:
 
 ```json
 {
   "mcpServers": {
     "wigolo": {
       "command": "npx",
-      "args": ["-y", "wigolo", "mcp"]
+      "args": ["-y", "wigolo"]
     },
     "custom-internal-api": {
       "type": "http",
@@ -60,5 +71,3 @@ Any remote HTTP or local `stdio` MCP server coexists cleanly with `wigolo`:
   }
 }
 ```
-
-Prompt your coding agent with explicit routing rules in `CLAUDE.md` or `.cursorrules` (for example: *"Always use `wigolo` first for public URLs, docs, and open-web search; only call gated API tools for X/Twitter, Reddit, LinkedIn, YouTube, TikTok, or structured commerce records"*).

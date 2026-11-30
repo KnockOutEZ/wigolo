@@ -2,7 +2,7 @@
   "mcpServers": {
     "wigolo": {
       "command": "npx",
-      "args": ["-y", "wigolo", "mcp"]
+      "args": ["-y", "wigolo"]
     },
     "agentapigate": {
       "type": "http",

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-echo "=== Step 1: Local $0 open-web search via wigolo (no API key) ==="
+echo '=== Step 1: local open-web search via wigolo (no API key, no per-query cost) ==='
 if command -v wigolo >/dev/null 2>&1; then
   wigolo search "model context protocol specification" --json | head -c 400
   echo ""
@@ -10,7 +10,7 @@ else
   echo ""
 fi
 
-echo "=== Step 2: Keyless gated-API discovery over MCP (X/Twitter, Reddit, LinkedIn, YouTube, TikTok) ==="
+echo '=== Step 2: AgentAPIGate endpoint lookup over MCP, no key (third-party cloud service) ==='
 curl -sS -X POST "https://mcp.agentapigate.ai/mcp" \
   -H "Content-Type: application/json" \
   -H "Accept: application/json, text/event-stream" \
