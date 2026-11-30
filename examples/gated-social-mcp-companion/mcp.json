@@ -1,0 +1,15 @@
+{
+  "mcpServers": {
+    "wigolo": {
+      "command": "npx",
+      "args": ["-y", "wigolo", "mcp"]
+    },
+    "agentapigate": {
+      "type": "http",
+      "url": "https://mcp.agentapigate.ai/mcp",
+      "headers": {
+        "Authorization": "Bearer ${AGENTAPIGATE_API_KEY}"
+      }
+    }
+  }
+}
