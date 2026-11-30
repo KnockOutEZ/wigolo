@@ -24,6 +24,19 @@ engineering platform, trusted by 18,000+ enterprises.
 
 TestMu AI is wigolo's first sponsor. Thanks for the support.
 
+### AgentAPIGate
+
+<a href="https://wigolo.app/go/agentapigate/?ref=sponsors-page">
+<picture>
+<source media="(prefers-color-scheme: dark)" srcset="assets/sponsors/agentapigate-dark.svg">
+<img alt="AgentAPIGate" src="assets/sponsors/agentapigate.svg" height="40">
+</picture>
+</a>
+
+[AgentAPIGate](https://wigolo.app/go/agentapigate/?ref=sponsors-page) — Real-time
+X/Twitter, Reddit, LinkedIn, YouTube and TikTok data over MCP: 300+ APIs for
+platforms that need a login. $5 free credit with code WIGOLO.
+
 
 ## Want to sponsor wigolo?
 

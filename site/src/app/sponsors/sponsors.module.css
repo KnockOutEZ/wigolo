@@ -51,6 +51,13 @@
   gap: 28px;
   flex-wrap: wrap;
 }
+.sponsor + .sponsor {
+  margin-top: 28px;
+}
+/* Same 200px logo column as the homepage sponsor rows, so descriptions line up. */
+.sponsor > a {
+  flex: 0 0 200px;
+}
 .sponsorLogo {
   height: 32px;
   width: auto;
