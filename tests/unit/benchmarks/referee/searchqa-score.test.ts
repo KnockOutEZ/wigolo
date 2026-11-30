@@ -3,7 +3,7 @@ import { createServer, type Server } from 'node:http';
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { containsAnswer, docHasAnswer, normalize, pageDoc, pageHasAnswer, pageText, scoreSearchQa, searchQaScorer } from '../../../../benchmarks/referee/searchqa-score.js';
+import { containsAnswer, docHasAnswer, isShortAnswer, normalize, pageDoc, pageHasAnswer, pageText, scoreSearchQa, searchQaScorer } from '../../../../benchmarks/referee/searchqa-score.js';
 import { runSet } from '../../../../benchmarks/referee/runner.js';
 import { METRICS } from '../../../../benchmarks/referee/gates.js';
 import { SETS } from '../../../../benchmarks/referee/sets/index.js';
@@ -159,6 +159,56 @@ describe('page title and heading as context', () => {
     } finally {
       server.close();
     }
+  });
+});
+
+/** An on-subject page: its title names the subject and the body repeats it, as a real article does. */
+const article = (title: string, body: string, heading = 'History'): string =>
+  `<html><head><title>${title} - Wikipedia</title></head><body><h1>${title}</h1>${PAD}<h2>${heading}</h2><p>${body}</p>${PAD}</body></html>`;
+
+describe('short answers on a page about the right subject', () => {
+  const q = (id: string): string => SETS['search-qa'].tasks.find((t) => t.id === id)?.args({ baseUrl: '' })[1] ?? '';
+
+  it('treats numbers, years, number words, "none" and very short strings as short, and names or tags as long', () => {
+    for (const a of ['1.3', '4', '2014', '1,078,692', 'Nine', 'none', 'zero', 'hundred', 'IBM']) expect(isShortAnswer(a), a).toBe(true);
+    for (const a of ['Edward Teller', 'Sherrill', '#blacklivesmatter', '20 May 1992', 'four times']) expect(isShortAnswer(a), a).toBe(false);
+  });
+
+  // Each page is about the question's subject but does not answer it: the title words sit next to the number everywhere, and
+  // only one other question word is nearby. Counting title words made all seven a chance hit (measured on the live pages).
+  const falseHits: Array<[string, string, string, string]> = [
+    ['q045', '1.3', 'Minecraft', 'Minecraft 1.3 was the first release built for Java after the studio moved offices.'],
+    ['q067', '4', "Demon's Souls", "Demon's Souls lets up to 4 players share a world, each picking a class from the menu."],
+    ['q097', '2014', 'University of California, Berkeley', 'In 2014 the University of California, Berkeley opened a new library for every professor and student.'],
+    ['q080', '2010', 'Royal Society', 'In 2010 the Royal Society marked its 350th year; the fellows elected that spring attended.'],
+    ['q046', '2015', 'Lego', 'In 2015 Lego became the largest toy maker, and new sets were released in every market.'],
+    ['q001', 'Nine', 'Artemis program', 'Nine launches are scheduled for the Artemis program, which will carry astronauts to lunar orbit.'],
+    ['q008', 'none', 'Puerto Rico', 'Puerto Rico has none of the snowfall of the mainland; its natural beauty draws visitors.'],
+  ];
+
+  it.each(falseHits)('%s: does not count "%s" near title words and one question word on the %s page', (id, answer, title, body) => {
+    expect(docHasAnswer(pageDoc(article(title, body)), answer, q(id))).toBe(false);
+  });
+
+  it('does not count question words that appear only in a heading near a short answer', () => {
+    const html = article('Lego', 'The part shipped in 2015 to every store.', 'Released parts');
+    expect(docHasAnswer(pageDoc(html), '2015', q('q046'))).toBe(false);
+  });
+
+  it('counts a short answer that sits near two question words in the body that are not the page subject', () => {
+    const goodenough = article('John B. Goodenough', 'He was elected a Foreign Member of the Royal Society (ForMemRS) in 2010.', 'Awards');
+    expect(docHasAnswer(pageDoc(goodenough), '2010', q('q080'))).toBe(true);
+    const scholze = article('Peter Scholze', "In 2014 he was appointed Chancellor's Professor at the University of California, Berkeley.", 'Career');
+    expect(docHasAnswer(pageDoc(scholze), '2014', q('q097'))).toBe(true);
+    const venecia = article('Venecia, Antioquia', 'The municipality was founded in 1898 by settlers from the south.');
+    expect(docHasAnswer(pageDoc(venecia), '1898', q('q010'))).toBe(true);
+  });
+
+  it('keeps title context for a long answer, so the list-page names are still found', () => {
+    const ig = `<html><head><title>List of Ig Nobel Prize winners - Wikipedia</title></head><body><h2>1991</h2>${PAD}<ul><li>Peace: Edward Teller, for lifelong efforts to change the meaning of the word.</li></ul></body></html>`;
+    expect(docHasAnswer(pageDoc(ig), 'Edward Teller', q('q016'))).toBe(true);
+    const ads = awardList('Word of the Year', [['2013', 'because'], ['2014', '#blacklivesmatter']], 'American Dialect Society');
+    expect(docHasAnswer(pageDoc(ads), '#blacklivesmatter', q('q082'))).toBe(true);
   });
 });
 

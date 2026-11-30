@@ -5,7 +5,8 @@ import { median, percentile } from './fetch-score.js';
  * Search-answer outcomes, per task. The top five results are read; the answer is matched after `normalize`.
  * - found_snippet: the answer is in one of the top five snippets.
  * - found_page: no snippet has it, but one of those five pages has it within 30 words of two distinctive question terms, counting the page
- *   title and the nearest heading above it as part of every window. The referee fetches the pages itself
+ *   title and the nearest heading above it as part of every window. For a short answer (`isShortAnswer`) only body text counts, and
+ *   question terms that are also in the page title are ignored. The referee fetches the pages itself
  *   (plain GET, short timeout, size cap, no browser), so the score does not depend on whether search returned page text.
  * - not_found: results (or none) came back and none of them contain the answer.
  * - failed: no parseable JSON (crash, timeout, non-JSON output) or a tool error with no results.
@@ -16,7 +17,8 @@ export const NOTES = [
   'This check is a strict proxy: it needs the exact answer string in a top-five snippet or page, and no model judges it.',
   'A snippet hit needs only the answer. A page hit also needs the answer within 30 words of two distinctive question terms (question words minus a small English stopword list, words under three letters and the answer\'s own words; all of them if the question has fewer than two), so a bare "7" or "none" elsewhere on the page does not count.',
   'On a list or table page the award or year is often only in the page title or a section heading, far from the row that answers. So the distinctive words of the page `<title>` and of the nearest h1-h3 heading above the answer count as present in every window. They never stand in for the answer itself, which must be in the page body.',
-  'Remaining risk: a short answer can still match by chance when it sits near two question terms, and a correct page that words the context differently is missed. A paraphrase or a number written as a word counts as not found.',
+  'Short answers are held to the body: a number (decimals and years included), a number word (one to twenty, the tens, hundred, thousand, million, billion), "none", "zero", or anything of four characters or fewer after normalisation. For these, a page hit needs two distinctive question terms within 30 words in the body text itself. Title and heading words do not count as present, and question terms that are also in the page title do not count at all, since they name the page\'s subject and appear all over it. Without this, a year or a small number on a page about the right subject matched by chance. Longer answers (names, phrases, tags) keep the title and heading rule above.',
+  'Remaining risk: a short answer can still match by chance when it sits near two question terms that are not the page subject, and a correct page that words the context differently, or whose title holds most of the question, is missed. A paraphrase or a number written as a word counts as not found.',
   'Search time is the search\'s own reported `total_time_ms` (else `response_time_ms`); process start and the referee\'s page fetches are not in it. Searches that crashed, timed out or returned a tool error are left out of the times; a search that answered with an empty set is timed.',
   'Normalisation, applied to the answer and the text alike: compatibility decomposition with diacritics removed (Džumhur = Dzumhur); lowercase; HTML entities decoded and superscript tags joined (24<sup>th</sup>); dates in the forms "20 May 1992", "20th (of) May, 1992", "May 20(th), 1992" and "1992-05-20" read as one date, and "March 1925" reads as that month, so it is found inside "25 March 1925" (English month names and three-letter abbreviations only); thousands separators dropped (1,078,692 = 1078692); all punctuation removed except a decimal point between digits, which also drops surrounding quotes and a trailing period; whitespace collapsed. The answer must appear as whole words.',
   'Not normalised: number words are not equated with digits ("four times" does not match "4 times"), and a unit joined to its number is not split ("1270 mm" does not match "1,270mm").',
@@ -57,6 +59,14 @@ const STOPWORDS = new Set(('about after all also and any are been before between
   + 'their them then there these they this those through under upon was were what when where which while who whom whose why will with '
   + 'within would year years month day you your').split(' '));
 const WINDOW = 30;
+const NUMBER_WORDS = new Set(('none zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen '
+  + 'seventeen eighteen nineteen twenty thirty forty fifty sixty seventy eighty ninety hundred thousand million billion').split(' '));
+
+/** Answers that occur by chance on any page about the subject: numbers, number words, "none"/"zero", four characters or fewer. */
+export function isShortAnswer(answer: string): boolean {
+  const a = normalize(answer);
+  return a.length <= 4 || /^\d+(\.\d+)?$/.test(a) || NUMBER_WORDS.has(a);
+}
 
 /** Distinctive question terms: normalised words of three or more letters, minus stopwords and the answer's own words. */
 export function queryTerms(query: string, answer: string): string[] {
@@ -66,13 +76,14 @@ export function queryTerms(query: string, answer: string): string[] {
 
 /**
  * A page supports the answer only where it sits within WINDOW words of two distinctive question terms. Terms in `context`
- * (the page title, a heading) count as present in every window.
+ * (the page title, a heading) count as present in every window. Terms in `ignore` never count, though they still set how many are needed.
  */
-export function pageHasAnswer(text: string, answer: string, query: string, context = ''): boolean {
+export function pageHasAnswer(text: string, answer: string, query: string, context = '', ignore = ''): boolean {
   const a = normalize(answer).split(' ').filter(Boolean);
   const terms = new Set(queryTerms(query, answer));
   const need = Math.min(2, terms.size);
   if (a.length === 0 || need === 0) return false;
+  for (const w of normalize(ignore).split(' ')) terms.delete(w);
   const always = normalize(context).split(' ').filter((w) => terms.has(w));
   const words = normalize(text).split(' ');
   for (let i = 0; i + a.length <= words.length; i++) {
@@ -121,8 +132,12 @@ export function pageDoc(html: string): PageDoc {
   return { title, sections };
 }
 
-/** `pageHasAnswer` over the whole page with its title as context, or over one section with its title and heading. */
+/**
+ * `pageHasAnswer` over the whole page with its title as context, or over one section with its title and heading. A short answer is
+ * checked against the body text alone, ignoring question terms that are in the title.
+ */
 export function docHasAnswer(doc: PageDoc, answer: string, query: string): boolean {
+  if (isShortAnswer(answer)) return pageHasAnswer(doc.sections.map((s) => s.text).join(' '), answer, query, '', doc.title);
   const all = doc.sections.map((s) => `${s.heading} ${s.text}`).join(' ');
   return pageHasAnswer(all, answer, query, doc.title)
     || doc.sections.some((s) => s.heading !== '' && pageHasAnswer(s.text, answer, query, `${doc.title} ${s.heading}`));
