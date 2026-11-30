@@ -4,8 +4,10 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import {
-  buildSurfaceReport, estimateTokens, loadQueries, measureSurface, median, percentile, resultBytes, searchOutcome, writeSurfaceReport, type Call,
+  buildSurfaceReport, estimateTokens, loadQueries, measureSurface, resultBytes, searchOutcome, writeSurfaceReport, type Call,
 } from '../../../../benchmarks/referee/surface.js';
+import { median, percentile } from '../../../../benchmarks/referee/fetch-score.js';
+import { METRICS } from '../../../../benchmarks/referee/gates.js';
 import { loadReport } from '../../../../benchmarks/referee/compare.js';
 
 let root: string;
@@ -88,6 +90,14 @@ describe('buildSurfaceReport', () => {
   it('omits size stats when nothing returned results, rather than reporting zero', () => {
     const r = buildSurfaceReport('run-b', buildDir, { toolsList: { ...call('tools-list', 'error', 0), toolCount: 0, error: 'x' }, searches: [call('q1', 'error', 90)] });
     expect(Object.keys(r.summary).filter((k) => /Bytes|Tokens/.test(k))).toEqual([]);
+  });
+  it('registers every surface metric for compare, ungated, with smaller sizes and fewer failures as better', () => {
+    const r = buildSurfaceReport('run-d', buildDir, { toolsList: list, searches: [call('q1', 'ok', 10)] });
+    const keys = Object.keys(r.summary).filter((k) => k.startsWith('surface.'));
+    expect(keys).toHaveLength(10);
+    for (const k of keys) {
+      expect(METRICS[`summary.${k}`], k).toEqual({ direction: k.endsWith('withResults') ? 'higher-better' : 'lower-better', gate: false });
+    }
   });
   it('writes a report compare can load, with the token rule stated in report.md', () => {
     const dir = writeSurfaceReport(join(root, 'runs'), buildSurfaceReport('run-c', buildDir, { toolsList: list, searches: [] }));

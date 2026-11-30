@@ -53,4 +53,15 @@ export const METRICS: Record<string, MetricRule> = {
   'summary.size.download.rerankerBytes': { direction: 'lower-better', gate: false },
   'summary.size.download.embeddingsBytes': { direction: 'lower-better', gate: false },
   'summary.size.firstUseTotalBytes': { direction: 'lower-better', gate: false },
+  // Surface (referee:surface). Bytes an MCP client receives; token counts are estimates (bytes / 4).
+  'summary.surface.toolsListBytes': { direction: 'lower-better', gate: false },
+  'summary.surface.toolsListTokens': { direction: 'lower-better', gate: false },
+  'summary.surface.toolCount': { direction: 'lower-better', gate: false },
+  'summary.surface.search.medianBytes': { direction: 'lower-better', gate: false },
+  'summary.surface.search.p95Bytes': { direction: 'lower-better', gate: false },
+  'summary.surface.search.medianTokens': { direction: 'lower-better', gate: false },
+  'summary.surface.search.p95Tokens': { direction: 'lower-better', gate: false },
+  'summary.surface.search.withResults': { direction: 'higher-better', gate: false },
+  'summary.surface.search.noResults': { direction: 'lower-better', gate: false },
+  'summary.surface.search.failed': { direction: 'lower-better', gate: false },
 };

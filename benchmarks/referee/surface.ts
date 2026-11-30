@@ -2,6 +2,7 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { arch, cpus, platform, release } from 'node:os';
 import { join, resolve } from 'node:path';
+import { median, percentile } from './fetch-score.js';
 import { buildVersion, killGroup, renderMarkdown } from './runner.js';
 import { childEnv } from './runtime.js';
 import { DATA_FILE, type QuestionFile } from './sets/search-qa/sample.js';
@@ -17,12 +18,6 @@ export const STATS_RULE = 'median (mean of the middle two for an even count) and
 
 export const resultBytes = (result: unknown): number => Buffer.byteLength(JSON.stringify(result), 'utf8');
 export const estimateTokens = (bytes: number): number => Math.ceil(bytes / 4);
-
-export const percentile = (sorted: number[], p: number): number => sorted[Math.max(0, Math.ceil(p * sorted.length) - 1)];
-export const median = (sorted: number[]): number => {
-  const mid = sorted.length >> 1;
-  return sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
-};
 
 export type Outcome = 'ok' | 'no-results' | 'error' | 'no-response';
 export interface Call { id: string; outcome: Outcome; bytes: number; durationMs: number; error?: string }
