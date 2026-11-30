@@ -146,6 +146,8 @@ One cold query ran live inside a single **Claude Fable 5** session, fanned out t
 
 </div>
 
+To rerun wigolo's own measurements and compare a build with its earlier versions, see [Measurements](docs/measurements.md).
+
 ### How it compares
 
 | | wigolo | Firecrawl | Exa | Tavily |

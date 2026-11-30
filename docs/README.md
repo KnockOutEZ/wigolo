@@ -19,6 +19,7 @@ Everything the server returns is transparent: per-result evidence scores, per-en
 | [Skills](./skills.md) | Agent skill packs: the 11-pack catalog, install scopes, and the receipts model. |
 | [Plugins](./plugins.md) | Extending wigolo with your own search engines and content extractors. |
 | [Troubleshooting](./troubleshooting.md) | Symptom-to-fix table, platform notes, and the FAQ. |
+| [Measurements](./measurements.md) | What each measurement number means, how to rerun it, its limits, and the 0.3.4 baseline. |
 | [Privacy & security](./privacy-security.md) | What lives on disk, what leaves your machine, credential handling, and responsible disclosure. |
 | [Licensing](../LICENSING.md) | AGPL-3.0 for everyone, plus commercial license terms for companies. |
 
