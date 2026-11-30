@@ -1058,7 +1058,8 @@ async function runDoctorInner(dataDir: string, opts?: DoctorOptions): Promise<nu
     // Re-collect so the report + status reflect the repaired state.
     fixableChecks = await runDoctorColdChecks(dataDir);
     const anyFixableStillFailed = fixableChecks.some((c) => c.status === 'failed');
-    degraded = nonFixableDegraded || anyFixableStillFailed;
+    const anyRepairFailed = fixes.some((f) => f.after === 'failed');
+    degraded = nonFixableDegraded || anyFixableStillFailed || anyRepairFailed;
   }
 
   // A `warning` check does not degrade the run: the browser and the embeddings model
