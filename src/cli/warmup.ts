@@ -218,6 +218,25 @@ export interface WarmupResult {
 }
 
 /**
+ * Exit code for `wigolo warmup`: 1 when any requested component failed, else 0.
+ * Components that were not requested are `skipped` or absent, so only requested
+ * ones can fail. A deliberate skip is not a failure: a disabled reranker, an
+ * external or docker search sidecar, and the no-venv fallback to the built-in
+ * backend (`no_venv`). A requested sidecar with no Python (`no_python`) is.
+ */
+export function warmupExitCode(result: WarmupResult): 0 | 1 {
+  const failed =
+    result.playwright === 'failed' ||
+    result.searxng === 'failed' ||
+    result.searxng === 'no_python' ||
+    result.reranker === 'failed' ||
+    result.firefox === 'failed' ||
+    result.webkit === 'failed' ||
+    result.embeddings === 'failed';
+  return failed ? 1 : 0;
+}
+
+/**
  * Map the internal WarmupResult to the machine-facing --json shape, renaming the
  * implementation-library keys to capability names (`playwright` → `browserEngine`,
  * `searxng` → `searchSidecar`) so the JSON contract carries no library names —
@@ -486,6 +505,8 @@ Options:
   --plain          Plain progress output
   --verify         Run the post-install verification
   -h, --help       Print this help
+
+Exits 1 when a requested component failed, 2 on an unknown option, else 0.
 `;
 
 const COMPONENT_FLAGS = ['--browser', '--reranker', '--embeddings', '--firefox', '--webkit', '--searxng', '--all'];

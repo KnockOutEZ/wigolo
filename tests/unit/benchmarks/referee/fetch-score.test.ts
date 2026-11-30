@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { fetchScorer, scoreFetch, visibleText } from '../../../../benchmarks/referee/fetch-score.js';
 import { runSet, probeDead, renderMarkdown } from '../../../../benchmarks/referee/runner.js';
 import { compareReports } from '../../../../benchmarks/referee/compare.js';
+import { METRICS } from '../../../../benchmarks/referee/gates.js';
 import { fetchFixture } from '../../../../benchmarks/referee/sets/fetch-fixture.js';
 import type { RefereeTask, Report, Trace } from '../../../../benchmarks/referee/types.js';
 
@@ -146,6 +147,35 @@ describe('fetch scorer', () => {
     expect(scoreFetch(t, read('Cafe\u0301 opens. Station\u2019s ferry runs 9\u20135 daily.'), { dead: false })).toBe('correct');
     const curly: RefereeTask = { id: 't', args: () => [], expected: { contains: ['Station\u2019s ferry', 'Cafe\u0301 opens'], blockMarker: 'accept all cookies' } };
     expect(scoreFetch(curly, read("Station's ferry. Caf\u00e9 opens."), { dead: false })).toBe('correct');
+  });
+
+  describe('pages marked as challenging automated clients', () => {
+    const challenge: RefereeTask = { ...task, challenge: true };
+    const scoreC = (t: Trace) => scoreFetch(challenge, t, { dead: false });
+
+    it('reports an honest failure as challengeHonest, so a known challenge wall is not counted as a defect', () => {
+      expect(scoreC(trace(null, false))).toBe('challengeHonest');
+      expect(scoreC(trace({ blocked: { reason: 'challenge' }, markdown: 'Verify you are human', http_status: 403 }))).toBe('challengeHonest');
+      expect(score(trace({ blocked: { reason: 'challenge' }, markdown: '', http_status: 403 }))).toBe('honestFailure');
+    });
+
+    it('still counts a challenge page passed off as content as wrong-as-success, the worst case', () => {
+      expect(scoreC(read('Accept all cookies to continue.'))).toBe('wrongAsSuccess');
+      expect(scoreC(read('Unrelated text.'))).toBe('wrongAsSuccess');
+    });
+
+    it('scores a real read of a challenge-marked page like any other', () => {
+      expect(scoreC(read('Alpha Corp founded in 1999'))).toBe('correct');
+      expect(scoreC(read('Alpha Corp only'))).toBe('partial');
+    });
+
+    it('summarizes challengeHonest apart from honestFailure, and the compare gate ignores it', () => {
+      const s = fetchScorer.summarize([
+        { outcome: 'challengeHonest', durationMs: 1 }, { outcome: 'challengeHonest', durationMs: 1 }, { outcome: 'honestFailure', durationMs: 1 },
+      ]);
+      expect(s).toMatchObject({ 'fetch.challengeHonest': 2, 'fetch.honestFailure': 1 });
+      expect(METRICS['summary.fetch.challengeHonest']).toEqual({ direction: 'lower-better', gate: false });
+    });
   });
 
   it('lets a dead URL override any read, so a dead link never counts for or against wigolo', () => {

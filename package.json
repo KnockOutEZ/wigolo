@@ -60,6 +60,7 @@
     "referee": "tsx benchmarks/referee/cli.ts",
     "referee:compare": "tsx benchmarks/referee/compare-cli.ts",
     "referee:size": "tsx benchmarks/referee/measure-size-cli.ts",
+    "referee:runtime": "tsx benchmarks/referee/runtime-cli.ts",
     "bench:search": "tsx benchmarks/search/runner.ts",
     "bench:agent": "tsx benchmarks/agent/runner.ts",
     "bench:embedding": "tsx benchmarks/embedding/runner.ts",

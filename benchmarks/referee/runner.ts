@@ -80,7 +80,7 @@ function seedModels(runDir: string): void {
 
 let inFlight: ChildProcess | undefined;
 
-function killGroup(child: ChildProcess): void {
+export function killGroup(child: ChildProcess): void {
   try {
     if (process.platform === 'win32' && child.pid) spawnSync('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore' });
     else if (child.pid) process.kill(-child.pid, 'SIGKILL');
@@ -93,7 +93,7 @@ export function killInFlight(): void {
   if (inFlight) killGroup(inFlight);
 }
 
-function buildVersion(buildDir: string): string {
+export function buildVersion(buildDir: string): string {
   let version = 'unknown';
   try {
     version = JSON.parse(readFileSync(join(buildDir, '..', 'package.json'), 'utf8')).version ?? version;
