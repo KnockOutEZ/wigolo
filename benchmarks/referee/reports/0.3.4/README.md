@@ -47,6 +47,11 @@ Every referee task runs in its own temp home and data folder, so no earlier wigo
   timed out, and nearly all results came from a single engine. In the `surface` reports, about two thirds of the
   searches carry engine warnings (63 to 68 of 100), and on CI macOS 16 of 100 searches returned no results. Read these
   search numbers as 0.3.4 under heavy refusal, not as its best case.
+- **The off-topic count is a lenient check.** `offtopic.offTopic` counts result sets that share no terms with the
+  query. A set that matches only one word of the query still counts as on-topic, so the true number of off-topic sets
+  is higher than these reports show (#788).
+- **`searchqa.found` is a strict string check.** It counts questions whose exact answer string appears in a top-five
+  snippet; no model judges it. Each `search-qa` report explains the rule and its limits in its Method section.
 - **Runtime on the developer Mac.** `macos-arm64-dev/runtime.report.*` was recorded with the 1-minute load average
   at 3.6 when it started and about 14 by the end, because other work was running on the machine. Its search step is a
   refused search: most search engines were refusing that connection on the day, so the search memory, time and exit
