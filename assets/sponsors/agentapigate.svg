@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 48" width="240" height="48" role="img" aria-label="AgentAPIGate">
+  <rect x="2" y="6" width="36" height="36" rx="8" fill="#0F172A"/>
+  <path d="M13 30L20 16L27 30M15.5 26H24.5" stroke="#38BDF8" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+  <circle cx="29.5" cy="15.5" r="2.5" fill="#22C55E"/>
+  <text x="48" y="31" font-family="-apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', sans-serif" font-size="21" font-weight="700" fill="#0F172A" letter-spacing="-0.4">AgentAPIGate</text>
+</svg>
