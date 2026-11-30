@@ -40,7 +40,7 @@ The reports for the published `wigolo@0.3.4` were recorded on 2026-11-30 and are
 | `ci-macos-arm64` | CI `macos-latest`, arm64, 3 CPUs, Node 22.23.5 |
 | `ci-windows-x64` | CI `windows-latest`, x64, 4 CPUs, Node 22.23.5 |
 
-Read the search numbers below with this in mind: on 2026-11-30 search engines were refusing or rate-limiting most requests on every machine. Every CI `search-qa` question carries at least one engine warning, and nearly all results came from a single engine. The search numbers show 0.3.4 under heavy refusal, not its best case. Search reports from the developer Mac are not recorded yet, because the engines refused that connection on the day.
+Read the search numbers below with this in mind: on 2026-11-30 search engines were refusing or rate-limiting most requests on every machine. Every CI `search-qa` question carries at least one engine warning. According to the run traces, which are not kept, nearly all results came from a single engine. The search numbers show 0.3.4 under heavy refusal, not its best case. Search reports from the developer Mac are not recorded yet, because the engines refused that connection on the day. Those reports and the missing CI Ubuntu fetch report are tracked in [#790](https://github.com/KnockOutEZ/wigolo/issues/790).
 
 Timings vary with the machine, its load and the network. Compare a timing only with a timing from the same machine type. The fetch and search sets use live sites, and a site that changes or blocks automated clients can change a result between runs without any change in wigolo.
 
@@ -133,8 +133,8 @@ Each set took from under a minute to about 9 minutes on the baseline machines. P
 **Limits.**
 
 - Live pages change. A page that changes its text, or starts blocking automated clients, changes the result without any change in wigolo.
-- On the CI Ubuntu image, 0.3.4 could not install its browser engine (troubleshooting: Chromium). The Ubuntu fetch numbers are HTTP only, and pages that need a browser failed there.
-- There is no CI Ubuntu `fetch-docs-news` report: that runner shut down two minutes into the run, twice.
+- On the CI Ubuntu image, 0.3.4 could not install its browser engine: the bundled browser engine version does not support that OS release. The Ubuntu fetch numbers are HTTP only, and pages that need a browser failed there.
+- There is no CI Ubuntu `fetch-docs-news` report: that runner shut down about two minutes into the run on all three attempts ([#791](https://github.com/KnockOutEZ/wigolo/issues/791)).
 
 **0.3.4 baseline, `fetch-docs-news`** (25 pages):
 
@@ -211,20 +211,24 @@ npm run referee:runtime -- --build /tmp/wigolo-0.3.4/node_modules/wigolo/dist
 
 It runs on macOS and Linux only, since it needs `ps`. The measured steps took under 2 minutes on the developer Mac. It downloads what the first fetch and the search need into a temp folder and deletes it at the end. Run it on an otherwise idle machine; load changes the memory and time numbers.
 
-**Limits.** The 0.3.4 run was recorded with the 1-minute load average at 3.6 at the start and about 14 by the end, because other work was running on the machine. Its search was refused by most search engines, so the search memory, time and exit lag describe a search that got few or no relevant results, not a normal one. Between runs of one build, search memory and first-fetch time have moved by about 25%.
+**Limits.**
+
+- The 0.3.4 run was recorded with the 1-minute load average at 3.4. Its search was refused by most search engines, so the search memory, time and exit lag describe a search that got few or no relevant results, not a normal one.
+- The search step varies a lot between runs. Three runs on the day gave two kinds of result. In two of them, the search step used about 2.0 to 2.3 GB across the main and child processes, and the process stayed alive for 60 s after printing its results. In the third, the search step's child processes peaked at 158 MB and the process exited within about 1 s. Compare a later release's search numbers with that spread in mind.
+- The version and fetch numbers were steady across those runs. In earlier runs of one build, first-fetch time moved by about 25%.
 
 **0.3.4 baseline** (`macos-arm64-dev` only; MB here means 1,000,000 bytes):
 
 | Number | Value |
 | --- | --- |
-| `wigolo --version`, peak memory | 246.7 MB |
-| Fetch, peak memory, main process | 511.3 MB |
-| Fetch, peak memory, child processes | 305.7 MB |
-| Search, peak memory, main process | 738.3 MB |
-| Search, peak memory, child processes | 1232.3 MB |
-| First fetch, work time | 34,329 ms |
-| Second fetch, work time | 2,309 ms |
-| Longest exit lag (the search) | 60,045 ms |
+| `wigolo --version`, peak memory | 245.1 MB |
+| Fetch, peak memory, main process | 541.1 MB |
+| Fetch, peak memory, child processes | 305.8 MB |
+| Search, peak memory, main process | 1593.0 MB |
+| Search, peak memory, child processes | 714.2 MB |
+| First fetch, work time | 36,161 ms |
+| Second fetch, work time | 2,017 ms |
+| Longest exit lag (the search) | 60,036 ms |
 | Leftover processes | 0 |
 
 ## Tool list and response size
@@ -274,7 +278,7 @@ Some numbers are gates: if one of them gets worse, or is missing from one side, 
 
 The repository has a manual CI workflow named Referee ([`.github/workflows/search-benchmark.yml`](../.github/workflows/search-benchmark.yml)). It runs one referee set against one published version on the CI machines. It runs only when started by hand, not on push or on a schedule.
 
-Inputs: `set` (any set name above, or `surface`), `version` (a published version such as `0.3.4`; empty runs the checked-out source) and `os` (`all`, `ubuntu`, `macos` or `windows`). Each machine's job has a 90-minute limit.
+Inputs: `set` (any set name above, or `surface`), `version` (a published version such as `0.3.4`; empty runs the checked-out source) and `os` (`all`, `ubuntu`, `macos` or `windows`). Each machine's job has a 120-minute limit.
 
 ```bash
 gh workflow run search-benchmark.yml -f set=toy -f version=0.3.4 -f os=ubuntu
