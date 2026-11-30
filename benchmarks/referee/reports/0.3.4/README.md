@@ -3,6 +3,9 @@
 Reports from running the referee against the published `wigolo@0.3.4` from npm, recorded on 2026-11-30. Later
 releases are compared against these with `npm run referee:compare -- <this report.json> <new report.json>`.
 
+Read the Notes below before quoting a search number: on the day of the baseline, search engines were refusing or
+rate-limiting most requests on every machine.
+
 Each file is `<set>.report.md` (readable summary) and `<set>.report.json` (the same numbers, for compare). Raw
 traces and page bodies are not kept.
 
@@ -16,7 +19,7 @@ traces and page bodies are not kept.
 | `ci-windows-x64/` | CI, `windows-latest` | Same workflow run as above. |
 
 The `search-qa` and `surface` CI reports come from the same workflow run from this branch, where the job time limit
-was 85 minutes instead of 30 (it is 90 now, for headroom): the `search-qa` jobs took about 32 minutes on the Ubuntu runner, 72 on Windows and 84
+was 85 minutes instead of 30 (it is 120 now, for headroom): the `search-qa` jobs took about 32 minutes on the Ubuntu runner, 72 on Windows and 84
 on macOS.
 
 ## Commands (developer Mac)
@@ -34,7 +37,7 @@ Every referee task runs in its own temp home and data folder, so no earlier wigo
 ## Notes
 
 - **Browser engine on CI Ubuntu.** On the CI Ubuntu image, 0.3.4 could not install its browser engine (the bundled
-  version does not support that OS release; troubleshooting: Playwright, Chromium). The Ubuntu fetch runs therefore
+  version does not support that OS release). The Ubuntu fetch runs therefore
   used HTTP only, and pages that need a browser failed there. Search sets are not affected.
 - **No fetch-docs-news report for CI Ubuntu.** That job's runner shut down about two minutes into the run, on the
   first attempt and on a re-run, so no report was written.
@@ -44,14 +47,18 @@ Every referee task runs in its own temp home and data folder, so no earlier wigo
   search response size) comes in that same later run.
 - **Search engines refused the CI runners too.** In every CI `search-qa` report, every question carries at least one
   engine warning (`searchqa.engineWarnings` is 100 of 100): most general search engines refused, rate-limited or
-  timed out, and nearly all results came from a single engine. In the `surface` reports, about two thirds of the
-  searches carry engine warnings (63 to 68 of 100), and on CI macOS 16 of 100 searches returned no results. Read these
+  timed out. According to the run traces, which are not kept here, nearly all results came from a single engine. In the `surface` reports, about two thirds of the
+  searches carry engine warnings (63 to 68 of 100), and some searches returned no results (16 of 100 on CI macOS, 3 on CI Windows; 8 of the 100 `search-qa` questions on CI Windows). Read these
   search numbers as 0.3.4 under heavy refusal, not as its best case.
 - **The off-topic count is a lenient check.** `offtopic.offTopic` counts result sets that share no terms with the
   query. A set that matches only one word of the query still counts as on-topic, so the true number of off-topic sets
   is higher than these reports show (#788).
 - **`searchqa.found` is a strict string check.** It counts questions whose exact answer string appears in a top-five
   snippet; no model judges it. Each `search-qa` report explains the rule and its limits in its Method section.
+- **Size and runtime are developer-Mac only.** The manual workflow runs the referee sets and the surface measurement;
+  it does not run `referee:size` or `referee:runtime`, so there is no CI report for either.
+- **The `toy` and `fetch-fixture` sets are left out on purpose.** They are offline self-checks of the referee against a
+  local page server and say nothing about a wigolo version.
 - **Runtime on the developer Mac.** `macos-arm64-dev/runtime.report.*` was recorded with the 1-minute load average
   at 3.6 when it started and about 14 by the end, because other work was running on the machine. Its search step is a
   refused search: most search engines were refusing that connection on the day, so the search memory, time and exit
