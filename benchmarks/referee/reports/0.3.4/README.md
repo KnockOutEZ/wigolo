@@ -16,7 +16,7 @@ traces and page bodies are not kept.
 | `ci-windows-x64/` | CI, `windows-latest` | Same workflow run as above. |
 
 The `search-qa` and `surface` CI reports come from the same workflow run from this branch, where the job time limit
-is 85 minutes instead of 30: the `search-qa` jobs took about 32 minutes on the Ubuntu runner, 72 on Windows and 84
+is 90 minutes instead of 30: the `search-qa` jobs took about 32 minutes on the Ubuntu runner, 72 on Windows and 84
 on macOS.
 
 ## Commands (developer Mac)
