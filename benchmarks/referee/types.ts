@@ -11,6 +11,11 @@ export interface RefereeTask {
   expected?: { contains: string[]; blockMarker: string };
   /** The known short answer, for scorers that look for it in search results. */
   answer?: string;
+  /**
+   * The page is known to challenge automated clients (a bot check or interstitial). An honest failure here is reported
+   * apart from real defects; claiming success on the challenge page is still wrong-as-success.
+   */
+  challenge?: boolean;
 }
 
 /** Turns a task's trace into an outcome label, then the labelled runs into numeric summary metrics. */

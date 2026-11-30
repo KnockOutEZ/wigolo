@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 import { parseCommand } from './cli/index.js';
-import { runWarmup, isWarmupHelp, warmupArgsError, WARMUP_USAGE } from './cli/warmup.js';
+import { runWarmup, warmupExitCode, isWarmupHelp, warmupArgsError, WARMUP_USAGE } from './cli/warmup.js';
 import { runDaemon } from './cli/daemon.js';
 import { runHealthCheck } from './cli/health.js';
 import { runDoctorIsolated } from './cli/doctor.js';
@@ -72,8 +72,8 @@ export async function main(): Promise<void> {
         await exitCli(2);
         break;
       }
-      await runWarmup(args);
-      await exitCli(0);
+      const warmupResult = await runWarmup(args);
+      await exitCli(warmupExitCode(warmupResult));
       break;
     }
 
