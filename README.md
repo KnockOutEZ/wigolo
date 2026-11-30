@@ -430,7 +430,7 @@ Thank you to the sponsors below, who help keep wigolo maintained and free for ev
 </picture>
 </a>
 
-<sub>**[AgentAPIGate](https://wigolo.app/go/agentapigate/?ref=readme)** — Data from platforms that need a login, such as X/Twitter, LinkedIn and TikTok, over MCP. $5 free credit with code WIGOLO.</sub>
+<sub>**[AgentAPIGate](https://wigolo.app/go/agentapigate/?ref=readme)** — Real-time X/Twitter, LinkedIn and TikTok data over MCP: 300+ APIs for platforms that need a login. $5 free credit with code WIGOLO.</sub>
 
 </div>
 

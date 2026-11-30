@@ -33,9 +33,9 @@ TestMu AI is wigolo's first sponsor. Thanks for the support.
 </picture>
 </a>
 
-[AgentAPIGate](https://wigolo.app/go/agentapigate/?ref=sponsors-page) — Data from
-platforms that need a login, such as X/Twitter, LinkedIn and TikTok, over MCP.
-$5 free credit with code WIGOLO.
+[AgentAPIGate](https://wigolo.app/go/agentapigate/?ref=sponsors-page) — Real-time
+X/Twitter, LinkedIn and TikTok data over MCP: 300+ APIs for platforms that need a
+login. $5 free credit with code WIGOLO.
 
 
 ## Want to sponsor wigolo?
