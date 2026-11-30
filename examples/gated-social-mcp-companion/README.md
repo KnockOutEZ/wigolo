@@ -31,9 +31,9 @@ npx wigolo init --agents=claude-code
 claude mcp add --transport http agentapigate https://mcp.agentapigate.ai/mcp
 ```
 
-You can sign in through the browser or use a subkey with a daily spending limit. wigolo users can redeem code **`WIGOLO`** at [agentapigate.ai](https://wigolo.app/go/agentapigate/?ref=docs) for `$5` of free credit.
+You can sign in through the browser or use a subkey; AgentAPIGate says a subkey can carry a daily spending limit. wigolo users can redeem code **`WIGOLO`** at [agentapigate.ai](https://wigolo.app/go/agentapigate/?ref=docs) for `$5` of free credit.
 
-[`mcp.json`](./mcp.json) suits clients that read an `mcpServers` map. Other clients use a different config shape; see [installation](../../docs/installation.md#agent-auto-wire).
+[`mcp.json`](./mcp.json) uses the `mcpServers` shape. Clients differ in how they add a remote HTTP server and in how they read an environment variable such as `${AGENTAPIGATE_API_KEY}`, so check your client's own docs. For wiring wigolo itself, see [installation](../../docs/installation.md#agent-auto-wire).
 
 `search_endpoints` and `get_endpoint_schema` work without a key, so an agent can look up what an endpoint takes before you add one.
 
