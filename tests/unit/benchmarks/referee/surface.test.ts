@@ -1,0 +1,150 @@
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { spawn } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import {
+  buildSurfaceReport, estimateTokens, loadQueries, measureSurface, median, percentile, resultBytes, searchOutcome, writeSurfaceReport, type Call,
+} from '../../../../benchmarks/referee/surface.js';
+import { loadReport } from '../../../../benchmarks/referee/compare.js';
+
+let root: string;
+let buildDir: string;
+let log: string;
+
+/** A stdio MCP server stand-in: logs every message it gets and answers by query ("hang", "crash", "refuse", "empty"). */
+const fakeServer = (logPath: string): string => `
+const fs = require('fs');
+fs.writeFileSync(${JSON.stringify(logPath)} + '.pid', JSON.stringify({ pid: process.pid, data: process.env.WIGOLO_DATA_DIR, keys: Object.keys(process.env) }));
+require('readline').createInterface({ input: process.stdin }).on('line', (l) => {
+  const m = JSON.parse(l);
+  fs.appendFileSync(${JSON.stringify(logPath)}, JSON.stringify({ method: m.method, params: m.params }) + '\\n');
+  if (m.id === undefined) return;
+  let result;
+  if (m.method === 'initialize') result = { protocolVersion: m.params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'f', version: '0' } };
+  else if (m.method === 'tools/list') result = { tools: [{ name: 'search', description: 'é', inputSchema: { type: 'object' } }] };
+  else {
+    const q = m.params.arguments.query;
+    if (q === 'hang') return;
+    if (q === 'crash') process.exit(1);
+    result = q === 'refuse' ? { content: [{ type: 'text', text: '{"error":"blocked"}' }], isError: true }
+      : { content: [{ type: 'text', text: JSON.stringify({ results: q === 'empty' ? [] : [{ title: q.repeat(10) }] }) }] };
+  }
+  process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: m.id, result }) + '\\n');
+});`;
+
+beforeEach(() => {
+  root = mkdtempSync(join(tmpdir(), 'surface-test-'));
+  buildDir = join(root, 'build');
+  mkdirSync(buildDir);
+  log = join(root, 'calls.log');
+  writeFileSync(join(buildDir, 'index.js'), fakeServer(log));
+});
+afterEach(() => rmSync(root, { recursive: true, force: true }));
+
+const call = (id: string, outcome: Call['outcome'], bytes: number): Call => ({ id, outcome, bytes, durationMs: 10 });
+const alive = (pid: number): boolean => { try { process.kill(pid, 0); return true; } catch { return false; } };
+
+describe('size and token maths', () => {
+  it('counts UTF-8 bytes of compact JSON, not characters', () => {
+    expect(resultBytes({ a: 'é' })).toBe(10);
+  });
+  it('estimates tokens as bytes / 4 rounded up', () => {
+    expect([0, 1, 4, 5, 35_000].map(estimateTokens)).toEqual([0, 1, 1, 2, 8750]);
+  });
+  it('takes the median (mean of the middle pair) and nearest-rank p95', () => {
+    const xs = Array.from({ length: 20 }, (_, i) => i + 1);
+    expect(median(xs)).toBe(10.5);
+    expect(median([1, 2, 9])).toBe(2);
+    expect(percentile(xs, 0.95)).toBe(19);
+    expect(percentile([7], 0.95)).toBe(7);
+  });
+});
+
+describe('searchOutcome', () => {
+  it('separates results, empty results and refusals', () => {
+    expect(searchOutcome({ content: [{ type: 'text', text: '{"results":[{}]}' }] })).toBe('ok');
+    expect(searchOutcome({ content: [{ type: 'text', text: '{"results":[]}' }] })).toBe('no-results');
+    expect(searchOutcome({ content: [{ type: 'text', text: 'not json' }] })).toBe('no-results');
+    expect(searchOutcome({ content: [{ type: 'text', text: '{"results":[{}]}' }], isError: true })).toBe('error');
+  });
+});
+
+describe('buildSurfaceReport', () => {
+  const list = { ...call('tools-list', 'ok', 35_000), toolCount: 10 };
+  it('keeps refusals and empty searches out of the median so a refused run cannot look small', () => {
+    const searches = [call('q1', 'ok', 1000), call('q2', 'ok', 2000), call('q3', 'ok', 3001), call('q4', 'error', 90), call('q5', 'no-results', 80), call('q6', 'no-response', 0)];
+    const r = buildSurfaceReport('run-a', buildDir, { toolsList: list, searches });
+    expect(r.set).toBe('surface');
+    expect(r.summary).toMatchObject({
+      total: 7, passed: 4, failed: 3,
+      'surface.toolsListBytes': 35_000, 'surface.toolsListTokens': 8750, 'surface.toolCount': 10,
+      'surface.search.medianBytes': 2000, 'surface.search.p95Bytes': 3001,
+      'surface.search.medianTokens': 500, 'surface.search.p95Tokens': 751,
+      'surface.search.withResults': 3, 'surface.search.noResults': 1, 'surface.search.failed': 2,
+    });
+    expect(r.tasks.find((t) => t.taskId === 'q6')).toMatchObject({ ok: false, exitCode: null, outcome: 'no-response' });
+  });
+  it('omits size stats when nothing returned results, rather than reporting zero', () => {
+    const r = buildSurfaceReport('run-b', buildDir, { toolsList: { ...call('tools-list', 'error', 0), toolCount: 0, error: 'x' }, searches: [call('q1', 'error', 90)] });
+    expect(Object.keys(r.summary).filter((k) => /Bytes|Tokens/.test(k))).toEqual([]);
+  });
+  it('writes a report compare can load, with the token rule stated in report.md', () => {
+    const dir = writeSurfaceReport(join(root, 'runs'), buildSurfaceReport('run-c', buildDir, { toolsList: list, searches: [] }));
+    expect(loadReport(dir).summary['surface.toolsListBytes']).toBe(35_000);
+    const md = readFileSync(join(dir, 'report.md'), 'utf8');
+    expect(md).toContain('ceil(UTF-8 bytes / 4)');
+    expect(md).toContain('only { query }');
+  });
+});
+
+it('the measured questions are the 100 of the search set', () => {
+  const qs = loadQueries();
+  expect(qs).toHaveLength(100);
+  expect(qs.every((q) => q.query.length > 10 && /^q\d{3}$/.test(q.id))).toBe(true);
+});
+
+describe('measureSurface over stdio', () => {
+  it('handshakes, lists tools, sends only the query, and labels every search outcome', async () => {
+    const qs = ['find me', 'refuse', 'empty', 'hang'].map((query, i) => ({ id: `q${i}`, query }));
+    const r = await measureSurface(buildDir, join(root, 'run'), qs, { timeoutMs: 1500 });
+    const sent = readFileSync(log, 'utf8').trim().split('\n').map((l) => JSON.parse(l) as { method: string; params: { arguments?: object } });
+    expect(sent.slice(0, 3).map((m) => m.method)).toEqual(['initialize', 'notifications/initialized', 'tools/list']);
+    expect(sent.filter((m) => m.method === 'tools/call').map((m) => m.params.arguments)).toEqual(qs.map((q) => ({ query: q.query })));
+    const listed = { tools: [{ name: 'search', description: 'é', inputSchema: { type: 'object' } }] };
+    expect(r.toolsList).toMatchObject({ outcome: 'ok', toolCount: 1, bytes: resultBytes(listed) });
+    expect(r.searches.map((s) => s.outcome)).toEqual(['ok', 'error', 'no-results', 'no-response']);
+    expect(r.searches[0].bytes).toBe(resultBytes({ content: [{ type: 'text', text: JSON.stringify({ results: [{ title: 'find me'.repeat(10) }] }) }] }));
+    const child = JSON.parse(readFileSync(`${log}.pid`, 'utf8')) as { pid: number; data: string; keys: string[] };
+    expect(child.data.startsWith(join(root, 'run'))).toBe(true);
+    expect(child.keys.filter((k) => k.startsWith('WIGOLO_') && !['WIGOLO_DATA_DIR', 'WIGOLO_CONFIG_PATH'].includes(k))).toEqual([]);
+    expect(alive(child.pid)).toBe(false);
+  });
+  it('marks every search after a server crash as no-response instead of hanging', async () => {
+    const qs = ['crash', 'after'].map((query, i) => ({ id: `q${i}`, query }));
+    const r = await measureSurface(buildDir, join(root, 'run'), qs, { timeoutMs: 10_000 });
+    expect(r.searches.map((s) => s.outcome)).toEqual(['no-response', 'no-response']);
+  });
+});
+
+describe('surface-cli', () => {
+  const cli = resolve('benchmarks/referee/surface-cli.ts');
+  it('rejects --build without a value', async () => {
+    const c = spawn(process.execPath, ['--import', 'tsx', cli, '--build'], { stdio: 'ignore' });
+    expect(await new Promise((ok) => c.once('exit', ok))).toBe(2);
+  });
+  it('on SIGINT exits 130, kills the server and removes the temp root', async () => {
+    writeFileSync(join(buildDir, 'index.js'), fakeServer(log).replace("const q = m.params.arguments.query;", "const q = 'hang';"));
+    const c = spawn(process.execPath, ['--import', 'tsx', cli, '--build', buildDir, '--run', 'never-written'], { stdio: 'ignore' });
+    for (const end = Date.now() + 20_000; !(existsSync(log) && readFileSync(log, 'utf8').includes('tools/call')); ) {
+      if (Date.now() > end) throw new Error('search never started');
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    const child = JSON.parse(readFileSync(`${log}.pid`, 'utf8')) as { pid: number; data: string };
+    c.kill('SIGINT');
+    expect(await new Promise((ok) => c.once('exit', ok))).toBe(130);
+    expect(alive(child.pid)).toBe(false);
+    expect(existsSync(resolve(child.data, '..', '..'))).toBe(false);
+    expect(existsSync(resolve('benchmarks/referee/runs/never-written'))).toBe(false);
+  }, 30_000);
+});
