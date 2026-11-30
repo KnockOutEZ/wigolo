@@ -9,6 +9,11 @@ export interface RefereeTask {
    * Write them as the text a reader sees on the page, never as markdown: `sold by lottery`, not `sold by _lottery_`.
    */
   expected?: { contains: string[]; blockMarker: string };
+  /**
+   * The page is known to challenge automated clients (a bot check or interstitial). An honest failure here is reported
+   * apart from real defects; claiming success on the challenge page is still wrong-as-success.
+   */
+  challenge?: boolean;
 }
 
 /** Turns a task's trace into an outcome label, then the labelled runs into numeric summary metrics. */
