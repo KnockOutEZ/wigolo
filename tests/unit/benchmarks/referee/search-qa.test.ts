@@ -59,6 +59,6 @@ describe('search-qa set', () => {
 
   it('turns each question into a search call', () => {
     const data = JSON.parse(readFileSync(DATA_FILE, 'utf8')) as QuestionFile;
-    expect(SETS['search-qa'].tasks[0].args({ baseUrl: '' })).toEqual(['search', data.questions[0].question]);
+    expect(SETS['search-qa'].tasks[0].args({ baseUrl: '' })).toEqual(['search', data.questions[0].question, '--force-refresh']);
   });
 });
