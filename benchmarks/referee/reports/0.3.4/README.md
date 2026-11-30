@@ -22,6 +22,7 @@ npm install --prefix /tmp/wigolo-034 wigolo@0.3.4     # with ONNXRUNTIME_NODE_IN
 npm run referee -- --set fetch-docs-news  --build /tmp/wigolo-034/node_modules/wigolo/dist
 npm run referee -- --set fetch-apps-shops --build /tmp/wigolo-034/node_modules/wigolo/dist
 npm run referee:size -- --published 0.3.4
+npm run referee:runtime -- --build /tmp/wigolo-034/node_modules/wigolo/dist
 ```
 
 Every referee task runs in its own temp home and data folder, so no earlier wigolo data on the machine is used.
@@ -36,6 +37,10 @@ Every referee task runs in its own temp home and data folder, so no earlier wigo
 - **Search reports on the developer Mac come later.** On 2026-11-30 most search engines were refusing that
   connection (challenge pages, rate limits, refusals), so the developer-machine search reports will be added in a
   later run. Until then the CI-machine search reports stand in.
+- **Runtime on the developer Mac.** `macos-arm64-dev/runtime.report.*` was recorded with the 1-minute load average
+  at 3.6 when it started and about 14 by the end, because other work was running on the machine. Its search step is a
+  refused search: most search engines were refusing that connection on the day, so the search memory, time and exit
+  lag describe a search that got few or no relevant results, not a normal one.
 - **Timing depends on the machine and the network.** Durations, medians and p95 values vary between runs and
   machines; compare timings only between runs on the same machine type.
 - **Live web.** The fetch and search sets hit live sites, so a page that changes or blocks automated clients can
