@@ -24,6 +24,14 @@ export const METRICS: Record<string, MetricRule> = {
   'summary.offtopic.unjudged': { direction: 'lower-better', gate: false },
   'summary.offtopic.noResults': { direction: 'lower-better', gate: false },
   'summary.offtopic.failed': { direction: 'lower-better', gate: false },
+  'summary.searchqa.found': { direction: 'higher-better', gate: true },
+  'summary.searchqa.foundUpperBound': { direction: 'higher-better', gate: false },
+  'summary.searchqa.notFound': { direction: 'lower-better', gate: false },
+  'summary.searchqa.failed': { direction: 'lower-better', gate: false },
+  'summary.searchqa.noResults': { direction: 'lower-better', gate: false },
+  'summary.searchqa.engineWarnings': { direction: 'lower-better', gate: false },
+  'summary.searchqa.medianMs': { direction: 'lower-better', gate: false },
+  'summary.searchqa.p95Ms': { direction: 'lower-better', gate: false },
   // Runtime (referee:runtime). Compare flags any worse delta, and search memory and first-fetch time moved ~25% between
   // runs of one build (version memory ~4%), so only the exact count is gated until compare supports thresholds.
   'summary.runtime.leftoverProcesses': { direction: 'lower-better', gate: true },

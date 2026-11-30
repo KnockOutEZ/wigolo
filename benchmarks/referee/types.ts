@@ -9,6 +9,8 @@ export interface RefereeTask {
    * Write them as the text a reader sees on the page, never as markdown: `sold by lottery`, not `sold by _lottery_`.
    */
   expected?: { contains: string[]; blockMarker: string };
+  /** The known short answer, for scorers that look for it in search results. */
+  answer?: string;
   /**
    * The page is known to challenge automated clients (a bot check or interstitial). An honest failure here is reported
    * apart from real defects; claiming success on the challenge page is still wrong-as-success.
@@ -18,12 +20,16 @@ export interface RefereeTask {
 
 /** Turns a task's trace into an outcome label, then the labelled runs into numeric summary metrics. */
 export interface Scorer {
-  score(task: RefereeTask, trace: Trace, probe: { dead: boolean }): string;
-  summarize(scored: Array<{ outcome: string; durationMs: number }>): Record<string, number>;
+  score(task: RefereeTask, trace: Trace, probe: { dead: boolean }): string | Promise<string>;
+  summarize(scored: Array<{ outcome: string; durationMs: number; trace?: Trace }>): Record<string, number>;
   /** When true, every task must carry `expected` strings; checked at set load. */
   needsExpected?: boolean;
   /** An optional one-line note for a scored task, listed under Details in report.md. */
   detail?(task: RefereeTask, trace: Trace, outcome: string): string | undefined;
+  /** The time `summarize` sees for a task; the child's wall time when absent or undefined. */
+  timeMs?(trace: Trace): number | undefined;
+  /** Method notes printed at the top of report.md. */
+  notes?: string[];
 }
 
 export interface RefereeSet {
@@ -54,6 +60,8 @@ export interface Report {
   version: string;
   build: string;
   machine: { os: string; arch: string; node: string; cpus: number };
+  /** The scorer's method notes, printed at the top of report.md. */
+  notes?: string[];
   /** Scorer metrics (e.g. `fetch.correct`) sit beside the base counts so compare reads them like any other number. */
   summary: { total: number; passed: number; failed: number; durationMs: number } & Record<string, number>;
   tasks: Array<Pick<Trace, 'taskId' | 'ok' | 'exitCode' | 'durationMs'> & { outcome?: string; detail?: string }>;
