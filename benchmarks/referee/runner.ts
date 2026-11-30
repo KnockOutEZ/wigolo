@@ -190,7 +190,7 @@ async function summarize(runId: string, set: RefereeSet, buildDir: string, trace
     }
   }
   const scores = set.scorer
-    ? set.scorer.summarize(traces.map((t) => ({ outcome: outcomes.get(t.taskId) ?? '', durationMs: set.scorer?.timeMs?.(t) ?? t.durationMs })))
+    ? set.scorer.summarize(traces.map((t) => ({ outcome: outcomes.get(t.taskId) ?? '', durationMs: set.scorer?.timeMs?.(t) ?? t.durationMs, trace: t })))
     : {};
   return {
     runId, set: set.name, date: new Date().toISOString(), version: buildVersion(buildDir), build: buildDir,

@@ -3,8 +3,8 @@ import { median, percentile } from './fetch-score.js';
 
 /**
  * Search-answer outcomes, per task. The top five results are read; the answer is matched after `normalize`.
- * - found_snippet: the answer is in one of the top five snippets.
- * - found_page: no snippet has it, but one of those five pages has it within 30 words of two distinctive question terms, counting the page
+ * - found_snippet: the answer is in one of the top five snippets. Only these count toward `searchqa.found`.
+ * - found_page: an upper bound, not gated. No snippet has it, but one of those five pages has it within 30 words of two distinctive question terms, counting the page
  *   title and the nearest heading above it as part of every window. For a short answer (`isShortAnswer`) only body text counts, and
  *   question terms that are also in the page title are ignored. The referee fetches the pages itself
  *   (plain GET, short timeout, size cap, no browser), so the score does not depend on whether search returned page text.
@@ -15,12 +15,15 @@ export type SearchQaOutcome = 'found_snippet' | 'found_page' | 'not_found' | 'fa
 
 export const NOTES = [
   'This check is a strict proxy: it needs the exact answer string in a top-five snippet or page, and no model judges it.',
+  'Two numbers. `searchqa.found` counts questions whose answer is in a top-five snippet; it is the headline and the gated number. `searchqa.foundUpperBound` counts questions whose answer is in a snippet or in one of those five pages; it is an upper bound and is not gated.',
+  'Why the page number is only an upper bound: on a hand-checked sample of 29 on-subject pages that contained the answer string but did not answer the question, the page check still counted 11 of 29, while it found 28 of 29 pages that did answer. Page hits over-count.',
   'A snippet hit needs only the answer. A page hit also needs the answer within 30 words of two distinctive question terms (question words minus a small English stopword list, words under three letters and the answer\'s own words; all of them if the question has fewer than two), so a bare "7" or "none" elsewhere on the page does not count.',
-  'On a list or table page the award or year is often only in the page title or a section heading, far from the row that answers. So the distinctive words of the page `<title>` and of the nearest h1-h3 heading above the answer count as present in every window. They never stand in for the answer itself, which must be in the page body.',
+  'On a list or table page the award or year is often only in the page title or a section heading, far from the row that answers. So the distinctive words of the page `<title>` and of the nearest h1-h3 heading above the answer count as present in every window. They never stand in for the answer itself, which must be in the page body. The body leaves out the title and any element marked hidden.',
   'Short answers are held to the body: a number (decimals and years included), a number word (one to twenty, the tens, hundred, thousand, million, billion), "none", "zero", or anything of four characters or fewer after normalisation. For these, a page hit needs two distinctive question terms within 30 words in the body text itself. Title and heading words do not count as present, and question terms that are also in the page title do not count at all, since they name the page\'s subject and appear all over it. Without this, a year or a small number on a page about the right subject matched by chance. Longer answers (names, phrases, tags) keep the title and heading rule above.',
   'Remaining risk: a short answer can still match by chance when it sits near two question terms that are not the page subject, and a correct page that words the context differently, or whose title holds most of the question, is missed. A paraphrase or a number written as a word counts as not found.',
+  'Refused searches show up as `searchqa.noResults` (questions whose search returned no results) and `searchqa.engineWarnings` (questions whose search reported at least one engine warning, such as a block or rate limit). Those questions score as not found.',
   'Search time is the search\'s own reported `total_time_ms` (else `response_time_ms`); process start and the referee\'s page fetches are not in it. Searches that crashed, timed out or returned a tool error are left out of the times; a search that answered with an empty set is timed.',
-  'Normalisation, applied to the answer and the text alike: compatibility decomposition with diacritics removed (Džumhur = Dzumhur); lowercase; HTML entities decoded and superscript tags joined (24<sup>th</sup>); dates in the forms "20 May 1992", "20th (of) May, 1992", "May 20(th), 1992" and "1992-05-20" read as one date, and "March 1925" reads as that month, so it is found inside "25 March 1925" (English month names and three-letter abbreviations only); thousands separators dropped (1,078,692 = 1078692); all punctuation removed except a decimal point between digits, which also drops surrounding quotes and a trailing period; whitespace collapsed. The answer must appear as whole words.',
+  'Normalisation, applied to the answer and the text alike: compatibility decomposition with diacritics removed (Džumhur = Dzumhur); lowercase; HTML entities decoded in snippets and pages; an ordinal superscript joined to its number (24<sup>th</sup>) and any other superscript, such as a footnote marker, split from the word before it; dates in the forms "20 May 1992", "20th (of) May, 1992", "May 20(th), 1992" and "1992-05-20" read as one date, and "March 1925" reads as that month, so it is found inside "25 March 1925" (English month names and three-letter abbreviations only); thousands separators dropped (1,078,692 = 1078692); all punctuation removed except a decimal point between digits, which also drops surrounding quotes and a trailing period; whitespace collapsed. The answer must appear as whole words.',
   'Not normalised: number words are not equated with digits ("four times" does not match "4 times"), and a unit joined to its number is not split ("1270 mm" does not match "1,270mm").',
 ];
 
@@ -36,7 +39,7 @@ function isoDate(y: string, m: number, d: string): string {
 const monthNum = (name: string): number => MONTHS.indexOf(name.slice(0, 3)) + 1;
 
 export function normalize(s: string): string {
-  return s.normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase()
+  return decodeEntities(s).normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase()
     .replace(new RegExp(`\\b(\\d{1,2})${ORD}(?:\\s+of)?\\s+${MONTH},?\\s+(\\d{4})\\b`, 'g'), (m, d: string, mon: string, y: string) => isoDate(y, monthNum(mon), d) || m)
     .replace(new RegExp(`\\b${MONTH}\\s+(\\d{1,2})${ORD},?\\s+(\\d{4})\\b`, 'g'), (m, mon: string, d: string, y: string) => isoDate(y, monthNum(mon), d) || m)
     .replace(/\b(\d{4})-(\d{1,2})-(\d{1,2})\b/g, (m, y: string, mo: string, d: string) => isoDate(y, Number(mo), d) || m)
@@ -99,26 +102,36 @@ const ENTITIES: Record<string, string> = {
   ndash: '-', mdash: '-', minus: '-', hellip: '...', shy: '',
 };
 
-/** Visible text of an HTML page: scripts, styles and tags dropped, common entities decoded, unknown ones dropped. */
+/** Common entities decoded, unknown named ones dropped; used on page text and, through `normalize`, on snippets. */
+function decodeEntities(s: string): string {
+  return s.replace(/&(#x[0-9a-f]+|#\d+|[a-z]+\d*);/gi, (m, e: string) => {
+    if (e[0] !== '#') return ENTITIES[e.toLowerCase()] ?? ' ';
+    const code = e[1] === 'x' || e[1] === 'X' ? parseInt(e.slice(2), 16) : Number(e.slice(1));
+    return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : m;
+  });
+}
+
+/**
+ * Visible text of an HTML page: scripts, styles and tags dropped, entities decoded. An ordinal in a superscript joins its number
+ * (24<sup>th</sup>); any other superscript, such as a footnote marker, is split from the word before it.
+ */
 export function pageText(html: string): string {
-  return html
+  return decodeEntities(html
     .replace(/<(script|style|noscript|template)\b[\s\S]*?<\/\1\s*>/gi, ' ')
     .replace(/<!--[\s\S]*?-->/g, ' ')
-    .replace(/<\/?su[pb]\b[^>]*>/gi, '')
-    .replace(/<[^>]*>/g, ' ')
-    .replace(/&(#x[0-9a-f]+|#\d+|[a-z]+\d*);/gi, (m, e: string) => {
-      if (e[0] !== '#') return ENTITIES[e.toLowerCase()] ?? ' ';
-      const code = e[1] === 'x' || e[1] === 'X' ? parseInt(e.slice(2), 16) : Number(e.slice(1));
-      return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : m;
-    });
+    .replace(/<sup\b[^>]*>\s*(st|nd|rd|th)\s*<\/sup\s*>/gi, '$1')
+    .replace(/<\/?sub\b[^>]*>/gi, '')
+    .replace(/<[^>]*>/g, ' '));
 }
 
 /** A page's `<title>` and its body split at each h1-h3 heading; text before the first heading has an empty heading. */
 export interface PageDoc { title: string; sections: Array<{ heading: string; text: string }> }
 
 export function pageDoc(html: string): PageDoc {
-  const visible = html.replace(/<(script|style|noscript|template)\b[\s\S]*?<\/\1\s*>/gi, ' ').replace(/<!--[\s\S]*?-->/g, ' ');
-  const title = pageText(/<title\b[^>]*>([\s\S]*?)<\/title\s*>/i.exec(visible)?.[1] ?? '');
+  const shown = html.replace(/<(script|style|noscript|template)\b[\s\S]*?<\/\1\s*>/gi, ' ').replace(/<!--[\s\S]*?-->/g, ' ');
+  const title = pageText(/<title\b[^>]*>([\s\S]*?)<\/title\s*>/i.exec(shown)?.[1] ?? '');
+  const visible = shown.replace(/<title\b[\s\S]*?<\/title\s*>/gi, ' ')
+    .replace(/<([a-z][\w-]*)(?:\s+[^\s=>"']+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>"']+))?)*?\s+hidden(?=[\s=/>])[^>]*>[\s\S]*?<\/\1\s*>/gi, ' ');
   const sections: PageDoc['sections'] = [];
   const heading = /<h([1-3])\b[^>]*>([\s\S]*?)<\/h\1\s*>/gi;
   let last = 0;
@@ -166,7 +179,7 @@ async function fetchDoc(url: string): Promise<PageDoc> {
   }
 }
 
-interface SearchResult { error?: unknown; results?: unknown; total_time_ms?: unknown; response_time_ms?: unknown }
+interface SearchResult { error?: unknown; results?: unknown; total_time_ms?: unknown; response_time_ms?: unknown; engine_warnings?: unknown }
 interface Hit { url?: unknown; snippet?: unknown }
 
 const asResult = (trace: Trace): SearchResult | undefined =>
@@ -210,10 +223,14 @@ export const searchQaScorer: Scorer = {
   summarize(scored) {
     const count = (...o: SearchQaOutcome[]): number => scored.filter((s) => (o as string[]).includes(s.outcome)).length;
     const times = scored.filter((s) => s.outcome !== 'failed').map((s) => s.durationMs).sort((a, b) => a - b);
+    const results = scored.map((s) => (s.trace ? asResult(s.trace) : undefined));
     return {
-      'searchqa.found': count('found_snippet', 'found_page'),
+      'searchqa.found': count('found_snippet'),
+      'searchqa.foundUpperBound': count('found_snippet', 'found_page'),
       'searchqa.notFound': count('not_found'),
       'searchqa.failed': count('failed'),
+      'searchqa.noResults': results.filter((r) => r && topFive(r).length === 0).length,
+      'searchqa.engineWarnings': results.filter((r) => Array.isArray(r?.engine_warnings) && r.engine_warnings.length > 0).length,
       'searchqa.medianMs': median(times),
       'searchqa.p95Ms': percentile(times, 0.95),
     };

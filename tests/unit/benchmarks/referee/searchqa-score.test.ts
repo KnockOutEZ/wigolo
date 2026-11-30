@@ -58,6 +58,11 @@ describe('normalize', () => {
   it('does not equate number words with digits: the check is strict on purpose', () => {
     expect(containsAnswer('he won 4 times', 'four times')).toBe(false);
   });
+
+  it('decodes HTML entities, since search snippets can carry them as pages do', () => {
+    expect(containsAnswer('Directed by Clint&#32;Eastwood in 1992', 'Clint Eastwood')).toBe(true);
+    expect(containsAnswer('Simon &amp; Garfunkel', 'Simon & Garfunkel')).toBe(true);
+  });
 });
 
 describe('containsAnswer', () => {
@@ -86,6 +91,31 @@ describe('pageText', () => {
 
   it('keeps an ordinal split by a superscript tag attached to its day', () => {
     expect(containsAnswer(pageText('<p>on 24<sup>th</sup> August 1942</p>'), '24 August 1942')).toBe(true);
+    expect(containsAnswer(pageText('<p>the 24<sup>th</sup> president</p>'), '24th president')).toBe(true);
+  });
+
+  it('splits a footnote marker from the word before it, so the name is still a whole word', () => {
+    expect(containsAnswer(pageText('<p>Clint Eastwood<sup>1</sup> directed it.</p>'), 'Clint Eastwood')).toBe(true);
+    expect(containsAnswer(pageText('<p>Clint Eastwood<sup class="ref">[a]</sup> directed it.</p>'), 'Clint Eastwood')).toBe(true);
+  });
+});
+
+describe('pageDoc', () => {
+  it('leaves the document title out of the body, so an answer only in <title> is not found', () => {
+    const q = 'On which day, month, and year was the SROSS-C satellite launched from the Satish Dhawan Space Centre in India?';
+    const html = '<html><head><title>SROSS-C satellite launched 20 May 1992</title></head><body><p>The satellite was launched from Satish Dhawan.</p></body></html>';
+    const doc = pageDoc(html);
+    expect(doc.title).toContain('20 May 1992');
+    expect(doc.sections.map((s) => s.text).join(' ')).not.toContain('1992');
+    expect(docHasAnswer(doc, '20 May 1992', q)).toBe(false);
+  });
+
+  it('skips elements marked hidden, which a reader never sees', () => {
+    const doc = pageDoc('<body><div hidden><p>Clint Eastwood</p></div><p data-hidden="1">kept</p><p class="a hidden b">shown</p></body>');
+    const body = doc.sections.map((s) => s.text).join(' ');
+    expect(body).not.toContain('Eastwood');
+    expect(body).toContain('kept');
+    expect(body).toContain('shown');
   });
 });
 
@@ -114,6 +144,12 @@ describe('pageHasAnswer', () => {
   it('does not count an answer far from the query terms, or near only one of them', () => {
     expect(pageHasAnswer(`SROSS-C satellite. ${filler} It happened on 20 May 1992.`, '20 May 1992', query)).toBe(false);
     expect(pageHasAnswer(`${filler} A satellite flew on 20 May 1992. ${filler}`, '20 May 1992', query)).toBe(false);
+  });
+
+  it('counts how many terms are needed before dropping title words, so ignoring one cannot lower the bar to a single term', () => {
+    const text = 'The satellite launched on 20 May 1992.';
+    expect(pageHasAnswer(text, '20 May 1992', 'Which satellite launched?')).toBe(true);
+    expect(pageHasAnswer(text, '20 May 1992', 'Which satellite launched?', '', 'Satellite')).toBe(false);
   });
 });
 
@@ -225,6 +261,10 @@ describe('search-qa scorer', () => {
     expect(await scoreSearchQa(task('Nine'), trace({ results }))).toBe('not_found');
   });
 
+  it('decodes entities in a snippet before matching', async () => {
+    expect(await scoreSearchQa(task('Clint Eastwood'), trace({ results: [hit('http://127.0.0.1:1/a', 'Clint&#32;Eastwood')] }))).toBe('found_snippet');
+  });
+
   it('fetches the pages itself when no snippet matches, and counts an answer in page text as found', async () => {
     const { server, base } = await serve({ '/one': '<p>Nothing here</p>', '/two': '<p>The total was 1,078,692 people.</p>' });
     try {
@@ -259,15 +299,22 @@ describe('search-qa scorer', () => {
     expect(searchQaScorer.timeMs?.(trace(null, 1))).toBeUndefined();
   });
 
-  it('summarizes found, misses and failures, with a true median and nearest-rank p95 over searches that answered', () => {
-    const rows = [['found_snippet', 100], ['found_page', 300], ['not_found', 200], ['not_found', 400], ['failed', 99999]] as const;
-    const s = searchQaScorer.summarize(rows.map(([outcome, durationMs]) => ({ outcome, durationMs })));
-    expect(s).toEqual({ 'searchqa.found': 2, 'searchqa.notFound': 2, 'searchqa.failed': 1, 'searchqa.medianMs': 250, 'searchqa.p95Ms': 400 });
+  it('counts found by snippet only, gives snippet-or-page as an upper bound, and a true median and nearest-rank p95', () => {
+    const one = { results: [hit('http://x/')] };
+    const warned = { ...one, engine_warnings: [{ engine: 'e', code: 'http_4xx' }] };
+    const rows = [['found_snippet', 100, one], ['found_page', 300, warned], ['not_found', 200, { results: [] }], ['not_found', 400, one], ['failed', 99999, null]] as const;
+    const s = searchQaScorer.summarize(rows.map(([outcome, durationMs, r]) => ({ outcome, durationMs, trace: trace(r) })));
+    expect(s).toEqual({
+      'searchqa.found': 1, 'searchqa.foundUpperBound': 2, 'searchqa.notFound': 2, 'searchqa.failed': 1,
+      'searchqa.noResults': 1, 'searchqa.engineWarnings': 1, 'searchqa.medianMs': 250, 'searchqa.p95Ms': 400,
+    });
   });
 
-  it('gates found higher-better and leaves the rest ungated', () => {
+  it('gates the snippet count higher-better and leaves the page upper bound and the rest ungated', () => {
     expect(METRICS['summary.searchqa.found']).toEqual({ direction: 'higher-better', gate: true });
-    for (const k of ['notFound', 'failed', 'medianMs', 'p95Ms']) expect(METRICS[`summary.searchqa.${k}`]?.gate).toBe(false);
+    for (const k of ['foundUpperBound', 'notFound', 'failed', 'noResults', 'engineWarnings', 'medianMs', 'p95Ms']) {
+      expect(METRICS[`summary.searchqa.${k}`]?.gate, k).toBe(false);
+    }
   });
 });
 
@@ -288,7 +335,7 @@ describe('search-qa set with the scorer', () => {
       const build = join(root, 'build');
       mkdirSync(build);
       const answer = set.tasks[0].answer ?? '';
-      writeFileSync(join(build, 'index.js'), `process.stdout.write(JSON.stringify({ results: [{ title: 't', url: 'http://127.0.0.1:1/', snippet: ${JSON.stringify(answer)} }], total_time_ms: 5 }));`);
+      writeFileSync(join(build, 'index.js'), `process.stdout.write(JSON.stringify({ results: [{ title: 't', url: 'http://127.0.0.1:1/', snippet: ${JSON.stringify(answer)} }], total_time_ms: 5, engine_warnings: [{ engine: 'e', code: 'http_4xx' }] }));`);
       const small = { ...set, tasks: set.tasks.slice(0, 1) };
       const { runDir, report } = await runSet({ set: small, buildDir: build, runsDir: join(root, 'runs') });
       expect(report.summary['searchqa.found']).toBe(1);
@@ -297,6 +344,9 @@ describe('search-qa set with the scorer', () => {
       expect(md).toContain('strict proxy');
       expect(md).toContain('no model judges it');
       expect(md).toMatch(/thousands separators/);
+      expect(md).toContain('upper bound');
+      expect(md).toContain('11 of 29');
+      expect(md).toMatch(/searchqa\.noResults: 0\n- searchqa\.engineWarnings: 1/);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

@@ -21,7 +21,7 @@ export interface RefereeTask {
 /** Turns a task's trace into an outcome label, then the labelled runs into numeric summary metrics. */
 export interface Scorer {
   score(task: RefereeTask, trace: Trace, probe: { dead: boolean }): string | Promise<string>;
-  summarize(scored: Array<{ outcome: string; durationMs: number }>): Record<string, number>;
+  summarize(scored: Array<{ outcome: string; durationMs: number; trace?: Trace }>): Record<string, number>;
   /** When true, every task must carry `expected` strings; checked at set load. */
   needsExpected?: boolean;
   /** An optional one-line note for a scored task, listed under Details in report.md. */
