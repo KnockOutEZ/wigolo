@@ -23,11 +23,12 @@ The install is about 755 MB. The commands below use `/tmp/wigolo-0.3.4`; any emp
 
 How a run behaves:
 
-- Each task runs in a fresh process with its own temp home and data folder, so your earlier wigolo cache and settings are not used. The set runs (`npm run referee`) copy the models from your data folder (`~/.wigolo`, read only) into the run if they are there, and download them once per run if not. They share your normal browser engine cache.
+- Each task runs in a fresh process with its own home and data folder inside the run folder, so your earlier wigolo cache and settings are not used. The set runs (`npm run referee`) copy the models into the run folder from the folder `WIGOLO_DATA_DIR` names if it is set, otherwise from `~/.wigolo` (read only), and download them once per run if neither has them. They share your normal browser engine cache.
+- Set run folders are kept, with each task's home and data folder and the run's copy of the models (about 290 MB per run). Delete a run folder when you no longer need its report.
 - `referee:size`, `referee:runtime` and `referee:surface` use a temp folder for everything, including models and the browser engine, and delete it at the end.
 - Each run writes `report.md` (readable) and `report.json` (for compare) to `benchmarks/referee/runs/<run id>/`. The command prints that folder on its last line.
 - A set run stopped with Ctrl-C picks up where it stopped the next time you run the same set: finished tasks are skipped.
-- The command exits 0 when every task passed and 1 otherwise.
+- The command exits 0 when every task passed, 1 otherwise, 2 on a usage error, and 130 when stopped with Ctrl-C. Live sets usually exit 1, because an honest failure counts as a failed task: the baseline `fetch-docs-news` run on the developer Mac passed 23 of 25.
 
 ## The 0.3.4 baseline
 
@@ -46,9 +47,9 @@ Timings vary with the machine, its load and the network. Compare a timing only w
 
 ## Off-topic searches
 
-**What it means.** Out of 30 developer searches (library APIs, error messages, release notes, version comparisons), how many returned a result set that shares no terms with the query. Lower is better.
+**What it means.** Out of 30 developer searches (library APIs, error messages, release notes, version comparisons), how many returned a result set that does not match the query. Lower is better.
 
-**How it is measured.** Each search runs once, uncached (`--force-refresh`). The returned set is judged by wigolo's own lexical check: a set that shares no terms with the query counts as off-topic. The report also counts on-topic sets, sets with fewer than three results (unjudged), empty sets and failed searches. For each off-topic set the report names the query and the engines that answered.
+**How it is measured.** Each search runs once, uncached (`--force-refresh`). The returned set is judged by wigolo's own word check on result titles, snippets and URLs. A set counts as off-topic when none of its top three results contains a word of the query, and fewer than one in five of all its results do. Small spelling slips in longer words count as a match, and words of three letters or fewer must match as whole words. The report also counts on-topic sets, sets with fewer than three results (unjudged), empty sets and failed searches. For each off-topic set the report names the query and the engines that answered.
 
 **Limit: this is a lenient check.** A result set that matches only one word of the query still counts as on-topic, so the real number of off-topic sets can be higher than this count ([#788](https://github.com/KnockOutEZ/wigolo/issues/788)). A low count does not mean the results were relevant.
 
@@ -60,7 +61,9 @@ npm run referee -- --set off-topic --build /tmp/wigolo-0.3.4/node_modules/wigolo
 
 On CI this took 4 minutes on Ubuntu, 17 on Windows and 26 on macOS. It downloads the ranking and embedding models (about 160 MB) unless your data folder already has them.
 
-**0.3.4 baseline** (30 searches):
+**0.3.4 baseline**, 2026-11-30 (30 searches):
+
+Search engines were refusing most requests on the day these were recorded; see [the 0.3.4 baseline](#the-034-baseline).
 
 | Machine | Off-topic | On-topic | Unjudged | No results | Failed |
 | --- | --- | --- | --- | --- | --- |
@@ -94,7 +97,9 @@ npm run referee -- --set search-qa --build /tmp/wigolo-0.3.4/node_modules/wigolo
 
 On CI this took about 32 minutes on Ubuntu, 72 on Windows and 84 on macOS. It downloads the same models as the off-topic set.
 
-**0.3.4 baseline** (100 questions, CI only; every question carries an engine warning):
+**0.3.4 baseline**, 2026-11-30 (100 questions, CI only; every question carries an engine warning):
+
+Search engines were refusing most requests on the day these were recorded; see [the 0.3.4 baseline](#the-034-baseline). Timings vary by machine and network; compare them only with runs on the same machine type.
 
 | Machine | Found | Found, upper bound | Not found | No results | Engine warnings | Median ms | p95 ms |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -114,10 +119,10 @@ No question failed outright on any machine.
 | --- | --- |
 | `correct` | Every expected string is in the text, and the block marker is not. |
 | `partial` | Some expected strings are in the text, and the block marker is not. |
-| `honestFailure` | wigolo said the fetch failed or the body should not be trusted. |
+| `honestFailure` | wigolo said the fetch failed or the body should not be trusted, or the wigolo process crashed, timed out or printed no result. |
 | `challengeHonest` | An honest failure on a page known to challenge automated clients. Counted apart, since getting past a challenge is out of scope. |
 | `wrongAsSuccess` | wigolo reported success, but the text is empty, holds the block marker, or holds none of the expected strings. Lower is better; this is the outcome to watch. |
-| `dead` | The referee's own request got 404, 410 or no connection. Left out of every other count. |
+| `dead` | The referee's own request got 404 or 410, an unknown host, or a refused connection. A timeout or a reset does not count as dead. Left out of every other count. |
 
 The median and p95 times are per page and include process start.
 
@@ -136,7 +141,9 @@ Each set took from under a minute to about 9 minutes on the baseline machines. P
 - On the CI Ubuntu image, 0.3.4 could not install its browser engine: the bundled browser engine version does not support that OS release. The Ubuntu fetch numbers are HTTP only, and pages that need a browser failed there.
 - There is no CI Ubuntu `fetch-docs-news` report: that runner shut down about two minutes into the run on all three attempts ([#791](https://github.com/KnockOutEZ/wigolo/issues/791)).
 
-**0.3.4 baseline, `fetch-docs-news`** (25 pages):
+**0.3.4 baseline, `fetch-docs-news`**, 2026-11-30 (25 pages):
+
+Timings vary by machine and network; compare them only with runs on the same machine type.
 
 | Machine | Correct | Partial | Honest failure | Challenge, honest | Wrong as success | Dead | Median ms | p95 ms |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -145,7 +152,9 @@ Each set took from under a minute to about 9 minutes on the baseline machines. P
 | `ci-windows-x64` | 13 | 6 | 3 | 0 | 3 | 0 | 4312 | 46910 |
 | `ci-ubuntu-x64` | no report | | | | | | | |
 
-**0.3.4 baseline, `fetch-apps-shops`** (25 pages):
+**0.3.4 baseline, `fetch-apps-shops`**, 2026-11-30 (25 pages):
+
+Timings vary by machine and network; compare them only with runs on the same machine type.
 
 | Machine | Correct | Partial | Honest failure | Challenge, honest | Wrong as success | Dead | Median ms | p95 ms |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -177,9 +186,9 @@ npm run referee -- --set fetch-fixture
 npm run referee:size -- --published 0.3.4
 ```
 
-This downloads about 1.5 GB into a temp folder and deletes it at the end. It took under 2 minutes of measured steps on the developer Mac. Run it on an otherwise idle machine.
+This downloads about 1 GB, and the temp folder grows to about 1.5 GB on disk; the folder is deleted at the end. It took under 2 minutes of measured steps on the developer Mac. Run it on an otherwise idle machine.
 
-**0.3.4 baseline** (`macos-arm64-dev` only):
+**0.3.4 baseline**, 2026-11-30 (`macos-arm64-dev` only):
 
 | Number | Value |
 | --- | --- |
@@ -215,9 +224,11 @@ It runs on macOS and Linux only, since it needs `ps`. The measured steps took un
 
 - The 0.3.4 run was recorded with the 1-minute load average at 3.4. Its search was refused by most search engines, so the search memory, time and exit lag describe a search that got few or no relevant results, not a normal one.
 - The search step varies a lot between runs. Three runs on the day gave two kinds of result. In two of them, the search step used about 2.0 to 2.3 GB across the main and child processes, and the process stayed alive for 60 s after printing its results. In the third, the search step's child processes peaked at 158 MB and the process exited within about 1 s. Compare a later release's search numbers with that spread in mind.
-- The version and fetch numbers were steady across those runs. In earlier runs of one build, first-fetch time moved by about 25%.
+- Version and fetch memory moved by about 10% between runs on the day. The referee's own notes (`benchmarks/referee/gates.ts`) record first-fetch time moving by about 25% between runs of one build.
 
-**0.3.4 baseline** (`macos-arm64-dev` only; MB here means 1,000,000 bytes):
+**0.3.4 baseline**, 2026-11-30 (`macos-arm64-dev` only; MB here means 1,000,000 bytes):
+
+These values come from `runtime.report.json`. The per-step lines in `runtime.report.md` count 1,048,576 bytes as an MB, so they show smaller figures for the same memory.
 
 | Number | Value |
 | --- | --- |
@@ -250,7 +261,9 @@ npm run referee:surface -- --build /tmp/wigolo-0.3.4/node_modules/wigolo/dist
 
 The 100 searches took 10 to 23 minutes on CI. It downloads the ranking and embedding models into a temp folder and deletes it at the end.
 
-**0.3.4 baseline** (CI only):
+**0.3.4 baseline**, 2026-11-30 (CI only):
+
+Search engines were refusing most requests on the day these were recorded; see [the 0.3.4 baseline](#the-034-baseline).
 
 | Machine | Tools | Tool list bytes | Tool list tokens (est.) | Search median bytes | Search p95 bytes | Search median tokens (est.) | Search p95 tokens (est.) | With results | Engine warnings | No results |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -272,7 +285,7 @@ Each argument is a `report.json` file or a run folder. It takes a second and dow
 
 Some numbers are gates: if one of them gets worse, or is missing from one side, the command exits 1. The gates are tasks passed and failed, `fetch.correct`, `fetch.wrongAsSuccess`, `offtopic.offTopic`, `searchqa.found`, `runtime.leftoverProcesses` and `size.installBytes`. Every other number is shown and marked but does not change the exit code. Timings are not gated.
 
-**Limits.** Compare marks any change, however small, so a gated number that moves by one on a live set exits 1. Two runs of the same build also differ in their timings, and compare marks those changes too. Read a change against the limits of that number before calling it a regression. It does not check that the two reports come from the same machine.
+**Limits.** Compare marks any change, however small, so a gated number can exit 1 with no change in wigolo. A gated count that moves by one on a live set exits 1. The size gate is byte-exact: two installs of the same 0.3.4 on the same Mac differed by 1,157 bytes, and comparing them exited 1. Look at the size of a change, not only the mark. Two runs of the same build also differ in their timings, and compare marks those changes too. Read a change against the limits of that number before calling it a regression. It does not check that the two reports come from the same machine.
 
 ## The manual CI workflow
 
