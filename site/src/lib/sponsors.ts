@@ -63,6 +63,20 @@ export const SPONSORS: readonly Sponsor[] = [
     },
     since: "2026",
   },
+  {
+    slug: "agentapigate",
+    name: "AgentAPIGate",
+    description:
+      "Real-time X/Twitter, LinkedIn and TikTok data over MCP: 300+ APIs for platforms that need a login. $5 free credit with code WIGOLO.",
+    url: "https://agentapigate.ai/?utm_source=wigolo&utm_medium=sponsor&utm_campaign=strat029",
+    logo: {
+      light: "/sponsors/agentapigate.svg",
+      dark: "/sponsors/agentapigate-dark.svg",
+      width: 212,
+      height: 38,
+    },
+    since: "2026",
+  },
 ];
 
 export const getSponsor = (slug: string): Sponsor | undefined =>

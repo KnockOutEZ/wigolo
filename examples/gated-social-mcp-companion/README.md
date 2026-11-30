@@ -1,67 +1,54 @@
-# Pairing wigolo with Gated Social & Market APIs over MCP
+# wigolo plus a second MCP server for sites that need a login
 
-> **Sponsored setup example:** [AgentAPIGate](https://wigolo.app/go/agentapigate/?ref=examples) sponsors wigolo. Core `wigolo` remains 100% local, free, and keyless; you can apply the same dual-MCP pattern below with any remote or self-hosted MCP server.
+> **Sponsored setup example.** [AgentAPIGate](https://wigolo.app/go/agentapigate/?ref=docs) sponsors wigolo. Core wigolo stays local, free and keyless, and the same setup works with any other MCP server; see [the last section](#using-any-other-mcp-server-instead).
 
-`wigolo` handles open-web search, fetch, crawl, and research locally on your machine for `$0/query` with zero API keys — ideal for documentation, engineering blogs, changelogs, company websites, and public HTML.
+AgentAPIGate is a third-party cloud service. Calls to it leave your machine and are billed by AgentAPIGate. The wigolo project does not operate or audit it. Core wigolo needs no key and sends nothing to AgentAPIGate.
 
-When the same agent task also needs **structured real-time records from gated platforms that block local browsers or require platform-specific parsers** — such as live **X/Twitter** timelines, **Reddit** comment trees, **LinkedIn** profiles & jobs, **YouTube** transcripts, **TikTok / Xiaohongshu / Douyin** trends, **Amazon** product listings, or **SEC EDGAR** filings — mount a remote data MCP server alongside `wigolo`.
+wigolo searches, fetches, crawls and researches the open web locally, with no API key and no per-query cost. It has site-specific readers for public Reddit threads, YouTube pages and Amazon product pages, and SEC filings are public pages it can fetch.
 
-## Division of Labor (Zero Overlap)
+Add a remote MCP server next to it when a platform needs a login, or when wigolo reports that the fetch was blocked. AgentAPIGate covers platforms such as X/Twitter, Reddit, LinkedIn, YouTube, TikTok and Xiaohongshu/Douyin.
 
-| Data Source | MCP Server | Cost & Execution |
+## Which server for what
+
+| Data | MCP server | Where it runs |
 |---|---|---|
-| Docs, blogs, news, company sites, changelogs, public HTML | **`wigolo`** (`search`, `fetch`, `research`) | **`$0` — 100% local on your machine, no API key** |
-| Real-time X/Twitter, Reddit, LinkedIn, YouTube, TikTok, Xiaohongshu/Douyin, Amazon, SEC | **`agentapigate`** (`search_endpoints` -> `call_endpoint`) | **Pay-per-call (`$0.001–$0.004`, `$0` on empty/error; `$5` free credit code `WIGOLO`)** |
+| Docs, blogs, news, company sites, changelogs, public pages | **wigolo** (`search`, `fetch`, `research`) | local, no API key, no per-query cost |
+| Platforms that need a login, or pages wigolo reports as blocked | **agentapigate** (`search_endpoints`, then `call_endpoint`) | AgentAPIGate's cloud, billed per call by them; `$5` free credit with code `WIGOLO` |
 
-## 1-Minute Dual-MCP Setup (Claude Code / Cursor / Zed)
+AgentAPIGate says it offers 300+ APIs.
 
-1. Wire `wigolo` locally as usual:
+## Setup
+
+1. Wire wigolo as usual:
 
 ```bash
 npx wigolo init --agents=claude-code
 ```
 
-2. Mount `agentapigate` (`https://mcp.agentapigate.ai/mcp`) as a companion remote HTTP MCP server (supports browser OAuth 2.1 or a scoped `aag_agent_*` subkey with per-day USD spend caps; `wigolo` users can redeem code **`WIGOLO`** at [agentapigate.ai](https://wigolo.app/go/agentapigate/?ref=examples) for `$5.00` in free credits):
+2. Add AgentAPIGate as a remote HTTP MCP server. In Claude Code:
 
 ```bash
 claude mcp add --transport http agentapigate https://mcp.agentapigate.ai/mcp
 ```
 
-Or drop [`mcp.json`](./mcp.json) into Cursor / Windsurf / Zed.
+You can sign in through the browser or use a subkey; AgentAPIGate says a subkey can carry a daily spending limit. wigolo users can redeem code **`WIGOLO`** at [agentapigate.ai](https://wigolo.app/go/agentapigate/?ref=docs) for `$5` of free credit.
 
-> **Keyless schema discovery:** `search_endpoints` and `get_endpoint_schema` work without authentication, so your agent can inspect all 300+ gated API schemas before you ever attach a key.
+[`mcp.json`](./mcp.json) uses the `mcpServers` shape. Clients differ in how they add a remote HTTP server and in how they read an environment variable such as `${AGENTAPIGATE_API_KEY}`, so check your client's own docs. For wiring wigolo itself, see [installation](../../docs/installation.md#agent-auto-wire).
 
-## Verify Both Servers from Terminal
+`search_endpoints` and `get_endpoint_schema` work without a key, so an agent can look up what an endpoint takes before you add one.
 
-Run [`./run-hybrid-research.sh`](./run-hybrid-research.sh) to see `wigolo` fetch open-web release notes locally (`$0`) while querying `mcp.agentapigate.ai/mcp` for live X/Twitter & Reddit endpoints:
+## Agent rule
+
+> Use wigolo for the open web. Call the AgentAPIGate tools only when a page needs a login or wigolo reports the fetch as blocked.
+
+## Check both servers from a terminal
+
+[`run-hybrid-research.sh`](./run-hybrid-research.sh) runs one wigolo search locally, then asks AgentAPIGate's public endpoint (no key) which of its endpoints match a few platform names, and prints the start of each response.
 
 ```bash
-chmod +x ./run-hybrid-research.sh
 ./run-hybrid-research.sh
 ```
 
-### Sample Captured Output
+## Using any other MCP server instead
 
-```json
-{
-  "local_open_web_wigolo": {
-    "tool": "wigolo search",
-    "cost_usd": 0,
-    "status": "ok"
-  },
-  "gated_social_mcp_discovery": {
-    "jsonrpc": "2.0",
-    "matches": [
-      "twitter.tweets.search",
-      "reddit.subreddit.posts",
-      "linkedin.company.profile",
-      "youtube.video.transcript",
-      "tiktok.videos.search"
-    ]
-  }
-}
-```
-
-## Using Any Other MCP Provider Instead
-
-Because `wigolo` runs over standard MCP (`stdio` or `wigolo serve`), you are never locked into a single companion provider. Replace the `agentapigate` block in [`mcp.json`](./mcp.json) with your own internal REST-to-MCP bridge, an official first-party API MCP server (e.g., GitHub or Slack MCP), or a self-hosted n8n MCP endpoint (`see ../n8n-remote-mcp/`).
+wigolo runs over standard MCP (stdio, or `wigolo serve` for HTTP), so you are not tied to one companion. Replace the `agentapigate` block in [`mcp.json`](./mcp.json) with any other remote or self-hosted MCP server, such as your own internal API bridge or the setup in [`../n8n-remote-mcp/`](../n8n-remote-mcp/).

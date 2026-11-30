@@ -19,8 +19,8 @@ self-hosted automation (n8n-style platforms, cron jobs, plain shell).
 | [vercel-ai-sdk-tools](./vercel-ai-sdk-tools/) | wigolo as Vercel AI SDK tools — register `webSearch` / `webFetch` / `research` on any model |
 | [n8n-remote-mcp](./n8n-remote-mcp/) | config reference: point self-hosted n8n (or any remote MCP/REST client) at `wigolo serve` |
 | [watch-changelog-webhook](./watch-changelog-webhook/) | change-watch jobs on a changelog, on-demand checks, diff reports, webhook delivery |
-| [plugin-search-engine](./plugin-search-engine/) |
-| [gated-social-mcp-companion](./gated-social-mcp-companion/) | hybrid MCP config: local keyless `wigolo` web crawl + optional remote `AgentAPIGate` MCP for gated social/ATS APIs | minimal `searchEngine` plugin — extend wigolo's engine set with your own source |
+| [plugin-search-engine](./plugin-search-engine/) | minimal `searchEngine` plugin — extend wigolo's engine set with your own source |
+| [gated-social-mcp-companion](./gated-social-mcp-companion/) | (sponsored) wigolo plus the AgentAPIGate remote MCP server, for platforms that need a login |
 
 ## Previews
 

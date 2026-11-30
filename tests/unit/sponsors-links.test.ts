@@ -14,12 +14,19 @@ import {
   sponsorTargetUrl,
   type Sponsor,
 } from '../../site/src/lib/sponsors';
-import { readFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 const testmu = (): Sponsor => {
   const s = getSponsor('testmu');
   if (!s) throw new Error('testmu sponsor missing from the registry');
+  return s;
+};
+
+const agentapigate = (): Sponsor => {
+  const s = getSponsor('agentapigate');
+  if (!s) throw new Error('agentapigate sponsor missing from the registry');
   return s;
 };
 
@@ -32,6 +39,39 @@ describe('sponsor registry', () => {
     expect(url.origin + url.pathname).toBe('https://www.testmuai.com/');
     expect(url.searchParams.get('utm_source')).toBe('wigolo');
     expect(url.searchParams.get('utm_medium')).toBe('opensourcecollab');
+  });
+
+  it('keeps the AgentAPIGate destination exactly as the sponsor supplied it', () => {
+    // Their reporting keys on all three UTMs, campaign included; the hop only
+    // adds utm_content on top.
+    const s = agentapigate();
+    expect(s.url).toBe(
+      'https://agentapigate.ai/?utm_source=wigolo&utm_medium=sponsor&utm_campaign=strat029',
+    );
+    const tagged = new URL(sponsorTargetUrl(s, 'readme'));
+    expect(tagged.origin + tagged.pathname).toBe('https://agentapigate.ai/');
+    expect(tagged.searchParams.get('utm_source')).toBe('wigolo');
+    expect(tagged.searchParams.get('utm_medium')).toBe('sponsor');
+    expect(tagged.searchParams.get('utm_campaign')).toBe('strat029');
+    expect(tagged.searchParams.get('utm_content')).toBe('readme');
+  });
+
+  it('pins the AgentAPIGate slug and logo files the README and site reference', () => {
+    // The slug is the published /go/agentapigate/ path in every placement; the
+    // README points at the assets/ copies and the site at the public/ copies.
+    const s = agentapigate();
+    expect(s.slug).toBe('agentapigate');
+    expect(s.logo).toEqual({
+      light: '/sponsors/agentapigate.svg',
+      dark: '/sponsors/agentapigate-dark.svg',
+      width: 212,
+      height: 38,
+    });
+    for (const dir of ['assets/sponsors', 'site/public/sponsors']) {
+      for (const file of ['agentapigate.svg', 'agentapigate-dark.svg']) {
+        expect(existsSync(join(process.cwd(), dir, file)), `${dir}/${file}`).toBe(true);
+      }
+    }
   });
 
   it('gives every sponsor a slug usable as a path segment and both logo themes', () => {
@@ -155,11 +195,34 @@ describe('published sponsor links', () => {
 
   it('puts the README top strip above the fold, before the first section', () => {
     // The strip is only worth selling if it sits in the header block, not
-    // below the demo where most visitors never scroll.
+    // below the demo where most visitors never scroll. Every sponsor gets one.
     const readme = readFileSync(join(process.cwd(), 'README.md'), 'utf8');
-    const strip = readme.indexOf('ref=readme-top');
-    expect(strip).toBeGreaterThan(-1);
-    expect(strip).toBeLessThan(readme.indexOf('\n## '));
+    const firstSection = readme.indexOf('\n## ');
+    for (const s of SPONSORS) {
+      const strip = readme.indexOf(`/go/${s.slug}/?ref=readme-top`);
+      expect(strip, s.slug).toBeGreaterThan(-1);
+      expect(strip, s.slug).toBeLessThan(firstSection);
+    }
+  });
+
+  it('tag every hop anywhere in the repo with a published placement', () => {
+    // Docs and examples link sponsors too. A ref outside PLACEMENTS (or none
+    // at all) still forwards, but its clicks land in "unknown".
+    const files = execFileSync('git', ['ls-files', '-z'], { encoding: 'utf8' })
+      .split('\0')
+      // tests/ is skipped: this file names bare hop paths in its own prose.
+      .filter((f) => /\.(md|mdx|tsx?|json|sh|html)$/.test(f) && !f.startsWith('tests/') && existsSync(join(process.cwd(), f)));
+    const hop = new RegExp(`/go/(${SPONSORS.map((s) => s.slug).join('|')})/(\\?ref=([a-z0-9-]+))?`, 'g');
+    const hops = files.flatMap((f) =>
+      [...readFileSync(join(process.cwd(), f), 'utf8').matchAll(hop)].map(
+        (m) => ({ file: f, slug: m[1], ref: m[3] }),
+      ),
+    );
+    expect(hops.some((h) => h.slug === 'agentapigate' && h.file.startsWith('docs/'))).toBe(true);
+    for (const h of hops) {
+      expect(h.ref, `${h.file}: /go/${h.slug}/ without a ref`).toBeDefined();
+      expect(normalizePlacement(h.ref), `${h.file}: ${h.ref}`).toBe(h.ref);
+    }
   });
 });
 
