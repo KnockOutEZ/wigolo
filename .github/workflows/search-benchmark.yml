@@ -86,7 +86,9 @@ jobs:
 
       - name: Run referee
         run: |
-          if [ -n "${BUILD_DIR:-}" ]; then
+          if [ "$SET" = "surface" ]; then
+            npm run referee:surface -- ${BUILD_DIR:+--build "$BUILD_DIR"}
+          elif [ -n "${BUILD_DIR:-}" ]; then
             npm run referee -- --set "$SET" --build "$BUILD_DIR"
           else
             npm run referee -- --set "$SET"
