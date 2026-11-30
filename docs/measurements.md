@@ -26,9 +26,9 @@ How a run behaves:
 - Each task runs in a fresh process with its own home and data folder inside the run folder, so your earlier wigolo cache and settings are not used. The set runs (`npm run referee`) copy the models into the run folder from the folder `WIGOLO_DATA_DIR` names if it is set, otherwise from `~/.wigolo` (read only), and download them once per run if neither has them. They share your normal browser engine cache.
 - Set run folders are kept, with each task's home and data folder and the run's copy of the models (about 290 MB per run). Delete a run folder when you no longer need its report.
 - `referee:size`, `referee:runtime` and `referee:surface` use a temp folder for everything, including models and the browser engine, and delete it at the end.
-- Each run writes `report.md` (readable) and `report.json` (for compare) to `benchmarks/referee/runs/<run id>/`. The command prints that folder on its last line.
+- Each run writes `report.md` (readable) and `report.json` (for compare) to `benchmarks/referee/runs/RUN_ID/`. The command prints that folder on its last line.
 - A set run stopped with Ctrl-C picks up where it stopped the next time you run the same set: finished tasks are skipped.
-- The command exits 0 when every task passed, 1 otherwise, 2 on a usage error, and 130 when stopped with Ctrl-C. Live sets usually exit 1, because an honest failure counts as a failed task: the baseline `fetch-docs-news` run on the developer Mac passed 23 of 25.
+- The command exits 0 when every task passed, 1 otherwise, 2 on a usage error, and 130 when stopped with Ctrl-C. A task passes when the wigolo process exits 0 and prints a JSON result. Its outcome, such as `honestFailure`, comes separately from the set's scorer, so an honest failure can still be a passed task. Live sets usually exit 1, because wigolo often exits non-zero when it reports a failed fetch: the baseline `fetch-docs-news` run on the developer Mac passed 23 of 25.
 
 ## The 0.3.4 baseline
 
@@ -49,7 +49,7 @@ Timings vary with the machine, its load and the network. Compare a timing only w
 
 **What it means.** Out of 30 developer searches (library APIs, error messages, release notes, version comparisons), how many returned a result set that does not match the query. Lower is better.
 
-**How it is measured.** Each search runs once, uncached (`--force-refresh`). The returned set is judged by wigolo's own word check on result titles, snippets and URLs. A set counts as off-topic when none of its top three results contains a word of the query, and fewer than one in five of all its results do. Small spelling slips in longer words count as a match, and words of three letters or fewer must match as whole words. The report also counts on-topic sets, sets with fewer than three results (unjudged), empty sets and failed searches. For each off-topic set the report names the query and the engines that answered.
+**How it is measured.** Each search runs once, uncached (`--force-refresh`). The returned set is judged by wigolo's own word check on result titles, snippets and URLs. A set counts as off-topic when none of its top three results contains a word of the query, and fewer than one in five of all its results do. Query words are split at punctuation, so a version such as 3.12 becomes 3 and 12. Single characters and common filler words (such as "the", "how" and "vs") are ignored, and so are one- and two-letter words when the query has longer ones; numbers of two or more digits are kept. So in "python 3.12 vs 3.13 performance", "vs" does not count as a match, but 12 and 13 do. Small spelling slips in longer words count as a match, and words of three letters or fewer must match as whole words. The report also counts on-topic sets, sets with fewer than three results (unjudged), empty sets and failed searches. For each off-topic set the report names the query and the engines that answered.
 
 **Limit: this is a lenient check.** A result set that matches only one word of the query still counts as on-topic, so the real number of off-topic sets can be higher than this count ([#788](https://github.com/KnockOutEZ/wigolo/issues/788)). A low count does not mean the results were relevant.
 
@@ -278,8 +278,10 @@ No search failed outright on any machine.
 **What it does.** Puts the numbers of two reports side by side and marks each change as a regression or an improvement. Use it to compare a new build with the 0.3.4 baseline from the same machine type.
 
 ```bash
-npm run referee:compare -- benchmarks/referee/reports/0.3.4/macos-arm64-dev/fetch-docs-news.report.json benchmarks/referee/runs/<run id>
+npm run referee:compare -- benchmarks/referee/reports/0.3.4/macos-arm64-dev/fetch-docs-news.report.json benchmarks/referee/runs/RUN_ID
 ```
+
+Replace `RUN_ID` with the run folder name the run printed on its last line.
 
 Each argument is a `report.json` file or a run folder. It takes a second and downloads nothing. It warns when the two reports come from different sets.
 
