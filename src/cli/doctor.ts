@@ -658,8 +658,8 @@ async function applyDoctorFixes(dataDir: string, checks: DoctorCheck[]): Promise
     } else if (check.name === 'embeddings') {
       out(`[wigolo doctor] --fix: downloading embeddings model...`);
       const r = await installEmbeddings();
-      const after = checkFastembedCache(dataDir).installed ? 'ok' : 'failed';
-      fixes.push({ name: 'embeddings', action: 'installEmbeddings()', before: check.status, after, ok: r.embeddings === 'ok' && after === 'ok', error: r.embeddingsError });
+      const after = r.embeddings === 'ok' && checkFastembedCache(dataDir).installed ? 'ok' : 'failed';
+      fixes.push({ name: 'embeddings', action: 'installEmbeddings()', before: check.status, after, ok: after === 'ok', error: r.embeddingsError });
       out(`[wigolo doctor] --fix: embeddings ${after}`);
     } else if (check.name === 'searxng') {
       // Hard gate: only wipe when the sidecar is opted into. On core this branch
