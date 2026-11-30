@@ -1,0 +1,73 @@
+# Referee baseline: wigolo 0.3.4
+
+Reports from running the referee against the published `wigolo@0.3.4` from npm, recorded on 2026-11-30. Later
+releases are compared against these with `npm run referee:compare -- <this report.json> <new report.json>`.
+
+Read the Notes below before quoting a search number: on the day of the baseline, search engines were refusing or
+rate-limiting most requests on every machine.
+
+Each file is `<set>.report.md` (readable summary) and `<set>.report.json` (the same numbers, for compare). Raw
+traces and page bodies are not kept.
+
+## Folders
+
+| Folder | Machine | How the reports were produced |
+| --- | --- | --- |
+| `macos-arm64-dev/` | A developer Mac (Apple silicon) | Locally, one run at a time, from this repository with 0.3.4 installed in a temp folder (see below). |
+| `ci-ubuntu-x64/` | CI, `ubuntu-latest` | The manual "Referee" workflow, inputs `set=<set>`, `version=0.3.4`, `os=all`. |
+| `ci-macos-arm64/` | CI, `macos-latest` | Same workflow run as above. |
+| `ci-windows-x64/` | CI, `windows-latest` | Same workflow run as above. |
+
+The `search-qa` and `surface` CI reports come from two workflow runs (one per set) started from this branch, where the job time limit
+was 85 minutes instead of 30 (it is 120 now, for headroom): the `search-qa` jobs took about 32 minutes on the Ubuntu runner, 72 on Windows and 84
+on macOS.
+
+## Commands (developer Mac)
+
+```bash
+npm install --prefix /tmp/wigolo-034 wigolo@0.3.4     # with ONNXRUNTIME_NODE_INSTALL_CUDA=skip, as CI does
+npm run referee -- --set fetch-docs-news  --build /tmp/wigolo-034/node_modules/wigolo/dist
+npm run referee -- --set fetch-apps-shops --build /tmp/wigolo-034/node_modules/wigolo/dist
+npm run referee:size -- --published 0.3.4
+npm run referee:runtime -- --build /tmp/wigolo-034/node_modules/wigolo/dist
+```
+
+Every referee task runs in its own temp home and data folder, so no earlier wigolo data on the machine is used.
+
+## Notes
+
+- **Browser engine on CI Ubuntu.** On the CI Ubuntu image, 0.3.4 could not install its browser engine (the bundled
+  version does not support that OS release). The Ubuntu fetch runs therefore
+  used HTTP only, and pages that need a browser failed there. Search sets are not affected.
+- **No fetch-docs-news report for CI Ubuntu.** That job's runner shut down about two minutes into the run, on all
+  three attempts, so no report was written. The other sets ran on the same image without this.
+- **Search reports on the developer Mac come later.** On 2026-11-30 most search engines were refusing that
+  connection (challenge pages, rate limits, refusals), so the developer-machine search reports will be added in a
+  later run. Until then the CI-machine search reports stand in. The developer-machine surface report (tool list and
+  search response size) comes in that same later run.
+- **Search engines refused the CI runners too.** In every CI `search-qa` report, every question carries at least one
+  engine warning (`searchqa.engineWarnings` is 100 of 100): most general search engines refused, rate-limited or
+  timed out. According to the run traces, which are not kept here, nearly all results came from a single engine. In the `surface` reports, about two thirds of the
+  searches carry engine warnings (63 to 68 of 100), and some searches returned no results (16 of 100 on CI macOS, 3 on CI Windows; 8 of the 100 `search-qa` questions on CI Windows). Read these
+  search numbers as 0.3.4 under heavy refusal, not as its best case.
+- **The off-topic count is a lenient check.** `offtopic.offTopic` counts result sets that share no terms with the
+  query. A set that matches only one word of the query still counts as on-topic, so the true number of off-topic sets
+  is higher than these reports show (#788).
+- **`searchqa.found` is a strict string check.** It counts questions whose exact answer string appears in a top-five
+  snippet; no model judges it. Each `search-qa` report explains the rule and its limits in its Method section.
+- **Size and runtime are developer-Mac only.** The manual workflow runs the referee sets and the surface measurement;
+  it does not run `referee:size` or `referee:runtime`, so there is no CI report for either.
+- **The `toy` and `fetch-fixture` sets are left out on purpose.** They are offline self-checks of the referee against a
+  local page server and say nothing about a wigolo version.
+- **Runtime on the developer Mac.** `macos-arm64-dev/runtime.report.*` was recorded with the 1-minute load average
+  at 3.4. Its search step is a refused search: most search engines were refusing that connection on the day, so the
+  search memory, time and exit lag describe a search that got few or no relevant results, not a normal one.
+- **The runtime search step varies a lot between runs.** Three runs of this measurement on the day gave two kinds of
+  result. In two of them (this report, and an earlier one recorded under heavier load) the search step used about
+  2.0 to 2.3 GB across the main and child processes and the process stayed alive for 60 s after printing its results.
+  In the third, the search step's child processes peaked at 158 MB and the process exited within about 1 s. Compare
+  a later release's search-step numbers with that spread in mind. The version and fetch numbers were steady.
+- **Timing depends on the machine and the network.** Durations, medians and p95 values vary between runs and
+  machines; compare timings only between runs on the same machine type.
+- **Live web.** The fetch and search sets hit live sites, so a page that changes or blocks automated clients can
+  change a result between runs without any change in wigolo.
