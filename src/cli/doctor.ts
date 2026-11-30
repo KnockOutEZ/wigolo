@@ -170,21 +170,21 @@ function checkReranker(
   }
 }
 
-function checkFastembedCache(dataDir: string): { installed: boolean; reason?: string } {
+function checkFastembedCache(dataDir: string): { installed: boolean; lazy?: boolean; reason?: string } {
   const cacheDir = join(dataDir, 'fastembed');
   if (!existsSync(cacheDir)) {
-    return { installed: false, reason: 'lazy — downloads on first use' };
+    return { installed: false, lazy: true, reason: 'lazy — downloads on first use' };
   }
   try {
     // First-run downloads create a model subdir with ONNX assets. Empty cache
     // dir means the model has not been fetched yet.
     const entries = readdirSync(cacheDir);
     if (entries.length === 0) {
-      return { installed: false, reason: 'lazy — downloads on first use' };
+      return { installed: false, lazy: true, reason: 'lazy — downloads on first use' };
     }
     return { installed: true };
   } catch (err) {
-    return { installed: false, reason: err instanceof Error ? err.message : 'unknown error' };
+    return { installed: false, lazy: false, reason: err instanceof Error ? err.message : 'unknown error' };
   }
 }
 
@@ -574,7 +574,7 @@ export async function runDoctorColdChecks(dataDir: string): Promise<DoctorCheck[
   } else {
     checks.push({
       name: 'embeddings',
-      status: emb.installed ? 'ok' : 'warning',
+      status: emb.installed ? 'ok' : emb.lazy ? 'warning' : 'failed',
       fixable: true,
       detail: emb.installed ? 'model cached' : (emb.reason ?? 'model missing'),
     });
