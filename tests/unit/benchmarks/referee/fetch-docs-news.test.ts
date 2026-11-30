@@ -40,4 +40,9 @@ describe('fetch-docs-news set', () => {
     for (const t of fetchDocsNews.tasks) counts[FETCH_DOCS_NEWS_KINDS[t.id]] = (counts[FETCH_DOCS_NEWS_KINDS[t.id]] ?? 0) + 1;
     expect(counts).toEqual({ docs: 7, news: 6, code: 6, pdf: 6 });
   });
+
+  it('marks the two code hosts that serve a bot check as challenge pages, so an honest failure there is not a defect', () => {
+    const marked = fetchDocsNews.tasks.filter((t) => t.challenge).map((t) => t.id).sort();
+    expect(marked).toEqual(['code-codeberg-forgejo-readme', 'code-kernel-git-readme']);
+  });
 });

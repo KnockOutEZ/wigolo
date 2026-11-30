@@ -9,6 +9,8 @@ interface Entry {
   url: string;
   contains: string[];
   blockMarker: string;
+  /** The site serves a bot check to automated clients; an honest failure there is not a defect. */
+  challenge?: boolean;
 }
 
 /**
@@ -145,6 +147,7 @@ const ENTRIES: Entry[] = [
     url: 'https://git.kernel.org/pub/scm/git/git.git/tree/README.md?h=v2.43.0',
     contains: ['unusually rich command set that provides both high-level operations and full access to internals', 'originally written by Linus Torvalds with help of a group of hackers around the net'],
     blockMarker: 'This is a measure against bots',
+    challenge: true,
   },
   // Checked 2026-11-30, read in a browser. A client-rendered file view.
   {
@@ -161,6 +164,7 @@ const ENTRIES: Entry[] = [
     url: 'https://codeberg.org/forgejo/forgejo/src/tag/v7.0.0/README.md',
     contains: ['Tired of big platforms playing monopoly?', 'the project should be owned by an independent community', 'Small cloud instance? No problem!'],
     blockMarker: 'automated check to get rid of most bots',
+    challenge: true,
   },
   // Checked 2026-11-30, read in a browser.
   {
@@ -220,6 +224,7 @@ const task = (e: Entry): RefereeTask => ({
   args: () => ['fetch', e.url],
   url: () => e.url,
   expected: { contains: e.contains, blockMarker: e.blockMarker },
+  ...(e.challenge ? { challenge: true } : {}),
 });
 
 export const FETCH_DOCS_NEWS_KINDS: Record<string, Kind> = Object.fromEntries(ENTRIES.map((e) => [e.id, e.kind]));
