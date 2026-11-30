@@ -28,9 +28,15 @@ require('readline').createInterface({ input: process.stdin }).on('line', (l) => 
   else {
     const q = m.params.arguments.query;
     if (q === 'hang') return;
+    if (q === 'split') {
+      const big = { content: [{ type: 'text', text: JSON.stringify({ results: [{ title: 'é😀'.repeat(4000) }] }) }] };
+      const line = Buffer.from(JSON.stringify({ jsonrpc: '2.0', id: m.id, result: big }) + '\\n');
+      const send = (i) => { if (i < line.length) { process.stdout.write(line.subarray(i, i + 1001)); setTimeout(() => send(i + 1001), 2); } };
+      return send(0);
+    }
     if (q === 'crash') process.exit(1);
     result = q === 'refuse' ? { content: [{ type: 'text', text: '{"error":"blocked"}' }], isError: true }
-      : { content: [{ type: 'text', text: JSON.stringify({ results: q === 'empty' ? [] : [{ title: q.repeat(10) }] }) }] };
+      : { content: [{ type: 'text', text: JSON.stringify({ results: q === 'empty' ? [] : [{ title: q.repeat(10) }], engine_warnings: q === 'degraded' ? [{ engine: 'e', code: 'http_4xx' }] : [] }) }] };
   }
   process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: m.id, result }) + '\\n');
 });`;
@@ -75,7 +81,7 @@ describe('searchOutcome', () => {
 describe('buildSurfaceReport', () => {
   const list = { ...call('tools-list', 'ok', 35_000), toolCount: 10 };
   it('keeps refusals and empty searches out of the median so a refused run cannot look small', () => {
-    const searches = [call('q1', 'ok', 1000), call('q2', 'ok', 2000), call('q3', 'ok', 3001), call('q4', 'error', 90), call('q5', 'no-results', 80), call('q6', 'no-response', 0)];
+    const searches = [call('q1', 'ok', 1000), { ...call('q2', 'ok', 2000), engineWarnings: true }, call('q3', 'ok', 3001), call('q4', 'error', 90), call('q5', 'no-results', 80), call('q6', 'no-response', 0)];
     const r = buildSurfaceReport('run-a', buildDir, { toolsList: list, searches });
     expect(r.set).toBe('surface');
     expect(r.summary).toMatchObject({
@@ -83,7 +89,7 @@ describe('buildSurfaceReport', () => {
       'surface.toolsListBytes': 35_000, 'surface.toolsListTokens': 8750, 'surface.toolCount': 10,
       'surface.search.medianBytes': 2000, 'surface.search.p95Bytes': 3001,
       'surface.search.medianTokens': 500, 'surface.search.p95Tokens': 751,
-      'surface.search.withResults': 3, 'surface.search.noResults': 1, 'surface.search.failed': 2,
+      'surface.search.withResults': 3, 'surface.search.engineWarnings': 1, 'surface.search.noResults': 1, 'surface.search.failed': 2,
     });
     expect(r.tasks.find((t) => t.taskId === 'q6')).toMatchObject({ ok: false, exitCode: null, outcome: 'no-response' });
   });
@@ -94,7 +100,7 @@ describe('buildSurfaceReport', () => {
   it('registers every surface metric for compare, ungated, with smaller sizes and fewer failures as better', () => {
     const r = buildSurfaceReport('run-d', buildDir, { toolsList: list, searches: [call('q1', 'ok', 10)] });
     const keys = Object.keys(r.summary).filter((k) => k.startsWith('surface.'));
-    expect(keys).toHaveLength(10);
+    expect(keys).toHaveLength(11);
     for (const k of keys) {
       expect(METRICS[`summary.${k}`], k).toEqual({ direction: k.endsWith('withResults') ? 'higher-better' : 'lower-better', gate: false });
     }
@@ -104,6 +110,7 @@ describe('buildSurfaceReport', () => {
     expect(loadReport(dir).summary['surface.toolsListBytes']).toBe(35_000);
     const md = readFileSync(join(dir, 'report.md'), 'utf8');
     expect(md).toContain('ceil(UTF-8 bytes / 4)');
+    expect(md).toContain('engineWarnings counts searches that returned results while');
     expect(md).toContain('only { query }');
   });
 });
@@ -124,11 +131,20 @@ describe('measureSurface over stdio', () => {
     const listed = { tools: [{ name: 'search', description: 'é', inputSchema: { type: 'object' } }] };
     expect(r.toolsList).toMatchObject({ outcome: 'ok', toolCount: 1, bytes: resultBytes(listed) });
     expect(r.searches.map((s) => s.outcome)).toEqual(['ok', 'error', 'no-results', 'no-response']);
-    expect(r.searches[0].bytes).toBe(resultBytes({ content: [{ type: 'text', text: JSON.stringify({ results: [{ title: 'find me'.repeat(10) }] }) }] }));
+    expect(r.searches[0].bytes).toBe(resultBytes({ content: [{ type: 'text', text: JSON.stringify({ results: [{ title: 'find me'.repeat(10) }], engine_warnings: [] }) }] }));
     const child = JSON.parse(readFileSync(`${log}.pid`, 'utf8')) as { pid: number; data: string; keys: string[] };
     expect(child.data.startsWith(join(root, 'run'))).toBe(true);
     expect(child.keys.filter((k) => k.startsWith('WIGOLO_') && !['WIGOLO_DATA_DIR', 'WIGOLO_CONFIG_PATH'].includes(k))).toEqual([]);
     expect(alive(child.pid)).toBe(false);
+  });
+  it('counts exact bytes when the reply is cut inside multi-byte characters', async () => {
+    const r = await measureSurface(buildDir, join(root, 'run'), [{ id: 'q0', query: 'split' }], { timeoutMs: 10_000 });
+    const big = { content: [{ type: 'text', text: JSON.stringify({ results: [{ title: 'é😀'.repeat(4000) }] }) }] };
+    expect(r.searches[0]).toMatchObject({ outcome: 'ok', bytes: resultBytes(big) });
+  });
+  it('flags a search that returned results while engines refused', async () => {
+    const r = await measureSurface(buildDir, join(root, 'run'), ['degraded', 'clean'].map((query, i) => ({ id: `q${i}`, query })), { timeoutMs: 5000 });
+    expect(r.searches.map((s) => [s.outcome, !!s.engineWarnings])).toEqual([['ok', true], ['ok', false]]);
   });
   it('marks every search after a server crash as no-response instead of hanging', async () => {
     const qs = ['crash', 'after'].map((query, i) => ({ id: `q${i}`, query }));

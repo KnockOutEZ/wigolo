@@ -62,6 +62,7 @@ export const METRICS: Record<string, MetricRule> = {
   'summary.surface.search.medianTokens': { direction: 'lower-better', gate: false },
   'summary.surface.search.p95Tokens': { direction: 'lower-better', gate: false },
   'summary.surface.search.withResults': { direction: 'higher-better', gate: false },
+  'summary.surface.search.engineWarnings': { direction: 'lower-better', gate: false },
   'summary.surface.search.noResults': { direction: 'lower-better', gate: false },
   'summary.surface.search.failed': { direction: 'lower-better', gate: false },
 };

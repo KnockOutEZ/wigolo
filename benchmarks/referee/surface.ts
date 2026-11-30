@@ -14,13 +14,14 @@ import type { Report } from './types.js';
  */
 export const TOKEN_RULE = 'estimated tokens = ceil(UTF-8 bytes / 4); no tokenizer is used';
 export const SEARCH_ARGS = 'each search sends only { query } (the question text); every other argument is left at its default';
+export const WARNINGS_RULE = 'surface.search.engineWarnings counts searches that returned results while at least one search engine failed or refused (non-empty engine_warnings); they stay in the median and p95, and their replies tend to be smaller';
 export const STATS_RULE = 'median (mean of the middle two for an even count) and nearest-rank p95 over the searches that returned results; refused, failed and empty searches are counted apart';
 
 export const resultBytes = (result: unknown): number => Buffer.byteLength(JSON.stringify(result), 'utf8');
 export const estimateTokens = (bytes: number): number => Math.ceil(bytes / 4);
 
 export type Outcome = 'ok' | 'no-results' | 'error' | 'no-response';
-export interface Call { id: string; outcome: Outcome; bytes: number; durationMs: number; error?: string }
+export interface Call { id: string; outcome: Outcome; bytes: number; durationMs: number; error?: string; engineWarnings?: boolean }
 
 /** A refusal comes back as a small `isError` result; it must not count as a measured search. */
 export function searchOutcome(result: unknown): Outcome {
@@ -30,6 +31,13 @@ export function searchOutcome(result: unknown): Outcome {
     try { const j = JSON.parse(b.text ?? '') as { results?: unknown }; return Array.isArray(j.results) && j.results.length > 0; } catch { return false; }
   });
   return hasResults ? 'ok' : 'no-results';
+}
+
+/** Results that came back while some engines refused (captcha, 403, 429) are real but usually smaller. */
+export function hasEngineWarnings(result: unknown): boolean {
+  return ((result as { content?: Array<{ text?: string }> })?.content ?? []).some((b) => {
+    try { const w = (JSON.parse(b.text ?? '') as { engine_warnings?: unknown }).engine_warnings; return Array.isArray(w) && w.length > 0; } catch { return false; }
+  });
 }
 
 export const loadQueries = (): Array<{ id: string; query: string }> =>
@@ -51,7 +59,9 @@ export class McpClient {
     this.child = spawn(process.execPath, [join(buildDir, 'index.js'), 'mcp'], { env, stdio: ['pipe', 'pipe', 'ignore'], detached: process.platform !== 'win32' });
     this.closed = new Promise((ok) => this.child.once('close', () => ok()));
     this.child.stdin?.on('error', () => {});
-    this.child.stdout?.on('data', (d) => this.onData(String(d)));
+    // Decode as a stream so a character split across two reads is not replaced and the byte count stays exact.
+    this.child.stdout?.setEncoding('utf8');
+    this.child.stdout?.on('data', (d: string) => this.onData(d));
     const fail = () => { this.gone = true; for (const done of this.pending.values()) done({ error: { message: 'server exited' }, noReply: true }); this.pending.clear(); };
     this.child.once('exit', fail);
     this.child.once('error', fail);
@@ -137,7 +147,7 @@ export async function measureSurface(
       if (stopping) break;
       process.stderr.write(`surface: search ${q.id}...\n`);
       const s = await call(q.id, 'tools/call', { name: 'search', arguments: { query: q.query } });
-      searches.push(s.result === undefined ? s.call : { ...s.call, outcome: searchOutcome(s.result) });
+      searches.push(s.result === undefined ? s.call : { ...s.call, outcome: searchOutcome(s.result), ...(hasEngineWarnings(s.result) ? { engineWarnings: true } : {}) });
     }
     return { toolsList: { ...list.call, ...(init.result === undefined ? { outcome: 'error', error: `initialize failed: ${init.call.error}` } : {}), toolCount }, searches };
   } finally {
@@ -158,6 +168,7 @@ export function buildSurfaceReport(runId: string, buildDir: string, r: SurfaceRe
       'surface.search.medianTokens': median(tokens), 'surface.search.p95Tokens': percentile(tokens, 0.95),
     } : {}),
     'surface.search.withResults': ok.length,
+    'surface.search.engineWarnings': ok.filter((s) => s.engineWarnings).length,
     'surface.search.noResults': r.searches.filter((s) => s.outcome === 'no-results').length,
     'surface.search.failed': r.searches.filter((s) => s.outcome === 'error' || s.outcome === 'no-response').length,
   };
@@ -169,7 +180,7 @@ export function buildSurfaceReport(runId: string, buildDir: string, r: SurfaceRe
     summary: { total: calls.length, passed, failed: calls.length - passed, durationMs: calls.reduce((n, c) => n + c.durationMs, 0), ...m },
     tasks: calls.map((c) => ({
       taskId: c.id, ok: c.outcome === 'ok', exitCode: c.outcome === 'no-response' ? null : c.outcome === 'error' ? 1 : 0, durationMs: c.durationMs, outcome: c.outcome,
-      detail: c.error ? `failed: ${c.error.slice(0, 200)}` : `${c.bytes} bytes, ~${estimateTokens(c.bytes)} tokens`,
+      detail: c.error ? `failed: ${c.error.slice(0, 200)}` : `${c.bytes} bytes, ~${estimateTokens(c.bytes)} tokens${c.engineWarnings ? '; engine warnings' : ''}`,
     })),
   };
 }
@@ -178,7 +189,7 @@ export function buildSurfaceReport(runId: string, buildDir: string, r: SurfaceRe
 export function writeSurfaceReport(runsDir: string, report: Report): string {
   const dir = join(runsDir, report.runId);
   mkdirSync(dir, { recursive: true });
-  const method = ['## Method', '', `- Size: UTF-8 bytes of the JSON-RPC result as compact JSON, from the stdio MCP server`, `- Tokens: ${TOKEN_RULE}`, `- Search: ${SEARCH_ARGS}`, `- Stats: ${STATS_RULE}`, ''];
+  const method = ['## Method', '', `- Size: UTF-8 bytes of the JSON-RPC result as compact JSON, from the stdio MCP server`, `- Tokens: ${TOKEN_RULE}`, `- Search: ${SEARCH_ARGS}`, `- Stats: ${STATS_RULE}`, `- Engine warnings: ${WARNINGS_RULE}`, ''];
   for (const [name, data] of [['report.md', `${renderMarkdown(report)}\n${method.join('\n')}`], ['report.json', JSON.stringify(report, null, 2)]]) {
     writeFileSync(join(dir, `${name}.tmp`), data);
     renameSync(join(dir, `${name}.tmp`), join(dir, name));
