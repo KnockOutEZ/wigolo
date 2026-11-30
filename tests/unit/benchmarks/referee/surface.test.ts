@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import {
-  buildSurfaceReport, estimateTokens, loadQueries, measureSurface, resultBytes, searchOutcome, writeSurfaceReport, type Call,
+  buildSurfaceReport, cleanup, estimateTokens, loadQueries, measureSurface, resultBytes, setRoot, searchOutcome, writeSurfaceReport, type Call,
 } from '../../../../benchmarks/referee/surface.js';
 import { median, percentile } from '../../../../benchmarks/referee/fetch-score.js';
 import { METRICS } from '../../../../benchmarks/referee/gates.js';
@@ -153,20 +153,44 @@ describe('measureSurface over stdio', () => {
   });
 });
 
+const waitForSearch = async (): Promise<{ pid: number; data: string }> => {
+  for (const end = Date.now() + 20_000; !(existsSync(log) && readFileSync(log, 'utf8').includes('tools/call')); ) {
+    if (Date.now() > end) throw new Error('search never started');
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  return JSON.parse(readFileSync(`${log}.pid`, 'utf8')) as { pid: number; data: string };
+};
+
+describe('cleanup', () => {
+  it('stops the server mid-search, removes the temp root and starts no further search', async () => {
+    const runRoot = join(root, 'run');
+    setRoot(runRoot);
+    const run = measureSurface(buildDir, runRoot, ['hang', 'next'].map((query, i) => ({ id: `q${i}`, query })), { timeoutMs: 20_000 });
+    const child = await waitForSearch();
+    await cleanup();
+    expect(alive(child.pid)).toBe(false);
+    expect(existsSync(runRoot)).toBe(false);
+    const r = await run;
+    expect(r.searches.map((s) => s.id)).toEqual(['q0']);
+    setRoot(root);
+  }, 30_000);
+});
+
 describe('surface-cli', () => {
   const cli = resolve('benchmarks/referee/surface-cli.ts');
   it('rejects --build without a value', async () => {
     const c = spawn(process.execPath, ['--import', 'tsx', cli, '--build'], { stdio: 'ignore' });
     expect(await new Promise((ok) => c.once('exit', ok))).toBe(2);
   });
+});
+
+// Windows ends a child on kill('SIGINT') without running its handler, so delivery is checked where the OS delivers it.
+describe.runIf(process.platform !== 'win32')('surface-cli signal handling', () => {
+  const cli = resolve('benchmarks/referee/surface-cli.ts');
   it('on SIGINT exits 130, kills the server and removes the temp root', async () => {
     writeFileSync(join(buildDir, 'index.js'), fakeServer(log).replace("const q = m.params.arguments.query;", "const q = 'hang';"));
     const c = spawn(process.execPath, ['--import', 'tsx', cli, '--build', buildDir, '--run', 'never-written'], { stdio: 'ignore' });
-    for (const end = Date.now() + 20_000; !(existsSync(log) && readFileSync(log, 'utf8').includes('tools/call')); ) {
-      if (Date.now() > end) throw new Error('search never started');
-      await new Promise((r) => setTimeout(r, 50));
-    }
-    const child = JSON.parse(readFileSync(`${log}.pid`, 'utf8')) as { pid: number; data: string };
+    const child = await waitForSearch();
     c.kill('SIGINT');
     expect(await new Promise((ok) => c.once('exit', ok))).toBe(130);
     expect(alive(child.pid)).toBe(false);
