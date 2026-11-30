@@ -141,15 +141,21 @@ export function warmupOutcome(c: Component, stdout: string, exitCode: number | n
   return { ok: false, error: reason ?? (json ? `${field}: ${String(json[field] ?? 'missing')}, exit ${exitCode}` : `exit ${exitCode}, no JSON result`) };
 }
 
-const PASS_THROUGH = /^(PATH|Path|TMPDIR|TEMP|TMP|LANG|LC_\w+|SystemRoot|SYSTEMROOT|ComSpec|COMSPEC|PATHEXT)$/;
+const PASS_THROUGH = /^(PATH|Path|LANG|LC_\w+|SystemRoot|SYSTEMROOT|ComSpec|COMSPEC|PATHEXT)$/;
 
-/** Only an allowlist reaches the child, so a parent proxy, download host or WIGOLO_* setting cannot skew the numbers. Every cache sits in the temp root. */
+/**
+ * Only an allowlist reaches the child, so a parent proxy, download host or WIGOLO_* setting cannot skew the numbers.
+ * Every cache and the child's temp dir sit in the temp root; the temp dir is outside HOME and the install tree, so a
+ * download archive is never measured and an interrupted run cannot leave one in the host temp dir.
+ */
 export function sandboxEnv(root: string, parent: NodeJS.ProcessEnv = process.env, plat: NodeJS.Platform = process.platform): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {};
   for (const [k, v] of Object.entries(parent)) if (PASS_THROUGH.test(k)) env[k] = v;
   const home = join(root, 'home');
+  const tmp = join(root, 'tmp');
   return {
     ...env,
+    TMPDIR: tmp, TMP: tmp, TEMP: tmp,
     HOME: home, USERPROFILE: home, XDG_CACHE_HOME: join(home, '.cache'),
     ...(plat === 'win32' ? { APPDATA: join(home, 'AppData', 'Roaming'), LOCALAPPDATA: join(home, 'AppData', 'Local') } : {}),
     WIGOLO_DATA_DIR: join(home, '.wigolo'), WIGOLO_CONFIG_PATH: join(home, '.wigolo', 'config.json'),
@@ -263,7 +269,7 @@ export async function measureSize(args: SizeArgs, repoRoot: string, runsDir: str
     const home = join(root, 'home');
     const prefix = join(root, 'install');
     const packDir = join(root, 'pack');
-    for (const d of [home, prefix, packDir]) mkdirSync(d, { recursive: true });
+    for (const d of [home, prefix, packDir, join(root, 'tmp')]) mkdirSync(d, { recursive: true });
     writeFileSync(join(prefix, 'package.json'), '{"private":true}');
 
     // The tarball is fetched with its own cache so the install below starts cold.

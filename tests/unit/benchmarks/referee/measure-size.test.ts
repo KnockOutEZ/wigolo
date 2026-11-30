@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { spawn } from 'node:child_process';
 import { existsSync, linkSync, mkdirSync, readFileSync, readdirSync, realpathSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join, resolve, sep } from 'node:path';
 import {
   browserOutcome, buildSizeReport, cleanup, dirBytes, measureStep, npmCliPath, parseSizeArgs, runChild, sandboxEnv, setRoot, stepCommand, warmupOutcome,
   writeSizeReport, type SizeStep,
@@ -158,7 +158,7 @@ describe('sandboxEnv', () => {
 
   it('passes only an allowlist from the parent, so a parent download host, proxy or wigolo setting cannot skew the numbers', () => {
     const env = sandboxEnv(join(root, 'r'), parent, 'darwin');
-    expect(env).toMatchObject({ PATH: '/usr/bin', LANG: 'C', LC_ALL: 'C', TMPDIR: '/t', HOME: join(root, 'r', 'home'), ONNXRUNTIME_NODE_INSTALL_CUDA: 'skip' });
+    expect(env).toMatchObject({ PATH: '/usr/bin', LANG: 'C', LC_ALL: 'C', HOME: join(root, 'r', 'home'), ONNXRUNTIME_NODE_INSTALL_CUDA: 'skip' });
     for (const k of ['PLAYWRIGHT_DOWNLOAD_HOST', 'HTTPS_PROXY', 'NODE_OPTIONS', 'XDG_CONFIG_HOME', 'WIGOLO_PLUGINS_DIR', 'npm_config_registry']) {
       expect(env[k]).toBeUndefined();
     }
@@ -169,6 +169,20 @@ describe('sandboxEnv', () => {
     const env = sandboxEnv(tempRoot, parent, 'win32');
     for (const k of ['HOME', 'USERPROFILE', 'XDG_CACHE_HOME', 'WIGOLO_DATA_DIR', 'PLAYWRIGHT_BROWSERS_PATH', 'npm_config_cache', 'APPDATA', 'LOCALAPPDATA']) {
       expect(resolve(env[k] ?? '').startsWith(resolve(tempRoot))).toBe(true);
+    }
+  });
+
+  // The browser download archive goes to the temp dir and is only removed by the CLI's own finally, so a Ctrl-C
+  // mid-download would strand it in the host temp dir; inside the root, cleanup removes it, and outside HOME and the
+  // install tree it never counts in the measured bytes.
+  it('gives the child a temp dir inside the root but outside HOME and the install tree, whatever the parent sets', () => {
+    const tempRoot = join(root, 'r');
+    const env = sandboxEnv(tempRoot, { ...parent, TMP: '/t2', TEMP: '/t3' }, 'darwin');
+    for (const k of ['TMPDIR', 'TMP', 'TEMP']) {
+      const dir = resolve(env[k] ?? '');
+      expect(dir.startsWith(resolve(tempRoot) + sep)).toBe(true);
+      expect(dir.startsWith(resolve(tempRoot, 'home'))).toBe(false);
+      expect(dir.startsWith(resolve(tempRoot, 'install'))).toBe(false);
     }
   });
 });
