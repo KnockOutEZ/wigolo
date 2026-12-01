@@ -48,7 +48,7 @@ function runClient(clientCode: string, primeFirst = false): Promise<{ code: numb
     p.stdout.on('data', (d) => (stdout += String(d)));
     p.stderr.on('data', (d) => (stderr += String(d)));
     p.on('error', reject);
-    p.on('exit', (code) => resolve({ code, stdout, stderr }));
+    p.on('close', (code) => resolve({ code, stdout, stderr }));
   });
 }
 
