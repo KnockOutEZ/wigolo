@@ -1,7 +1,7 @@
 # Referee reports: wigolo 0.3.5
 
 Reports from running the referee against the published `wigolo@0.3.5` from npm, recorded on 2026-11-30, the day it
-was published. They sit beside the [0.3.4 baseline](../0.3.4/README.md), recorded earlier the same day, and are compared
+was published (the CI macOS `search-qa` report is from a rerun on 2026-12-01). They sit beside the [0.3.4 baseline](../0.3.4/README.md), recorded earlier the same day, and are compared
 with it below using `npm run referee:compare -- <0.3.4 report.json> <0.3.5 report.json>`.
 
 Read the Notes below before quoting a search number: search engines were still refusing or rate-limiting many
@@ -24,7 +24,7 @@ Workflow runs, all started from `main` at the 0.3.5 release merge:
 | Set | Run |
 | --- | --- |
 | `off-topic` | 46465670782 |
-| `search-qa` | 46465689347 (reports pending, see below) |
+| `search-qa` | 46465689347 (Ubuntu and Windows from attempt 1, macOS from attempt 2, see Notes) |
 | `surface` | 46465705280 |
 | `fetch-docs-news` | 46465721780 |
 | `fetch-apps-shops` | 46465738993 |
@@ -93,6 +93,21 @@ Timings vary with the machine, its load and the network; compare them only withi
 | `surface` | `ci-windows-x64` | Tool list bytes | 34903 | 34903 |
 | `surface` | `ci-windows-x64` | Search reply median bytes | 22863 | 21718 |
 | `surface` | `ci-windows-x64` | Failed searches | 0 | 86 |
+| `search-qa` | `ci-ubuntu-x64` | Found (top-five snippet) | 10 | 15 |
+| `search-qa` | `ci-ubuntu-x64` | Found, upper bound | 17 | 20 |
+| `search-qa` | `ci-ubuntu-x64` | Searches with no results | 0 | 1 |
+| `search-qa` | `ci-ubuntu-x64` | Tasks passed | 100 | 99 |
+| `search-qa` | `ci-ubuntu-x64` | Median search ms | 6769.5 | 6340.5 |
+| `search-qa` | `ci-macos-arm64` | Found (top-five snippet) | 2 | 4 |
+| `search-qa` | `ci-macos-arm64` | Found, upper bound | 5 | 7 |
+| `search-qa` | `ci-macos-arm64` | Searches with no results | 0 | 6 |
+| `search-qa` | `ci-macos-arm64` | Tasks passed | 100 | 94 |
+| `search-qa` | `ci-macos-arm64` | Median search ms | 11233.5 | 7301 |
+| `search-qa` | `ci-windows-x64` | Found (top-five snippet) | 9 | 2 |
+| `search-qa` | `ci-windows-x64` | Found, upper bound | 13 | 2 |
+| `search-qa` | `ci-windows-x64` | Searches with no results | 8 | 3 |
+| `search-qa` | `ci-windows-x64` | Tasks passed | 100 | 97 |
+| `search-qa` | `ci-windows-x64` | Median search ms | 7517 | 6884 |
 
 Where compare marks a gated number as worse:
 
@@ -100,6 +115,7 @@ Where compare marks a gated number as worse:
 - `runtime`, `macos-arm64-dev`: tasks passed went from 4 to 3. The failed task is the search step, which returned no results and exited 1 (see Notes).
 - `off-topic`: tasks passed went from 30 to 26 on CI Ubuntu, 28 on CI macOS and 29 on CI Windows. The failed tasks are the searches that returned no results (4, 2 and 1).
 - `fetch-apps-shops`, CI macOS and CI Windows: `fetch.wrongAsSuccess` went from 1 to 2. The added page is `shop-lego-eiffel`, an honest failure there on 0.3.4; on 0.3.5 it returned a short product summary without the expected body strings. On the developer Mac that page was `wrongAsSuccess` on both versions.
+- `search-qa`: tasks passed went from 100 to 99 on CI Ubuntu, 94 on CI macOS and 97 on CI Windows. The failed tasks are searches that returned no results (1, 6 and 3; each failed task is one with no results). `searchqa.found` on CI Windows went from 9 to 2, a gated number that got worse; it rose from 10 to 15 on CI Ubuntu and from 2 to 4 on CI macOS.
 - `surface`: tasks passed went from 101 to 96 on CI Ubuntu, 85 to 83 on CI macOS, and 98 to 15 on CI Windows (see Notes).
 
 ## Missing reports
@@ -108,10 +124,19 @@ Where compare marks a gated number as worse:
 | --- | --- |
 | `ci-ubuntu-x64/fetch-docs-news` | The runner shut down about two minutes into the job, as it did on all three 0.3.4 attempts ([#791](https://github.com/KnockOutEZ/wigolo/issues/791)). Not rerun. |
 | `macos-arm64-dev/off-topic`, `search-qa`, `surface` | Deferred, as for 0.3.4: search engines refuse the developer Mac's connection ([#790](https://github.com/KnockOutEZ/wigolo/issues/790)). An off-topic run on the developer Mac exists from the release commit's source, not the published package, so it is left out. |
-| `ci-*/search-qa` | Pending. They come from run 46465689347, which was still running when these files were committed: its Ubuntu job had finished, its Windows job was still going, and its macOS job was cancelled because no macOS runner picked it up and has not been rerun yet. They will be added in a follow-up commit. |
 
 ## Notes
 
+- **`search-qa` runs.** All three reports come from run 46465689347. Ubuntu and Windows are from attempt 1 (2026-11-30).
+  The macOS job was cancelled in attempt 1 because no macOS runner picked it up; it was rerun on 2026-12-01 (attempt 2)
+  and its report is from that rerun. All three ran all 100 questions. Every failed task in them is a search that
+  returned no results (CI Ubuntu q070; CI macOS q015, q042, q043, q047, q065, q079; CI Windows q020, q042, q047), and
+  every question carried an engine warning (`searchqa.engineWarnings` is 100 on every machine, as on 0.3.4). The
+  `found` numbers are strict string matches under refusal; the CI Windows 9 to 2 drop is 0.3.5 under refusal, not a
+  measured change in ranking.
+- **The CI Windows `search-qa` run did not hit the server exit of [#820](https://github.com/KnockOutEZ/wigolo/issues/820).**
+  That exit shows in the CI Windows `surface` run (below). The `search-qa` job on Windows completed its 100 questions
+  with no `server exited` failure.
 - **Rerun for CI macOS capacity.** In the `fetch-docs-news` run, the macOS job was cancelled at first because no
   macOS runner picked it up. Only that job was rerun, once, in the same workflow run (attempt 2); the Windows report in
   that run comes from attempt 1.
