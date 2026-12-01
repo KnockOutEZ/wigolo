@@ -1,4 +1,5 @@
 import {
+  Agent,
   EnvHttpProxyAgent,
   getGlobalDispatcher,
   setGlobalDispatcher,
@@ -6,6 +7,7 @@ import {
 } from 'undici';
 import { getConfig } from '../config.js';
 import { createLogger } from '../logger.js';
+import { maxWireBytes } from './read-capped.js';
 
 const log = createLogger('fetch');
 
@@ -109,12 +111,7 @@ export function installProxyDispatcher(): Dispatcher | null {
 
   let dispatcher: Dispatcher;
   try {
-    // Explicit values (empty string = none) stop undici from re-reading the environment.
-    dispatcher = new EnvHttpProxyAgent({
-      httpProxy: resolved.settings.http ?? '',
-      httpsProxy: resolved.settings.https ?? '',
-      noProxy: resolved.settings.noProxy,
-    });
+    dispatcher = proxyAgent(resolved.settings, maxWireBytes());
   } catch (err) {
     log.warn('ignoring an invalid proxy setting; outbound fetch goes direct', {
       source: resolved.source,
@@ -130,6 +127,24 @@ export function installProxyDispatcher(): Dispatcher | null {
   noProxyEntries = parseNoProxy(resolved.settings.noProxy);
   log.info('installed an outbound proxy dispatcher', { source: resolved.source });
   return dispatcher;
+}
+
+function proxyAgent(proxy: ProxySettings, maxResponseSize: number): Dispatcher {
+  // Explicit values (empty string = none) stop undici from re-reading the environment.
+  return new EnvHttpProxyAgent({
+    httpProxy: proxy.http ?? '',
+    httpsProxy: proxy.https ?? '',
+    noProxy: proxy.noProxy,
+    maxResponseSize,
+  });
+}
+
+/**
+ * A new outbound dispatcher with its own response size bound (wire bytes, -1 for none): through
+ * the installed proxy when there is one, direct otherwise.
+ */
+export function createOutboundDispatcher(maxResponseSize: number): Dispatcher {
+  return settings ? proxyAgent(settings, maxResponseSize) : new Agent({ maxResponseSize });
 }
 
 /** True once `installProxyDispatcher()` installed a proxy for this process. */

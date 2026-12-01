@@ -1,3 +1,5 @@
+import { getConfig } from '../config.js';
+
 /**
  * Thrown when a response body is larger than the configured cap
  * (`WIGOLO_MAX_RESPONSE_BYTES`). Carries a stable `code` so callers can surface
@@ -27,6 +29,26 @@ export class ResponseTooLargeError extends Error {
  */
 export function isResponseTooLarge(err: unknown): err is ResponseTooLargeError {
   return err instanceof Error && (err as Error & { code?: unknown }).code === 'response_too_large';
+}
+
+/**
+ * The response cap as undici's `maxResponseSize`, which counts body bytes as they come off the
+ * wire, before decompression. -1 means no cap.
+ */
+export function maxWireBytes(): number {
+  const cap = getConfig().maxResponseBytes;
+  return Number.isInteger(cap) && cap > 0 ? cap : -1;
+}
+
+/**
+ * True when undici ended a response for passing `maxResponseSize`. fetch reports it as
+ * `TypeError: terminated` with the undici error as its cause.
+ */
+function isWireCapError(err: unknown): boolean {
+  for (let e = err, depth = 0; e instanceof Error && depth < 3; e = e.cause, depth++) {
+    if ((e as Error & { code?: unknown }).code === 'UND_ERR_RES_EXCEEDED_MAX_SIZE') return true;
+  }
+  return false;
 }
 
 /** The parts of a fetch-style response this helper needs. */
@@ -94,6 +116,10 @@ export async function readCapped(
       }
       chunks.push(value);
     }
+  } catch (err) {
+    // The dispatcher's wire cap (`maxWireBytes`) ended the response first.
+    if (isWireCapError(err)) throw new ResponseTooLargeError(maxBytes, opts.url);
+    throw err;
   } finally {
     try { reader.releaseLock(); } catch { /* cancelled or already released */ }
   }
