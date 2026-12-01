@@ -100,6 +100,40 @@ describe('settlePage — hybrid probe + stability gate', () => {
     expect(result.stillGrowing).toBe(false);
   });
 
+  it('a page that grows again while it settles to idle is not captured as stable content', async () => {
+    // WHY: the stability verdict is reached BEFORE the networkidle wait ends.
+    // A page that was flat when the gate decided and starts growing again
+    // while we wait for it to go idle used to be captured as stable content,
+    // because the poller stopped at the first stability verdict and the
+    // growth during the wait was never sampled.
+    vi.useFakeTimers();
+    const page = makeFakePage({
+      // Flat for the first three ticks (the gate decides on the second stable
+      // transition), then a jump the poller must still see.
+      metrics: [
+        { textLen: 1000, nodes: 20 },
+        { textLen: 1000, nodes: 20 },
+        { textLen: 1000, nodes: 20 },
+        { textLen: 9000, nodes: 90 },
+      ],
+      networkidleNeverIdles: true,
+      verdict: { hasContent: true, hasSpaRoot: false, hasNavChrome: false, nearEmpty: false },
+    });
+    const p = settlePage(page, { loadTimeoutMs: 4000 });
+    await vi.advanceTimersByTimeAsync(POST_GOTO_CAP_MS + 100);
+    const result = await p;
+    // The gate still decided on stability — the flat ticks were real.
+    expect(result.settledBy).toBe('stability');
+    // But the content grew while the page was settling down to idle, so it was
+    // NOT stable when it was captured.
+    expect(result.stillGrowing).toBe(true);
+    expect(result.completeness).toEqual({
+      level: 'partial',
+      reason: 'never_settled',
+      settled_by: 'stability',
+    });
+  });
+
   it('probe never resolves, metrics grow forever → returns at deadline via budget', async () => {
     vi.useFakeTimers();
     // Each evaluate returns a strictly larger textLen → never stable.
@@ -439,6 +473,17 @@ describe('toCompleteness — closed reason mapping (challenge_shell is browser-p
       level: 'full',
       reason: 'stable_content',
       settled_by: 'budget',
+    });
+  });
+
+  it('content + stability-with-growth → partial/never_settled (growth overtook the verdict)', () => {
+    // The stability verdict can be overtaken: the content was flat when the
+    // gate decided and grew again while the page settled down to idle. The
+    // verdict said "stable", the growth says otherwise, and the growth wins.
+    expect(toCompleteness('stability', V({ hasContent: true }), true)).toEqual({
+      level: 'partial',
+      reason: 'never_settled',
+      settled_by: 'stability',
     });
   });
 

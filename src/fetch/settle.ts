@@ -35,8 +35,9 @@ export interface SettleResult {
 //   1. nearEmpty → shell/empty (a page with essentially nothing rendered beats
 //      any growth/content signal — even a probe/budget with content flags).
 //   2. hasContent → full (content_verified via probe, else stable_content),
-//      unless a budget exit cut off active growth → partial/never_settled.
-//   3. no content → partial/never_settled when a budget exit cut off growth;
+//      unless the content was still growing when it was captured →
+//      partial/never_settled.
+//   3. no content → partial/never_settled when the content was still growing;
 //      else a shell ONLY with frame evidence — app_shell when an SPA root
 //      exists, nav_shell when site chrome exists; a page with NEITHER frame
 //      signal is thin/frameless (rendered but unstructured) → partial/
@@ -51,10 +52,13 @@ export function toCompleteness(
   if (v.nearEmpty) return { level: 'shell', reason: 'empty', settled_by: settledBy };
   if (v.hasContent) {
     if (settledBy === 'probe') return { level: 'full', reason: 'content_verified', settled_by: settledBy };
-    if (settledBy === 'budget' && stillGrowing) return { level: 'partial', reason: 'never_settled', settled_by: settledBy };
+    // Content that was still growing when it was captured is NOT stable, even
+    // when a gate said it was: the stability verdict can be overtaken by
+    // growth that resumes while the page settles down to idle.
+    if (stillGrowing) return { level: 'partial', reason: 'never_settled', settled_by: settledBy };
     return { level: 'full', reason: 'stable_content', settled_by: settledBy };
   }
-  if (settledBy === 'budget' && stillGrowing) return { level: 'partial', reason: 'never_settled', settled_by: settledBy };
+  if (stillGrowing) return { level: 'partial', reason: 'never_settled', settled_by: settledBy };
   // A shell REQUIRES actual shell evidence (an app frame). SPA root wins over
   // nav chrome when both are present.
   if (v.hasSpaRoot) return { level: 'shell', reason: 'app_shell', settled_by: settledBy };
@@ -141,7 +145,19 @@ export async function settlePage(
       .catch(() => null);
 
     // Exit 2: stability — content stopped growing for N consecutive ticks.
-    const stabilityWait = (async (): Promise<'stability' | null> => {
+    //
+    // The poller does NOT stop at the first stability verdict: it keeps
+    // sampling until the teardown below. The verdict is reached BEFORE the
+    // networkidle wait ends, so a page that was flat when the gate decided
+    // and starts growing again while we wait for it to go idle would
+    // otherwise be captured as stable content.
+    // Held in a ref object so the closure write is visible at the call site
+    // without TS control-flow narrowing the outer `let` to `never`.
+    const stabilitySignal: { signal: (() => void) | null } = { signal: null };
+    const stabilityReached = new Promise<'stability'>((res) => {
+      stabilitySignal.signal = () => res('stability');
+    });
+    const stabilityWait = (async (): Promise<void> => {
       let stableTicks = 0;
       let prev: ContentMetrics | null = null;
       while (!stopStability && remaining() > 0) {
@@ -152,21 +168,21 @@ export async function settlePage(
           tick.timer = t;
           if (typeof (t as { unref?: () => void }).unref === 'function') (t as { unref: () => void }).unref();
         });
-        if (stopStability) return null;
+        if (stopStability) return;
         const cur = (await page.evaluate(CONTENT_METRICS_SOURCE).catch(() => null)) as ContentMetrics | null;
         if (!cur) continue;
         metricsRef.last = cur;
         if (prev && isStable(prev, cur)) {
           stableTicks += 1;
-          if (stableTicks >= STABILITY_TICKS_REQUIRED) return 'stability';
+          if (stableTicks >= STABILITY_TICKS_REQUIRED) stabilitySignal.signal?.();
         } else {
           stableTicks = 0;
           stillGrowing = prev !== null && cur.textLen > prev.textLen;
         }
         prev = cur;
       }
-      return null;
     })();
+    stabilityWait.catch(() => undefined);
 
     // Budget guard: resolves null once the shared deadline is reached.
     let budgetTimer: ReturnType<typeof setTimeout> | null = null;
@@ -180,28 +196,40 @@ export async function settlePage(
     // finally (not post-await) so an abort rejection still tears down the
     // losing racers — otherwise the stability poller keeps ticking
     // page.evaluate against a page the aborting caller is closing.
-    let winner: 'probe' | 'stability' | null;
-    try {
-      winner = await Promise.race([probeWait, stabilityWait, budgetWait, abortRejection(opts.signal)]);
-    } finally {
+    const stopSampling = () => {
       stopStability = true;
       if (budgetTimer) clearTimeout(budgetTimer);
       if (tick.timer) clearTimeout(tick.timer);
       // Unblock a poller mid-tick so it re-checks stopStability and exits now,
       // rather than resolving on a stale timer we just cleared.
       if (tick.wake) tick.wake();
-    }
+    };
 
-    if (winner === 'probe' || winner === 'stability') {
-      settledBy = winner;
-      stillGrowing = false;
-    }
+    let winner: 'probe' | 'stability' | null;
+    try {
+      winner = await Promise.race([probeWait, stabilityReached, budgetWait, abortRejection(opts.signal)]);
+      if (winner === 'probe' || winner === 'stability') {
+        settledBy = winner;
+        stillGrowing = false;
+      }
 
-    // The capture waits for the page to settle. The gate ran alongside the
-    // networkidle wait, so a page that never idles still had its growth
-    // sampled; but the page must be idle before it is captured, so the wait
-    // is joined here rather than before the gate.
-    await idleWait;
+      // The capture waits for the page to settle. The gate ran alongside the
+      // networkidle wait, so a page that never idles still had its growth
+      // sampled; but the page must be idle before it is captured, so the wait
+      // is joined here rather than before the gate.
+      //
+      // The stability verdict was reached BEFORE this wait, so the poller
+      // keeps sampling across it: a page that was flat when the gate decided
+      // and grows again while we wait for it to go idle must not be captured
+      // as stable content. The probe has already verified the content and a
+      // budget exit has no time left to sample, so neither needs the extra
+      // samples.
+      if (winner !== 'stability') stopSampling();
+
+      await idleWait;
+    } finally {
+      stopSampling();
+    }
   }
 
   // Final DOM verdict, read ONCE after the gate exits — the basis for the
