@@ -8,6 +8,7 @@ import {
   EngineSession,
   _resetEngineTransports,
   getEngineTransport,
+  profileUserAgent,
 } from '../../../src/fetch/tls-session.js';
 
 // A fake wreq-js session: an in-memory cookie jar fed by `set-cookie`, the
@@ -140,6 +141,76 @@ describe('EngineSession through the impersonation tier', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('replaces a session left idle long enough for the native library to drop its cookies', async () => {
+    // WHY: wreq-js 2.3.1 evicts a session's cookie jar after 300 s without a
+    // request and silently hands the next request an empty one. Measured from
+    // dist: the warm-up cookie was sent after 5 s idle, gone after 320 s. A
+    // session kept past that would still report transport "session" while the
+    // warm-up it depends on is lost, so an idle session is re-minted first.
+    vi.useFakeTimers({ now: 1_000_000, toFake: ['Date'] });
+    try {
+      const fake = makeFakeBackend((url) =>
+        url === HOME ? { status: 200, body: 'home', setCookie: 'SID=warm' } : { status: 200, body: 'results' },
+      );
+      _setTlsBackendForTests(fake.backend);
+      const s = new EngineSession({ engine: 'eng', browser: 'chrome_142', warmupUrl: HOME });
+
+      await s.fetch(SEARCH);
+      // Steady use well inside the lifetime keeps one session even past 4 min total.
+      for (let i = 1; i <= 3; i++) {
+        vi.setSystemTime(1_000_000 + i * 200_000);
+        await s.fetch(SEARCH);
+      }
+      expect(fake.createSession).toHaveBeenCalledTimes(1);
+
+      vi.setSystemTime(1_000_000 + 3 * 200_000 + 240_000);
+      await s.fetch(SEARCH);
+
+      expect(fake.createSession).toHaveBeenCalledTimes(2);
+      expect(fake.closed).toEqual([1]);
+      const last = fake.calls.slice(-2);
+      expect(last.map((c) => `${c.sessionNo}:${c.url}`)).toEqual([`2:${HOME}`, `2:${SEARCH}`]);
+      expect(last[1].cookieSent).toBe('SID=warm');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('a warm-up refused with a non-2xx/3xx status is a failed warm-up, retried on the next request', async () => {
+    // WHY: a 403 warm-up sets no usable cookies. Counting it as warm would send
+    // every query of the next 30 minutes on a session the engine already refused.
+    let warmups = 0;
+    const fake = makeFakeBackend((url) => {
+      if (url !== HOME) return { status: 200, body: 'results' };
+      warmups += 1;
+      return warmups === 1 ? { status: 403, body: 'denied' } : { status: 200, body: 'home', setCookie: 'SID=ok' };
+    });
+    _setTlsBackendForTests(fake.backend);
+    const s = new EngineSession({ engine: 'eng', browser: 'chrome_142', warmupUrl: HOME });
+
+    await expect(s.fetch(SEARCH)).rejects.toThrow(/warm-up.*403/);
+    expect(fake.closed).toEqual([1]);
+    expect(fake.calls.map((c) => c.url)).toEqual([HOME]);
+
+    const r = await s.fetch(SEARCH);
+    expect(r.text).toBe('results');
+    expect(fake.calls.map((c) => `${c.sessionNo}:${c.url}`)).toEqual([`1:${HOME}`, `2:${HOME}`, `2:${SEARCH}`]);
+    expect(fake.calls[2].cookieSent).toBe('SID=ok');
+  });
+
+  it('a redirecting warm-up still counts as warm', async () => {
+    // WHY: home pages often answer 3xx to a locale path; that visit sets cookies too.
+    const fake = makeFakeBackend((url) => (url === HOME ? { status: 302, body: '', setCookie: 'SID=r' } : { status: 200, body: 'results' }));
+    _setTlsBackendForTests(fake.backend);
+    const s = new EngineSession({ engine: 'eng', browser: 'chrome_142', warmupUrl: HOME });
+
+    await s.fetch(SEARCH);
+    await s.fetch(SEARCH);
+
+    expect(fake.createSession).toHaveBeenCalledTimes(1);
+    expect(fake.calls.map((c) => c.url)).toEqual([HOME, SEARCH, SEARCH]);
   });
 
   it('a discarded session is replaced on the next request', async () => {
@@ -332,6 +403,7 @@ describe('EngineSession with the impersonation tier unavailable', () => {
     const s = new EngineSession({
       engine: 'eng',
       browser: 'chrome_142',
+      os: 'windows',
       warmupUrl: HOME,
       headers: { 'Accept-Language': 'en-US', 'User-Agent': 'hand-set' },
     });
@@ -343,9 +415,44 @@ describe('EngineSession with the impersonation tier unavailable', () => {
     expect(r.text).toBe('plain results');
     expect(plainFetch).toHaveBeenCalledTimes(1);
     expect(plainFetch.mock.calls[0][0]).toBe(SEARCH);
+    // The fallback still names the engine's own profile (never Node's default
+    // "node" User-Agent, never the engine's hand-set one), and adds no
+    // sec-ch-ua headers a plain Node TLS connection could not back up.
     const headers = plainFetch.mock.calls[0][1]?.headers as Record<string, string>;
-    expect(headers).toEqual({ 'Accept-Language': 'en-US' });
+    expect(headers).toEqual({
+      'Accept-Language': 'en-US',
+      'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36',
+    });
     expect(getEngineTransport('eng')).toBe('degraded');
+  });
+
+  it('the fallback User-Agent is the one the native profile sends', () => {
+    // WHY: one identity per engine. If the tier comes back mid-run, or is
+    // missing on one machine only, the engine must not switch browser names.
+    // Each expected string was captured from wreq-js 2.3.1 against a localhost
+    // header echo; os defaults to macOS there, as it does here.
+    const cases: Array<[string, 'windows' | 'macos' | 'linux' | undefined, string]> = [
+      ['chrome_142', undefined, 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36'],
+      ['chrome_142', 'linux', 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36'],
+      ['chrome_147', 'windows', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/147.0.0.0 Safari/537.36'],
+      ['edge_142', 'windows', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36 Edg/142.0.0.0'],
+      ['firefox_143', 'windows', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:143.0) Gecko/20100101 Firefox/143.0'],
+      ['firefox_143', 'macos', 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:143.0) Gecko/20100101 Firefox/143.0'],
+      ['safari_18', undefined, 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15'],
+      ['safari_17.4.1', 'macos', 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4.1 Safari/605.1.15'],
+    ];
+    for (const [browser, os, ua] of cases) {
+      expect(profileUserAgent(browser, os), `${browser}/${os}`).toBe(ua);
+    }
+  });
+
+  it('refuses a profile whose User-Agent it cannot reproduce', () => {
+    // WHY: an engine on such a profile would fall back as "node" or as a
+    // guessed browser name. Failing at construction surfaces it in the
+    // engine's own tests instead of in a degraded run.
+    for (const [browser, os] of [['firefox_143', 'linux'], ['chrome_100', 'windows'], ['safari_ios_18.1.1', undefined], ['okhttp_4.12', undefined]] as const) {
+      expect(() => new EngineSession({ engine: 'eng', browser, os }), `${browser}/${os}`).toThrow(/User-Agent/);
+    }
   });
 
   it('a backend without session support counts as unavailable', async () => {

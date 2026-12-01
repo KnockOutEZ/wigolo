@@ -7,8 +7,9 @@
  * a challenge and ignores the page-fetch profile setting. The profile supplies
  * every browser-naming header; any the engine passes are dropped.
  *
- * When the tier is unavailable the request goes out as a plain fetch and the
- * engine's transport is recorded as degraded for engine telemetry.
+ * When the tier is unavailable the request goes out as a plain fetch, still
+ * naming the engine's profile in its User-Agent, and the engine's transport is
+ * recorded as degraded for engine telemetry.
  */
 
 import { getConfig } from '../config.js';
@@ -19,6 +20,12 @@ import { TlsTierUnavailableError, headersToRecord, loadBackend, type WreqSession
 const log = createLogger('fetch');
 
 const DEFAULT_LIFETIME_MS = 30 * 60_000;
+
+/** wreq-js 2.3.1 keeps session cookie jars in a cache with a 300 s idle
+ *  timeout (`SessionManager::new`, `time_to_idle(Duration::from_secs(300))` in
+ *  rust/src/client.rs) and silently hands the next request an empty jar. Re-mint
+ *  well before that, so a reused session still carries its warm-up cookies. */
+const IDLE_REMINT_MS = 240_000;
 
 /** Headers the browser profile owns. An engine setting them by hand would
  *  contradict the connection's own fingerprint. */
@@ -67,6 +74,39 @@ export interface EngineSessionResponse {
 interface LiveSession {
   session: WreqSession;
   createdAt: number;
+  /** When the last request on this session was sent (the native idle clock restarts then). */
+  lastUsedAt: number;
+}
+
+const MAC_OS = 'Macintosh; Intel Mac OS X 10_15_7';
+const CHROMIUM_PLATFORM = { windows: 'Windows NT 10.0; Win64; x64', macos: MAC_OS, linux: 'X11; Linux x86_64' } as const;
+const FIREFOX_PLATFORM = { windows: 'Windows NT 10.0; Win64; x64', macos: 'Macintosh; Intel Mac OS X 10.15' } as const;
+
+/**
+ * The User-Agent the native profile sends, so the plain fallback names the
+ * same browser. Covers the desktop Chrome/Edge (109+), Firefox (Windows,
+ * macOS) and Safari profiles, whose strings follow a fixed pattern in wreq-js
+ * 2.3.1; the native default OS is macOS. Returns undefined for any other
+ * profile (older Chromium builds carry full build numbers, Firefox on Linux
+ * changes form between versions, mobile profiles differ).
+ */
+export function profileUserAgent(browser: string, os: EngineSessionOptions['os'] = 'macos'): string | undefined {
+  const chromium = /^(chrome|edge)_(\d+)$/.exec(browser);
+  if (chromium && Number(chromium[2]) >= 109) {
+    const v = `${chromium[2]}.0.0.0`;
+    const base = `Mozilla/5.0 (${CHROMIUM_PLATFORM[os]}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${v} Safari/537.36`;
+    return chromium[1] === 'edge' ? `${base} Edg/${v}` : base;
+  }
+  const firefox = /^firefox_(\d+)$/.exec(browser);
+  if (firefox && os !== 'linux') {
+    return `Mozilla/5.0 (${FIREFOX_PLATFORM[os]}; rv:${firefox[1]}.0) Gecko/20100101 Firefox/${firefox[1]}.0`;
+  }
+  const safari = /^safari_(\d+(?:\.\d+)*)$/.exec(browser);
+  if (safari) {
+    const v = safari[1].includes('.') ? safari[1] : `${safari[1]}.0`;
+    return `Mozilla/5.0 (${MAC_OS}) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/${v} Safari/605.1.15`;
+  }
+  return undefined;
 }
 
 /** Settle with `p`, or reject as soon as `signal` aborts. The wait stops; `p` itself is not cancelled. */
@@ -97,8 +137,15 @@ function neutralHeaders(...sets: Array<Record<string, string> | undefined>): Rec
 
 export class EngineSession {
   private live: Promise<LiveSession> | null = null;
+  private readonly fallbackUserAgent: string;
 
-  constructor(private readonly opts: EngineSessionOptions) {}
+  constructor(private readonly opts: EngineSessionOptions) {
+    const ua = profileUserAgent(opts.browser, opts.os);
+    if (!ua) {
+      throw new Error(`engine session: no known User-Agent for profile ${opts.browser}${opts.os ? `/${opts.os}` : ''}; pick a supported profile`);
+    }
+    this.fallbackUserAgent = ua;
+  }
 
   async fetch(url: string, req: EngineSessionRequest = {}): Promise<EngineSessionResponse> {
     const headers = neutralHeaders(this.opts.headers, req.headers);
@@ -112,6 +159,7 @@ export class EngineSession {
         if (!(err instanceof TlsTierUnavailableError)) throw err;
         return await this.plainFetch(url, headers, combined.signal);
       }
+      live.lastUsedAt = Date.now();
       const resp = await live.session.fetch(url, { headers, signal: combined.signal });
       engineTransports.set(this.opts.engine, 'session');
       return {
@@ -145,8 +193,16 @@ export class EngineSession {
         if (signal.aborted) throw err;
         return undefined;
       });
-      if (live && this.live === existing && Date.now() - live.createdAt < (this.opts.lifetimeMs ?? DEFAULT_LIFETIME_MS)) return live;
-      // Stale or failed. Swap synchronously so concurrent callers share one re-mint.
+      const now = Date.now();
+      if (
+        live &&
+        this.live === existing &&
+        now - live.createdAt < (this.opts.lifetimeMs ?? DEFAULT_LIFETIME_MS) &&
+        now - live.lastUsedAt < IDLE_REMINT_MS
+      ) {
+        return live;
+      }
+      // Stale, idle, or failed. Swap synchronously so concurrent callers share one re-mint.
       if (this.live === existing) {
         this.live = null;
         live?.session.close().catch(() => {});
@@ -169,11 +225,16 @@ export class EngineSession {
       throw new TlsTierUnavailableError(new Error('wreq-js: no createSession export'));
     }
     const session = await backend.createSession({ browser: this.opts.browser, os: this.opts.os });
-    const live = { session, createdAt: Date.now() };
+    const now = Date.now();
+    const live = { session, createdAt: now, lastUsedAt: now };
     if (this.opts.warmupUrl) {
       try {
         const warm = await session.fetch(this.opts.warmupUrl, { headers: neutralHeaders(this.opts.headers), signal });
         await raceAbort(warm.text(), signal);
+        // A refused warm-up set no usable cookies: fail this mint so the next request retries.
+        if (warm.status < 200 || warm.status >= 400) {
+          throw new Error(`engine session warm-up returned HTTP ${warm.status}`);
+        }
       } catch (err) {
         await session.close().catch(() => {});
         throw err;
@@ -187,7 +248,7 @@ export class EngineSession {
       log.warn('engine session tier unavailable; using a plain request', { engine: this.opts.engine });
     }
     engineTransports.set(this.opts.engine, 'degraded');
-    const resp = await fetch(url, { headers, signal });
+    const resp = await fetch(url, { headers: { ...headers, 'User-Agent': this.fallbackUserAgent }, signal });
     const out: Record<string, string> = {};
     resp.headers.forEach((v, k) => {
       out[k] = v;
