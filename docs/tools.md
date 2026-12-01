@@ -16,7 +16,7 @@ Multi-engine web search: query variants dispatched in parallel across direct eng
 | --- | --- | --- |
 | `query` | string \| string[] | Array form runs variants in parallel, dedupes, reranks together. |
 | `max_results` | number | Default 5, max 20. |
-| `include_content` | boolean | Default `false`. `true` reads the result pages and returns `evidence[]` and `citations[]` from their text. `format: "answer"` reads them unless this is `false`. |
+| `include_content` | boolean | Default `false`. `true` reads the result pages and returns `evidence[]` and `citations[]` from their text. `format: "answer"` and `"stream_answer"` read them unless this is `false`. `search_depth: "fast"` and `category: "images"` never read pages. |
 | `max_fetches` | number | With `include_content`, read only the top N result pages. |
 | `category` | enum | `general`, `news`, `code`, `docs`, `papers`, `images`. |
 | `search_engines` | string[] | Run only these engines. The only way to run opt-in engines such as `mojeek` and `marginalia` ([list](./configuration.md#default-and-opt-in-engines)). A list with no recognized engine name runs the default engines, which never include opt-in ones. |
