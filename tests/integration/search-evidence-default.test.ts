@@ -117,7 +117,7 @@ describe('search default → evidence shape', () => {
 
   it('preserves markdown_content when include_full_markdown=true', async () => {
     const __r_out = await handleSearch(
-      { query: 'rust async', include_full_markdown: true },
+      { query: 'rust async', include_full_markdown: true, include_content: true },
       [stubEngine],
       stubRouter,
     );;

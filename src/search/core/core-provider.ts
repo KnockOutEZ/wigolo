@@ -52,6 +52,8 @@ const log = createLogger('search');
 
 const DEFAULT_CONTENT_MAX_CHARS = 30000;
 const DEFAULT_MAX_TOTAL_CHARS = 50000;
+// Results returned when the caller sets no max_results. Bounds a default reply.
+const DEFAULT_MAX_RESULTS = 5;
 
 const RRF_K = 60;
 
@@ -78,6 +80,15 @@ function matchesAnyDomain(url: string, domains: string[]): boolean {
     if (host === needle || host.endsWith(`.${needle}`)) return true;
   }
   return false;
+}
+
+function hasPageText(item: SearchResultItem): boolean {
+  return typeof item.markdown_content === 'string' && item.markdown_content.length > 0;
+}
+
+function withoutPageText(item: SearchResultItem): SearchResultItem {
+  const { markdown_content, fetch_failed, content_truncated, content_from_snippet, ...rest } = item;
+  return rest;
 }
 
 // Recall backfill buffer. The downstream score-floor + stale
@@ -183,6 +194,12 @@ export class CoreSearchProvider implements SearchProvider {
     // waste budget. We short-circuit include_content so the orchestrator
     // never spins up the router pool for an images call.
     const isImagesCategory = category === 'images';
+    // Result pages are read only on request: include_content: true, or an
+    // answer format, whose synthesis needs page text. A default search returns
+    // title, URL and snippet without starting a browser.
+    const wantsAnswer = input.format === 'answer' || input.format === 'stream_answer';
+    const readPages =
+      (input.include_content ?? wantsAnswer) && depth !== 'fast' && !isImagesCategory;
 
     const start = Date.now();
 
@@ -224,7 +241,10 @@ export class CoreSearchProvider implements SearchProvider {
     if (!input.force_refresh) {
       try {
         const cached = getCachedSearchResults(cacheKey);
-        if (cached && !cached.stale) {
+        // The cache key ignores include_content, so a row without page text
+        // cannot answer a call that reads pages.
+        const cachedHasText = cached?.results.some(hasPageText) ?? false;
+        if (cached && !cached.stale && (!readPages || cachedHasText)) {
           // Defence-in-depth (sub-ticket 2.3): re-apply caller filters on
           // top of the cached payload before returning, so even if the
           // cache key omits a future filter, that filter still applies.
@@ -235,14 +255,18 @@ export class CoreSearchProvider implements SearchProvider {
           if (input.exclude_domains?.length) {
             filtered = filtered.filter((r) => !matchesAnyDomain(r.url, input.exclude_domains!));
           }
-          if (typeof input.max_results === 'number' && input.max_results >= 0) {
-            filtered = filtered.slice(0, input.max_results);
+          const maxResults = input.max_results ?? DEFAULT_MAX_RESULTS;
+          if (maxResults >= 0) {
+            filtered = filtered.slice(0, maxResults);
           }
-          items = filtered.map((r) => ({ ...r, cached: true, cached_at: cached.searched_at }));
+          items = filtered.map((r) => {
+            const item = { ...r, cached: true, cached_at: cached.searched_at };
+            return readPages ? item : withoutPageText(item);
+          });
           enginesUsed = cached.engines_used;
           servedFromCache = true;
           cachedAt = cached.searched_at;
-          contentFetched = items.some((i) => typeof i.markdown_content === 'string' && i.markdown_content.length > 0);
+          contentFetched = items.some(hasPageText);
         }
       } catch (err) {
         log.debug('cache lookup failed', { error: String(err) });
@@ -681,7 +705,7 @@ export class CoreSearchProvider implements SearchProvider {
       }
       processed = floored.kept;
 
-      const maxResults = input.max_results ?? processed.length;
+      const maxResults = input.max_results ?? DEFAULT_MAX_RESULTS;
       items = processed.slice(0, maxResults).map((r) => {
         const freshness = computeFreshnessSignal(r.url, r.published_date);
         return {
@@ -710,12 +734,7 @@ export class CoreSearchProvider implements SearchProvider {
 
       searchElapsed = Date.now() - start;
 
-      // fast tier short-circuits content fetch; ultra-fast already returned
-      // before reaching this block. Image search also skips fetch — the
-      // per-result `url` is the source page, not the asset, and callers who
-      // asked for image search don't want HTML extracted into markdown_content.
-      const includeContent = input.include_content !== false && depth !== 'fast' && !isImagesCategory;
-      if (includeContent && ctx.router && items.length > 0) {
+      if (readPages && ctx.router && items.length > 0) {
         const config = getConfig();
         const fetchStart = Date.now();
         const isDeep = depth === 'deep';

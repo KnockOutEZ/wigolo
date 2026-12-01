@@ -189,6 +189,7 @@ describe('handleSearch with multi-query array input', () => {
 
     const input: SearchInput = {
       query: ['react hooks', 'vue composition'],
+      include_content: true,
       max_results: 2,
       include_full_markdown: true,
     };

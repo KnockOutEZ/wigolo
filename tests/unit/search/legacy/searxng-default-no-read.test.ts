@@ -1,0 +1,66 @@
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { resetConfig } from '../../../../src/config.js';
+import { initDatabase, closeDatabase } from '../../../../src/cache/db.js';
+import { runSearxngSearch } from '../../../../src/search/legacy/searxng-orchestrator.js';
+import type { SmartRouter } from '../../../../src/fetch/router.js';
+import type { RawSearchResult, SearchEngine } from '../../../../src/types.js';
+
+// Link validation probes the network; the fixtures' hosts do not exist.
+vi.mock('../../../../src/search/validator.js', () => ({
+  validateLinks: async <T>(results: T[]) => results,
+}));
+
+const hits: RawSearchResult[] = [1, 2].map((n) => ({
+  title: `Rust ownership guide ${n}`,
+  url: `https://example${n}.com/rust-ownership`,
+  snippet: 'Rust ownership and borrowing explained',
+  relevance_score: 0.9 - n * 0.1,
+  engine: 'bing',
+}));
+
+// WHY: the legacy backend follows the same rule as the default one. A search
+// with default arguments returns title, URL and snippet and never asks the
+// router for a result page; include_content: true opts back in.
+describe('legacy search does not read result pages by default', () => {
+  let dir: string;
+  const savedDataDir = process.env.WIGOLO_DATA_DIR;
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'wigolo-803-'));
+    process.env.WIGOLO_DATA_DIR = dir;
+    resetConfig();
+    initDatabase(join(dir, 'wigolo.db'));
+  });
+
+  afterEach(() => {
+    closeDatabase();
+    rmSync(dir, { recursive: true, force: true });
+    if (savedDataDir === undefined) delete process.env.WIGOLO_DATA_DIR;
+    else process.env.WIGOLO_DATA_DIR = savedDataDir;
+    resetConfig();
+  });
+
+  const engines = (): SearchEngine[] => [{ name: 'bing', search: vi.fn(async () => hits) } as SearchEngine];
+  const routerSpy = () => ({ fetch: vi.fn(async () => { throw new Error('timeout'); }) });
+
+  it('a default search fetches no result page', async () => {
+    const router = routerSpy();
+    const r = await runSearxngSearch({ query: 'rust ownership borrowing' }, { engines: engines(), router: router as unknown as SmartRouter });
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(r.data.results.length).toBeGreaterThan(0);
+    expect(router.fetch).not.toHaveBeenCalled();
+  });
+
+  it('include_content: true asks the router for the pages', async () => {
+    const router = routerSpy();
+    await runSearxngSearch(
+      { query: 'rust ownership borrowing pages', include_content: true },
+      { engines: engines(), router: router as unknown as SmartRouter },
+    );
+    expect(router.fetch).toHaveBeenCalled();
+  });
+});

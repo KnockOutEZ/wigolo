@@ -85,8 +85,8 @@ describe('handleSearch', () => {
     expect(output.total_time_ms).toBeGreaterThanOrEqual(0);
   });
 
-  it('fetches content when include_content=true (default)', async () => {
-    const input: SearchInput = { query: 'test', max_results: 2, include_full_markdown: true };
+  it('fetches content when include_content=true', async () => {
+    const input: SearchInput = { query: 'test', max_results: 2, include_full_markdown: true, include_content: true };
     const __r_output = await handleSearch(input, [mockSearchBackend], mockRouter);;
     const output = __r_output.ok ? __r_output.data : ({ ...__r_output } as any);
 
@@ -106,7 +106,7 @@ describe('handleSearch', () => {
       fetch: vi.fn().mockRejectedValue(new Error('timeout')),
     } as unknown as SmartRouter;
 
-    const input: SearchInput = { query: 'test', max_results: 1 };
+    const input: SearchInput = { query: 'test', max_results: 1, include_content: true };
     const __r_output = await handleSearch(input, [mockSearchBackend], failRouter);;
     const output = __r_output.ok ? __r_output.data : ({ ...__r_output } as any);
 
@@ -136,7 +136,7 @@ describe('handleSearch', () => {
       extractor: 'defuddle' as const,
     });
 
-    const input: SearchInput = { query: 'test', max_results: 3, max_total_chars: 50000 };
+    const input: SearchInput = { query: 'test', max_results: 3, max_total_chars: 50000, include_content: true };
     const __r_output = await handleSearch(input, [mockSearchBackend], bigContentRouter);;
     const output = __r_output.ok ? __r_output.data : ({ ...__r_output } as any);
 
@@ -234,7 +234,7 @@ describe('handleSearch', () => {
     });
 
     it('passes force_refresh to content fetching', async () => {
-      const input: SearchInput = { query: 'test', max_results: 1, force_refresh: true };
+      const input: SearchInput = { query: 'test', max_results: 1, force_refresh: true, include_content: true };
       await handleSearch(input, [mockSearchBackend], mockRouter);
 
       expect(mockRouter.fetch).toHaveBeenCalledWith(
@@ -244,7 +244,7 @@ describe('handleSearch', () => {
     });
 
     it('does not pass force_refresh to content fetching when false', async () => {
-      const input: SearchInput = { query: 'test', max_results: 1 };
+      const input: SearchInput = { query: 'test', max_results: 1, include_content: true };
       await handleSearch(input, [mockSearchBackend], mockRouter);
 
       const callArgs = vi.mocked(mockRouter.fetch).mock.calls[0][1];
@@ -324,7 +324,7 @@ describe('handleSearch — core-path snippet fallback on fetch timeout (e2e)', (
 
     // include_full_markdown so the per-result content body is surfaced (the
     // default slim payload folds content into `evidence` and clears the field).
-    const input: SearchInput = { query: 'obscure niche library changelog', max_results: 2, include_full_markdown: true };
+    const input: SearchInput = { query: 'obscure niche library changelog', max_results: 2, include_full_markdown: true, include_content: true };
     const __r_output = await handleSearch(input, [], timeoutRouter);;
     const output = __r_output.ok ? __r_output.data : ({ ...__r_output } as any);
 
@@ -346,7 +346,7 @@ describe('handleSearch — core-path snippet fallback on fetch timeout (e2e)', (
     // No include_full_markdown: the slim payload folds content into evidence and
     // clears markdown_content, but the fallback still ran (provenance flag set)
     // so the snippet fed the evidence pipeline rather than an empty body.
-    const input: SearchInput = { query: 'obscure niche library changelog', max_results: 2 };
+    const input: SearchInput = { query: 'obscure niche library changelog', max_results: 2, include_content: true };
     const __r_output = await handleSearch(input, [], timeoutRouter);;
     const output = __r_output.ok ? __r_output.data : ({ ...__r_output } as any);
 

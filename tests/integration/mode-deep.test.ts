@@ -82,7 +82,7 @@ describe('search mode=deep — query expansion', () => {
       ),
     };
     const __r_out = await handleSearch(
-      { query: 'topic', max_results: 10, max_fetches: 5, include_full_markdown: true },
+      { query: 'topic', max_results: 10, max_fetches: 5, include_full_markdown: true, include_content: true },
       [engine],
       router,
     );;

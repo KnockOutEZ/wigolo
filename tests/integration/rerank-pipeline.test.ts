@@ -107,7 +107,7 @@ describe('integration: rerank in search pipeline', () => {
       ] satisfies RawSearchResult[]),
     };
 
-    const input: SearchInput = { query: 'content test', max_results: 1, include_full_markdown: true };
+    const input: SearchInput = { query: 'content test', max_results: 1, include_full_markdown: true, include_content: true };
     const __r_output = await handleSearch(input, [engine], mockRouter);;
     const output = __r_output.ok ? __r_output.data : ({ ...__r_output } as any);
 

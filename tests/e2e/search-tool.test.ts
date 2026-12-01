@@ -83,7 +83,7 @@ describe('search tool E2E', () => {
   it('search with include_content=true returns markdown', async () => {
     const router = await makeRouter();
     const __r_output = await handleSearch(
-      { query: 'react tutorial', max_results: 2, include_full_markdown: true },
+      { query: 'react tutorial', max_results: 2, include_full_markdown: true, include_content: true },
       [makeEngine(contentPort)],
       router,
     );;
@@ -144,7 +144,7 @@ describe('search tool E2E', () => {
     };
 
     const router = await makeRouter();
-    const __r_output = await handleSearch({ query: 'test', max_results: 2, include_full_markdown: true }, [engine], router);;
+    const __r_output = await handleSearch({ query: 'test', max_results: 2, include_full_markdown: true, include_content: true }, [engine], router);;
     const output = __r_output.ok ? __r_output.data : ({ ...__r_output } as any);
 
     expect(output.results).toHaveLength(2);

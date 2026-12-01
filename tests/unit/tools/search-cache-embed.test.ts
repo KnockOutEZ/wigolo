@@ -80,13 +80,13 @@ describe('search caches and embeds fetched results', () => {
   });
 
   it('calls cacheContent for fetched results', async () => {
-    const input: SearchInput = { query: 'test', max_results: 1 };
+    const input: SearchInput = { query: 'test', max_results: 1, include_content: true };
     await handleSearch(input, [engine], router);
     expect(cacheContentMock).toHaveBeenCalledTimes(1);
   });
 
   it('calls embedAsync when embedding service is available', async () => {
-    const input: SearchInput = { query: 'test', max_results: 1 };
+    const input: SearchInput = { query: 'test', max_results: 1, include_content: true };
     await handleSearch(input, [engine], router);
     expect(embedAsyncMock).toHaveBeenCalledWith(
       'https://e.com/1',

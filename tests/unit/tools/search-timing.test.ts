@@ -122,7 +122,7 @@ describe('handleSearch timing metadata', () => {
       extractor: 'defuddle' as const,
     } as any));
 
-    const input: SearchInput = { query: 'test', max_results: 5, max_total_chars: 50000, include_full_markdown: true };
+    const input: SearchInput = { query: 'test', max_results: 5, max_total_chars: 50000, include_full_markdown: true, include_content: true };
     const __r_out = await handleSearch(input, [engine], router);;
     const out = __r_out.ok ? __r_out.data : ({ ...__r_out } as any);
 
