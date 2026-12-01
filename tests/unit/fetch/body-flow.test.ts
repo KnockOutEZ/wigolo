@@ -12,7 +12,7 @@ const SRC = join(__dirname, '../../../src');
 // and the peer's FIN then reaches undici 7's `assert(!this.paused)` in a socket 'end' handler:
 // an uncaught throw that ends the whole process (#820). The child process stands in for the
 // MCP server, so the assertion is "the process survives and every body arrives in full".
-function runClient(clientCode: string): Promise<{ code: number | null; stdout: string; stderr: string }> {
+function runClient(clientCode: string, primeFirst = false): Promise<{ code: number | null; stdout: string; stderr: string }> {
   const script = `
     import { createServer } from 'node:net';
     import { gzipSync } from 'node:zlib';
@@ -30,9 +30,11 @@ function runClient(clientCode: string): Promise<{ code: number | null; stdout: s
     });
     server.listen(0, '127.0.0.1', async () => {
       const port = server.address().port;
-      const lengths = await Promise.all(Array.from({ length: 20 }, async () => {
+      const one = async () => {
         ${clientCode}
-      }));
+      };
+      if (${primeFirst}) await one();
+      const lengths = await Promise.all(Array.from({ length: 20 }, one));
       process.stdout.write(JSON.stringify({ expected: raw.length, lengths }));
       server.close();
     });
@@ -79,6 +81,22 @@ describe('response bodies keep flowing when the peer closes the connection', () 
     `);
     expectSurvivedWithFullBodies(r);
   }, 60_000);
+
+  it('works when the process-wide dispatcher is the one built into Node', async () => {
+    // On a fresh install a plain `fetch` can run before this package loads; Node then owns the
+    // process-wide dispatcher, and its `compose` hands over the legacy handler shape.
+    const r = await runClient(`
+      if (!globalThis.__primed) {
+        globalThis.__primed = true;
+        await fetch('http://127.0.0.1:1/').catch(() => {});
+        const { installBodyFlowGlobally } = await import(src + '/fetch/body-flow.ts');
+        installBodyFlowGlobally();
+      }
+      const res = await fetch('http://127.0.0.1:' + port + '/');
+      return (await res.text()).length;
+    `, true);
+    expectSurvivedWithFullBodies(r);
+  }, 60_000);
 });
 
 describe('keepBodiesFlowing', () => {
@@ -116,5 +134,32 @@ describe('keepBodiesFlowing', () => {
     // A paused parser is what the peer's close trips over; an abort (size cap, timeout) must
     // still reach the connection.
     expect(calls).toEqual(['abort']);
+  });
+
+  it('accepts the legacy handler shape and still never pauses', () => {
+    let seen: Dispatcher.DispatchHandler | undefined;
+    const fake = {
+      compose(interceptor: Dispatcher.DispatcherComposeInterceptor) {
+        return { dispatch: interceptor((_opts, handler) => { seen = handler; return true; }) };
+      },
+    } as unknown as Dispatcher;
+
+    // Like fetch's handler: state set in one callback is read in the next.
+    const inner = {
+      body: [] as string[],
+      onHeaders() { this.body = []; return true; },
+      onData(chunk: Buffer) { this.body.push(String(chunk)); return false; },
+      onError() {},
+    };
+    keepBodiesFlowing(fake).dispatch(
+      { origin: 'http://x', path: '/', method: 'GET' },
+      inner as unknown as Dispatcher.DispatchHandler,
+    );
+
+    const legacy = seen as unknown as { onHeaders(): boolean; onData(c: Buffer): boolean; onError: unknown };
+    expect(typeof legacy.onError).toBe('function');
+    legacy.onHeaders();
+    expect(legacy.onData(Buffer.from('a'))).toBe(true);
+    expect(inner.body).toEqual(['a']);
   });
 });
