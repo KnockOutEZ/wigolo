@@ -35,7 +35,8 @@ require('readline').createInterface({ input: process.stdin }).on('line', (l) => 
       return send(0);
     }
     if (q === 'crash') process.exit(1);
-    if (q === 'orphan') { require('child_process').spawn(process.execPath, ['-e', "setTimeout(() => process.stderr.write('LATE'), 400)"], { stdio: ['ignore', 'ignore', 'inherit'] }).unref(); process.stderr.write('EARLY '); process.exit(4); }
+    // detached: on Windows a non-detached child is killed when its parent exits, so it could never write after the exit.
+    if (q === 'orphan') { require('child_process').spawn(process.execPath, ['-e', "setTimeout(() => process.stderr.write('LATE'), 400)"], { stdio: ['ignore', 'ignore', 'inherit'], detached: true }).unref(); process.stderr.write('EARLY '); process.exit(4); }
     if (q === 'noisy') { process.stderr.write('START' + 'é'.repeat(700000) + 'END', () => process.exit(4)); return; }
     if (q === 'bye') { process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: m.id, result: { content: [{ type: 'text', text: '{"results":[{}]}' }] } }) + '\\n', () => process.exit(6)); return; }
     if (q === 'die') { process.stderr.write('TypeError: boom at search\\n'); process.exit(3); }
