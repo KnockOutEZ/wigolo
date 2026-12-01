@@ -77,8 +77,17 @@ interface WreqFetchInit {
 
 type WreqFetch = (url: string, init?: WreqFetchInit) => Promise<WreqResponse>;
 
+export interface WreqSession {
+  fetch(url: string, init?: { headers?: Record<string, string>; signal?: AbortSignal }): Promise<WreqResponse>;
+  close(): Promise<void>;
+}
+
+export type WreqCreateSession = (options: { browser?: string; os?: string }) => Promise<WreqSession>;
+
 interface LoadedTlsBackend {
   fetch: WreqFetch;
+  /** Cookie-keeping session factory; absent on builds without session support. */
+  createSession?: WreqCreateSession;
 }
 
 let _backendPromise: Promise<LoadedTlsBackend> | null = null;
@@ -112,10 +121,11 @@ const WREQ_MODULE_ID: string = 'wreq-js';
 
 interface WreqJsModuleShape {
   fetch?: WreqFetch;
-  default?: { fetch?: WreqFetch };
+  createSession?: WreqCreateSession;
+  default?: { fetch?: WreqFetch; createSession?: WreqCreateSession };
 }
 
-async function loadBackend(): Promise<LoadedTlsBackend> {
+export async function loadBackend(): Promise<LoadedTlsBackend> {
   if (_testBackendOverride) return _testBackendOverride;
   if (_backendCached) return _backendCached;
   if (_backendPromise) return _backendPromise;
@@ -128,7 +138,10 @@ async function loadBackend(): Promise<LoadedTlsBackend> {
       if (!fetchFn) {
         throw new Error('wreq-js: no fetch export found');
       }
-      const backend: LoadedTlsBackend = { fetch: fetchFn };
+      const backend: LoadedTlsBackend = {
+        fetch: fetchFn,
+        createSession: mod.createSession ?? mod.default?.createSession,
+      };
       _backendCached = backend;
       return backend;
     } catch (err) {
@@ -163,7 +176,7 @@ function stripCookieHeader(
   return stripped ? out : headers;
 }
 
-function headersToRecord(h: WreqHeaders | undefined): Record<string, string> {
+export function headersToRecord(h: WreqHeaders | undefined): Record<string, string> {
   const out: Record<string, string> = {};
   if (!h) return out;
   if (typeof h.entries === 'function') {

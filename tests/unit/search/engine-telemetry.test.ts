@@ -280,3 +280,43 @@ describe('engine_warnings (M2) — top-level search response surface', () => {
     expect(warn!.hint).toMatch(/WIGOLO_GITHUB_TOKEN/);
   });
 });
+
+describe('engine_telemetry transport', () => {
+  it('reports an engine whose session fell back to a plain request as degraded', async () => {
+    // WHY: with the impersonation tier missing, an engine still answers over a
+    // plain request, but the spike measured that lane far worse (0/20 on-topic
+    // for Bing). Telemetry must say so, or a degraded run looks healthy.
+    const { _setTlsBackendForTests } = await import('../../../src/fetch/tls-tier.js');
+    const { EngineSession, _resetEngineTransports } = await import('../../../src/fetch/tls-session.js');
+    _resetEngineTransports();
+    _setTlsBackendForTests({ fetch: vi.fn() });
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('ok', { status: 200 })));
+    const session = new EngineSession({ engine: 'sessioned', browser: 'chrome_142' });
+    const sessioned: SearchEngine = {
+      name: 'sessioned',
+      search: vi.fn(async () => {
+        await session.fetch('https://engine.test/search?q=q');
+        return [makeResult('sessioned', 'https://c.com/x')];
+      }),
+    };
+    verticalState.general = [makeEntry('bing', [makeResult('bing', 'https://a.com/x')]), { engine: sessioned }];
+    try {
+      const provider = new CoreSearchProvider();
+      const out = await provider.search(
+        { query: 'q', include_content: false },
+        { router: undefined as never, samplingServer: undefined as never, engines: [], backendStatus: undefined as never },
+      );
+      expect(out.ok).toBe(true);
+      if (!out.ok) return;
+      const degraded = out.data.engine_telemetry!.find((e) => e.name === 'sessioned');
+      expect(degraded!.outcome).toBe('ok');
+      expect(degraded!.transport).toBe('degraded');
+      const plain = out.data.engine_telemetry!.find((e) => e.name === 'bing');
+      expect(plain!.transport).toBeUndefined();
+    } finally {
+      _setTlsBackendForTests(null);
+      _resetEngineTransports();
+      vi.unstubAllGlobals();
+    }
+  });
+});
