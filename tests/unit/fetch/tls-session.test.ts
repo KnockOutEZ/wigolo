@@ -234,6 +234,70 @@ describe('EngineSession through the impersonation tier', () => {
   });
 });
 
+describe('EngineSession waiting and teardown', () => {
+  function gatedBackend(opts: { hangBody?: boolean } = {}) {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => { release = r; });
+    const closed: number[] = [];
+    let n = 0;
+    const createSession = vi.fn(async () => {
+      const no = ++n;
+      return {
+        fetch: async (url: string) => {
+          if (url === HOME) await gate;
+          return {
+            status: 200,
+            url,
+            headers: { entries: () => [] as Iterable<[string, string]> },
+            text: () => (opts.hangBody && url !== HOME ? new Promise<string>(() => {}) : Promise.resolve(`s${no}`)),
+          };
+        },
+        close: async () => { closed.push(no); },
+      };
+    });
+    return { backend: { fetch: vi.fn(), createSession }, createSession, release, closed };
+  }
+
+  it('stops waiting on a stalled response body at the request timeout', async () => {
+    // WHY: a body that never finishes must not hold an engine call open past its budget.
+    const g = gatedBackend({ hangBody: true });
+    _setTlsBackendForTests(g.backend);
+    const s = new EngineSession({ engine: 'eng', browser: 'chrome_142' });
+    await expect(s.fetch(SEARCH, { timeoutMs: 30 })).rejects.toBeDefined();
+  });
+
+  it('a caller joining a slow warm-up stops waiting at its own timeout, and the warm-up still serves the first caller', async () => {
+    // WHY: one slow warm-up must not pin every concurrent caller past their budgets.
+    const g = gatedBackend();
+    _setTlsBackendForTests(g.backend);
+    const s = new EngineSession({ engine: 'eng', browser: 'chrome_142', warmupUrl: HOME });
+    const first = s.fetch(SEARCH, { timeoutMs: 5_000 });
+    await new Promise((r) => setTimeout(r, 5));
+    const t0 = Date.now();
+    await expect(s.fetch(SEARCH, { timeoutMs: 20 })).rejects.toBeDefined();
+    expect(Date.now() - t0).toBeLessThan(1_000);
+    g.release();
+    expect((await first).text).toBe('s1');
+    expect(g.createSession).toHaveBeenCalledTimes(1);
+  });
+
+  it('a request waiting on a mint that discard() closed gets a fresh session, not the closed one', async () => {
+    // WHY: using the closed session would throw instead of falling back or re-minting.
+    const g = gatedBackend();
+    _setTlsBackendForTests(g.backend);
+    const s = new EngineSession({ engine: 'eng', browser: 'chrome_142', warmupUrl: HOME });
+    const waiter = s.fetch(SEARCH, { timeoutMs: 5_000 });
+    const joiner = s.fetch(SEARCH, { timeoutMs: 5_000 });
+    await new Promise((r) => setTimeout(r, 5));
+    const discarding = s.discard();
+    g.release();
+    await discarding;
+    expect((await waiter).text).toBe('s2');
+    expect((await joiner).text).toBe('s2');
+    expect(g.closed).toContain(1);
+  });
+});
+
 describe('EngineSession with the impersonation tier unavailable', () => {
   it('falls back to a plain request and marks the transport degraded', async () => {
     // WHY: a missing native binary must not break search, but it must not be

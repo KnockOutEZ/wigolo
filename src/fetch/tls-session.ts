@@ -69,6 +69,19 @@ interface LiveSession {
   createdAt: number;
 }
 
+/** Settle with `p`, or reject as soon as `signal` aborts. The wait stops; `p` itself is not cancelled. */
+function raceAbort<T>(p: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) return Promise.reject(signal.reason);
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(signal.reason);
+    signal.addEventListener('abort', onAbort, { once: true });
+    p.then(
+      (v) => { signal.removeEventListener('abort', onAbort); resolve(v); },
+      (e) => { signal.removeEventListener('abort', onAbort); reject(e); },
+    );
+  });
+}
+
 function neutralHeaders(...sets: Array<Record<string, string> | undefined>): Record<string, string> {
   const out: Record<string, string> = {};
   for (const set of sets) {
@@ -91,7 +104,7 @@ export class EngineSession {
     try {
       let live: LiveSession;
       try {
-        live = await this.current(combined.signal);
+        live = await raceAbort(this.current(combined.signal), combined.signal);
       } catch (err) {
         if (!(err instanceof TlsTierUnavailableError)) throw err;
         return await this.plainFetch(url, headers, combined.signal);
@@ -102,7 +115,7 @@ export class EngineSession {
         status: resp.status,
         url: resp.url ?? url,
         headers: headersToRecord(resp.headers),
-        text: await resp.text(),
+        text: await raceAbort(resp.text(), combined.signal),
         transport: 'session',
       };
     } finally {
@@ -125,8 +138,11 @@ export class EngineSession {
   private async current(signal: AbortSignal): Promise<LiveSession> {
     const existing = this.live;
     if (existing) {
-      const live = await existing.catch(() => undefined);
-      if (live && Date.now() - live.createdAt < (this.opts.lifetimeMs ?? DEFAULT_LIFETIME_MS)) return live;
+      const live = await raceAbort(existing, signal).catch((err) => {
+        if (signal.aborted) throw err;
+        return undefined;
+      });
+      if (live && this.live === existing && Date.now() - live.createdAt < (this.opts.lifetimeMs ?? DEFAULT_LIFETIME_MS)) return live;
       // Stale or failed. Swap synchronously so concurrent callers share one re-mint.
       if (this.live === existing) {
         this.live = null;
@@ -139,7 +155,9 @@ export class EngineSession {
     minting.catch(() => {
       if (this.live === minting) this.live = null;
     });
-    return minting;
+    const fresh = await minting;
+    // discard() ran while this mint was pending and closed it; take a new one.
+    return this.live === minting ? fresh : this.current(signal);
   }
 
   private async mint(signal: AbortSignal): Promise<LiveSession> {
@@ -152,7 +170,7 @@ export class EngineSession {
     if (this.opts.warmupUrl) {
       try {
         const warm = await session.fetch(this.opts.warmupUrl, { headers: neutralHeaders(this.opts.headers), signal });
-        await warm.text();
+        await raceAbort(warm.text(), signal);
       } catch (err) {
         await session.close().catch(() => {});
         throw err;

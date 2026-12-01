@@ -319,4 +319,31 @@ describe('engine_telemetry transport', () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it('does not mark a breaker skip or a soft-deadline timeout as a request that went out plain, except the timeout that did', async () => {
+    // WHY: the degraded mark is per engine for the process. A call the breaker
+    // rejects sends no request, so it must not claim a plain one went out. A
+    // call abandoned at the pool deadline did dispatch, so it keeps the mark.
+    const { runEnginesParallel, BreakerOpenError } = await import('../../../src/search/core/engine-base.js');
+    const { EngineSession, _resetEngineTransports } = await import('../../../src/fetch/tls-session.js');
+    const { _setTlsBackendForTests } = await import('../../../src/fetch/tls-tier.js');
+    _resetEngineTransports();
+    _setTlsBackendForTests({ fetch: vi.fn() });
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('ok', { status: 200 })));
+    try {
+      for (const engine of ['skipped', 'slow']) {
+        await new EngineSession({ engine, browser: 'chrome_142' }).fetch('https://engine.test/');
+      }
+      const skipped: SearchEngine = { name: 'skipped', search: async () => { throw new BreakerOpenError('skipped', 5000); } };
+      const slow: SearchEngine = { name: 'slow', search: () => new Promise(() => {}) };
+      const out = await runEnginesParallel([{ engine: skipped }, { engine: slow }], 'q', undefined, { softDeadlineMs: 20 });
+      expect(out.find((o) => o.engine === 'skipped')).toMatchObject({ skipped: true });
+      expect(out.find((o) => o.engine === 'skipped')!.transport).toBeUndefined();
+      expect(out.find((o) => o.engine === 'slow')).toMatchObject({ timedOut: true, transport: 'degraded' });
+    } finally {
+      _setTlsBackendForTests(null);
+      _resetEngineTransports();
+      vi.unstubAllGlobals();
+    }
+  });
 });

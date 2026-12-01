@@ -533,10 +533,11 @@ export async function runEnginesParallel(
             results: [],
             error: message,
             latencyMs: Date.now() - start,
-            ...(getEngineTransport(name) === 'degraded' ? { transport: 'degraded' as const } : {}),
             ...(err instanceof BreakerOpenError
               ? { skipped: true, cooldownRemainingMs: err.cooldownRemainingMs }
-              : {}),
+              : getEngineTransport(name) === 'degraded'
+                ? { transport: 'degraded' as const }
+                : {}),
           };
         },
       );
@@ -579,6 +580,7 @@ export async function runEnginesParallel(
             // flight and may still be running.
             latencyMs: Date.now() - start,
             timedOut: true,
+            ...(getEngineTransport(name) === 'degraded' ? { transport: 'degraded' as const } : {}),
           }
         : (r as EngineOutcome);
     });
