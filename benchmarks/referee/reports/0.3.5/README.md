@@ -132,8 +132,9 @@ Where compare marks a gated number as worse:
   and its report is from that rerun. All three ran all 100 questions. Every failed task in them is a search that
   returned no results (CI Ubuntu q070; CI macOS q015, q042, q043, q047, q065, q079; CI Windows q020, q042, q047), and
   every question carried an engine warning (`searchqa.engineWarnings` is 100 on every machine, as on 0.3.4). The
-  `found` numbers are strict string matches under refusal; the CI Windows 9 to 2 drop is 0.3.5 under refusal, not a
-  measured change in ranking.
+  `found` numbers are strict string matches. On every machine only one search engine answered each question, so this
+  run cannot separate a ranking change from refusal behind the CI Windows 9 to 2 drop; CI Ubuntu, under the same
+  conditions, rose from 10 to 15.
 - **The CI Windows `search-qa` run did not hit the server exit of [#820](https://github.com/KnockOutEZ/wigolo/issues/820).**
   That exit shows in the CI Windows `surface` run (below). The `search-qa` job on Windows completed its 100 questions
   with no `server exited` failure.
