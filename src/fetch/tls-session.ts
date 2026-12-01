@@ -71,7 +71,10 @@ interface LiveSession {
 
 /** Settle with `p`, or reject as soon as `signal` aborts. The wait stops; `p` itself is not cancelled. */
 function raceAbort<T>(p: Promise<T>, signal: AbortSignal): Promise<T> {
-  if (signal.aborted) return Promise.reject(signal.reason);
+  if (signal.aborted) {
+    p.catch(() => {}); // the caller no longer awaits p; keep its rejection handled
+    return Promise.reject(signal.reason);
+  }
   return new Promise<T>((resolve, reject) => {
     const onAbort = () => reject(signal.reason);
     signal.addEventListener('abort', onAbort, { once: true });

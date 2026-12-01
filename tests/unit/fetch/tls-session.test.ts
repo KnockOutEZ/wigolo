@@ -281,6 +281,26 @@ describe('EngineSession waiting and teardown', () => {
     expect(g.createSession).toHaveBeenCalledTimes(1);
   });
 
+  it('an already-aborted request leaves no unhandled rejection behind', async () => {
+    // WHY: an unhandled rejection can terminate the process on current Node.
+    const g = gatedBackend();
+    _setTlsBackendForTests(g.backend);
+    const s = new EngineSession({ engine: 'eng', browser: 'chrome_142' });
+    await s.fetch(SEARCH);
+    const unhandled: unknown[] = [];
+    const on = (e: unknown) => unhandled.push(e);
+    process.on('unhandledRejection', on);
+    try {
+      const ctl = new AbortController();
+      ctl.abort();
+      await expect(s.fetch(SEARCH, { signal: ctl.signal })).rejects.toBeDefined();
+      await new Promise((r) => setTimeout(r, 20));
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off('unhandledRejection', on);
+    }
+  });
+
   it('a request waiting on a mint that discard() closed gets a fresh session, not the closed one', async () => {
     // WHY: using the closed session would throw instead of falling back or re-minting.
     const g = gatedBackend();
