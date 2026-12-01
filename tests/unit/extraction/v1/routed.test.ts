@@ -131,6 +131,23 @@ describe('routedExtract — product branch', () => {
     expect(result.markdown).toContain('observation platforms and elevators');
   });
 
+  it('uses the readability body when the defuddle body is no longer than the summary', async () => {
+    mockClassify.mockReturnValue('product');
+    const summary = '# Tower\n\n'.padEnd(150, 'x');
+    mockProduct.mockResolvedValue(res({ extractor: 'site-specific', title: 'Tower', markdown: summary }));
+    mockDefuddle.mockResolvedValue(res({ extractor: 'defuddle', markdown: 'short defuddle body '.repeat(5) }));
+    mockReadability.mockReturnValue(res({
+      extractor: 'readability',
+      markdown: 'The upper portion features observation platforms and elevators. '.repeat(5),
+    }));
+
+    const result = await routedExtract({ html: HTML, url: URL });
+
+    expect(result.markdown.startsWith(summary)).toBe(true);
+    expect(result.markdown).toContain('observation platforms and elevators');
+    expect(result.markdown).not.toContain('short defuddle body');
+  });
+
   it('keeps the summary alone when no body extractor finds more than it', async () => {
     mockClassify.mockReturnValue('product');
     const summary = res({ extractor: 'site-specific', title: 'Tower', markdown: '# Tower\n\n'.padEnd(150, 'x') });

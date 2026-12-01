@@ -146,8 +146,9 @@ async function withProductBody(
   html: string,
   url: string,
 ): Promise<ExtractionResult> {
-  const body = (await defuddleExtract(html, url)) ?? readabilityExtract(html, url);
-  if (!body || body.markdown.length <= summary.markdown.length) return summary;
+  const longer = (r: ExtractionResult | null) => (r && r.markdown.length > summary.markdown.length ? r : null);
+  const body = longer(await defuddleExtract(html, url)) ?? longer(readabilityExtract(html, url));
+  if (!body) return summary;
   return {
     ...summary,
     markdown: `${summary.markdown}\n\n${body.markdown}`,
