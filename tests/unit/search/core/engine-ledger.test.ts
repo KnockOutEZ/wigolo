@@ -1,14 +1,11 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { spawn } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { resetConfig } from '../../../../src/config.js';
 import {
-  CHALLENGE_REST_MS,
-  ledgerDir,
-  parseRetryAfter,
   readEngineRecord,
   recordEngineFailure,
   recordEngineSuccess,
@@ -16,11 +13,35 @@ import {
   restRemainingMs,
 } from '../../../../src/search/core/engine-ledger.js';
 
+// Pass-through fs, with hooks a test can set to simulate another process acting
+// in the middle of an update, or a cleanup that fails.
+const fsHooks = vi.hoisted(() => ({
+  onRead: undefined as ((path: unknown) => void) | undefined,
+  onRm: undefined as ((path: unknown) => void) | undefined,
+}));
+vi.mock('node:fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs')>();
+  return {
+    ...actual,
+    readFileSync: ((...args: Parameters<typeof actual.readFileSync>) => {
+      fsHooks.onRead?.(args[0]);
+      return actual.readFileSync(...args);
+    }) as typeof actual.readFileSync,
+    rmSync: ((...args: Parameters<typeof actual.rmSync>) => {
+      fsHooks.onRm?.(args[0]);
+      return actual.rmSync(...args);
+    }) as typeof actual.rmSync,
+  };
+});
+
 const LEDGER_MODULE = fileURLToPath(new URL('../../../../src/search/core/engine-ledger.ts', import.meta.url));
 const T0 = Date.UTC(2026, 11, 2, 12, 0, 0);
 const MIN = 60_000;
+const DAY = 24 * 60 * MIN;
 
 let dataDir: string;
+/** Where the ledger must live: `<WIGOLO_DATA_DIR>/engine-health`. */
+const ledgerDir = () => join(dataDir, 'engine-health');
 let savedDataDir: string | undefined;
 
 beforeEach(() => {
@@ -31,6 +52,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  fsHooks.onRead = undefined;
+  fsHooks.onRm = undefined;
   if (savedDataDir === undefined) delete process.env.WIGOLO_DATA_DIR;
   else process.env.WIGOLO_DATA_DIR = savedDataDir;
   resetConfig();
@@ -39,7 +62,6 @@ afterEach(() => {
 
 describe('engine ledger — rest periods', () => {
   it('lives inside the configured data dir, so tests and the referee sandbox never touch ~/.wigolo', () => {
-    expect(ledgerDir().startsWith(dataDir)).toBe(true);
     recordEngineSuccess('bing', T0);
     expect(readdirSync(ledgerDir())).toEqual(['bing.json']);
   });
@@ -47,7 +69,6 @@ describe('engine ledger — rest periods', () => {
   it('rests an engine 10 minutes after a challenge, even on the first one', () => {
     // A challenge page means the engine already flagged us; calling again deepens the block.
     const rec = recordEngineFailure('duckduckgo', { reason: 'challenge' }, T0);
-    expect(CHALLENGE_REST_MS).toBe(10 * MIN);
     expect(rec.restingUntil).toBe(T0 + 10 * MIN);
     expect(restRemainingMs('duckduckgo', T0 + 9 * MIN)).toBe(MIN);
     expect(restRemainingMs('duckduckgo', T0 + 10 * MIN)).toBe(0);
@@ -166,20 +187,86 @@ describe('engine ledger — rest periods', () => {
     expect(files[0]).not.toContain('/');
     expect(readEngineRecord('../../evil/name')?.engine).toBe('../../evil/name');
   });
-});
 
-describe('parseRetryAfter', () => {
-  it('reads delta-seconds and HTTP dates, and ignores junk', () => {
-    expect(parseRetryAfter('120', T0)).toBe(120_000);
-    expect(parseRetryAfter(new Date(T0 + 90_000).toUTCString(), T0)).toBe(90_000);
-    expect(parseRetryAfter(new Date(T0 - 5000).toUTCString(), T0)).toBe(0);
-    expect(parseRetryAfter('soon', T0)).toBeUndefined();
-    expect(parseRetryAfter('-3', T0)).toBeUndefined();
-    expect(parseRetryAfter(null, T0)).toBeUndefined();
+  it('caps a Retry-After at one day, so one bad header cannot shut an engine off for good', () => {
+    const rec = recordEngineFailure('bing', { reason: 'rate-limit', retryAfterMs: 400 * DAY }, T0);
+    expect(rec.restingUntil).toBe(T0 + DAY);
   });
 
-  it('caps an absurd value at one day so a bad header cannot disable an engine for good', () => {
-    expect(parseRetryAfter('999999999', T0)).toBe(24 * 60 * MIN);
+  it('a Retry-After that is not a finite number counts as absent and keeps the streak', () => {
+    // NaN would be stored as null, the record would then read as damaged, and the streak would restart at one.
+    recordEngineFailure('bing', { reason: 'error' }, T0);
+    recordEngineFailure('bing', { reason: 'error', retryAfterMs: Number.NaN }, T0);
+    const rec = recordEngineFailure('bing', { reason: 'error', retryAfterMs: Number.NEGATIVE_INFINITY }, T0);
+    expect(rec).toMatchObject({ consecutiveFailures: 3, restingUntil: T0 + MIN });
+    expect(readEngineRecord('bing')).toMatchObject({ consecutiveFailures: 3, restingUntil: T0 + MIN });
+    expect(recordEngineFailure('brave', { reason: 'error', retryAfterMs: Number.POSITIVE_INFINITY }, T0).restingUntil).toBe(0);
+  });
+
+  it('a rest written by a process whose clock runs far ahead is held to one day', () => {
+    mkdirSync(ledgerDir(), { recursive: true });
+    writeFileSync(join(ledgerDir(), 'bing.json'), JSON.stringify({ engine: 'bing', consecutiveFailures: 1, restingUntil: T0 + 365 * DAY }));
+    expect(restRemainingMs('bing', T0)).toBe(DAY);
+    // The next failure rewrites the rest within the cap instead of carrying the bad date forward.
+    expect(recordEngineFailure('bing', { reason: 'error' }, T0).restingUntil).toBe(T0 + DAY);
+  });
+
+  it('engine names that differ only in punctuation or case get separate records', () => {
+    // A naive encoding (say "/" to "_", or lower-casing) would merge these, and one engine's rest would silence another.
+    const names = ['a/b', 'a_b', 'A_B', 'a\\b', 'a.b', 'a b', '..', '.', 'ä'];
+    for (const name of names) recordEngineFailure(name, { reason: 'error' }, T0);
+    expect(readdirSync(ledgerDir())).toHaveLength(names.length);
+    for (const name of names) expect(readEngineRecord(name)?.consecutiveFailures, name).toBe(1);
+  });
+
+  it('a failed write throws its own error even when removing the temp file also fails', () => {
+    recordEngineSuccess('bing', T0);
+    rmSync(join(ledgerDir(), 'bing.json'));
+    mkdirSync(join(ledgerDir(), 'bing.json', 'x'), { recursive: true });
+    fsHooks.onRm = (p) => {
+      if (String(p).includes('.tmp-')) throw Object.assign(new Error('cleanup failed'), { code: 'EBUSY' });
+    };
+    let thrown: unknown;
+    try {
+      recordEngineSuccess('bing', T0);
+    } catch (err) {
+      thrown = err;
+    }
+    expect((thrown as NodeJS.ErrnoException | undefined)?.syscall).toBe('rename');
+  });
+});
+
+describe('engine ledger — lock file', () => {
+  const lockPath = () => join(ledgerDir(), 'bing.json.lock');
+  const plantLock = (mtimeMs: number) => {
+    mkdirSync(ledgerDir(), { recursive: true });
+    writeFileSync(lockPath(), 'someone-else');
+    utimesSync(lockPath(), mtimeMs / 1000, mtimeMs / 1000);
+  };
+
+  it('takes over a lock left by a process that died mid-update', () => {
+    plantLock(Date.now() - 10_000);
+    expect(recordEngineFailure('bing', { reason: 'error' }, T0).consecutiveFailures).toBe(1);
+    // Taken over and released: without the takeover the update runs lock-free after 1 s and the dead lock stays.
+    expect(existsSync(lockPath())).toBe(false);
+  });
+
+  it('takes over a lock dated in the future by a skewed clock instead of stalling every update', () => {
+    plantLock(Date.now() + 60 * MIN);
+    recordEngineFailure('bing', { reason: 'error' }, T0);
+    expect(existsSync(lockPath())).toBe(false);
+  });
+
+  it("a holder whose lock was taken over never deletes its successor's lock", () => {
+    fsHooks.onRead = (p) => {
+      if (!String(p).endsWith('bing.json')) return;
+      fsHooks.onRead = undefined;
+      // This holder stalled past the stale threshold; another process judged the lock stale and took it.
+      rmSync(lockPath());
+      writeFileSync(lockPath(), 'successor');
+    };
+    recordEngineFailure('bing', { reason: 'error' }, T0);
+    expect(readFileSync(lockPath(), 'utf8')).toBe('successor');
   });
 });
 
@@ -223,7 +310,7 @@ describe('engine ledger — across processes', () => {
       for (let i = 0; i < ${CYCLES}; i++) {
         L.recordEngineFailure('shared', { reason: i % 2 ? 'timeout' : 'challenge' }, ${T0} + i);
         L.recordEngineFailure('only-${id}', { reason: 'error' }, ${T0} + i);
-        try { JSON.parse(readFileSync(join(L.ledgerDir(), 'shared.json'), 'utf8')); } catch { torn++; }
+        try { JSON.parse(readFileSync(join(${JSON.stringify(ledgerDir())}, 'shared.json'), 'utf8')); } catch { torn++; }
       }
       process.stdout.write(String(torn));`);
     const torn = await Promise.all([writer(0), writer(1)]);
