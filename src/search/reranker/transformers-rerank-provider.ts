@@ -109,6 +109,11 @@ export class TransformersRerankProvider implements RerankProvider {
     env.cacheDir = cacheDir;
 
     const generation = this.loadGeneration;
+    // The model THIS attempt acquired. Tracked per attempt so a failed attempt
+    // can release exactly what it acquired: `acquiredModel` alone is not enough,
+    // because a retry overwrites it and the failed attempt's model would be
+    // left resident with no owner to release it.
+    let attemptModel: Model | null = null;
     // The two halves are tracked separately: the model can finish downloading
     // while the tokenizer is still loading, and a dispose in that window must
     // release the model even though the load never completes.
@@ -119,6 +124,7 @@ export class TransformersRerankProvider implements RerankProvider {
         await this.releaseModel(model);
         throw new Error('reranker disposed during initialization');
       }
+      attemptModel = model;
       this.acquiredModel = model;
       return model;
     });
@@ -137,7 +143,17 @@ export class TransformersRerankProvider implements RerankProvider {
         this.acquiredModel = null;
         return { tokenizer, model };
       })
-      .catch((err: unknown) => {
+      .catch(async (err: unknown) => {
+        // Release what THIS attempt acquired. A tokenizer failure after the
+        // model resolved would otherwise leak the weights: the catch clears
+        // `loadPromise`, the retry overwrites `acquiredModel`, and the failed
+        // attempt's model is then resident with nothing left pointing at it.
+        if (attemptModel) {
+          await this.releaseModel(attemptModel);
+          // Only clear the shared reference if it still points at this
+          // attempt's model — a newer attempt may have replaced it already.
+          if (this.acquiredModel === attemptModel) this.acquiredModel = null;
+        }
         // Only clear the promise this load owns: a newer load may have
         // replaced it while this one was in flight.
         if (this.loadPromiseGeneration === generation) {

@@ -119,4 +119,42 @@ describe('TransformersRerankProvider error wrapping', () => {
     // Releasing twice is a no-op: the ONNX session is torn down once.
     expect(model.dispose).toHaveBeenCalledTimes(1);
   });
+
+  it('releases the model a failed attempt acquired, so a retry cannot leak it', async () => {
+    // WHY: the tokenizer can fail after the model has resolved. The catch
+    // cleared `loadPromise` but `acquiredModel` still pointed at that model,
+    // and the next attempt overwrote it — so the failed attempt's model was
+    // left resident with nothing pointing at it, and a dispose() that landed
+    // while the retry was still pending released only the newer model.
+    const modelA = { dispose: vi.fn(async () => undefined) };
+    const modelB = { dispose: vi.fn(async () => undefined) };
+    const tokenizer = { some: 'tokenizer' };
+
+    // Attempt 1: the model resolves, the tokenizer fails.
+    tk.mockRejectedValueOnce(new Error('tokenizer boom'));
+    mdl.mockResolvedValueOnce(modelA as never);
+    const provider = new TransformersRerankProvider();
+    await expect(provider.warmup()).rejects.toThrow(/tokenizer boom/);
+
+    // Attempt 2: the model resolves, the tokenizer never settles.
+    let releaseTokenizer = () => {};
+    const tokenizerGate = new Promise<void>((r) => { releaseTokenizer = r; });
+    tk.mockImplementation(() => tokenizerGate.then(() => tokenizer) as never);
+    mdl.mockResolvedValueOnce(modelB as never);
+    const warmup = provider.warmup();
+    await new Promise((r) => setTimeout(r, 0));
+
+    // The first attempt's model was released when that attempt failed.
+    expect(modelA.dispose).toHaveBeenCalledTimes(1);
+    // The retry's model is still held — it is the one dispose() must release.
+    expect(modelB.dispose).not.toHaveBeenCalled();
+
+    await provider.dispose();
+    expect(modelB.dispose).toHaveBeenCalledTimes(1);
+    // Releasing the retry's model must not release the failed attempt's again.
+    expect(modelA.dispose).toHaveBeenCalledTimes(1);
+
+    releaseTokenizer();
+    await expect(warmup).rejects.toThrow(/disposed during initialization/);
+  });
 });
