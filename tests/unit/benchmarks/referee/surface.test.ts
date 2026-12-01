@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import {
-  buildSurfaceReport, cleanup, estimateTokens, loadQueries, measureSurface, resultBytes, setRoot, searchOutcome, writeSurfaceReport, type Call,
+  buildSurfaceReport, cleanup, STDERR_CAP, estimateTokens, loadQueries, measureSurface, resultBytes, setRoot, searchOutcome, writeSurfaceReport, type Call,
 } from '../../../../benchmarks/referee/surface.js';
 import { median, percentile } from '../../../../benchmarks/referee/fetch-score.js';
 import { METRICS } from '../../../../benchmarks/referee/gates.js';
@@ -35,6 +35,9 @@ require('readline').createInterface({ input: process.stdin }).on('line', (l) => 
       return send(0);
     }
     if (q === 'crash') process.exit(1);
+    if (q === 'orphan') { require('child_process').spawn(process.execPath, ['-e', "setTimeout(() => process.stderr.write('LATE'), 400)"], { stdio: ['ignore', 'ignore', 'inherit'] }).unref(); process.stderr.write('EARLY '); process.exit(4); }
+    if (q === 'noisy') { process.stderr.write('START' + 'é'.repeat(700000) + 'END', () => process.exit(4)); return; }
+    if (q === 'bye') { process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: m.id, result: { content: [{ type: 'text', text: '{"results":[{}]}' }] } }) + '\\n', () => process.exit(6)); return; }
     if (q === 'die') { process.stderr.write('TypeError: boom at search\\n'); process.exit(3); }
     result = q === 'refuse' ? { content: [{ type: 'text', text: '{"error":"blocked"}' }], isError: true }
       : { content: [{ type: 'text', text: JSON.stringify({ results: q === 'empty' ? [] : [{ title: q.repeat(10) }], engine_warnings: q === 'degraded' ? [{ engine: 'e', code: 'http_4xx' }] : [] }) }] };
@@ -134,14 +137,61 @@ describe('a server that exits mid-run', () => {
   it('states the exit in the report', async () => {
     const r = await measureSurface(buildDir, join(root, 'run'), qs, { timeoutMs: 10_000 });
     const report = buildSurfaceReport('run-x', buildDir, r);
-    expect(report.notes?.join('\n')).toMatch(/server exited .*q1.*code 3/i);
+    expect(report.serverExit).toMatch(/server exited .*q1.*code 3/i);
     const md = readFileSync(join(writeSurfaceReport(join(root, 'runs'), report), 'report.md'), 'utf8');
     expect(md).toMatch(/server exited .*q1.*code 3/i);
+  });
+  it('names a server that ends at startup, and blames no search', async () => {
+    writeFileSync(join(buildDir, 'index.js'), 'process.exit(5);');
+    const r = await measureSurface(buildDir, join(root, 'run'), qs, { timeoutMs: 10_000 });
+    expect(r.serverExit).toEqual({ code: 5, signal: null, atStartup: true });
+    const report = buildSurfaceReport('run-st', buildDir, r);
+    expect(report.serverExit).toMatch(/^Server exited at startup: exit code 5, signal none$/);
+    expect(report.tasks.filter((t) => /exited during/.test(t.detail ?? ''))).toEqual([]);
+  });
+  it('names a server that ends between searches, and blames no search', async () => {
+    const r = await measureSurface(buildDir, join(root, 'run'), ['bye', 'after', 'again'].map((query, i) => ({ id: `q${i}`, query })), { timeoutMs: 10_000, gapMs: 500 });
+    expect(r.searches.map((s) => s.outcome)).toEqual(['ok', 'no-response', 'no-response']);
+    expect(r.serverExit).toEqual({ code: 6, signal: null });
+    const report = buildSurfaceReport('run-bt', buildDir, r);
+    expect(report.serverExit).toMatch(/^Server exited between searches: exit code 6/);
+    expect(report.tasks.filter((t) => /exited during/.test(t.detail ?? ''))).toEqual([]);
+    expect(report.tasks.find((t) => t.taskId === 'q1')?.detail).toBe('failed: server already exited');
+  });
+  it('puts the exit in its own section and the blamed row alone carries it', async () => {
+    const r = await measureSurface(buildDir, join(root, 'run'), qs, { timeoutMs: 10_000 });
+    const report = buildSurfaceReport('run-sec', buildDir, r);
+    expect(report.tasks.filter((t) => /exited during q1/.test(t.detail ?? '')).map((t) => t.taskId)).toEqual(['q1']);
+    expect(report.tasks.find((t) => t.taskId === 'q2')?.detail).toBe('failed: server already exited');
+    const md = readFileSync(join(writeSurfaceReport(join(root, 'runs'), report, r.serverStderr), 'report.md'), 'utf8');
+    expect(md).toMatch(/## Server exited\n\nServer exited during q1: exit code 3, signal none; the server's stderr is in server-stderr.log\n/);
+    expect(md.indexOf('## Server exited')).toBeLessThan(md.indexOf('## Method'));
+    expect(md.match(/## Method/g)).toHaveLength(1);
+  });
+  it('mentions the stderr file only when one was kept', async () => {
+    const r = await measureSurface(buildDir, join(root, 'run'), [{ id: 'q0', query: 'crash' }], { timeoutMs: 10_000 });
+    expect(r.serverStderr).toBeUndefined();
+    expect(buildSurfaceReport('run-q', buildDir, r).serverExit).toBe('Server exited during q0: exit code 1, signal none');
+  });
+  it('prints a Windows crash code in hex', () => {
+    const r = buildSurfaceReport('run-h', buildDir, { toolsList: { ...call('tools-list', 'ok', 1), toolCount: 1 }, searches: [], serverExit: { code: 3221225477, signal: null } });
+    expect(r.serverExit).toBe('Server exited between searches: exit code 3221225477 (0xC0000005), signal none');
+  });
+  it('waits for the close event, so output a server child writes just after the exit is kept', async () => {
+    const r = await measureSurface(buildDir, join(root, 'run'), [{ id: 'q0', query: 'orphan' }], { timeoutMs: 10_000 });
+    expect(r.serverStderr).toBe('EARLY LATE');
+  });
+  it('caps stderr at 1 MB counted in bytes, cut on a character boundary', async () => {
+    const r = await measureSurface(buildDir, join(root, 'run'), [{ id: 'q0', query: 'noisy' }], { timeoutMs: 10_000 });
+    expect(Buffer.byteLength(r.serverStderr ?? '')).toBeLessThanOrEqual(STDERR_CAP);
+    expect(Buffer.byteLength(r.serverStderr ?? '')).toBeGreaterThan(STDERR_CAP - 4);
+    expect(r.serverStderr).not.toContain('START');
+    expect(r.serverStderr).not.toContain('\ufffd');
   });
   it('is silent about exits when the server stays up, and writes no stderr file when it said nothing', async () => {
     const r = await measureSurface(buildDir, join(root, 'run'), qs.slice(0, 1), { timeoutMs: 5000 });
     expect(r.serverExit).toBeUndefined();
-    expect(buildSurfaceReport('run-y', buildDir, r).notes).toBeUndefined();
+    expect(buildSurfaceReport('run-y', buildDir, r).serverExit).toBeUndefined();
     expect(existsSync(join(writeSurfaceReport(join(root, 'runs'), buildSurfaceReport('run-y', buildDir, r), r.serverStderr), 'server-stderr.log'))).toBe(false);
   });
 });
@@ -196,6 +246,7 @@ describe('cleanup', () => {
     expect(alive(child.pid)).toBe(false);
     expect(existsSync(runRoot)).toBe(false);
     const r = await run;
+    expect(r.serverExit).toBeUndefined();
     expect(r.searches.map((s) => s.id)).toEqual(['q0']);
     setRoot(root);
   }, 30_000);

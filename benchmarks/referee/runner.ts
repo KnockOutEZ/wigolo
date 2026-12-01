@@ -221,6 +221,7 @@ export function renderMarkdown(r: Report): string {
     `- Set: ${r.set}`, `- Date: ${r.date}`, `- Version: ${r.version}`,
     `- Machine: ${r.machine.os} ${r.machine.arch}, node ${r.machine.node}, ${r.machine.cpus} cpus`,
     `- Passed: ${r.summary.passed}/${r.summary.total}`, ...scores, '',
+    ...(r.serverExit ? ['## Server exited', '', r.serverExit, ''] : []),
     ...(r.notes?.length ? ['## Method', '', ...r.notes.map((n) => `- ${n}`), ''] : []),
     ...(deadWarning(r) ? [`**${deadWarning(r)}**`, ''] : []),
     `| Task | Result | Exit | ms |${scored ? ' Outcome |' : ''}`, `| --- | --- | --- | --- |${scored ? ' --- |' : ''}`, ...rows, '',
