@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { resetConfig } from '../../../../src/config.js';
 import { initDatabase, closeDatabase } from '../../../../src/cache/db.js';
+import { cacheSearchResults } from '../../../../src/cache/store.js';
 import { runSearxngSearch } from '../../../../src/search/legacy/searxng-orchestrator.js';
 import type { SmartRouter } from '../../../../src/fetch/router.js';
 import type { RawSearchResult, SearchEngine } from '../../../../src/types.js';
@@ -62,5 +63,38 @@ describe('legacy search does not read result pages by default', () => {
       { engines: engines(), router: router as unknown as SmartRouter },
     );
     expect(router.fetch).toHaveBeenCalled();
+  });
+
+  // WHY: this backend's cache key is the query text alone. Before, a default
+  // search read pages and so never used the cache-hit path; now it does. A hit
+  // must still honour the request's filters and must not hand back page text.
+  it('a cache hit still applies include_domains', async () => {
+    const router = routerSpy();
+    const first = engines();
+    await runSearxngSearch({ query: 'rust ownership borrowing' }, { engines: first, router: router as unknown as SmartRouter });
+
+    const r = await runSearxngSearch(
+      { query: 'rust ownership borrowing', include_domains: ['example2.com'] },
+      { engines: engines(), router: router as unknown as SmartRouter },
+    );
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(r.data.results.length).toBeGreaterThan(0);
+    for (const x of r.data.results) expect(new URL(x.url).hostname).toBe('example2.com');
+  });
+
+  it('a cache hit without include_content returns no page text', async () => {
+    cacheSearchResults('rust ownership cached', [
+      { ...hits[0], markdown_content: 'PAGE BODY FROM AN EARLIER READ', content_truncated: true },
+    ], ['bing']);
+    const r = await runSearxngSearch(
+      { query: 'rust ownership cached', mode: 'cache' },
+      { engines: engines(), router: routerSpy() as unknown as SmartRouter },
+    );
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(r.data.results[0].cached).toBe(true);
+    expect(JSON.stringify(r.data)).not.toContain('PAGE BODY FROM AN EARLIER READ');
+    expect(r.data.results[0].content_truncated).toBeUndefined();
   });
 });

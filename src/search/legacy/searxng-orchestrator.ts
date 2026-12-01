@@ -95,6 +95,18 @@ function legacyEngineCounts(attempted: number, errors: string[]): EngineCounts {
   return { total: Math.max(attempted, failed), failed };
 }
 
+// The cache key is the query text alone, so a hit must re-apply the request's
+// filters, and a call that does not read pages must not get stored page text.
+function cachedForRequest(results: SearchResultItem[], input: SearchInput): SearchResultItem[] {
+  return applyAllFilters(results, {
+    includeDomains: input.include_domains,
+    excludeDomains: input.exclude_domains,
+    fromDate: input.from_date,
+    toDate: input.to_date,
+    category: input.category,
+  }).map(({ markdown_content, fetch_failed, content_truncated, content_from_snippet, ...rest }) => rest);
+}
+
 export async function runSearxngSearch(
   input: SearchInput,
   ctx: SearchContext,
@@ -213,12 +225,13 @@ export async function runSearxngSearch(
     const cached = input.force_refresh
       ? null
       : getCachedSearchResults(cacheKey, { staleMaxSeconds });
-    if (cached && !includeContent) {
+    const servable = cached && !includeContent ? cachedForRequest(cached.results, input) : [];
+    if (cached && servable.length > 0) {
       log.info('serving multi-query search results from cache', {
         queries: normalizedQueries,
         stale: cached.stale ?? false,
       });
-      const stamped: SearchResultItem[] = cached.results.slice(0, maxResults).map(r => ({
+      const stamped: SearchResultItem[] = servable.slice(0, maxResults).map(r => ({
         ...r,
         cached: true,
         cached_at: cached.searched_at,
@@ -422,12 +435,13 @@ export async function runSearxngSearch(
   const cached = input.force_refresh
     ? null
     : getCachedSearchResults(queryStr, { staleMaxSeconds });
-  if (cached && !includeContent) {
+  const servable = cached && !includeContent ? cachedForRequest(cached.results, input) : [];
+  if (cached && servable.length > 0) {
     log.info('serving search results from cache', {
       query: queryStr,
       stale: cached.stale ?? false,
     });
-    const stamped: SearchResultItem[] = cached.results.slice(0, maxResults).map(r => ({
+    const stamped: SearchResultItem[] = servable.slice(0, maxResults).map(r => ({
       ...r,
       cached: true,
       cached_at: cached.searched_at,
