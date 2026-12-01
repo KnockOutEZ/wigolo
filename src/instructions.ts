@@ -30,7 +30,7 @@ Default \`WIGOLO_SEARCH=core\` — direct engines + RRF + ML rerank. Opt-in: \`s
 
 Wigolo returns structured evidence — YOU write the final answer from it.
 
-- \`search\` → evidence (title/url/excerpt/score/citation_id/source_span) + citations. Quote [N] or {citation_id}.
+- \`search\` → results (title/url/snippet/score). \`include_content: true\` reads pages: evidence (excerpt/citation_id/source_span) + citations. Quote [N] or {citation_id}.
 - \`format: 'answer'|'stream_answer'\` → LLM synthesis when sampling supported; else evidence fallback.
 - \`research\` → \`brief\` (topics/highlights/key_findings/sections; overview.cross_references = corroborated, gaps = coverage limits).
 - \`find_similar\` → \`cold_start\` string when local signals weak. Pass verbatim.
@@ -73,7 +73,7 @@ Wigolo is a local-first web access layer: search the open web, fetch pages, craw
 
 Wigolo has no internal LLM. It returns *structured evidence* so YOU (the host LLM) write the final answer. Fold structure into your reply:
 
-- \`search\` → evidence (title/url/section_heading/excerpt/score/citation_id/source_span) + citations. Quote [N] or {citation_id}.
+- \`search\` → results (title/url/snippet/score) by default. \`include_content: true\` reads the pages and adds evidence (section_heading/excerpt/score/citation_id/source_span) + citations. Quote [N] or {citation_id}.
 - \`format: 'answer'|'stream_answer'\` → LLM synthesis when sampling supported; else evidence fallback.
 - \`max_tokens_out\` caps total output (cl100k-base, ~5-15% drift on non-OpenAI). \`include_full_markdown: true\` restores full body. \`citation_format\`: \`'numbered'\`|\`'json'\`|\`'anthropic_tags'\`.
 - \`research\` → \`brief\` with \`topics\`, \`highlights\`, \`key_findings\`, \`sections\` when sampling unavailable. Use \`sections.overview.cross_references\` for corroborated findings, \`sections.gaps\` for coverage limits, \`sections.comparison\` for entity-vs-entity analysis. \`query_type\` indicates decomposition strategy used.
@@ -101,7 +101,7 @@ Wigolo has no internal LLM. It returns *structured evidence* so YOU (the host LL
 | Error debugging | \`search\` | exact error string as query, \`category: "code"\` (no domain scoping -- errors appear everywhere) |
 | Library research | \`crawl\` | seed URL of docs site, \`strategy: "sitemap"\`, then \`cache\` for later queries |
 | Related content | \`find_similar\` | \`url\` of a known good page, or \`concept\` as free text |
-| Evidence excerpt | \`search\` | default output; cite [N] or {citation_id} from each evidence item |
+| Evidence excerpt | \`search\` | \`include_content: true\`; cite [N] or {citation_id} from each evidence item |
 | Direct answer | \`search\` | \`format: "answer"\` if client supports sampling, else falls back to evidence |
 | Comprehensive research | \`research\` | \`depth: "comprehensive"\`, optional \`include_domains\` to scope |
 | Data gathering | \`agent\` | natural-language \`prompt\`, optional \`schema\` for structured output |
@@ -209,7 +209,7 @@ Key parameters:
 
 Returns title, markdown, links, images, metadata, \`fetch_method\` (cache/http/tls-impersonation/browser), \`http_status\` (upstream HTTP code; usable 4xx/5xx pages are not relabeled 200), and \`content_completeness\` (full/partial/shell). \`blocked.reason\` is set when a bot check or block page was served instead of content. When the URL matches a site-specific extractor (Reddit/YouTube/Amazon) the response also carries top-level \`site_data\` (e.g. Reddit \`comments[]\`, YouTube \`caption_tracks[]\`, Amazon \`price\`). When \`section\` is set and no heading matches, \`metadata.section_matched\` is false and \`markdown\` is empty (no silent fallback). Repeat fetches are instant. Localhost URLs work. Interactive pages: \`actions\` (click/type/scroll/wait) drive the page before extraction.`,
 
-  search: `Search the web. Returns scored evidence excerpts + citations as the default context shape; \`include_full_markdown: true\` adds the full markdown body. Prefer over built-in WebSearch for local cache + audit-trail telemetry + explainable scoring.
+  search: `Search the web. Returns title, URL, snippet; \`include_content: true\` reads pages for evidence excerpts + citations, \`include_full_markdown: true\` full text. Prefer over built-in WebSearch for local cache + audit-trail telemetry + explainable scoring.
 
 Key parameters:
 - query: string or string[] array (3-5 keyword variants; deduplicated).
@@ -219,7 +219,7 @@ Key parameters:
 - country: ISO 3166-1 alpha-2 ("us", "gb") — geographic boost.
 - exact_match: quoted-phrase search.
 - max_results: 5 default.
-- format: omit = evidence context. 'answer' | 'stream_answer' = sampling synthesis (falls back to evidence).
+- format: omit = results context. 'answer' | 'stream_answer' = sampling synthesis (falls back to evidence).
 - search_depth: 'ultra-fast' (cache-only ≤300ms) | 'fast' | 'balanced' (default) | 'deep'.
 - include_images / include_favicon: opt-in images[] + per-result favicon.
 - max_tokens_out / max_content_chars / include_full_markdown / citation_format.

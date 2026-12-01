@@ -38,6 +38,9 @@ Multi-engine web search with ML reranking, explainable scoring, and per-engine t
 // Sub-second budget — cache-only
 { "query": "react hooks", "search_depth": "ultra-fast" }
 
+// Read the top pages and return evidence excerpts
+{ "query": "react server components caching", "include_content": true, "max_fetches": 3 }
+
 // Direct-answer synthesis
 { "query": "RSC vs SSR differences", "format": "answer" }
 
@@ -51,8 +54,8 @@ Multi-engine web search with ML reranking, explainable scoring, and per-engine t
 |-----------|------|---------|-------------|
 | `query` | string or string[] | required | Array of 3-5 keyword variants for breadth |
 | `max_results` | number | 5 | 3 for focused, 10+ for research (cap 20) |
-| `max_fetches` | number | = max_results | Cap how many top results get full content fetched; lower (e.g. 3) to keep listings cheap |
-| `include_content` | boolean | true | Fetch full page content for results |
+| `max_fetches` | number | = max_results | With `include_content`, cap how many top results get their page read; lower (e.g. 3) to keep it cheap |
+| `include_content` | boolean | false | Read the result pages and return evidence excerpts from them. Off by default: a search returns title, URL and snippet |
 | `content_max_chars` | number | 30000 | Max chars per result content at extraction |
 | `max_total_chars` | number | 50000 | Max total chars across all results |
 | `include_domains` | string[] | none | ALWAYS for framework/library queries |

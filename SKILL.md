@@ -100,12 +100,12 @@ Tip: `section` is much cheaper than reading the full page. Repeat fetches of the
 
 ### search
 
-Search the web and return extracted markdown per result. Use when you don't have a URL yet.
+Search the web and return title, URL and snippet per result. Use when you don't have a URL yet. Set `include_content: true` to read the result pages too.
 
 Parameters:
 - `query` (string OR `string[]`, required) — array runs variants in parallel and dedupes
 - `max_results`: number (default `5`, cap `20`)
-- `include_content`: boolean (default `true`)
+- `include_content`: boolean (default `false`): read the result pages and return their text
 - `content_max_chars`: number (default `30000`)
 - `max_total_chars`: number (default `50000`)
 - `time_range`: `"day"` | `"week"` | `"month"` | `"year"`
