@@ -54,6 +54,10 @@ describe('legacy search does not read result pages by default', () => {
     if (!r.ok) return;
     expect(r.data.results.length).toBeGreaterThan(0);
     expect(router.fetch).not.toHaveBeenCalled();
+    // Evidence and citations come from page text; with no pages read the
+    // reply is the result list alone, as on the default backend.
+    expect(r.data.evidence).toBeUndefined();
+    expect(r.data.citations).toBeUndefined();
   });
 
   it('include_content: true asks the router for the pages', async () => {

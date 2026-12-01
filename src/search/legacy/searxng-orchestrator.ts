@@ -269,7 +269,7 @@ export async function runSearxngSearch(
           }
         }
         stripMarkdownBodiesForAnswerMode(input, output.results);
-      } else if (output.results.length > 0 && mode !== 'cache') {
+      } else if (includeContent && output.results.length > 0 && mode !== 'cache') {
         await applyEvidenceDefault(input, output, output.results, displayQuery);
       }
       return withSearchStatus({ ok: true, data: output });
@@ -420,7 +420,7 @@ export async function runSearxngSearch(
         }
       }
       stripMarkdownBodiesForAnswerMode(input, results);
-    } else if (results.length > 0 && mode !== 'cache') {
+    } else if (includeContent && results.length > 0 && mode !== 'cache') {
       await applyEvidenceDefault(input, output, results, displayQuery);
     }
     return withSearchStatus({ ok: true, data: output }, legacyEngineCounts(attempted, errors));
@@ -478,7 +478,7 @@ export async function runSearxngSearch(
         }
       }
       stripMarkdownBodiesForAnswerMode(input, output.results);
-    } else if (output.results.length > 0 && mode !== 'cache') {
+    } else if (includeContent && output.results.length > 0 && mode !== 'cache') {
       await applyEvidenceDefault(input, output, output.results, queryStr);
     }
     return withSearchStatus({ ok: true, data: output });
@@ -651,7 +651,7 @@ export async function runSearxngSearch(
       }
     }
     stripMarkdownBodiesForAnswerMode(input, results);
-  } else if (results.length > 0 && mode !== 'cache') {
+  } else if (includeContent && results.length > 0 && mode !== 'cache') {
     await applyEvidenceDefault(input, output, results, queryStr);
   }
   return withSearchStatus({ ok: true, data: output }, legacyEngineCounts(effectiveEngines.length, errors));
