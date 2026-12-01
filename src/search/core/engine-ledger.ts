@@ -11,7 +11,8 @@ import { closeSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statS
 import { join } from 'node:path';
 import { getConfig } from '../../config.js';
 
-export type EngineFailureReason = 'challenge' | 'rate-limit' | 'timeout' | 'error';
+const REASONS = ['challenge', 'rate-limit', 'timeout', 'error'] as const;
+export type EngineFailureReason = (typeof REASONS)[number];
 
 export interface EngineRecord {
   engine: string;
@@ -51,6 +52,10 @@ function recordPath(engine: string): string {
   return join(ledgerDir(), `${safe}.json`);
 }
 
+function isTime(v: unknown): boolean {
+  return typeof v === 'number' && Number.isFinite(v) && v >= 0;
+}
+
 export function readEngineRecord(engine: string): EngineRecord | undefined {
   let raw: unknown;
   try {
@@ -64,9 +69,10 @@ export function readEngineRecord(engine: string): EngineRecord | undefined {
     r.engine !== engine ||
     !Number.isSafeInteger(r.consecutiveFailures) ||
     (r.consecutiveFailures as number) < 0 ||
-    typeof r.restingUntil !== 'number' ||
-    !Number.isFinite(r.restingUntil) ||
-    r.restingUntil < 0
+    !isTime(r.restingUntil) ||
+    (r.lastSuccessAt !== undefined && !isTime(r.lastSuccessAt)) ||
+    (r.lastFailureAt !== undefined && !isTime(r.lastFailureAt)) ||
+    (r.reason !== undefined && !REASONS.includes(r.reason))
   ) {
     return undefined;
   }

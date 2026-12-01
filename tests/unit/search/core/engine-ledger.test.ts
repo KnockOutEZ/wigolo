@@ -124,12 +124,15 @@ describe('engine ledger — rest periods', () => {
     expect(recordEngineFailure('bing', { reason: 'error' }, T0).consecutiveFailures).toBe(1);
   });
 
-  it('a record with impossible numbers reads as no record, so a streak never starts below one', () => {
+  it('a record with impossible values reads as no record, so a streak never starts below one', () => {
     for (const bad of [
       { engine: 'bing', consecutiveFailures: -2, restingUntil: 0 },
       { engine: 'bing', consecutiveFailures: 1.5, restingUntil: 0 },
       { engine: 'bing', consecutiveFailures: 1, restingUntil: -5 },
       { engine: 'bing', consecutiveFailures: 1, restingUntil: 'soon' },
+      { engine: 'bing', consecutiveFailures: 1, restingUntil: 0, lastFailureAt: 'yesterday' },
+      { engine: 'bing', consecutiveFailures: 0, restingUntil: 0, lastSuccessAt: -1 },
+      { engine: 'bing', consecutiveFailures: 1, restingUntil: 0, reason: 'typo' },
     ]) {
       mkdirSync(ledgerDir(), { recursive: true });
       writeFileSync(join(ledgerDir(), 'bing.json'), JSON.stringify(bad));
