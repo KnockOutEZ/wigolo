@@ -28,7 +28,7 @@ try {
 }
 const runId = args.run ?? `surface-${new Date().toISOString().replace(/[:.]/g, '-')}`;
 const report = buildSurfaceReport(runId, buildDir, result);
-const dir = writeSurfaceReport(join(here, 'runs'), report);
+const dir = writeSurfaceReport(join(here, 'runs'), report, result.serverStderr);
 for (const [k, v] of Object.entries(report.summary)) if (k.startsWith('surface.')) process.stdout.write(`${k}: ${v}\n`);
 process.stdout.write(`${TOKEN_RULE}\n${report.summary.passed}/${report.summary.total} calls returned results -> ${dir}\n`);
 process.exit(report.summary.failed ? 1 : 0);
