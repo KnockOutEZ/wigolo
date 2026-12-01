@@ -69,6 +69,15 @@ describe('legacy search does not read result pages by default', () => {
     expect(router.fetch).toHaveBeenCalled();
   });
 
+  it('an image search does not read pages even with include_content: true', async () => {
+    const router = routerSpy();
+    await runSearxngSearch(
+      { query: 'rust ownership diagram', category: 'images', include_content: true },
+      { engines: engines(), router: router as unknown as SmartRouter },
+    );
+    expect(router.fetch).not.toHaveBeenCalled();
+  });
+
   // WHY: this backend's cache key is the query text alone. Before, a default
   // search read pages and so never used the cache-hit path; now it does. A hit
   // must still honour the request's filters and must not hand back page text.

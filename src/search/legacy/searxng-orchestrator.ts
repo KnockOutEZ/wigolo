@@ -156,8 +156,10 @@ export async function runSearxngSearch(
   }
 
   const maxResults = Math.min(input.max_results ?? DEFAULT_MAX_RESULTS, MAX_RESULTS_CAP);
+  // An image result's url is its source page, not the asset; never read it.
   const includeContent =
-    input.include_content ?? (input.format === 'answer' || input.format === 'stream_answer');
+    (input.include_content ?? (input.format === 'answer' || input.format === 'stream_answer')) &&
+    input.category !== 'images';
   const contentMaxChars = input.content_max_chars ?? DEFAULT_CONTENT_MAX_CHARS;
   const maxContentChars = input.max_content_chars;
   const maxTotalChars = input.max_total_chars ?? DEFAULT_MAX_TOTAL_CHARS;
