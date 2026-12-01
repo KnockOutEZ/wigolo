@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { spawn } from 'node:child_process';
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -124,6 +124,38 @@ describe('engine ledger — rest periods', () => {
     expect(recordEngineFailure('bing', { reason: 'error' }, T0).consecutiveFailures).toBe(1);
   });
 
+  it('a record with impossible numbers reads as no record, so a streak never starts below one', () => {
+    for (const bad of [
+      { engine: 'bing', consecutiveFailures: -2, restingUntil: 0 },
+      { engine: 'bing', consecutiveFailures: 1.5, restingUntil: 0 },
+      { engine: 'bing', consecutiveFailures: 1, restingUntil: -5 },
+      { engine: 'bing', consecutiveFailures: 1, restingUntil: 'soon' },
+    ]) {
+      mkdirSync(ledgerDir(), { recursive: true });
+      writeFileSync(join(ledgerDir(), 'bing.json'), JSON.stringify(bad));
+      expect(readEngineRecord('bing'), JSON.stringify(bad)).toBeUndefined();
+    }
+    expect(recordEngineFailure('bing', { reason: 'error' }, T0).consecutiveFailures).toBe(1);
+  });
+
+  it('a later failure never shortens a rest already in force, but Retry-After still sets it exactly', () => {
+    // A challenge rests the engine; a request already in flight then times out. The rest must hold.
+    recordEngineFailure('duckduckgo', { reason: 'challenge' }, T0);
+    const after = recordEngineFailure('duckduckgo', { reason: 'timeout' }, T0 + 1000);
+    expect(after.reason).toBe('timeout');
+    expect(after.restingUntil).toBe(T0 + 10 * MIN);
+    expect(recordEngineFailure('duckduckgo', { reason: 'rate-limit', retryAfterMs: 5000 }, T0 + 2000).restingUntil).toBe(T0 + 7000);
+  });
+
+  it('a failed write leaves no temporary file behind', () => {
+    recordEngineSuccess('bing', T0);
+    // A directory where the record file goes makes the rename fail on every platform.
+    rmSync(join(ledgerDir(), 'bing.json'));
+    mkdirSync(join(ledgerDir(), 'bing.json', 'x'), { recursive: true });
+    expect(() => recordEngineSuccess('bing', T0)).toThrow();
+    expect(readdirSync(ledgerDir()).sort()).toEqual(['bing.json']);
+  });
+
   it('engine names cannot escape the ledger directory', () => {
     recordEngineFailure('../../evil/name', { reason: 'error' }, T0);
     const files = readdirSync(ledgerDir());
@@ -159,7 +191,7 @@ function runChild(script: string): Promise<string> {
     p.stdout.on('data', (d) => (out += String(d)));
     p.stderr.on('data', (d) => (err += String(d)));
     p.on('error', reject);
-    p.on('exit', (code) => (code === 0 ? resolve(out) : reject(new Error(`child exited ${code}: ${err}`))));
+    p.on('close', (code) => (code === 0 ? resolve(out) : reject(new Error(`child exited ${code}: ${err}`))));
   });
 }
 
@@ -177,7 +209,7 @@ describe('engine ledger — across processes', () => {
     expect(rest).toBe(9 * MIN);
   }, 30_000);
 
-  it('two processes writing at once leave a readable ledger with every engine present', async () => {
+  it('two processes writing at once leave a readable ledger with no update lost', async () => {
     const CYCLES = 150;
     // Each writer also reads the shared file raw while the other writes it: a
     // torn (half-written) record would fail JSON.parse mid-race, not just at the end.
@@ -187,7 +219,6 @@ describe('engine ledger — across processes', () => {
       let torn = 0;
       for (let i = 0; i < ${CYCLES}; i++) {
         L.recordEngineFailure('shared', { reason: i % 2 ? 'timeout' : 'challenge' }, ${T0} + i);
-        if (i % 5 === 0) L.recordEngineSuccess('shared', ${T0} + i);
         L.recordEngineFailure('only-${id}', { reason: 'error' }, ${T0} + i);
         try { JSON.parse(readFileSync(join(L.ledgerDir(), 'shared.json'), 'utf8')); } catch { torn++; }
       }
@@ -200,6 +231,8 @@ describe('engine ledger — across processes', () => {
     for (const f of files) expect(() => JSON.parse(readFileSync(join(ledgerDir(), f), 'utf8'))).not.toThrow();
     expect(readEngineRecord('only-0')?.consecutiveFailures).toBe(CYCLES);
     expect(readEngineRecord('only-1')?.consecutiveFailures).toBe(CYCLES);
-    expect(readEngineRecord('shared')?.engine).toBe('shared');
+    // Both processes hammer the same engine: a lost update would drop failures,
+    // and with them a challenge rest that one process had just recorded.
+    expect(readEngineRecord('shared')?.consecutiveFailures).toBe(2 * CYCLES);
   }, 60_000);
 });

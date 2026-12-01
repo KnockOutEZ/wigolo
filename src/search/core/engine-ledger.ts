@@ -2,13 +2,12 @@
 // `<dataDir>/engine-health/`, so a rest learned in one process (a CLI call, the
 // MCP server, the daemon) holds in the next.
 //
-// One file per engine, each replaced by an atomic rename: a reader always sees
-// a whole record, and two processes recording different engines never touch
-// the same file. Two processes recording the SAME engine at the same instant
-// race read-modify-write and the later write wins; both are fresh observations
-// of that engine, so the cost is at most one missed step of back-off.
+// Each update runs under a per-engine lock file, so two processes recording the
+// same engine never lose each other's failure (and with it a rest). The record
+// is replaced by an atomic rename, so a lock-free reader always sees a whole
+// record.
 
-import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { closeSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { getConfig } from '../../config.js';
 
@@ -37,6 +36,9 @@ const BACKOFF_THRESHOLD = 3;
 const BACKOFF_BASE_MS = 60_000;
 const BACKOFF_MAX_MS = 30 * 60_000;
 const RETRY_AFTER_MAX_MS = 24 * 60 * 60_000;
+/** A lock older than this was left by a process that died mid-update. */
+const LOCK_STALE_MS = 2_000;
+const LOCK_WAIT_MS = 1_000;
 
 export function ledgerDir(): string {
   return join(getConfig().dataDir, 'engine-health');
@@ -57,7 +59,15 @@ export function readEngineRecord(engine: string): EngineRecord | undefined {
     return undefined;
   }
   const r = raw as Partial<EngineRecord> | null;
-  if (!r || r.engine !== engine || typeof r.consecutiveFailures !== 'number' || typeof r.restingUntil !== 'number') {
+  if (
+    !r ||
+    r.engine !== engine ||
+    !Number.isSafeInteger(r.consecutiveFailures) ||
+    (r.consecutiveFailures as number) < 0 ||
+    typeof r.restingUntil !== 'number' ||
+    !Number.isFinite(r.restingUntil) ||
+    r.restingUntil < 0
+  ) {
     return undefined;
   }
   return r as EngineRecord;
@@ -65,20 +75,63 @@ export function readEngineRecord(engine: string): EngineRecord | undefined {
 
 function writeRecord(record: EngineRecord): void {
   const path = recordPath(record.engine);
-  mkdirSync(ledgerDir(), { recursive: true });
   const tmp = `${path}.tmp-${process.pid}-${Math.random().toString(36).slice(2)}`;
-  writeFileSync(tmp, JSON.stringify(record), 'utf8');
-  for (let attempt = 0; ; attempt++) {
-    try {
-      renameSync(tmp, path);
-      return;
-    } catch (err) {
-      // Windows refuses to replace a file another process has open for a moment.
-      const code = (err as NodeJS.ErrnoException).code;
-      if (attempt >= 20 || (code !== 'EPERM' && code !== 'EACCES' && code !== 'EBUSY')) {
-        rmSync(tmp, { force: true });
-        throw err;
+  try {
+    writeFileSync(tmp, JSON.stringify(record), 'utf8');
+    for (let attempt = 0; ; attempt++) {
+      try {
+        renameSync(tmp, path);
+        return;
+      } catch (err) {
+        // Windows refuses to replace a file another process has open for a moment.
+        const code = (err as NodeJS.ErrnoException).code;
+        if (attempt >= 20 || (code !== 'EPERM' && code !== 'EACCES' && code !== 'EBUSY')) throw err;
       }
+    }
+  } finally {
+    rmSync(tmp, { force: true });
+  }
+}
+
+function sleepSync(ms: number): void {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+// Holds the engine's lock file for the read-compute-write. Waits are
+// microseconds in practice. If the lock cannot be had within LOCK_WAIT_MS the
+// update runs anyway: a health record must never stall a search.
+function withEngineLock<T>(engine: string, update: () => T): T {
+  mkdirSync(ledgerDir(), { recursive: true });
+  const lock = `${recordPath(engine)}.lock`;
+  const deadline = Date.now() + LOCK_WAIT_MS;
+  let fd: number | undefined;
+  while (fd === undefined) {
+    try {
+      fd = openSync(lock, 'wx');
+    } catch (err) {
+      // EPERM: Windows reports a lock file pending deletion this way.
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code !== 'EEXIST' && code !== 'EPERM') throw err;
+      let age = 0;
+      try {
+        age = Date.now() - statSync(lock).mtimeMs;
+      } catch {
+        continue;
+      }
+      if (age > LOCK_STALE_MS) {
+        rmSync(lock, { force: true });
+        continue;
+      }
+      if (Date.now() > deadline) break;
+      sleepSync(1);
+    }
+  }
+  try {
+    return update();
+  } finally {
+    if (fd !== undefined) {
+      closeSync(fd);
+      rmSync(lock, { force: true });
     }
   }
 }
@@ -89,35 +142,45 @@ function backoffMs(consecutiveFailures: number): number {
 }
 
 export function recordEngineFailure(engine: string, failure: EngineFailure, now = Date.now()): EngineRecord {
-  const prev = readEngineRecord(engine);
-  const consecutiveFailures = (prev?.consecutiveFailures ?? 0) + 1;
-  let restMs = backoffMs(consecutiveFailures);
-  if (failure.reason === 'challenge') restMs = Math.max(restMs, CHALLENGE_REST_MS);
-  if (failure.retryAfterMs !== undefined) restMs = Math.min(failure.retryAfterMs, RETRY_AFTER_MAX_MS);
-  const record: EngineRecord = {
-    engine,
-    ...(prev?.lastSuccessAt !== undefined ? { lastSuccessAt: prev.lastSuccessAt } : {}),
-    lastFailureAt: now,
-    reason: failure.reason,
-    consecutiveFailures,
-    restingUntil: restMs > 0 ? now + restMs : 0,
-  };
-  writeRecord(record);
-  return record;
+  return withEngineLock(engine, () => {
+    const prev = readEngineRecord(engine);
+    const consecutiveFailures = (prev?.consecutiveFailures ?? 0) + 1;
+    let restingUntil: number;
+    if (failure.retryAfterMs !== undefined) {
+      restingUntil = now + Math.min(failure.retryAfterMs, RETRY_AFTER_MAX_MS);
+    } else {
+      let restMs = backoffMs(consecutiveFailures);
+      if (failure.reason === 'challenge') restMs = Math.max(restMs, CHALLENGE_REST_MS);
+      // A failure never shortens a rest already in force.
+      restingUntil = Math.max(prev?.restingUntil ?? 0, restMs > 0 ? now + restMs : 0);
+    }
+    const record: EngineRecord = {
+      engine,
+      ...(prev?.lastSuccessAt !== undefined ? { lastSuccessAt: prev.lastSuccessAt } : {}),
+      lastFailureAt: now,
+      reason: failure.reason,
+      consecutiveFailures,
+      restingUntil,
+    };
+    writeRecord(record);
+    return record;
+  });
 }
 
 export function recordEngineSuccess(engine: string, now = Date.now()): EngineRecord {
-  const prev = readEngineRecord(engine);
-  const record: EngineRecord = {
-    engine,
-    lastSuccessAt: now,
-    ...(prev?.lastFailureAt !== undefined ? { lastFailureAt: prev.lastFailureAt } : {}),
-    ...(prev?.reason !== undefined ? { reason: prev.reason } : {}),
-    consecutiveFailures: 0,
-    restingUntil: 0,
-  };
-  writeRecord(record);
-  return record;
+  return withEngineLock(engine, () => {
+    const prev = readEngineRecord(engine);
+    const record: EngineRecord = {
+      engine,
+      lastSuccessAt: now,
+      ...(prev?.lastFailureAt !== undefined ? { lastFailureAt: prev.lastFailureAt } : {}),
+      ...(prev?.reason !== undefined ? { reason: prev.reason } : {}),
+      consecutiveFailures: 0,
+      restingUntil: 0,
+    };
+    writeRecord(record);
+    return record;
+  });
 }
 
 /** Milliseconds the engine has left to rest; 0 when it may be called. */
