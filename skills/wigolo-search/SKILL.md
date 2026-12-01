@@ -55,7 +55,7 @@ Multi-engine web search with ML reranking, explainable scoring, and per-engine t
 | `query` | string or string[] | required | Array of 3-5 keyword variants for breadth |
 | `max_results` | number | 5 | 3 for focused, 10+ for research (cap 20) |
 | `max_fetches` | number | = max_results | With `include_content`, cap how many top results get their page read; lower (e.g. 3) to keep it cheap |
-| `include_content` | boolean | false | Read the result pages and return evidence excerpts from them. Off by default: a search returns title, URL and snippet. `format: "answer"` and `"stream_answer"` read pages unless this is `false`. `search_depth: "fast"` and image searches never read pages |
+| `include_content` | boolean | false | Read the result pages and return evidence excerpts from them. Off by default: a search returns title, URL and snippet. `format: "answer"` and `"stream_answer"` read pages unless this is `false`. `search_depth: "fast"` / `"ultra-fast"` and image searches never read pages |
 | `content_max_chars` | number | 30000 | Max chars per result content at extraction |
 | `max_total_chars` | number | 50000 | Max total chars across all results |
 | `include_domains` | string[] | none | ALWAYS for framework/library queries |

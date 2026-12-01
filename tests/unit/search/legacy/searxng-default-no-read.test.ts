@@ -101,4 +101,26 @@ describe('legacy search does not read result pages by default', () => {
     expect(JSON.stringify(r.data)).not.toContain('PAGE BODY FROM AN EARLIER READ');
     expect(r.data.results[0].content_truncated).toBeUndefined();
   });
+
+  it('a set stored by a narrower request does not answer a broader one', async () => {
+    const router = routerSpy() as unknown as SmartRouter;
+    const narrow = await runSearxngSearch({ query: 'rust ownership narrow', max_results: 1 }, { engines: engines(), router });
+    expect(narrow.ok && narrow.data.results.length).toBe(1);
+
+    const broad = engines();
+    const r = await runSearxngSearch({ query: 'rust ownership narrow' }, { engines: broad, router });
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(r.data.results.length).toBe(2);
+
+    const scoped = await runSearxngSearch(
+      { query: 'rust ownership narrow scoped', include_domains: ['example1.com'] },
+      { engines: engines(), router },
+    );
+    expect(scoped.ok).toBe(true);
+    const wide = await runSearxngSearch({ query: 'rust ownership narrow scoped' }, { engines: engines(), router });
+    expect(wide.ok).toBe(true);
+    if (!wide.ok) return;
+    expect(new Set(wide.data.results.map((x) => new URL(x.url).hostname))).toEqual(new Set(['example1.com', 'example2.com']));
+  });
 });

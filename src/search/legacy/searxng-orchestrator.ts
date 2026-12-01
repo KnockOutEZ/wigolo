@@ -19,7 +19,7 @@ import { normalizeQueries, fanOutSearch, synthesizeIntent, expandIfSingle } from
 import { withSearchStatus, type EngineCounts } from '../status.js';
 import { filterByLanguageWithFallback } from '../language-filter.js';
 import { hasRecencyIntent } from '../reranker/recency.js';
-import { cacheSearchResults, getCachedSearchResults } from '../../cache/store.js';
+import { buildSearchCacheKey, cacheSearchResults, getCachedSearchResults } from '../../cache/store.js';
 import { fetchContentForResults } from '../content-fetch.js';
 import { getConfig } from '../../config.js';
 import { resolveMode } from '../../util/mode.js';
@@ -97,6 +97,22 @@ function legacyEngineCounts(attempted: number, errors: string[]): EngineCounts {
 
 // The cache key is the query text alone, so a hit must re-apply the request's
 // filters, and a call that does not read pages must not get stored page text.
+// Stored sets are filtered and capped, so the key carries every option that
+// shapes the set; a narrower request's set never answers a broader one.
+function legacyCacheKey(query: string, input: SearchInput): string {
+  return buildSearchCacheKey(query, {
+    category: input.category,
+    include_domains: input.include_domains,
+    exclude_domains: input.exclude_domains,
+    max_results: input.max_results,
+    from_date: input.from_date,
+    to_date: input.to_date,
+    language: input.language,
+    time_range: input.time_range,
+    exact_match: input.exact_match,
+  });
+}
+
 function cachedForRequest(results: SearchResultItem[], input: SearchInput): SearchResultItem[] {
   return applyAllFilters(results, {
     includeDomains: input.include_domains,
@@ -219,7 +235,7 @@ export async function runSearxngSearch(
     const displayQuery = autoExpanded && typeof input.query === 'string'
       ? input.query
       : normalizedQueries[0];
-    const cacheKey = normalizedQueries.join(' | ');
+    const cacheKey = legacyCacheKey(normalizedQueries.join(' | '), input);
 
     const staleMaxSeconds = mode === 'cache' ? config.fastStaleMaxHours * 3600 : 0;
     const cached = input.force_refresh
@@ -434,7 +450,7 @@ export async function runSearxngSearch(
   const staleMaxSeconds = mode === 'cache' ? config.fastStaleMaxHours * 3600 : 0;
   const cached = input.force_refresh
     ? null
-    : getCachedSearchResults(queryStr, { staleMaxSeconds });
+    : getCachedSearchResults(legacyCacheKey(queryStr, input), { staleMaxSeconds });
   const servable = cached && !includeContent ? cachedForRequest(cached.results, input) : [];
   if (cached && servable.length > 0) {
     log.info('serving search results from cache', {
@@ -608,7 +624,7 @@ export async function runSearxngSearch(
 
   if (results.length > 0) {
     try {
-      cacheSearchResults(queryStr, results, [...enginesUsed]);
+      cacheSearchResults(legacyCacheKey(queryStr, input), results, [...enginesUsed]);
     } catch (err) {
       log.warn('failed to cache search results', { error: String(err) });
     }
