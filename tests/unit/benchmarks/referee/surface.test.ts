@@ -35,6 +35,7 @@ require('readline').createInterface({ input: process.stdin }).on('line', (l) => 
       return send(0);
     }
     if (q === 'crash') process.exit(1);
+    if (q === 'die') { process.stderr.write('TypeError: boom at search\\n'); process.exit(3); }
     result = q === 'refuse' ? { content: [{ type: 'text', text: '{"error":"blocked"}' }], isError: true }
       : { content: [{ type: 'text', text: JSON.stringify({ results: q === 'empty' ? [] : [{ title: q.repeat(10) }], engine_warnings: q === 'degraded' ? [{ engine: 'e', code: 'http_4xx' }] : [] }) }] };
   }
@@ -119,6 +120,30 @@ it('the measured questions are the 100 of the search set', () => {
   const qs = loadQueries();
   expect(qs).toHaveLength(100);
   expect(qs.every((q) => q.query.length > 10 && /^q\d{3}$/.test(q.id))).toBe(true);
+});
+
+describe('a server that exits mid-run', () => {
+  const qs = ['fine', 'die', 'after'].map((query, i) => ({ id: `q${i}`, query }));
+  it('keeps its stderr and names the exit code and the search in flight', async () => {
+    const r = await measureSurface(buildDir, join(root, 'run'), qs, { timeoutMs: 10_000 });
+    expect(r.searches.map((s) => s.outcome)).toEqual(['ok', 'no-response', 'no-response']);
+    const dir = writeSurfaceReport(join(root, 'runs'), buildSurfaceReport('run-s', buildDir, r), r.serverStderr);
+    expect(readFileSync(join(dir, 'server-stderr.log'), 'utf8')).toContain('TypeError: boom at search');
+    expect(r.serverExit).toEqual({ code: 3, signal: null, queryId: 'q1' });
+  });
+  it('states the exit in the report', async () => {
+    const r = await measureSurface(buildDir, join(root, 'run'), qs, { timeoutMs: 10_000 });
+    const report = buildSurfaceReport('run-x', buildDir, r);
+    expect(report.notes?.join('\n')).toMatch(/server exited .*q1.*code 3/i);
+    const md = readFileSync(join(writeSurfaceReport(join(root, 'runs'), report), 'report.md'), 'utf8');
+    expect(md).toMatch(/server exited .*q1.*code 3/i);
+  });
+  it('is silent about exits when the server stays up, and writes no stderr file when it said nothing', async () => {
+    const r = await measureSurface(buildDir, join(root, 'run'), qs.slice(0, 1), { timeoutMs: 5000 });
+    expect(r.serverExit).toBeUndefined();
+    expect(buildSurfaceReport('run-y', buildDir, r).notes).toBeUndefined();
+    expect(existsSync(join(writeSurfaceReport(join(root, 'runs'), buildSurfaceReport('run-y', buildDir, r), r.serverStderr), 'server-stderr.log'))).toBe(false);
+  });
 });
 
 describe('measureSurface over stdio', () => {
