@@ -320,6 +320,36 @@ describe('engine_telemetry transport', () => {
     }
   });
 
+  it('marks an engine that errored after its request went out plain as degraded', async () => {
+    // WHY: an engine whose plain request was refused (a 403, an unparsable
+    // page) is the case the degraded mark exists for. Dropping the mark on the
+    // error branch would hide the likeliest cause of that error.
+    const { runEnginesParallel } = await import('../../../src/search/core/engine-base.js');
+    const { EngineSession, _resetEngineTransports } = await import('../../../src/fetch/tls-session.js');
+    const { _setTlsBackendForTests } = await import('../../../src/fetch/tls-tier.js');
+    _resetEngineTransports();
+    _setTlsBackendForTests({ fetch: vi.fn() });
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('blocked', { status: 403 })));
+    try {
+      const session = new EngineSession({ engine: 'refused', browser: 'chrome_142' });
+      const refused: SearchEngine = {
+        name: 'refused',
+        search: async () => {
+          const r = await session.fetch('https://engine.test/search?q=q');
+          throw new Error(`engine returned HTTP ${r.status}`);
+        },
+      };
+      const healthy: SearchEngine = { name: 'healthy', search: async () => { throw new Error('parse failed'); } };
+      const out = await runEnginesParallel([{ engine: refused }, { engine: healthy }], 'q');
+      expect(out.find((o) => o.engine === 'refused')).toMatchObject({ ok: false, error: 'engine returned HTTP 403', transport: 'degraded' });
+      expect(out.find((o) => o.engine === 'healthy')!.transport).toBeUndefined();
+    } finally {
+      _setTlsBackendForTests(null);
+      _resetEngineTransports();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('does not mark a breaker skip or a soft-deadline timeout as a request that went out plain, except the timeout that did', async () => {
     // WHY: the degraded mark is per engine for the process. A call the breaker
     // rejects sends no request, so it must not claim a plain one went out. A
