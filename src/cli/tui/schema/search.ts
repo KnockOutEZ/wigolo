@@ -47,7 +47,7 @@ export const searchCategory: CategoryDef = {
       default: 60000,
       min: 0,
       max: 600000,
-      help: 'How long the bundled reranker may take to load before the search fails. 0 disables the bound.',
+      help: 'How long the bundled reranker may take to load before search continues without reranking. 0 disables the bound.',
     },
     {
       key: 'WIGOLO_RERANK_API_BASE',
