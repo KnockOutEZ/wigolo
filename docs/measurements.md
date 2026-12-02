@@ -287,19 +287,27 @@ Each argument is a `report.json` file or a run folder. It takes a second and dow
 
 Some numbers are gates: if one of them gets worse by more than its tolerance, or is missing from one side, the command exits 1. A gated number that got worse by no more than its tolerance is marked `within tolerance` and does not change the exit code. Every other number is shown and marked but does not change the exit code. Timings are not gated.
 
-Each tolerance is the largest change seen between two runs of one build on one machine. The runs were of the published 0.3.5 on 2026-12-02: set runs, `referee:size` and `referee:runtime` on the developer Mac, twice each, and two runs each of the `search-qa` and `off-topic` sets on the manual CI workflow (runs 46784159699 and 46784177050 for `search-qa`, 46784195246 and 46784215523 for `off-topic`). The gate list in [`benchmarks/referee/gates.ts`](../benchmarks/referee/gates.ts) records each one with its source.
+Each tolerance is the largest change seen between two runs of the published 0.3.5 made on 2026-12-02 on one machine: the set runs, `referee:size` and `referee:runtime` on the developer Mac, twice each, and two runs each of the `search-qa` and `off-topic` sets on the manual CI workflow (runs 46784159699 and 46784177050 for `search-qa`, 46784195246 and 46784215523 for `off-topic`). Install size also counts the committed 0.3.5 report, because the two 2026-12-02 installs were the same size to the byte. Tasks passed and failed move more on a large set than on a small one, so their tolerance is set per set; a set that was never rerun (`surface`) gets 0. When the two reports come from different sets, the smaller tolerance applies. The gate list in [`benchmarks/referee/gates.ts`](../benchmarks/referee/gates.ts) records each one with its source.
 
-| Gate | Tolerance | Source |
-| --- | --- | --- |
-| Tasks passed, tasks failed | 3 | CI Ubuntu `search-qa` passed 97 and 94. Every other set moved by 0 or 1. |
-| `fetch.correct` | 1 | Developer Mac: `fetch-docs-news` 15 and 14, `fetch-apps-shops` 14 and 15. |
-| `searchqa.found` | 11 | CI Ubuntu found 14 and 3, with the same search engine answering nearly every question in both runs. CI macOS 8 and 5, CI Windows 3 and 5, developer Mac 0 and 0. |
-| `size.installBytes` | 2,972 bytes | Two installs of 0.3.5 on the developer Mac: 754,806,244 and 754,809,216 bytes. Two installs of 0.3.4 differed by 1,157 bytes. |
-| `fetch.wrongAsSuccess` | 0 | Kept exact: a wrong page returned as a success is never noise. It did not move between runs. |
-| `offtopic.offTopic` | 0 | Kept exact: an off-topic set returned as results is never noise. It was 0 in every run. |
-| `runtime.leftoverProcesses` | 0 | Kept exact: a process left running is a defect. It was 0 in every run. |
+The tolerances were measured on two kinds of machine only: an Apple silicon Mac (macOS, arm64) and the GitHub-hosted CI runners (Ubuntu x64, macOS arm64, Windows x64). They apply to every machine.
 
-**Limits.** A tolerance comes from two runs, not from many, so a change just outside it can still be noise, and a real change inside it is hidden. The `searchqa.found` tolerance is wide: while search engines answer different machines differently, compare cannot tell a drop of up to 11 found questions from noise. Two runs of the same build also differ in their timings, and compare marks those changes too. Read a change against the limits of that number before calling it a regression. It does not check that the two reports come from the same machine.
+| Gate | Set | Tolerance | Source |
+| --- | --- | --- | --- |
+| `passed`, `failed` | `search-qa` (100 tasks) | 3 | CI Ubuntu passed 97 and 94. CI macOS 95 and 96, CI Windows 95 and 94, developer Mac 27 and 26. |
+| `passed`, `failed` | `off-topic` (30 tasks) | 1 | CI Ubuntu 27 and 27, CI macOS 27 and 27, CI Windows 27 and 26, developer Mac 13 and 14. |
+| `passed`, `failed` | `fetch-docs-news` (25 tasks) | 1 | Developer Mac passed 23 and 22. |
+| `passed`, `failed` | `fetch-apps-shops` (25 tasks) | 1 | Developer Mac passed 19 and 20. |
+| `passed`, `failed` | `runtime` (4 tasks) | 0 | Developer Mac passed 4 and 4. |
+| `passed`, `failed` | `size` (4 tasks) | 0 | Developer Mac passed 4 and 4. |
+| `passed`, `failed` | every other set | 0 | Never rerun, so kept exact. |
+| `fetch.correct` | all sets | 1 | Developer Mac: `fetch-docs-news` 15 and 14, `fetch-apps-shops` 14 and 15. |
+| `searchqa.found` | all sets | 11 | CI Ubuntu found 14 and 3, with the same search engine answering nearly every question in both runs. CI macOS 8 and 5, CI Windows 3 and 5, developer Mac 0 and 0. |
+| `size.installBytes` | all sets | 2,972 bytes | Developer Mac: the committed 0.3.5 report 754,806,244 bytes, both 2026-12-02 installs 754,809,216 bytes. Two installs of 0.3.4 differed by 1,157 bytes. |
+| `fetch.wrongAsSuccess` | all sets | 0 | Kept exact: a wrong page returned as a success is never noise. It did not move between runs. |
+| `offtopic.offTopic` | all sets | 0 | Kept exact: an off-topic set returned as results is never noise. It was 0 in every run. |
+| `runtime.leftoverProcesses` | all sets | 0 | Kept exact: a process left running is a defect. It was 0 in every run. |
+
+**Limits.** A tolerance comes from two runs, not from many, so a change just outside it can still be noise, and a real change inside it is hidden. The committed 0.3.5 reports, recorded two days earlier, differ from the 2026-12-02 runs by more than the tolerance in places: CI Ubuntu `search-qa` passed 99 against 94 and found 15 against 3, CI Windows `off-topic` passed 29 against 26, and the developer Mac `runtime` passed 3 against 4 (its search step got no results). A compare against those reports can exit 1 with no change in wigolo, so read such a change before calling it a regression. The `searchqa.found` tolerance is wide: while search engines answer different machines differently, compare cannot tell a drop of up to 11 found questions from noise, so a compare that exits 0 does not show that found did not drop; read the `searchqa.found` delta. Two runs of the same build also differ in their timings, and compare marks those changes too. Read a change against the limits of that number before calling it a regression. It does not check that the two reports come from the same machine.
 
 ## The manual CI workflow
 

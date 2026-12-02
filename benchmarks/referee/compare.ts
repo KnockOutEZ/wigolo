@@ -1,6 +1,6 @@
 import { readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
-import { METRICS } from './gates.js';
+import { METRICS, toleranceFor } from './gates.js';
 import type { Report } from './types.js';
 
 export interface Row {
@@ -56,7 +56,7 @@ export function compareReports(a: Report, b: Report): Comparison {
     const delta = y - x;
     const worse = rule && (rule.direction === 'higher-better' ? delta < 0 : delta > 0);
     const better = rule && (rule.direction === 'higher-better' ? delta > 0 : delta < 0);
-    if (worse && rule.gate && Math.abs(delta) <= rule.tolerance.amount) {
+    if (worse && rule.gate && Math.abs(delta) <= toleranceFor(rule.tolerance, a.set, b.set)) {
       return [{ metric, a: x, b: y, delta, mark: 'within tolerance', gated }];
     }
     return [{ metric, a: x, b: y, delta, mark: worse ? 'regression' : better ? 'improvement' : '', gated }];

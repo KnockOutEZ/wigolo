@@ -1,11 +1,11 @@
 import { afterAll, describe, expect, it } from 'vitest';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { compareReports, formatTable } from '../../../../benchmarks/referee/compare.js';
-import { METRICS } from '../../../../benchmarks/referee/gates.js';
+import { METRICS, toleranceFor } from '../../../../benchmarks/referee/gates.js';
 import type { Report } from '../../../../benchmarks/referee/types.js';
 
 const report = (over: Partial<Report['summary']> = {}, set = 'toy'): Report => ({
@@ -32,10 +32,10 @@ const run = (a: string, b: string) =>
   });
 
 describe('compareReports', () => {
-  it('marks a gated metric worse than its tolerance as a regression so a before/after claim cannot hide it', () => {
-    const c = compareReports(report({ total: 10, passed: 10 }), report({ total: 10, passed: 6, failed: 4 }));
+  it('marks a worse gated metric as a regression so a before/after claim cannot hide it', () => {
+    const c = compareReports(report(), report({ passed: 3, failed: 1 }));
     const passed = c.rows.find((r) => r.metric === 'summary.passed')!;
-    expect(passed).toMatchObject({ a: 10, b: 6, delta: -4, mark: 'regression' });
+    expect(passed).toMatchObject({ a: 4, b: 3, delta: -1, mark: 'regression' });
     expect(c.failed).toBe(true);
   });
 
@@ -68,24 +68,68 @@ describe('compareReports', () => {
   });
 });
 
-const withMetric = (metric: string, value: number): Report => {
-  const r = report();
+const withMetric = (metric: string, value: number, set = 'toy'): Report => {
+  const r = report({}, set);
   (r.summary as Record<string, number>)[metric.replace(/^summary\./, '')] = value;
   return r;
 };
-const rowFor = (metric: string, a: number, b: number) => {
-  const c = compareReports(withMetric(metric, a), withMetric(metric, b));
+const rowFor = (metric: string, a: number, b: number, set = 'toy') => {
+  const c = compareReports(withMetric(metric, a, set), withMetric(metric, b, set));
   return { row: c.rows.find((r) => r.metric === metric)!, failed: c.failed };
 };
 const gated = Object.entries(METRICS).filter(([, rule]) => rule.gate);
 
+// The measured tolerances, written out by hand so that raising, lowering or flipping one in gates.ts fails a test.
+type Dir = 'higher-better' | 'lower-better';
+const FIXED: Record<string, { direction: Dir; amount: number }> = {
+  'summary.fetch.wrongAsSuccess': { direction: 'lower-better', amount: 0 },
+  'summary.fetch.correct': { direction: 'higher-better', amount: 1 },
+  'summary.offtopic.offTopic': { direction: 'lower-better', amount: 0 },
+  'summary.searchqa.found': { direction: 'higher-better', amount: 11 },
+  'summary.runtime.leftoverProcesses': { direction: 'lower-better', amount: 0 },
+  'summary.size.installBytes': { direction: 'lower-better', amount: 2972 },
+};
+const TASKS: Record<string, Dir> = { 'summary.passed': 'higher-better', 'summary.failed': 'lower-better' };
+const TASKS_BY_SET: Record<string, number> = {
+  'search-qa': 3,
+  'off-topic': 1,
+  'fetch-docs-news': 1,
+  'fetch-apps-shops': 1,
+  runtime: 0,
+  size: 0,
+};
+
+const expectEdge = (metric: string, direction: Dir, t: number, set = 'toy') => {
+  const sign = direction === 'higher-better' ? -1 : 1;
+  const atEdge = rowFor(metric, 50, 50 + sign * t, set);
+  expect(atEdge.row.mark, `${metric} on ${set} worse by ${t}`).toBe(t === 0 ? '' : 'within tolerance');
+  expect(atEdge.failed, `${metric} on ${set} worse by ${t}`).toBe(false);
+  const past = rowFor(metric, 50, 50 + sign * (t + 1), set);
+  expect(past.row.mark, `${metric} on ${set} worse by ${t + 1}`).toBe('regression');
+  expect(past.failed, `${metric} on ${set} worse by ${t + 1}`).toBe(true);
+};
+
 describe('compare tolerances', () => {
-  it('gives every gated metric a tolerance with a written source, so no gate trips on unexplained slack', () => {
-    expect(gated.length).toBeGreaterThan(0);
+  it('gates exactly the metrics with a measured tolerance, each with the stated direction and amount', () => {
+    expect(gated.map(([m]) => m).sort()).toEqual([...Object.keys(FIXED), ...Object.keys(TASKS)].sort());
+    for (const [metric, want] of Object.entries(FIXED)) {
+      const rule = METRICS[metric];
+      expect(rule.direction, metric).toBe(want.direction);
+      expect(rule.gate && rule.tolerance, metric).toMatchObject({ amount: want.amount });
+    }
+    for (const [metric, direction] of Object.entries(TASKS)) {
+      const rule = METRICS[metric];
+      expect(rule.direction, metric).toBe(direction);
+      const bySet = rule.gate && 'bySet' in rule.tolerance ? rule.tolerance.bySet : {};
+      expect(Object.fromEntries(Object.entries(bySet).map(([s, t]) => [s, t.amount])), metric).toEqual(TASKS_BY_SET);
+    }
+  });
+
+  it('gives every tolerance a written source, so no gate carries unexplained slack', () => {
     for (const [metric, rule] of gated) {
       if (!rule.gate) continue;
-      expect(rule.tolerance.amount, metric).toBeGreaterThanOrEqual(0);
-      expect(rule.tolerance.source.length, metric).toBeGreaterThan(20);
+      const all = 'bySet' in rule.tolerance ? Object.values(rule.tolerance.bySet) : [rule.tolerance];
+      for (const t of all) expect(t.source.length, metric).toBeGreaterThan(20);
     }
   });
 
@@ -101,21 +145,78 @@ describe('compare tolerances', () => {
     expect(failed).toBe(true);
   });
 
-  it('passes each gated number worse by exactly its tolerance and fails it one worse than that', () => {
-    const counts = gated.filter(([, rule]) => rule.gate && rule.tolerance.amount > 0);
-    expect(counts.map(([m]) => m)).toContain('summary.searchqa.found');
-    for (const [metric, rule] of counts) {
-      if (!rule.gate) continue;
-      const t = rule.tolerance.amount;
-      const sign = rule.direction === 'higher-better' ? -1 : 1;
-      const base = 50;
-      const atEdge = rowFor(metric, base, base + sign * t);
-      expect(atEdge.row.mark, metric).toBe('within tolerance');
-      expect(atEdge.failed, metric).toBe(false);
-      const past = rowFor(metric, base, base + sign * (t + 1));
-      expect(past.row.mark, metric).toBe('regression');
-      expect(past.failed, metric).toBe(true);
+  it('passes each fixed-tolerance gate worse by exactly its stated tolerance and fails it one worse than that', () => {
+    for (const [metric, { direction, amount }] of Object.entries(FIXED)) expectEdge(metric, direction, amount);
+  });
+
+  it('passes tasks passed/failed worse by exactly the tolerance of their set and fails one more', () => {
+    for (const [set, t] of Object.entries(TASKS_BY_SET)) {
+      for (const [metric, direction] of Object.entries(TASKS)) expectEdge(metric, direction, t, set);
     }
+  });
+
+  it('keeps tasks exact on a set with no measured reruns, such as surface', () => {
+    expectEdge('summary.passed', 'higher-better', 0, 'surface');
+    expectEdge('summary.failed', 'lower-better', 0, 'surface');
+  });
+
+  it('fails a 4-task size set where 3 of 4 downloads failed (4 passed to 1)', () => {
+    const c = compareReports(report({}, 'size'), report({ passed: 1, failed: 3 }, 'size'));
+    expect(c.rows.find((r) => r.metric === 'summary.passed')!.mark).toBe('regression');
+    expect(c.failed).toBe(true);
+  });
+
+  it('fails a runtime set where fetch and search broke (3 passed to 1)', () => {
+    const c = compareReports(report({ passed: 3, failed: 1 }, 'runtime'), report({ passed: 1, failed: 3 }, 'runtime'));
+    expect(c.rows.find((r) => r.metric === 'summary.passed')!.mark).toBe('regression');
+    expect(c.failed).toBe(true);
+  });
+
+  it('fails a 25-task fetch set that drops 2 passed on the tasks line itself, with fetch.correct unchanged', () => {
+    const c = compareReports(
+      report({ total: 25, passed: 23, failed: 2, 'fetch.correct': 15 }, 'fetch-docs-news'),
+      report({ total: 25, passed: 21, failed: 4, 'fetch.correct': 15 }, 'fetch-docs-news'),
+    );
+    expect(c.rows.find((r) => r.metric === 'summary.fetch.correct')!.mark).toBe('');
+    expect(c.rows.find((r) => r.metric === 'summary.passed')!.mark).toBe('regression');
+    expect(c.rows.find((r) => r.metric === 'summary.failed')!.mark).toBe('regression');
+    expect(c.failed).toBe(true);
+  });
+
+  it('uses the smaller tasks tolerance when the two reports come from different sets', () => {
+    for (const [setA, setB] of [['search-qa', 'off-topic'], ['off-topic', 'search-qa']]) {
+      const c = compareReports(
+        report({ total: 100, passed: 97, failed: 3 }, setA),
+        report({ total: 100, passed: 95, failed: 5 }, setB),
+      );
+      expect(c.rows.find((r) => r.metric === 'summary.passed')!.mark, `${setA} vs ${setB}`).toBe('regression');
+      expect(c.failed, `${setA} vs ${setB}`).toBe(true);
+    }
+  });
+
+  it('lists in docs/measurements.md the same tolerance for every gate and set as gates.ts', () => {
+    const doc = readFileSync(join(repoRoot, 'docs', 'measurements.md'), 'utf8');
+    const start = doc.indexOf('| Gate | Set | Tolerance | Source |');
+    expect(start).toBeGreaterThan(-1);
+    const lines = doc.slice(start).split('\n');
+    const rows = lines.slice(2, lines.findIndex((l, i) => i > 1 && !l.startsWith('| ')));
+    const documented: Record<string, number> = {};
+    for (const line of rows) {
+      const [, gate, set, tol] = line.split('|').map((c) => c.trim());
+      const setName = set.match(/`([^`]+)`/)?.[1] ?? set;
+      for (const m of gate.matchAll(/`([^`]+)`/g)) documented[`summary.${m[1]} @ ${setName}`] = Number(tol.replace(/[^0-9]/g, ''));
+    }
+    const expected: Record<string, number> = {};
+    for (const [metric, rule] of gated) {
+      if (!rule.gate) continue;
+      if ('bySet' in rule.tolerance) {
+        for (const [set, t] of Object.entries(rule.tolerance.bySet)) expected[`${metric} @ ${set}`] = t.amount;
+        expected[`${metric} @ every other set`] = toleranceFor(rule.tolerance, 'unmeasured', 'unmeasured');
+      } else {
+        expected[`${metric} @ all sets`] = rule.tolerance.amount;
+      }
+    }
+    expect(documented).toEqual(expected);
   });
 
   it('keeps the honesty counts exact: one more off-topic set or wrong page claimed as success fails', () => {
@@ -147,9 +248,9 @@ describe('compare tolerances', () => {
 
 describe('referee:compare CLI', () => {
   it('prints both values and the delta, exits 1 on a gated regression', () => {
-    const r = run(write('a1', report({ total: 10, passed: 10 })), write('b1', report({ total: 10, passed: 6, failed: 4 })));
-    expect(r.stdout).toMatch(/summary\.passed\s+10\s+6\s+-4\s+REGRESSION \(gate\)/);
-    expect(r.stdout).toMatch(/summary\.failed\s+0\s+4\s+\+4\s+REGRESSION \(gate\)/);
+    const r = run(write('a1', report()), write('b1', report({ passed: 3, failed: 1 })));
+    expect(r.stdout).toMatch(/summary\.passed\s+4\s+3\s+-1\s+REGRESSION \(gate\)/);
+    expect(r.stdout).toMatch(/summary\.failed\s+0\s+1\s+\+1\s+REGRESSION \(gate\)/);
     expect(r.status).toBe(1);
   }, 30000);
 

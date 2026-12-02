@@ -6,16 +6,40 @@ export interface Tolerance {
   source: string;
 }
 
+/** A tolerance that depends on the set, for counts whose noise grows with the set. A set not listed gets 0. */
+export interface SetTolerance {
+  bySet: Record<string, Tolerance>;
+}
+
 /** A gated metric worse by more than its tolerance makes `referee:compare` exit 1. */
 export type MetricRule =
-  | { direction: Direction; gate: true; tolerance: Tolerance }
+  | { direction: Direction; gate: true; tolerance: Tolerance | SetTolerance }
   | { direction: Direction; gate: false };
 
-// Tolerances are the largest change seen between two runs of one build (0.3.5) on one machine, recorded 2026-12-02:
-// set runs and referee:size/runtime on a developer Mac, and two runs of the manual Referee workflow per set on CI.
-const TASKS: Tolerance = {
-  amount: 3,
-  source: 'search-qa on CI Ubuntu passed 97 and 94 (runs 46784159699, 46784177050); other sets moved by 0 or 1',
+/** The allowed worsening for a comparison of set `a` against set `b`: the smaller of the two when the sets differ. */
+export function toleranceFor(t: Tolerance | SetTolerance, a: string, b: string): number {
+  if (!('bySet' in t)) return t.amount;
+  return Math.min(t.bySet[a]?.amount ?? 0, t.bySet[b]?.amount ?? 0);
+}
+
+// Each tolerance is the largest change seen between the two runs of the published 0.3.5 made on 2026-12-02 on one
+// machine: the developer Mac (Apple silicon), and the manual Referee workflow on the CI runners (Ubuntu x64, macOS
+// arm64, Windows x64). Install size also counts the committed 0.3.5 report. Sets never rerun (surface) get 0 for tasks.
+const TASKS: SetTolerance = {
+  bySet: {
+    'search-qa': {
+      amount: 3,
+      source: 'CI Ubuntu passed 97 and 94 (runs 46784159699, 46784177050); CI macOS 95/96, Windows 95/94, Mac 27/26',
+    },
+    'off-topic': {
+      amount: 1,
+      source: 'CI Ubuntu passed 27/27, macOS 27/27, Windows 27/26 (runs 46784195246, 46784215523); Mac 13/14',
+    },
+    'fetch-docs-news': { amount: 1, source: 'developer Mac passed 23 and 22' },
+    'fetch-apps-shops': { amount: 1, source: 'developer Mac passed 19 and 20' },
+    runtime: { amount: 0, source: 'developer Mac passed 4 and 4' },
+    size: { amount: 0, source: 'developer Mac passed 4 and 4' },
+  },
 };
 
 /** Keyed by dotted path into the report. Adding a metric later is one line. */
@@ -82,7 +106,10 @@ export const METRICS: Record<string, MetricRule> = {
   'summary.size.installBytes': {
     direction: 'lower-better',
     gate: true,
-    tolerance: { amount: 2972, source: 'two installs of 0.3.5 on one Mac: 754806244 and 754809216 bytes (0.3.4: 1157)' },
+    tolerance: {
+      amount: 2972,
+      source: 'developer Mac: committed 0.3.5 report 754806244 bytes, both 2026-12-02 installs 754809216 (0.3.4: 1157)',
+    },
   },
   'summary.size.tarballBytes': { direction: 'lower-better', gate: false },
   'summary.size.installMs': { direction: 'lower-better', gate: false },

@@ -311,7 +311,7 @@ describe('search-qa scorer', () => {
   });
 
   it('gates the snippet count higher-better and leaves the page upper bound and the rest ungated', () => {
-    expect(METRICS['summary.searchqa.found']).toMatchObject({ direction: 'higher-better', gate: true });
+    expect(METRICS['summary.searchqa.found']).toMatchObject({ direction: 'higher-better', gate: true, tolerance: { amount: 11 } });
     for (const k of ['foundUpperBound', 'notFound', 'failed', 'noResults', 'engineWarnings', 'medianMs', 'p95Ms']) {
       expect(METRICS[`summary.searchqa.${k}`]?.gate, k).toBe(false);
     }
