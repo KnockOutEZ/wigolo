@@ -288,6 +288,64 @@ describe('engine pacing', () => {
     expect(sentAt[1]).toBe(t);
   });
 
+  describe('when timers fire late (a stalled event loop)', () => {
+    // WHY: a busy process delivers overdue timers together. Reserved slots are
+    // spaced, but two waits ending in one tick must not send two requests at
+    // once, and a wait that ends past the deadline must not send at all.
+    let pending: Array<() => void>;
+    const flush = () => new Promise<void>((r) => setImmediate(r));
+    const fireDue = async () => {
+      const due = pending.splice(0);
+      for (const fn of due) fn();
+      await flush();
+      await flush();
+    };
+    beforeEach(() => {
+      vi.useRealTimers();
+      vi.useFakeTimers({ toFake: ['Date'] });
+      pending = [];
+      vi.spyOn(globalThis, 'setTimeout').mockImplementation(((fn: () => void) => {
+        pending.push(fn);
+        return 0;
+      }) as unknown as typeof setTimeout);
+      vi.spyOn(Math, 'random').mockReturnValue(0);
+    });
+
+    it('two waits that end in the same tick still send one request per gap', async () => {
+      const sentAt: number[] = [];
+      const wrapped = wrapWithRetryAndBreaker(recordingEngine('pace-stall', sentAt));
+      const t0 = Date.now();
+      const runs = [wrapped.search('a'), wrapped.search('b'), wrapped.search('c')];
+      await flush();
+      expect(sentAt).toEqual([t0]);
+
+      vi.setSystemTime(t0 + 5_000);
+      await fireDue();
+      expect(sentAt).toHaveLength(2);
+
+      vi.setSystemTime(t0 + 5_000 + ENGINE_PACE_MIN_GAP_MS);
+      await fireDue();
+      await Promise.all(runs);
+      expect(sentAt).toHaveLength(3);
+      expect(sentAt[2] - sentAt[1]).toBeGreaterThanOrEqual(ENGINE_PACE_MIN_GAP_MS);
+    });
+
+    it('a wait that ends past the deadline sends nothing and records no failure', async () => {
+      const spy = vi.fn(async () => [makeResult('pace-late')]);
+      const wrapped = wrapWithRetryAndBreaker({ name: 'pace-late', search: spy });
+      const t0 = Date.now();
+      await wrapped.search('a');
+      // Slot at t0+250 fits the deadline at t0+300, but the timer fires at t0+400.
+      const late = wrapped.search('b', { deadlineAt: t0 + 300 }).catch((e: unknown) => e);
+      await flush();
+      vi.setSystemTime(t0 + 400);
+      await fireDue();
+      expect(await late).toBeInstanceOf(ThrottledError);
+      expect(spy).toHaveBeenCalledTimes(1);
+      expect(readEngineRecord('pace-late')?.consecutiveFailures ?? 0).toBe(0);
+    });
+  });
+
   it('resetBreakers clears the schedule', async () => {
     registerEngineMinInterval('pace-reset', 2_000);
     const sentAt: number[] = [];

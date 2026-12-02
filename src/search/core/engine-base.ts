@@ -149,6 +149,9 @@ export function registerEngineMinInterval(name: string, ms: number): void {
 /** Epoch ms before which no further request to the engine may start. One
  * schedule per engine name in this process; engine health lives in the ledger. */
 const nextSlotAt = new Map<string, number>();
+/** Epoch ms each engine's latest request was claimed to be sent at. Timers can
+ * fire late and together, so the gap is checked against this before sending. */
+const lastSentAt = new Map<string, number>();
 /** No real queue reaches this far ahead: pool requests past their deadline
  * reserve nothing. */
 const PACE_MAX_AHEAD_MS = 60_000;
@@ -170,6 +173,13 @@ function takePaceSlot(
   if (deadlineAt !== undefined && slot >= deadlineAt) return undefined;
   nextSlotAt.set(name, slot + minGapMs + Math.round(Math.random() * ENGINE_PACE_JITTER_MS));
   return slot - now;
+}
+
+/** Earliest time the engine's next request may be sent: its minimum gap after
+ * the last claimed send. A claim this far ahead came from a clock step back. */
+function lastSendAfter(name: string, minGapMs: number, now: number): number {
+  const last = lastSentAt.get(name);
+  return last === undefined || last - now > PACE_MAX_AHEAD_MS ? now : last + minGapMs;
 }
 
 function nextSlotWaitMs(name: string, now: number): number {
@@ -244,6 +254,7 @@ function recordSafely(engine: string, record: () => void): void {
 export function resetBreakers(): void {
   resetEngineLedger();
   nextSlotAt.clear();
+  lastSentAt.clear();
 }
 
 /** Delegating alias kept for the many test files that import it. Renaming
@@ -317,6 +328,23 @@ export function wrapWithRetryAndBreaker(
           break;
         }
         if (waitMs > 0) await sleep(waitMs);
+        // Timers fire late under load, several in one tick. Claim the send
+        // time against the last claimed send in one synchronous step, so two
+        // late waiters cannot send together; at most one more wait follows.
+        const woke = Date.now();
+        const sendAt = Math.max(woke, lastSendAfter(engine.name, minGapMs, woke));
+        if (deadlineAt !== undefined && sendAt >= deadlineAt) {
+          if (attempt === 1) throw new ThrottledError(engine.name, sendAt - woke);
+          break;
+        }
+        lastSentAt.set(engine.name, sendAt);
+        if (sendAt > woke) {
+          await sleep(sendAt - woke);
+          if (deadlineAt !== undefined && Date.now() >= deadlineAt) {
+            if (attempt === 1) throw new ThrottledError(engine.name, 0);
+            break;
+          }
+        }
         // This or another process may have rested the engine during the wait,
         // for example on the answer to the request just before this one.
         const restLeft = restRemainingMs(engine.name);
