@@ -21,6 +21,7 @@ import { expandQuery, LOW_RECALL_THRESHOLD } from './query-expansion.js';
 import { dedupAgainstRecentUrls } from './recent-cache-dedup.js';
 import { foldRerankIntoOrdering } from './rerank-fold.js';
 import { applyScoreFloor, DEFAULT_SEARCH_SCORE_FLOOR } from './score-floor.js';
+import { capPerSite, MAX_RESULTS_PER_SITE } from './site-cap.js';
 import { recencyDemotion, hasTemporalIntent } from './recency-boost.js';
 import {
   detectBrandCollision,
@@ -642,17 +643,18 @@ export class CoreSearchProvider implements SearchProvider {
       }
 
       // Cross-encoder rerank-fold: the LAST reorder, after
-      // all cross-query merges + context-rank. Balanced/deep only; images skip
+      // all cross-query merges + context-rank. Deep only: the default ranking
+      // (engine-rank fusion + lexical score) loads no model. Images skip
       // (snippet rerank on image results is noise); gated on the configured
       // reranker backend. The helper is failure-safe.
       if (
-        (depth === 'balanced' || depth === 'deep') &&
+        depth === 'deep' &&
         !isImagesCategory &&
         (getConfig().reranker === 'onnx' || getConfig().reranker === 'remote')
       ) {
         processed = await foldRerankIntoOrdering(processed, {
           queries,
-          deep: depth === 'deep',
+          deep: true,
           maxResults: input.max_results,
         });
       }
@@ -746,6 +748,7 @@ export class CoreSearchProvider implements SearchProvider {
         poolReasons.add('no_lexical_match');
       }
       processed = floored.kept;
+      processed = capPerSite(processed, MAX_RESULTS_PER_SITE);
 
       const maxResults = input.max_results ?? DEFAULT_MAX_RESULTS;
       items = processed.slice(0, maxResults).map((r) => {

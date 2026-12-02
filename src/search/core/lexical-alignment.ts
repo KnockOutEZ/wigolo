@@ -1,4 +1,5 @@
-// Lexical alignment between a query and a result's (title + snippet).
+// Lexical alignment between a query and a result's (title + snippet), plus
+// its URL host and path when given.
 //
 // Returns the fraction of non-stopword query tokens that appear in the
 // result's title or snippet token set. 0..1. Used by the core ranker to
@@ -27,17 +28,38 @@ function tokenize(s: string): string[] {
   return tokenizeRankingText(s).filter((t) => t.length >= 2 && !STOPWORDS.has(t));
 }
 
+// Host labels minus www and the top-level domain, plus the path. The scheme
+// and query string carry tracking noise, not topic.
+function urlText(url: string): string {
+  try {
+    const u = new URL(url);
+    const labels = u.hostname.split('.').filter((l) => l !== 'www');
+    return `${labels.slice(0, -1).join(' ')} ${decodeURIComponentSafe(u.pathname)}`;
+  } catch {
+    return '';
+  }
+}
+
+function decodeURIComponentSafe(s: string): string {
+  try {
+    return decodeURIComponent(s);
+  } catch {
+    return s;
+  }
+}
+
 /**
- * Fraction of unique non-stopword query tokens that appear in (title + snippet).
- * Range: [0, 1].
+ * Fraction of unique non-stopword query tokens that appear in (title + snippet
+ * + URL host and path when `url` is given). Range: [0, 1].
  */
-export function lexicalAlignment(query: string, title: string, snippet: string): number {
+export function lexicalAlignment(query: string, title: string, snippet: string, url?: string): number {
   const qTokens = new Set(tokenize(query));
   if (qTokens.size === 0) return 0;
 
   const docTokens = new Set<string>();
   for (const t of tokenize(title)) docTokens.add(t);
   for (const t of tokenize(snippet)) docTokens.add(t);
+  if (url) for (const t of tokenize(urlText(url))) docTokens.add(t);
   if (docTokens.size === 0) return 0;
 
   let overlap = 0;

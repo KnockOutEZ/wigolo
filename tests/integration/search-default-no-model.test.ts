@@ -1,0 +1,89 @@
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import type { SearchEngine, RawSearchResult } from '../../src/types.js';
+import type { EngineEntry } from '../../src/search/core/engine-base.js';
+
+// Why: the default search must rank without a model. Loading the reranker or
+// the embedding model costs a download, memory and seconds on every search, so
+// a default call must never reach either provider factory, even with the
+// shipped reranker setting ('onnx') in force.
+
+const verticalState: { general: EngineEntry[] } = { general: [] };
+vi.mock('../../src/search/core/verticals/general.js', () => ({
+  getGeneralEngines: () => verticalState.general,
+  _resetGeneralEnginesForTest: () => { verticalState.general = []; },
+}));
+
+const getRerankProvider = vi.fn(async () => ({
+  modelId: 'test',
+  rerank: async (_q: string, cands: { id: string; text: string }[]) =>
+    cands.map((c, i) => ({ id: c.id, score: -i })),
+}));
+vi.mock('../../src/providers/rerank-provider.js', () => ({ getRerankProvider }));
+
+const getEmbedProvider = vi.fn(async () => {
+  throw new Error('embedding model must not load on a default search');
+});
+vi.mock('../../src/providers/embed-provider.js', () => ({ getEmbedProvider }));
+
+vi.mock('../../src/config.js', async (importOriginal) => {
+  const real = await importOriginal<typeof import('../../src/config.js')>();
+  return { ...real, getConfig: () => ({ ...real.getConfig(), reranker: 'onnx' }) };
+});
+
+const { CoreSearchProvider } = await import('../../src/search/core/core-provider.js');
+const { _resetBreakersForTest } = await import('../../src/search/core/engine-base.js');
+
+function result(engine: string, url: string, title: string): RawSearchResult {
+  return { title, url, snippet: `${title} explained`, relevance_score: 1, engine };
+}
+function entry(name: string, results: RawSearchResult[]): EngineEntry {
+  const engine: SearchEngine = { name, search: vi.fn(async () => results) };
+  return { engine };
+}
+const ctx = { router: undefined as never, samplingServer: undefined as never, engines: [], backendStatus: undefined as never };
+
+beforeEach(() => {
+  getRerankProvider.mockClear();
+  getEmbedProvider.mockClear();
+  _resetBreakersForTest();
+  verticalState.general = [
+    entry('bing', [
+      result('bing', 'https://a.example/rrf', 'reciprocal rank fusion nomodelq'),
+      result('bing', 'https://b.example/rrf', 'rank fusion methods nomodelq'),
+    ]),
+    entry('wikipedia', [result('wikipedia', 'https://c.example/rrf', 'fusion of rankings nomodelq')]),
+  ];
+});
+
+describe('default search ranks without a model', () => {
+  it('a default search (no depth given) never loads the reranker or embedding model', async () => {
+    const out = await new CoreSearchProvider().search({ query: 'reciprocal rank fusion nomodelq' }, ctx);
+    expect(out.ok).toBe(true);
+    if (!out.ok) return;
+    expect(out.data.results.length).toBeGreaterThan(0);
+    for (const r of out.data.results) {
+      expect(r.evidence_score?.components.cross_encoder).toBeUndefined();
+    }
+    expect(getRerankProvider).not.toHaveBeenCalled();
+    expect(getEmbedProvider).not.toHaveBeenCalled();
+  });
+
+  it('an explicit balanced search never loads a model either', async () => {
+    const out = await new CoreSearchProvider().search(
+      { query: 'reciprocal rank fusion nomodelq balanced', search_depth: 'balanced' },
+      ctx,
+    );
+    expect(out.ok).toBe(true);
+    expect(getRerankProvider).not.toHaveBeenCalled();
+    expect(getEmbedProvider).not.toHaveBeenCalled();
+  });
+
+  it('deep still reranks with the model (the model path stays reachable until it is made opt-in)', async () => {
+    const out = await new CoreSearchProvider().search(
+      { query: 'reciprocal rank fusion nomodelq deep', search_depth: 'deep', include_content: false },
+      ctx,
+    );
+    expect(out.ok).toBe(true);
+    expect(getRerankProvider).toHaveBeenCalled();
+  });
+});

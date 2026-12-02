@@ -17,7 +17,7 @@ vi.mock('../../../../src/search/core/rerank-fold.js', async (importOriginal) => 
   return { ...actual, foldRerankIntoOrdering };
 });
 
-// Mock config so we can flip the reranker on for the balanced-tier seam test
+// Mock config so we can flip the reranker on for the deep-tier seam test
 // without touching the others. Default mirrors the keyless path: reranker off
 // (fast/balanced both skip the fold), no relevance threshold.
 function cfg(over: Partial<Config> = {}): Config {
@@ -136,12 +136,12 @@ describe('core-provider relevance-score floor (final-ordering seam)', () => {
 
     const provider = new CoreSearchProvider();
     const out = await provider.search(
-      { query: 'reciprocal rank fusion explained', search_depth: 'balanced', include_content: false },
+      { query: 'reciprocal rank fusion explained', search_depth: 'deep', include_content: false },
       { router: undefined } as never,
     );
     expect(out.ok).toBe(true);
     if (!out.ok) return;
-    // The fold actually ran (balanced + onnx) — this guards the precondition:
+    // The fold actually ran (deep + onnx; the default depth ranks without it) — this guards the precondition:
     // if the fold were skipped the test would pass vacuously on the benign
     // pre-fold scores, which would NOT pin the ordering invariant.
     expect(foldRerankIntoOrdering).toHaveBeenCalledTimes(1);

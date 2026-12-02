@@ -76,6 +76,7 @@ import { getCodeEngines, _resetCodeEnginesForTest } from './verticals/code.js';
 import { getDocsEngines, _resetDocsEnginesForTest } from './verticals/docs.js';
 import { getPapersEngines, _resetPapersEnginesForTest } from './verticals/papers.js';
 import { getImageEngines, _resetImageEnginesForTest } from './verticals/images.js';
+import { engineFamily } from './engine-family.js';
 
 const log = createLogger('search');
 
@@ -538,6 +539,9 @@ export async function runV1Search(
     // rank occurrence wins) so a URL a shared engine returns in two waves
     // doesn't get its RRF contribution + consensus double-summed.
     const countedByEngine = new Set<string>();
+    // Engines sharing an upstream index (engine-family.ts) cast one vote per
+    // URL: the family's best contribution, not the sum of its members.
+    const bestByFamily = new Map<string, number>();
 
     for (let i = 0; i < outcomeList.length; i++) {
       const outcome = outcomeList[i];
@@ -565,7 +569,12 @@ export async function runV1Search(
           continue;
         }
         countedByEngine.add(engineUrlKey);
-        fused.set(key, (fused.get(key) ?? 0) + base * recMul);
+        const contribution = base * recMul;
+        const familyUrlKey = `${engineFamily(engineName)} ${key}`;
+        const prevBest = bestByFamily.get(familyUrlKey) ?? 0;
+        const gain = Math.max(0, contribution - prevBest);
+        if (gain > 0) bestByFamily.set(familyUrlKey, contribution);
+        fused.set(key, (fused.get(key) ?? 0) + gain);
         if (!urlToResult.has(key)) urlToResult.set(key, r);
         if (isSecondary) {
           urlSecondaryCount.set(key, (urlSecondaryCount.get(key) ?? 0) + 1);
@@ -602,7 +611,7 @@ export async function runV1Search(
       const key = canonKey(r.url);
       const base = r.relevance_score;
       const dq = domainQualityScore(r.url, vertical, query);
-      const la = lexicalAlignment(query, r.title, r.snippet);
+      const la = lexicalAlignment(query, r.title, r.snippet, r.url);
       const primaryCount = urlPrimaryCount.get(key) ?? 0;
       const secondaryCount = urlSecondaryCount.get(key) ?? 0;
       const isSecondaryOnly = primaryCount === 0 && secondaryCount > 0;

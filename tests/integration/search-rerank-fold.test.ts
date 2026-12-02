@@ -180,13 +180,13 @@ describe('rerank-fold — D4 junk-floor mechanism fixture (degraded single-junk 
 });
 
 describe('rerank-fold wiring', () => {
-  it.each(['onnx', 'remote'] as const)('balanced: %s reranker demotes the irrelevant result', async (mode) => {
+  it.each(['onnx', 'remote'] as const)('deep: %s reranker demotes the irrelevant result', async (mode) => {
     configReranker = mode;
     rerankScores['OFFTOPIC uniqq'] = -5;
     rerankScores['ONTOPIC uniqq'] = 5;
     seedEngines();
     const provider = new CoreSearchProvider();
-    const out = await provider.search({ query: 'balanced rerank fold uniqq', include_content: false }, ctx);
+    const out = await provider.search({ query: 'deep rerank fold uniqq', search_depth: 'deep', include_content: false }, ctx);
     expect(out.ok).toBe(true);
     if (!out.ok) return;
     expect(out.data.results[0].url).toBe('https://on.example.com'); // fold flipped it to top
@@ -207,13 +207,27 @@ describe('rerank-fold wiring', () => {
     }
   });
 
-  it('reranker none: fold not applied even on balanced', async () => {
+  it('default depth: fold not applied even with a reranker configured', async () => {
+    rerankScores['OFFTOPIC uniqq'] = -5;
+    rerankScores['ONTOPIC uniqq'] = 5;
+    seedEngines();
+    const provider = new CoreSearchProvider();
+    const out = await provider.search({ query: 'default depth no fold uniqq', include_content: false }, ctx);
+    expect(out.ok).toBe(true);
+    if (!out.ok) return;
+    expect(out.data.results[0].url).toBe('https://off.example.com'); // fusion order kept
+    for (const r of out.data.results) {
+      expect(r.evidence_score?.components.cross_encoder).toBeUndefined();
+    }
+  });
+
+  it('reranker none: fold not applied even on deep', async () => {
     configReranker = 'none';
     rerankScores['OFFTOPIC uniqq'] = -5;
     rerankScores['ONTOPIC uniqq'] = 5;
     seedEngines();
     const provider = new CoreSearchProvider();
-    const out = await provider.search({ query: 'reranker none gate uniqq', include_content: false }, ctx);
+    const out = await provider.search({ query: 'reranker none gate uniqq', search_depth: 'deep', include_content: false }, ctx);
     expect(out.ok).toBe(true);
     if (!out.ok) return;
     expect(out.data.results[0].url).toBe('https://off.example.com'); // fold skipped
