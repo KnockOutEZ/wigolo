@@ -21,9 +21,10 @@ export interface PageReadPlan {
 }
 
 // The refusal message for a `read` value outside 0..MAX_READ, or undefined.
+// null means unset: many clients send it for an option they leave out.
 export function readRefusal(input: SearchInput): string | undefined {
   const n = input.read;
-  if (n === undefined) return undefined;
+  if (n === undefined || n === null) return undefined;
   if (typeof n === 'number' && Number.isInteger(n) && n >= 0 && n <= MAX_READ) return undefined;
   const shown = typeof n === 'number' || typeof n === 'string' ? String(n).slice(0, 40) : typeof n;
   return `read must be a whole number from 0 to ${MAX_READ}; got ${shown}`;

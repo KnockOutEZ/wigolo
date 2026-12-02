@@ -87,12 +87,13 @@ function hasPageText(item: SearchResultItem): boolean {
   return typeof item.markdown_content === 'string' && item.markdown_content.length > 0;
 }
 
-// Whether a cached row records a finished read of this page: its text, a body
-// dropped by the char budget, or a failure of the page itself. A timeout
-// belongs to the call that hit it, not the page, so the page counts as unread.
+// Whether a cached row records a finished read of this page: its text (empty
+// when the page loaded and the extractor found none), a body dropped by the
+// char budget, or a failure of the page itself. A timeout belongs to the call
+// that hit it, not the page, so the page counts as unread.
 function pageReadSettled(item: SearchResultItem): boolean {
   if (item.fetch_failed) return !TIMEOUT_FLAGS.has(item.fetch_failed);
-  return hasPageText(item) || item.content_truncated === true;
+  return typeof item.markdown_content === 'string' || item.content_truncated === true;
 }
 
 // Resolves when `work` settles or the deadline passes, whichever is first.
@@ -303,7 +304,9 @@ export class CoreSearchProvider implements SearchProvider {
           enginesUsed = cached.engines_used;
           servedFromCache = true;
           cachedAt = cached.searched_at;
-          contentFetched = items.some(hasPageText);
+          // A row whose read pages are all settled stands in for the read, even
+          // when every one of them had empty text.
+          contentFetched = items.some(hasPageText) || (readPages && !textMissing);
         }
       } catch (err) {
         log.debug('cache lookup failed', { error: String(err) });
