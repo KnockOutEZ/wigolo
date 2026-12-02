@@ -3,6 +3,7 @@ import { mkdtemp, open, readdir, readFile, rm, stat } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { createLogger } from '../logger.js';
+import { guardBrowser, ownedProfilePrefix, sweepStaleProfilesOnce } from './browser-reaper.js';
 import { sanitizedChildEnv } from '../util/child-env.js';
 
 const log = createLogger('fetch');
@@ -16,7 +17,6 @@ const log = createLogger('fetch');
 
 const CHROME_APP_ID = 'com.google.Chrome';
 
-const PROFILE_PREFIX = 'wigolo-installed-chrome-';
 const DEFAULT_TIMEOUT_MS = 15_000;
 const PORT_POLL_MS = 25;
 const GROUP_POLL_MS = 25;
@@ -375,9 +375,10 @@ export async function launchInstalledChrome(
   const chromePath = await deps.locate();
   if (!chromePath) return { ok: false, reason: 'not-installed', detail: 'Google Chrome is not installed' };
 
+  void sweepStaleProfilesOnce(deps.tmpRoot);
   let profileDir: string;
   try {
-    profileDir = await mkdtemp(join(deps.tmpRoot, PROFILE_PREFIX));
+    profileDir = await mkdtemp(join(deps.tmpRoot, ownedProfilePrefix('installed-chrome')));
   } catch (err) {
     return { ok: false, reason: 'launch-failed', detail: `no temporary profile: ${String(err)}` };
   }
@@ -401,10 +402,13 @@ export async function launchInstalledChrome(
   // Kept for the child's whole life: a failed kill also emits 'error', and an
   // unhandled one would crash the server.
   child.on('error', (err) => log.debug('installed Chrome process error', { error: err.message }));
+  const release = child.pid === undefined ? () => {} : guardBrowser(child.pid, profileDir);
 
   let closing: Promise<void> | null = null;
   const close = (): Promise<void> => {
-    closing ??= stopChrome(child).then(() => removeProfile(profileDir));
+    closing ??= stopChrome(child)
+      .then(() => removeProfile(profileDir))
+      .finally(release);
     return closing;
   };
 

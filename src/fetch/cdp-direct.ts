@@ -11,6 +11,7 @@ import { discoverSessions, isCDPReachable } from './cdp-client.js';
 import { classifyChallenge } from './challenge-classify.js';
 import { guardFetchUrl, guardResolvedHost, type LookupAll } from '../watch/ssrf.js';
 import type { RawFetchResult } from '../types.js';
+import { guardBrowser, ownedProfilePrefix, sweepStaleProfilesOnce } from './browser-reaper.js';
 
 const log = createLogger('fetch');
 
@@ -909,9 +910,11 @@ export async function cdpDirectFetch(
   let userDataDir: string | null = null;
   let child: ChildProcess | null = null;
   let handle: CdpDirectHandle | null = null;
+  let release = (): void => {};
 
   try {
-    userDataDir = await deps.mkdtemp(join(tmpdir(), 'wigolo-cdp-direct-'));
+    void sweepStaleProfilesOnce();
+    userDataDir = await deps.mkdtemp(join(tmpdir(), ownedProfilePrefix('cdp-direct')));
 
     const port = await reserveFreePort();
     const cfg = getConfig();
@@ -972,6 +975,7 @@ export async function cdpDirectFetch(
       // children reparent under Chrome and would otherwise orphan).
       detached: true,
     });
+    if (child.pid !== undefined) release = guardBrowser(child.pid, userDataDir);
     // A child that dies immediately (bad binary) must not leave a dangling
     // error listener; swallow so it never becomes an unhandled 'error'.
     child.on('error', (err) => {
@@ -1139,5 +1143,6 @@ export async function cdpDirectFetch(
         });
       });
     }
+    release();
   }
 }
