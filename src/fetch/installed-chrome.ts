@@ -313,7 +313,8 @@ export async function launchInstalledChrome(
   opts: LaunchOptions = {},
   overrides: Partial<LauncherDeps> = {},
 ): Promise<LaunchResult> {
-  const extra = opts.args ?? [];
+  // Copied first: the caller's array could change during the awaits below.
+  const extra = [...(opts.args ?? [])];
   checkCallerArgs(extra);
   const deps: LauncherDeps = {
     locate: () => locateInstalledChrome(),

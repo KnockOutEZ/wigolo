@@ -147,6 +147,21 @@ describe('launchInstalledChrome: isolation from the user\'s own Chrome', () => {
     expect(readdirSync(tmpRoot)).toEqual([]);
   });
 
+  it('checks the switches it starts Chrome with, even if the caller edits its array meanwhile', async () => {
+    const args = ['--lang=en-US'];
+    const res = await launchInstalledChrome({ args }, {
+      ...deps(),
+      locate: async () => {
+        args.push('--user-data-dir=/Users/me/Library/Application Support/Google/Chrome');
+        return '/fake/Google Chrome';
+      },
+    });
+    if (res.ok) opened.push(res.chrome);
+    const started = starts()[0].args;
+    expect(started.filter((x) => x.startsWith('--user-data-dir='))).toHaveLength(1);
+    expect(started).not.toContain('--user-data-dir=/Users/me/Library/Application Support/Google/Chrome');
+  });
+
   it('keeps caller switches, ahead of its own', async () => {
     await launchOk(['--lang=en-US']);
     const args = starts()[0].args;
