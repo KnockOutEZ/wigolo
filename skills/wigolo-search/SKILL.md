@@ -39,7 +39,7 @@ Multi-engine web search with ML reranking, explainable scoring, and per-engine t
 { "query": "react hooks", "search_depth": "ultra-fast" }
 
 // Read the top pages and return evidence excerpts
-{ "query": "react server components caching", "include_content": true, "max_fetches": 3 }
+{ "query": "react server components caching", "read": 3 }
 
 // Direct-answer synthesis
 { "query": "RSC vs SSR differences", "format": "answer" }
@@ -54,8 +54,9 @@ Multi-engine web search with ML reranking, explainable scoring, and per-engine t
 |-----------|------|---------|-------------|
 | `query` | string or string[] | required | Array of 3-5 keyword variants for breadth |
 | `max_results` | number | 5 | 3 for focused, 10+ for research (cap 20) |
-| `max_fetches` | number | = max_results | With `include_content`, cap how many top results get their page read; lower (e.g. 3) to keep it cheap |
-| `include_content` | boolean | false | Read the result pages and return evidence excerpts from them. Off by default: a search returns title, URL and snippet. `format: "answer"` / `"stream_answer"`, `include_full_markdown: true` and `search_depth: "deep"` read pages unless this is `false`. `search_depth: "fast"` / `"ultra-fast"` and image searches never read pages |
+| `read` | number | 0 | Read the top N result pages (0-3; more is refused) and return evidence excerpts from them. Off by default: a search returns title, URL and snippet. `format: "answer"` / `"stream_answer"`, `include_full_markdown: true` and `search_depth: "deep"` read pages unless this is `0`, and `read` caps how many. Reading stops at the search deadline; a page not read carries `fetch_failed`. `search_depth: "fast"` / `"ultra-fast"` and image searches never read pages |
+| `max_fetches` | number | = max_results | Without `read`, caps the pages an answer format, `include_full_markdown` or `deep` reads |
+| `include_content` | boolean | — | Deprecated, removed next release: `true` = `read: 3`, `false` = `read: 0` |
 | `content_max_chars` | number | 30000 | Max chars per result content at extraction |
 | `max_total_chars` | number | 50000 | Max total chars across all results |
 | `include_domains` | string[] | none | ALWAYS for framework/library queries |

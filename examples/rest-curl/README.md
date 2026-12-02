@@ -33,7 +33,7 @@ search  fetch  crawl  cache  extract  find_similar  research  agent  diff  watch
 
 $ curl -s -X POST http://127.0.0.1:3477/v1/search \
     -H 'Content-Type: application/json' \
-    -d '{"query": "typescript satisfies operator", "max_results": 3, "include_content": false}' \
+    -d '{"query": "typescript satisfies operator", "max_results": 3}' \
     | jq '{results: [.results[] | {title, url}], total_time_ms}'
 {
   "results": [
