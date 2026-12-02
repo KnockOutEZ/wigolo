@@ -60,6 +60,10 @@ export interface EngineSessionOptions {
 }
 
 export interface EngineSessionRequest {
+  /** Default GET. The warm-up visit is always a GET. */
+  method?: 'GET' | 'POST';
+  /** Request body, e.g. a urlencoded form for a POST. */
+  body?: string;
   headers?: Record<string, string>;
   signal?: AbortSignal;
   timeoutMs?: number;
@@ -192,16 +196,17 @@ export class EngineSession {
     const timeout = AbortSignal.timeout(req.timeoutMs ?? getConfig().fetchTimeoutMs);
     const combined = req.signal ? anySignal([req.signal, timeout]) : { signal: timeout, cleanup: () => {} };
     try {
-      if (shouldProxyHop(url)) return await this.plainFetch(url, headers, combined.signal);
+      const init = { method: req.method ?? 'GET', body: req.body, headers, signal: combined.signal };
+      if (shouldProxyHop(url)) return await this.plainFetch(url, init);
       let live: LiveSession;
       try {
         live = await raceAbort(this.current(combined.signal), combined.signal);
       } catch (err) {
         if (!(err instanceof TlsTierUnavailableError)) throw err;
-        return await this.plainFetch(url, headers, combined.signal);
+        return await this.plainFetch(url, init);
       }
       live.lastUsedAt = Date.now();
-      const resp = await live.session.fetch(url, { headers, signal: combined.signal });
+      const resp = await live.session.fetch(url, init);
       engineTransports.set(this.opts.engine, 'session');
       return {
         status: resp.status,
@@ -288,12 +293,15 @@ export class EngineSession {
     return live;
   }
 
-  private async plainFetch(url: string, headers: Record<string, string>, signal: AbortSignal): Promise<EngineSessionResponse> {
+  private async plainFetch(
+    url: string,
+    { headers, ...init }: { method: string; body?: string; headers: Record<string, string>; signal: AbortSignal },
+  ): Promise<EngineSessionResponse> {
     if (getEngineTransport(this.opts.engine) !== 'degraded') {
       log.warn('engine session tier unavailable or proxied; using a plain request', { engine: this.opts.engine });
     }
     engineTransports.set(this.opts.engine, 'degraded');
-    const resp = await fetch(url, { headers: { ...headers, 'User-Agent': this.fallbackUserAgent }, signal });
+    const resp = await fetch(url, { ...init, headers: { ...headers, 'User-Agent': this.fallbackUserAgent } });
     const out: Record<string, string> = {};
     resp.headers.forEach((v, k) => {
       out[k] = v;

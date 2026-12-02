@@ -8,9 +8,13 @@ export interface FakeCall {
   url: string;
   headers: Record<string, string>;
   cookieSent: string | undefined;
+  method: string;
+  body: string | undefined;
 }
 
-export function makeFakeBackend(respond: (url: string) => { status: number; body: string; setCookie?: string } = () => ({ status: 200, body: 'ok' })) {
+export function makeFakeBackend(
+  respond: (url: string, init: { method: string; body?: string }) => { status: number; body: string; setCookie?: string } = () => ({ status: 200, body: 'ok' }),
+) {
   const calls: FakeCall[] = [];
   const created: Array<{ browser?: string; os?: string }> = [];
   const closed: number[] = [];
@@ -20,10 +24,11 @@ export function makeFakeBackend(respond: (url: string) => { status: number; body
     created.push({ browser: opts.browser, os: opts.os });
     const jar = new Map<string, string>();
     return {
-      fetch: async (url: string, init?: { headers?: Record<string, string> }) => {
+      fetch: async (url: string, init?: { headers?: Record<string, string>; method?: string; body?: string }) => {
         const cookieSent = jar.size > 0 ? [...jar].map(([k, v]) => `${k}=${v}`).join('; ') : undefined;
-        calls.push({ sessionNo, url, headers: { ...(init?.headers ?? {}) }, cookieSent });
-        const r = respond(url);
+        const method = init?.method ?? 'GET';
+        calls.push({ sessionNo, url, headers: { ...(init?.headers ?? {}) }, cookieSent, method, body: init?.body });
+        const r = respond(url, { method, body: init?.body });
         if (r.setCookie) {
           const [k, v] = r.setCookie.split('=');
           jar.set(k, v);

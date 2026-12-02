@@ -23,7 +23,7 @@ classifiers = [
     "Topic :: Software Development :: Libraries",
 ]
 dependencies = [
-    "wigolo>=0.1.0",
+    "wigolo>=0.3.6",
     "pydantic>=2.0.0",
 ]
 

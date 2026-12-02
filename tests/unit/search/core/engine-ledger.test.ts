@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { resetConfig } from '../../../../src/config.js';
 import {
+  listEngineRecords,
   readEngineRecord,
   recordEngineFailure,
   recordEngineSuccess,
@@ -21,6 +22,7 @@ const fsHooks = vi.hoisted(() => ({
   onOpen: undefined as ((path: unknown) => void) | undefined,
   afterStat: undefined as ((path: unknown) => void) | undefined,
   afterRename: undefined as ((from: unknown) => void) | undefined,
+  onRename: undefined as ((from: unknown) => void) | undefined,
   onWrite: undefined as ((target: unknown) => void) | undefined,
 }));
 vi.mock('node:fs', async (importOriginal) => {
@@ -44,6 +46,7 @@ vi.mock('node:fs', async (importOriginal) => {
       return actual.openSync(...args);
     }) as typeof actual.openSync,
     renameSync: ((...args: Parameters<typeof actual.renameSync>) => {
+      fsHooks.onRename?.(args[0]);
       actual.renameSync(...args);
       fsHooks.afterRename?.(args[0]);
     }) as typeof actual.renameSync,
@@ -78,6 +81,7 @@ afterEach(() => {
   fsHooks.onOpen = undefined;
   fsHooks.afterStat = undefined;
   fsHooks.afterRename = undefined;
+  fsHooks.onRename = undefined;
   fsHooks.onWrite = undefined;
   if (savedDataDir === undefined) delete process.env.WIGOLO_DATA_DIR;
   else process.env.WIGOLO_DATA_DIR = savedDataDir;
@@ -187,13 +191,70 @@ describe('engine ledger — rest periods', () => {
     expect(recordEngineFailure('bing', { reason: 'error' }, T0).consecutiveFailures).toBe(1);
   });
 
-  it('a later failure never shortens a rest already in force, but Retry-After still sets it exactly', () => {
-    // A challenge rests the engine; a request already in flight then times out. The rest must hold.
+  it('a later failure never shortens a rest already in force, not even with a shorter Retry-After', () => {
+    // A challenge rests the engine for 10 minutes. A short Retry-After from another
+    // request must not let the engine be called again while the challenge stands.
     recordEngineFailure('duckduckgo', { reason: 'challenge' }, T0);
     const after = recordEngineFailure('duckduckgo', { reason: 'timeout' }, T0 + 1000);
     expect(after.reason).toBe('timeout');
     expect(after.restingUntil).toBe(T0 + 10 * MIN);
-    expect(recordEngineFailure('duckduckgo', { reason: 'rate-limit', retryAfterMs: 5000 }, T0 + 2000).restingUntil).toBe(T0 + 7000);
+    expect(recordEngineFailure('duckduckgo', { reason: 'rate-limit', retryAfterMs: 5000 }, T0 + 2000).restingUntil).toBe(T0 + 10 * MIN);
+    // A longer Retry-After still lengthens it.
+    expect(recordEngineFailure('duckduckgo', { reason: 'rate-limit', retryAfterMs: 20 * MIN }, T0 + 3000).restingUntil).toBe(T0 + 3000 + 20 * MIN);
+  });
+
+  it('failures from calls already out when the rest began neither lengthen it nor add to the streak', () => {
+    // A brief network drop during research: eight searches were in flight and all fail together.
+    // That is one outage, so it earns the first rest (1 minute), not a 30-minute one.
+    let rec = recordEngineFailure('bing', { reason: 'error', startedAt: T0 }, T0 + 10);
+    for (let i = 1; i < 8; i++) rec = recordEngineFailure('bing', { reason: 'error', startedAt: T0 }, T0 + 10 + i);
+    expect(rec.consecutiveFailures).toBe(3);
+    expect(rec.restingUntil).toBe(T0 + 12 + MIN);
+    // Not even a Retry-After from such a call lengthens it.
+    rec = recordEngineFailure('bing', { reason: 'rate-limit', retryAfterMs: DAY, startedAt: T0 }, T0 + 30);
+    expect(rec).toMatchObject({ consecutiveFailures: 3, restingUntil: T0 + 12 + MIN });
+  });
+
+  it('a call already out when a short rest began adds nothing even if it fails after that rest ends', () => {
+    recordEngineFailure('bing', { reason: 'error', startedAt: T0 }, T0);
+    recordEngineFailure('bing', { reason: 'error', startedAt: T0 }, T0 + 1);
+    // Retry-After: 1 rests the engine for one second.
+    recordEngineFailure('bing', { reason: 'rate-limit', retryAfterMs: 1000, startedAt: T0 }, T0 + 2);
+    // A request from before that rest fails two seconds later: still the same outage.
+    let rec = recordEngineFailure('bing', { reason: 'error', startedAt: T0 }, T0 + 2000);
+    expect(rec).toMatchObject({ consecutiveFailures: 3, restingUntil: T0 + 1002 });
+    // A request started after the rest ended is a new failure.
+    rec = recordEngineFailure('bing', { reason: 'error', startedAt: T0 + 1500 }, T0 + 2500);
+    expect(rec).toMatchObject({ consecutiveFailures: 4, restingUntil: T0 + 2500 + 2 * MIN });
+  });
+
+  it('a one-day rest written while this update waited for the lock is kept, not mistaken for a wrong clock', () => {
+    // Another writer records a one-day Retry-After at T0 + 500 while this update, called at T0, waits.
+    mkdirSync(ledgerDir(), { recursive: true });
+    writeFileSync(
+      join(ledgerDir(), 'bing.json'),
+      JSON.stringify({ engine: 'bing', consecutiveFailures: 1, restingUntil: T0 + 500 + DAY, restingSince: T0 + 500 }),
+    );
+    let calls = 0;
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => (calls++ === 0 ? T0 : T0 + 500));
+    let rec;
+    try {
+      rec = recordEngineFailure('bing', { reason: 'error' });
+    } finally {
+      clock.mockRestore();
+    }
+    expect(rec).toMatchObject({ consecutiveFailures: 2, restingUntil: T0 + 500 + DAY });
+  });
+
+  it('a call that starts after the rest began still counts, so sequential failures keep escalating', () => {
+    for (let i = 0; i < 3; i++) recordEngineFailure('bing', { reason: 'error', startedAt: T0 + i }, T0 + i);
+    // Another process, unaware of the rest, starts a call after it began: that is a new failure.
+    let rec = recordEngineFailure('bing', { reason: 'error', startedAt: T0 + 5 }, T0 + 6);
+    expect(rec).toMatchObject({ consecutiveFailures: 4, restingUntil: T0 + 6 + 2 * MIN });
+    // After the rest ends, the next call fails again: 4 minutes.
+    const t = T0 + 3 * MIN;
+    rec = recordEngineFailure('bing', { reason: 'error', startedAt: t }, t + 5);
+    expect(rec).toMatchObject({ consecutiveFailures: 5, restingUntil: t + 5 + 4 * MIN });
   });
 
   it('a failed write leaves no temporary file behind', () => {
@@ -228,12 +289,22 @@ describe('engine ledger — rest periods', () => {
     expect(recordEngineFailure('brave', { reason: 'error', retryAfterMs: Number.POSITIVE_INFINITY }, T0).restingUntil).toBe(0);
   });
 
-  it('a rest written by a process whose clock runs far ahead is held to one day', () => {
+  it('a rest further out than any rule allows (a clock wrong by over a day) is not a rest', () => {
+    // Held to one day, it would never end: the engine is skipped, so no failure ever comes to trim it.
     mkdirSync(ledgerDir(), { recursive: true });
     writeFileSync(join(ledgerDir(), 'bing.json'), JSON.stringify({ engine: 'bing', consecutiveFailures: 1, restingUntil: T0 + 365 * DAY }));
-    expect(restRemainingMs('bing', T0)).toBe(DAY);
-    // The next failure rewrites the rest within the cap instead of carrying the bad date forward.
-    expect(recordEngineFailure('bing', { reason: 'error' }, T0).restingUntil).toBe(T0 + DAY);
+    expect(restRemainingMs('bing', T0)).toBe(0);
+    // The next failure does not carry the bad date forward: one more blip earns no rest.
+    expect(recordEngineFailure('bing', { reason: 'error' }, T0)).toMatchObject({ consecutiveFailures: 2, restingUntil: 0 });
+    // Nor does its start time hold back later failures: a call made now still counts.
+    writeFileSync(
+      join(ledgerDir(), 'mojeek.json'),
+      JSON.stringify({ engine: 'mojeek', consecutiveFailures: 3, restingUntil: T0 + 365 * DAY, restingSince: T0 + 365 * DAY - MIN }),
+    );
+    expect(recordEngineFailure('mojeek', { reason: 'error', startedAt: T0 }, T0 + 5)).toMatchObject({ consecutiveFailures: 4, restingUntil: T0 + 5 + 2 * MIN });
+    // A rest of exactly the cap still holds.
+    recordEngineFailure('brave', { reason: 'rate-limit', retryAfterMs: DAY }, T0);
+    expect(restRemainingMs('brave', T0)).toBe(DAY);
   });
 
   it('engine names that differ only in punctuation or case get separate records', () => {
@@ -274,6 +345,27 @@ describe('engine ledger — lock file', () => {
     expect(recordEngineFailure('bing', { reason: 'error' }, T0).consecutiveFailures).toBe(1);
     // Taken over and released: without the takeover the update runs lock-free after 1 s and the dead lock stays.
     expect(existsSync(lockPath())).toBe(false);
+  });
+
+  it('takes over at once a fresh lock whose writer has exited, instead of blocking the event loop for a second', async () => {
+    // Updates are synchronous, so every millisecond spent waiting on a lock stalls every search in the process.
+    const deadPid = await new Promise<number>((resolve) => {
+      const p = spawn(process.execPath, ['-e', '']);
+      p.on('exit', () => resolve(p.pid!));
+    });
+    mkdirSync(ledgerDir(), { recursive: true });
+    writeFileSync(lockPath(), `${deadPid}-crashed`);
+    let started = Date.now();
+    expect(recordEngineFailure('bing', { reason: 'error' }, T0).consecutiveFailures).toBe(1);
+    expect(Date.now() - started).toBeLessThan(300);
+    expect(existsSync(lockPath())).toBe(false);
+
+    // A fresh lock whose writer is alive is still waited for: it may be mid-update.
+    writeFileSync(lockPath(), `${process.pid}-live`);
+    started = Date.now();
+    recordEngineFailure('bing', { reason: 'error' }, T0);
+    expect(Date.now() - started).toBeGreaterThanOrEqual(900);
+    expect(existsSync(lockPath())).toBe(true);
   });
 
   it('takes over a lock dated in the future by a skewed clock instead of stalling every update', () => {
@@ -490,6 +582,84 @@ describe('engine ledger — lock file', () => {
     // Without clearing the dead guard every update would wait out the full second and leave the dead lock.
     expect(Date.now() - started).toBeLessThan(500);
     expect(readdirSync(ledgerDir())).toEqual(['bing.json']);
+  });
+
+  it('never takes a dead lock over while another waiter holds the takeover guard', () => {
+    // Moving the lock without the guard is how a slow waiter removes a lock a fast one just created.
+    plantLock(Date.now() - 10_000);
+    writeFileSync(`${lockPath()}.takeover`, '');
+    const started = Date.now();
+    expect(recordEngineFailure('bing', { reason: 'error' }, T0).consecutiveFailures).toBe(1);
+    expect(Date.now() - started).toBeGreaterThanOrEqual(1_000);
+    expect(readFileSync(lockPath(), 'utf8')).toBe('someone-else');
+  });
+
+  it('a file in the ledger folder\'s place gives up at once instead of waiting it out as contention', () => {
+    writeFileSync(ledgerDir(), 'not a folder');
+    const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    const started = Date.now();
+    let rec;
+    try {
+      rec = recordEngineFailure('bing', { reason: 'challenge' }, T0);
+    } finally {
+      stderr.mockRestore();
+    }
+    // The search that recorded it must not stall: the folder error does not clear by waiting.
+    expect(Date.now() - started).toBeLessThan(200);
+    expect(rec).toMatchObject({ consecutiveFailures: 1, restingUntil: T0 + 10 * MIN });
+  });
+
+  it('a record held open by another program (as on Windows) is retried with a pause, not spun', () => {
+    let refusals = 0;
+    fsHooks.onRename = (from) => {
+      if (String(from).includes('.tmp-') && ++refusals <= 5) throw Object.assign(new Error('EBUSY: held'), { code: 'EBUSY' });
+    };
+    const started = Date.now();
+    recordEngineFailure('bing', { reason: 'error' }, T0);
+    expect(readEngineRecord('bing')?.consecutiveFailures).toBe(1);
+    // Five pauses of at least a millisecond: an antivirus hold outlasts a spin of no length.
+    expect(Date.now() - started).toBeGreaterThanOrEqual(5);
+  });
+});
+
+describe('engine ledger — listing and leftovers', () => {
+  it('lists every readable record and nothing else, for doctor and the health reset', () => {
+    recordEngineFailure('bing', { reason: 'challenge' }, T0);
+    recordEngineSuccess('wikipedia', T0);
+    writeFileSync(join(ledgerDir(), 'junk.json'), '{');
+    // A record whose name does not match its file is not the engine's record.
+    writeFileSync(join(ledgerDir(), 'mdn.json'), JSON.stringify({ engine: 'bing', consecutiveFailures: 0, restingUntil: 0 }));
+    expect(listEngineRecords().map((r) => r.engine).sort()).toEqual(['bing', 'wikipedia']);
+  });
+
+  it('an empty or missing ledger lists nothing', () => {
+    expect(listEngineRecords()).toEqual([]);
+  });
+
+  it('the first update in a process clears temp files left by a crashed writer, but not a live one', async () => {
+    mkdirSync(ledgerDir(), { recursive: true });
+    const deadPid = await new Promise<number>((resolve) => {
+      const p = spawn(process.execPath, ['-e', '']);
+      p.on('exit', () => resolve(p.pid!));
+    });
+    const old = (Date.now() - 10_000) / 1000;
+    const orphan = join(ledgerDir(), `bing.json.tmp-${deadPid}-dead`);
+    const young = join(ledgerDir(), `bing.json.tmp-${deadPid}-young`);
+    // A live writer that stalled past the stale age between its write and its rename.
+    const stalled = join(ledgerDir(), `bing.json.tmp-${process.pid}-stalled`);
+    // A writer we may not signal (another user's process) may still be live:
+    // init (pid 1) on POSIX, the System process (pid 4) on Windows.
+    const foreignPid = process.platform === 'win32' ? 4 : 1;
+    const foreign = join(ledgerDir(), `bing.json.tmp-${foreignPid}-foreign`);
+    for (const f of [orphan, young, stalled, foreign]) writeFileSync(f, '{');
+    for (const f of [orphan, stalled, foreign]) utimesSync(f, old, old);
+    vi.resetModules();
+    const fresh = await import('../../../../src/search/core/engine-ledger.js');
+    fresh.recordEngineFailure('wikipedia', { reason: 'error' }, T0);
+    expect(existsSync(orphan)).toBe(false);
+    expect(existsSync(young)).toBe(true);
+    expect(existsSync(stalled)).toBe(true);
+    expect(existsSync(foreign)).toBe(true);
   });
 });
 

@@ -3,6 +3,7 @@ import type { SearchEngine, SearchEngineOptions, RawSearchResult } from '../../t
 import { decodeBingTrackerUrl } from './bing.js';
 import { createLogger } from '../../logger.js';
 import { EngineSession } from '../../fetch/tls-session.js';
+import { engineHttpError } from '../core/engine-base.js';
 
 const log = createLogger('search');
 
@@ -97,7 +98,7 @@ export class BingNewsEngine implements SearchEngine {
       headers: { 'Accept-Language': options.language ?? 'en-US,en;q=0.9' },
     });
 
-    if (response.status < 200 || response.status >= 300) throw new Error(`Bing News returned ${response.status}`);
+    if (response.status < 200 || response.status >= 300) throw engineHttpError('Bing News', response);
 
     const html = response.text;
     return this.parseResults(html, maxResults);

@@ -2,7 +2,7 @@
 //
 // Trips a REAL circuit breaker by pointing one engine at a local HTTP server
 // that returns 403 three times — no test-only trip hook in prod code. Then
-// proves BOTH reset paths clear it via getBreakerSnapshot():
+// proves BOTH reset paths clear the rest from the on-disk engine health ledger:
 //   1. in-process resetBreakers() (what `doctor --fix` calls locally).
 //   2. the authed POST /admin/reset-breakers admin route on a running daemon.
 //
@@ -17,9 +17,9 @@ import { join } from 'node:path';
 import { resetConfig } from '../../../src/config.js';
 import {
   wrapWithRetryAndBreaker,
-  getBreakerSnapshot,
   resetBreakers,
 } from '../../../src/search/core/engine-base.js';
+import { listEngineRecords, restRemainingMs } from '../../../src/search/core/engine-ledger.js';
 import type { SearchEngine } from '../../../src/types.js';
 
 /** A local server that always answers 403 — a reputational block signal. */
@@ -37,8 +37,8 @@ function start403Server(): Promise<{ server: Server; url: string }> {
   });
 }
 
-/** A real engine that fetches the 403 server and throws a 403-classified error
- * so classifyFailure() routes it down the hard-failure (trips) ladder. */
+/** A real engine that fetches the 403 server and throws on the 403, so the
+ * ledger records a failure on each call. */
 function make403Engine(name: string, url: string): SearchEngine {
   return {
     name,
@@ -51,7 +51,7 @@ function make403Engine(name: string, url: string): SearchEngine {
 }
 
 async function tripBreaker(engine: SearchEngine): Promise<void> {
-  // retryAttempts:1 → one recordFailure per call; threshold 3 → 3 calls trip it.
+  // retryAttempts:1 → one ledger failure per call; three in a row start a rest.
   const wrapped = wrapWithRetryAndBreaker(engine, { retryAttempts: 1 });
   for (let i = 0; i < 3; i++) {
     await wrapped.search('q').catch(() => undefined);
@@ -86,14 +86,12 @@ describe('deterministic breaker trip → in-process reset', () => {
     const engine = make403Engine('admin-reset-inproc', url);
     await tripBreaker(engine);
 
-    const tripped = getBreakerSnapshot().find((b) => b.engine === 'admin-reset-inproc');
-    expect(tripped).toBeDefined();
-    expect(tripped!.state).not.toBe('closed');
+    expect(restRemainingMs('admin-reset-inproc')).toBeGreaterThan(0);
 
     // What doctor --fix runs locally.
     resetBreakers();
 
-    expect(getBreakerSnapshot()).toHaveLength(0);
+    expect(listEngineRecords()).toHaveLength(0);
   });
 });
 
@@ -101,7 +99,7 @@ describe('deterministic breaker trip → daemon admin-route reset', () => {
   it('a tripped breaker is cleared via the authed POST /admin/reset-breakers', async () => {
     const engine = make403Engine('admin-reset-daemon', url);
     await tripBreaker(engine);
-    expect(getBreakerSnapshot().some((b) => b.engine === 'admin-reset-daemon' && b.state !== 'closed')).toBe(true);
+    expect(restRemainingMs('admin-reset-daemon')).toBeGreaterThan(0);
 
     const { DaemonHttpServer } = await import('../../../src/daemon/http-server.js');
     const { readAdminToken } = await import('../../../src/daemon/admin-token.js');
@@ -116,9 +114,9 @@ describe('deterministic breaker trip → daemon admin-route reset', () => {
       expect(resp.status).toBe(200);
       const body = await resp.json();
       expect(body.reset).toBe(true);
-      // The route runs in THIS process (daemon shares the module-level breaker
-      // Map), so the snapshot is now empty.
-      expect(getBreakerSnapshot()).toHaveLength(0);
+      // The rests live on disk, shared by the daemon and every CLI process.
+      expect(body.breakers).toEqual([]);
+      expect(listEngineRecords()).toHaveLength(0);
     } finally {
       await daemon.stop();
     }

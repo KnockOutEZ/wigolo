@@ -1,5 +1,6 @@
 import type { SearchEngine, SearchEngineOptions, RawSearchResult } from '../../types.js';
 import { createLogger } from '../../logger.js';
+import { engineHttpError } from '../core/engine-base.js';
 
 const log = createLogger('search');
 
@@ -35,7 +36,7 @@ export class WikipediaEngine implements SearchEngine {
       },
     });
 
-    if (!response.ok) throw new Error(`Wikipedia returned ${response.status}`);
+    if (!response.ok) throw engineHttpError('Wikipedia', response);
 
     const body = await response.json();
     return this.parseResults(body, maxResults);
