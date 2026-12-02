@@ -43,8 +43,9 @@ vi.mock('../../../src/cli/warmup.js', () => ({
 
 import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
-import { runDoctor } from '../../../src/cli/doctor.js';
-import { getBreakerSnapshot, resetBreakers } from '../../../src/search/core/engine-base.js';
+import { runDoctor, runDoctorColdChecks } from '../../../src/cli/doctor.js';
+import { resetBreakers } from '../../../src/search/core/engine-base.js';
+import { listEngineRecords } from '../../../src/search/core/engine-ledger.js';
 
 function okProc(stdout = ''): ReturnType<typeof spawnSync> {
   return { status: 0, stdout, stderr: '', signal: null, pid: 1, output: [], error: undefined } as ReturnType<typeof spawnSync>;
@@ -211,23 +212,36 @@ describe('doctor --fix', () => {
     resetConfig();
   });
 
-  it('resets in-process breakers so the pool is un-stuck (getBreakerSnapshot clears)', async () => {
+  it('lists resting engines and clears the on-disk rests so every process is un-stuck', async () => {
     mockHealthy();
+    // The engine health ledger lives on disk: let its reads through the fs mock.
+    const actualFs = await vi.importActual<typeof import('node:fs')>('node:fs');
+    const isLedger = (p: unknown) => String(p).includes('engine-health');
+    const readFile = vi.mocked(readFileSync).getMockImplementation();
+    const readDir = vi.mocked(readdirSync).getMockImplementation();
+    vi.mocked(readFileSync).mockImplementation(((p: never, o: never) =>
+      isLedger(p) ? actualFs.readFileSync(p, o) : readFile?.(p, o)) as never);
+    vi.mocked(readdirSync).mockImplementation(((p: never, o: never) =>
+      isLedger(p) ? actualFs.readdirSync(p, o) : (readDir?.(p, o) ?? [])) as never);
+
     const { wrapWithRetryAndBreaker } = await import('../../../src/search/core/engine-base.js');
-    // Trip a breaker deterministically: an engine that always throws, called
-    // three times, opens its breaker.
+    // Rest an engine deterministically: three failures in a row.
     const failing = wrapWithRetryAndBreaker({
       name: 'doctor-fix-probe',
       search: async () => { throw new Error('boom'); },
-    });
+    }, { retryAttempts: 1 });
     for (let i = 0; i < 3; i++) {
       await failing.search('q').catch(() => undefined);
     }
-    expect(getBreakerSnapshot().some((b) => b.engine === 'doctor-fix-probe' && b.state !== 'closed')).toBe(true);
+    const before = (await runDoctorColdChecks('/tmp/.wigolo')).find((c) => c.name === 'breakers');
+    expect(before).toMatchObject({ status: 'failed', fixable: true, detail: '1 resting: doctor-fix-probe' });
 
     await runDoctor('/tmp/.wigolo', { fix: true });
 
-    expect(getBreakerSnapshot()).toHaveLength(0);
+    expect(listEngineRecords()).toHaveLength(0);
+    expect(outBuffer).toContain('engine rests cleared');
+    const after = (await runDoctorColdChecks('/tmp/.wigolo')).find((c) => c.name === 'breakers');
+    expect(after).toMatchObject({ status: 'ok', detail: 'none resting' });
   });
 
   it('is idempotent — a second --fix run reports nothing to fix and changes nothing', async () => {

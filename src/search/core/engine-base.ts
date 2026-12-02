@@ -5,6 +5,16 @@ import type {
 } from '../../types.js';
 import { createLogger } from '../../logger.js';
 import { getEngineTransport } from '../../fetch/tls-session.js';
+import {
+  readEngineRecord,
+  recordEngineFailure,
+  recordEngineSuccess,
+  resetEngineLedger,
+  restRemainingMs,
+  REST_FAILURE_THRESHOLD,
+  type EngineFailure,
+  type EngineFailureReason,
+} from './engine-ledger.js';
 
 const log = createLogger('search');
 
@@ -63,10 +73,12 @@ export interface EngineOutcome {
   results: RawSearchResult[];
   error?: string;
   latencyMs: number;
-  /** True when the breaker tripped and we skipped the call. */
+  /** True when the engine was resting (or throttled) and no request was sent. */
   skipped?: boolean;
-  /** Remaining breaker cooldown in ms, set only when skipped. */
+  /** Rest (or throttle) time left in ms, set only when skipped. */
   cooldownRemainingMs?: number;
+  /** Why the engine is resting, set only when skipped for a rest. */
+  restReason?: EngineFailureReason;
   /** True when the engine was still in flight at the pool's soft deadline
    * (or its tighter chronic budget) and was abandoned so a straggler could
    * not drag the overall response. Its underlying request keeps running and
@@ -86,19 +98,15 @@ export interface RunEnginesOptions {
    * legacy Promise.all behaviour (wait for the slowest engine). */
   softDeadlineMs?: number;
   /** Tighter per-engine soft deadline applied ONLY to engines whose session
-   * trip count is at/above the chronic threshold. Lets the pool stop paying a
-   * chronically-failing engine's straggler cost every call while a healthy or
-   * transiently-slow-once engine keeps the full pool deadline. Generic and
-   * data-driven — keyed on observed session trips, never an engine name. */
+   * ledger failure streak is at/above the chronic threshold. Lets the pool stop
+   * paying a chronically-failing engine's straggler cost every call while a
+   * healthy or transiently-slow-once engine keeps the full pool deadline.
+   * Generic and data-driven — keyed on the ledger, never an engine name. */
   chronicSoftDeadlineMs?: number;
 }
 
 export interface BreakerConfig {
-  /** Fail count to trip. Default 3. */
-  failureThreshold?: number;
-  /** Cooldown after tripping, ms. Default 60_000. */
-  cooldownMs?: number;
-  /** In-call retry attempts before the breaker records a failure. Default 2
+  /** In-call retry attempts before the ledger records a failure. Default 2
    * (one retry). The inter-attempt backoff grows exponentially from the base
    * so a rate-limited engine is not hammered. */
   retryAttempts?: number;
@@ -123,64 +131,19 @@ export interface RetryableEngine extends SearchEngine {
   onRetry?(attempt: number, lastError: unknown): void;
 }
 
-interface BreakerState {
-  failures: number;
-  /** Epoch ms until which the breaker is open. 0 = closed. */
-  tripUntil: number;
-  /** Half-open probe in flight — concurrent callers are rejected as open. */
-  probing: boolean;
-  /** Epoch ms when the in-flight probe started — drives stuck-probe reclaim. */
-  probeStartedAt: number;
-  /** Consecutive opens without an intervening success — drives backoff. */
-  trips: number;
-  /** Cumulative trips over the process/session that do NOT reset on a
-   * recovery. A single trip is transient; a high count marks an engine as
-   * chronically unhealthy so the pool can give it a tighter wait budget. */
-  sessionTrips: number;
-  /** Epoch ms of the last dispatch admitted past the throttle gate. Drives the
-   * per-engine minimum inter-request interval. 0 = never dispatched. */
-  lastDispatchAt: number;
-  /** Last engine error, surfaced via getBreakerSnapshot() for doctor. */
-  lastError?: string;
-}
-
-const DEFAULT_THRESHOLD = 3;
-const DEFAULT_COOLDOWN_MS = 60_000;
-/** Exponential-backoff ceiling for HARD (403/5xx/other) failures. A persistent
- * block backs off geometrically but never darkens an engine longer than this —
- * 3 minutes is a real backoff yet short enough that a caller can wait it out
- * and the pool recovers within a session (was 600s / 10 min). */
-const MAX_COOLDOWN_MS = 180_000;
-/** Backoff ceiling for a REPEATED rate-limit (429) block. A 429 means the
- * engine is UP and throttling this caller; it must recover fast and never climb
- * the hard-failure exponential ladder. Capped well below MAX_COOLDOWN_MS so a
- * momentarily over-driven engine returns within a burst, not minutes later. */
-const RATE_LIMIT_MAX_COOLDOWN_MS = 30_000;
-/** Session trips at/above this count mark an engine as chronically unhealthy.
- * The pool then applies the tighter `chronicSoftDeadlineMs` budget to it so a
- * repeatedly-failing engine stops draining wall-clock every call. A trip
- * happens at most once per cooldown window, so this many trips means the
- * engine has failed across several distinct recovery attempts — not a one-off
- * blip. Generic + data-driven; no engine name is special-cased. */
-export const CHRONIC_TRIP_THRESHOLD = 3;
+/** Failures in a row at/above which an engine counts as chronically unhealthy:
+ * the count at which the ledger starts resting it. Once its rest ends, the pool
+ * gives it the tighter `chronicSoftDeadlineMs` budget until it succeeds again. */
+export const CHRONIC_FAILURE_THRESHOLD = REST_FAILURE_THRESHOLD;
 /** Base in-call retry backoff; grows exponentially per attempt (100ms, 300ms,
  * 900ms, …) so a rate-limited engine is not hammered on retry. */
 const RETRY_BACKOFF_BASE_MS = 100;
 const DEFAULT_RETRY_ATTEMPTS = 2;
 const MAX_RETRY_BACKOFF_MS = 5_000;
-const MAX_LAST_ERROR_LEN = 300;
-/** A 429 / rate-limit block is TRANSIENT — the engine is up but throttling
- * this caller for a short window. It must recover FAST so a burst that
- * momentarily over-drives one engine doesn't lose it for a full minute. A 403
- * (reputational / forbidden) block is PERSISTENT and keeps the full cooldown.
- * The class is read from the error text — keyed on error class, never on an
- * engine name. Kept well above a single burst's inter-call gap so a genuinely
- * rate-limited engine still gets breathing room. */
-const TRANSIENT_COOLDOWN_MS = 5_000;
 
 /** Marginalia's minimum inter-request interval. It rate-limits (429) aggressively
  * under a burst; spacing calls at least this far apart keeps it in the pool
- * instead of tripping its breaker. Generic mechanism — the value is registered
+ * instead of earning it a rest. Generic mechanism — the value is registered
  * against the engine name, not special-cased in the dispatch logic. */
 export const MARGINALIA_MIN_INTERVAL_MS = 2_000;
 
@@ -196,132 +159,56 @@ export function registerEngineMinInterval(name: string, ms: number): void {
   engineMinIntervals.set(name, ms);
 }
 
-export type FailureClass = 'rate-limit' | 'forbidden' | 'other';
+/** Epoch ms of each engine's last dispatch admitted past the throttle gate.
+ * Pacing only: engine health lives in the on-disk ledger. */
+const lastDispatchAt = new Map<string, number>();
 
-/** Classify an engine failure by its error text. `rate-limit` (429 / "rate
- * limit" / "too many requests") is transient; `forbidden` (403 / "forbidden")
- * is a reputational block; everything else is `other`. Pure + engine-agnostic. */
-export function classifyFailure(err: unknown): FailureClass {
+/** Parse a `Retry-After` header (delay in seconds, or an HTTP date) to ms. */
+export function parseRetryAfter(value: string | null, now = Date.now()): number | undefined {
+  if (!value) return undefined;
+  const trimmed = value.trim();
+  if (/^\d+$/.test(trimmed)) return Number(trimmed) * 1000;
+  const at = Date.parse(trimmed);
+  return Number.isFinite(at) ? Math.max(0, at - now) : undefined;
+}
+
+/** The error an engine throws for a non-OK response. It carries the response's
+ * `Retry-After`, so the ledger rests the engine exactly as long as it asked. */
+export function engineHttpError(label: string, response: Response): Error & { retryAfterMs?: number } {
+  // Test doubles and some transports hand back a response with no headers object.
+  const retryAfterMs = parseRetryAfter(response.headers?.get?.('retry-after') ?? null);
+  return Object.assign(new Error(`${label} returned ${response.status}`), retryAfterMs !== undefined ? { retryAfterMs } : {});
+}
+
+/** Read the ledger reason from an engine error. Pure + engine-agnostic: keyed on
+ * the error text and type, never on an engine name. */
+export function classifyEngineFailure(err: unknown): EngineFailure {
   const message = (err instanceof Error ? err.message : String(err)).toLowerCase();
-  if (/\b429\b/.test(message) || /rate.?limit|too many requests/.test(message)) {
-    return 'rate-limit';
-  }
-  if (/\b403\b/.test(message) || /forbidden/.test(message)) return 'forbidden';
-  return 'other';
+  const raw = (err as { retryAfterMs?: unknown } | null)?.retryAfterMs;
+  const retry = typeof raw === 'number' ? { retryAfterMs: raw } : {};
+  if (/\b429\b|rate.?limit|too many requests/.test(message)) return { reason: 'rate-limit', ...retry };
+  if (/captcha|challenge|\b202\b/.test(message)) return { reason: 'challenge', ...retry };
+  // An aborted request timeout reads "The operation was aborted due to timeout".
+  if (/timed? ?out/.test(message)) return { reason: 'timeout', ...retry };
+  return { reason: 'error', ...retry };
 }
 
-/** Class-scaled cooldown: a transient (rate-limit) failure recovers on the
- * short window; a forbidden / other failure keeps the caller-supplied
- * cooldown. Never exceeds the base cooldown, so this can only SHORTEN a
- * cooldown, never extend it beyond what the caller configured. */
-function cooldownForFailure(cls: FailureClass, baseCooldownMs: number): number {
-  if (cls === 'rate-limit') return Math.min(TRANSIENT_COOLDOWN_MS, baseCooldownMs);
-  return baseCooldownMs;
-}
-
-/** Upstream error bodies can echo hostile content into Error.message —
- * strip control chars (terminal escapes) and cap length before the string
- * reaches doctor output / telemetry. */
-function sanitizeErrorMessage(message: string): string {
-  return message.replace(/[\x00-\x1f\x7f]/g, ' ').slice(0, MAX_LAST_ERROR_LEN);
-}
-
-const breakers = new Map<string, BreakerState>();
-
-function getState(name: string): BreakerState {
-  let s = breakers.get(name);
-  if (!s) {
-    s = {
-      failures: 0,
-      tripUntil: 0,
-      probing: false,
-      probeStartedAt: 0,
-      trips: 0,
-      sessionTrips: 0,
-      lastDispatchAt: 0,
-    };
-    breakers.set(name, s);
-  }
-  return s;
-}
-
-function recordFailure(
-  name: string,
-  threshold: number,
-  cooldownMs: number,
-  failureClass: FailureClass,
-): void {
-  const state = getState(name);
-  state.failures += 1;
-  if (state.failures >= threshold && state.tripUntil === 0) {
-    const effectiveCooldown = cooldownForFailure(failureClass, cooldownMs);
-    state.tripUntil = Date.now() + effectiveCooldown;
-    // A rate-limit (429) block is transient: the engine is up and throttling.
-    // It opens on the short window but must NOT feed the exponential-backoff
-    // (`trips`) or chronic-health (`sessionTrips`) counters — otherwise a burst
-    // that momentarily over-drives one engine would back it off toward the hard
-    // cap and mark it permanently chronic. Hard failures keep the ladder.
-    if (failureClass !== 'rate-limit') {
-      state.trips = 1;
-      state.sessionTrips += 1;
-    }
-    log.warn('breaker tripped', {
-      engine: name,
-      failures: state.failures,
-      cooldownMs: effectiveCooldown,
-      failureClass,
-      sessionTrips: state.sessionTrips,
-    });
+// A health record must never break a search: a full disk or a file in the
+// ledger folder's place throws, and the search goes on without the record.
+function recordSafely(engine: string, record: () => void): void {
+  try {
+    record();
+  } catch (err) {
+    log.warn('engine health not recorded', { engine, error: String(err) });
   }
 }
 
-/** Reopen after a failed (or stuck) probe. Hard failures back off
- * exponentially and feed the trip counters, capped at {@link MAX_COOLDOWN_MS}.
- * A rate-limit failure stays on a flat short window (capped at
- * {@link RATE_LIMIT_MAX_COOLDOWN_MS}) and never touches `trips`/`sessionTrips`,
- * so a repeatedly-throttled engine is never mistaken for a chronically-broken
- * one. Stuck-probe reclaim is treated as a hard failure (class unknown). */
-function reopenWithBackoff(
-  state: BreakerState,
-  cooldownMs: number,
-  failureClass: FailureClass,
-): number {
-  if (failureClass === 'rate-limit') {
-    const backoffMs = Math.min(
-      cooldownForFailure('rate-limit', cooldownMs),
-      RATE_LIMIT_MAX_COOLDOWN_MS,
-    );
-    state.tripUntil = Date.now() + backoffMs;
-    state.probing = false;
-    return backoffMs;
-  }
-  state.trips += 1;
-  state.sessionTrips += 1;
-  const backoffMs = Math.min(cooldownMs * 2 ** (state.trips - 1), MAX_COOLDOWN_MS);
-  state.tripUntil = Date.now() + backoffMs;
-  state.probing = false;
-  return backoffMs;
-}
-
-function recordSuccess(name: string): void {
-  const state = getState(name);
-  state.failures = 0;
-  state.tripUntil = 0;
-  state.probing = false;
-  state.trips = 0;
-  // A successful half-open recovery clears the chronic counter too: an engine
-  // that trips, recovers, and behaves is no longer chronically unhealthy. This
-  // makes chronic status ESCAPABLE — otherwise a single bad burst would pin the
-  // engine to the tighter chronic budget for the life of the process.
-  state.sessionTrips = 0;
-  delete state.lastError;
-}
-
-/** Clear ALL breaker state (failures, cooldowns, trips, sessionTrips). Public:
- * doctor `--fix` and the daemon admin reset route call this to un-stick an
- * engine pool that collapsed under a burst. Also the reset used by tests. */
+/** Forget every engine's health (the on-disk ledger) and the throttle clock.
+ * Public: doctor `--fix` and the daemon admin reset route call this to un-stick
+ * an engine pool. Also the reset used by tests. */
 export function resetBreakers(): void {
-  breakers.clear();
+  resetEngineLedger();
+  lastDispatchAt.clear();
 }
 
 /** Delegating alias kept for the many test files that import it. Renaming
@@ -329,59 +216,22 @@ export function resetBreakers(): void {
  * name is `resetBreakers` and this stays a reference to the same function. */
 export const _resetBreakersForTest = resetBreakers;
 
-/**
- * Cumulative breaker trips for an engine over the life of this process.
- * Unlike the per-cooldown `trips` counter, this does NOT reset when the
- * engine recovers — so a flaky engine that trips, recovers, and trips again
- * is recognised as chronically unhealthy. Pure read; 0 for an engine that
- * has never tripped (or never dispatched). */
-export function getEngineSessionTrips(name: string): number {
-  return breakers.get(name)?.sessionTrips ?? 0;
-}
-
-/** True when an engine has tripped enough times this session to be treated as
- * chronically unhealthy (see {@link CHRONIC_TRIP_THRESHOLD}). */
+/** True when an engine has failed often enough in a row to have earned a rest
+ * (see {@link CHRONIC_FAILURE_THRESHOLD}), in this or any earlier process. */
 export function isEngineChronicallyUnhealthy(name: string): boolean {
-  return getEngineSessionTrips(name) >= CHRONIC_TRIP_THRESHOLD;
-}
-
-export type BreakerSnapshotState = 'closed' | 'open' | 'half-open';
-
-export interface BreakerSnapshotEntry {
-  engine: string;
-  state: BreakerSnapshotState;
-  failures: number;
-  cooldownRemainingMs: number;
-  lastError?: string;
-}
-
-/**
- * Point-in-time view of every breaker that has seen at least one call.
- * `half-open` = cooldown elapsed but the breaker has not closed yet (probe
- * pending or in flight). Pure read — never mutates breaker state.
- */
-export function getBreakerSnapshot(): BreakerSnapshotEntry[] {
-  const now = Date.now();
-  return [...breakers.entries()].map(([engine, s]) => {
-    const state: BreakerSnapshotState =
-      s.tripUntil === 0 ? 'closed' : now < s.tripUntil ? 'open' : 'half-open';
-    return {
-      engine,
-      state,
-      failures: s.failures,
-      cooldownRemainingMs: state === 'open' ? s.tripUntil - now : 0,
-      ...(s.lastError ? { lastError: s.lastError } : {}),
-    };
-  });
+  return (readEngineRecord(name)?.consecutiveFailures ?? 0) >= CHRONIC_FAILURE_THRESHOLD;
 }
 
 export class BreakerOpenError extends Error {
   readonly cooldownRemainingMs: number;
+  /** Why the engine is resting, from the ledger. Unset for a throttle skip. */
+  readonly reason?: EngineFailureReason;
 
-  constructor(name: string, cooldownRemainingMs: number) {
+  constructor(name: string, cooldownRemainingMs: number, reason?: EngineFailureReason) {
     super(`breaker open for engine ${name}`);
     this.name = 'BreakerOpenError';
     this.cooldownRemainingMs = cooldownRemainingMs;
+    if (reason) this.reason = reason;
   }
 }
 
@@ -404,8 +254,6 @@ export function wrapWithRetryAndBreaker(
   engine: SearchEngine,
   cfg?: BreakerConfig,
 ): SearchEngine {
-  const threshold = cfg?.failureThreshold ?? DEFAULT_THRESHOLD;
-  const cooldownMs = cfg?.cooldownMs ?? DEFAULT_COOLDOWN_MS;
   const retryAttempts = Math.max(1, cfg?.retryAttempts ?? DEFAULT_RETRY_ATTEMPTS);
   const minIntervalMs = cfg?.minIntervalMs ?? engineMinIntervals.get(engine.name) ?? 0;
   const onRetry = (engine as RetryableEngine).onRetry?.bind(engine);
@@ -413,56 +261,30 @@ export function wrapWithRetryAndBreaker(
   return {
     name: engine.name,
     async search(query: string, options?: SearchEngineOptions): Promise<RawSearchResult[]> {
-      const state = getState(engine.name);
+      // A resting engine is skipped before any request or wait. The rest may
+      // have been recorded by another process (an earlier CLI call, the daemon).
+      const now = Date.now();
+      const restMs = restRemainingMs(engine.name, now);
+      if (restMs > 0) throw new BreakerOpenError(engine.name, restMs, readEngineRecord(engine.name)?.reason);
 
       // Throttle gate: a call arriving within the engine's minimum interval is
-      // SKIPPED, not delayed. Checked before the breaker so a throttled call
-      // never touches breaker state. The last-dispatch clock advances only for
+      // SKIPPED, not delayed. The last-dispatch clock advances only for
       // admitted calls, so a run of throttled calls can't starve the engine.
-      if (minIntervalMs > 0 && state.lastDispatchAt > 0) {
-        const sinceLast = Date.now() - state.lastDispatchAt;
-        if (sinceLast < minIntervalMs) {
-          throw new ThrottledError(engine.name, minIntervalMs - sinceLast);
-        }
+      const last = lastDispatchAt.get(engine.name) ?? 0;
+      if (minIntervalMs > 0 && last > 0 && now - last < minIntervalMs) {
+        throw new ThrottledError(engine.name, minIntervalMs - (now - last));
       }
-      state.lastDispatchAt = Date.now();
-
-      let probe = false;
-      if (state.tripUntil > 0) {
-        const now = Date.now();
-        if (now < state.tripUntil) {
-          throw new BreakerOpenError(engine.name, state.tripUntil - now);
-        }
-        if (state.probing) {
-          if (now - state.probeStartedAt >= cooldownMs) {
-            // Stuck probe: in flight longer than a full cooldown window —
-            // treat it as failed so a never-settling engine can't hold the
-            // breaker half-open forever. Reopen with backoff; a later
-            // caller re-probes once the new cooldown elapses. A hung engine is
-            // not a rate-limit signal, so this takes the hard-failure ladder.
-            const backoffMs = reopenWithBackoff(state, cooldownMs, 'other');
-            log.warn('breaker reclaimed stuck probe', {
-              engine: engine.name,
-              trips: state.trips,
-              cooldownMs: backoffMs,
-            });
-            throw new BreakerOpenError(engine.name, backoffMs);
-          }
-          // Half-open admits exactly ONE probe — everyone else stays skipped
-          // until the in-flight probe settles.
-          throw new BreakerOpenError(engine.name, 0);
-        }
-        probe = true;
-        state.probing = true;
-        state.probeStartedAt = now;
-        log.info('breaker half-open probe', { engine: engine.name });
-      }
+      lastDispatchAt.set(engine.name, now);
 
       let lastErr: unknown;
       for (let attempt = 1; attempt <= retryAttempts; attempt++) {
         try {
           const results = await engine.search(query, options);
-          recordSuccess(engine.name);
+          // Only a streak or a rest needs clearing; a clean engine costs no write.
+          const prev = readEngineRecord(engine.name);
+          if (prev && (prev.consecutiveFailures > 0 || prev.restingUntil > 0)) {
+            recordSafely(engine.name, () => recordEngineSuccess(engine.name));
+          }
           return results;
         } catch (err) {
           lastErr = err;
@@ -479,21 +301,18 @@ export function wrapWithRetryAndBreaker(
         }
       }
 
-      state.lastError = sanitizeErrorMessage(
-        lastErr instanceof Error ? lastErr.message : String(lastErr),
-      );
-      if (probe) {
-        // Failed probe — reopen. Hard failures back off exponentially (capped
-        // at MAX_COOLDOWN_MS); a rate-limit stays on the short window.
-        const backoffMs = reopenWithBackoff(state, cooldownMs, classifyFailure(lastErr));
-        log.warn('breaker reopened after failed probe', {
-          engine: engine.name,
-          trips: state.trips,
-          cooldownMs: backoffMs,
-        });
-      } else {
-        recordFailure(engine.name, threshold, cooldownMs, classifyFailure(lastErr));
-      }
+      const failure = classifyEngineFailure(lastErr);
+      recordSafely(engine.name, () => {
+        const rec = recordEngineFailure(engine.name, failure);
+        if (rec.restingUntil > Date.now()) {
+          log.warn('engine resting', {
+            engine: engine.name,
+            reason: failure.reason,
+            failures: rec.consecutiveFailures,
+            restMs: rec.restingUntil - Date.now(),
+          });
+        }
+      });
       throw lastErr instanceof Error ? lastErr : new Error(String(lastErr));
     },
   };
@@ -534,7 +353,11 @@ export async function runEnginesParallel(
             error: message,
             latencyMs: Date.now() - start,
             ...(err instanceof BreakerOpenError
-              ? { skipped: true, cooldownRemainingMs: err.cooldownRemainingMs }
+              ? {
+                  skipped: true,
+                  cooldownRemainingMs: err.cooldownRemainingMs,
+                  ...(err.reason ? { restReason: err.reason } : {}),
+                }
               : getEngineTransport(name) === 'degraded'
                 ? { transport: 'degraded' as const }
                 : {}),

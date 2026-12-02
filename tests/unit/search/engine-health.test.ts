@@ -137,11 +137,11 @@ describe('getEngineHealthSummary', () => {
     expect(gh?.status).toBe('ok');
   });
 
-  // Per-engine breaker state in doctor.
-  // WHY: two engines can sit behind open breakers for a whole run with zero
-  // user visibility — doctor must surface breaker state + the last upstream
-  // error.
-  describe('breaker state join', () => {
+  // Resting engines in doctor.
+  // WHY: engines can sit out a whole run with zero user visibility — doctor
+  // must show which engines are resting, why, and for how long. The rest comes
+  // from the on-disk ledger, so a rest any process recorded shows up here.
+  describe('ledger rest join', () => {
     beforeEach(() => {
       _resetBreakersForTest();
     });
@@ -150,34 +150,36 @@ describe('getEngineHealthSummary', () => {
       _resetBreakersForTest();
     });
 
-    it('joins open breaker state + lastError onto the matching engine entry', async () => {
-      // Trip the shared breaker keyed by the pool engine's name. Breaker
-      // state is name-keyed, so a wrapper around a stub engine with the
-      // same name shares state with the real pool entry.
+    it('joins a resting engine with its reason and time left', async () => {
+      // Rests are name-keyed, so a wrapper around a stub engine with the
+      // pool engine's name rests the real pool entry.
       const failing = wrapWithRetryAndBreaker(
         {
           name: 'duckduckgo',
           search: async () => {
-            throw new Error('upstream 403 forbidden');
+            throw new Error('DDG returned 202 captcha challenge');
           },
         },
-        { failureThreshold: 1, cooldownMs: 60_000 },
+        { retryAttempts: 1 },
       );
-      await expect(failing.search('q')).rejects.toThrow('upstream 403 forbidden');
+      await expect(failing.search('q')).rejects.toThrow('captcha');
 
-      const summary = getEngineHealthSummary();
-      const ddg = summary.find((e) => e.name === 'duckduckgo');
-      expect(ddg).toBeDefined();
-      expect(ddg!.breaker).toBe('open');
-      expect(ddg!.lastError).toContain('upstream 403 forbidden');
+      const ddg = getEngineHealthSummary().find((e) => e.name === 'duckduckgo');
+      expect(ddg?.resting?.reason).toBe('challenge');
+      expect(ddg?.resting?.remainingMs).toBeGreaterThan(9 * 60_000);
+      expect(ddg?.resting?.remainingMs).toBeLessThanOrEqual(10 * 60_000);
     });
 
-    it('omits breaker fields for engines that never dispatched', () => {
+    it('omits rest fields for engines that are not resting', async () => {
+      // One failure is a blip: recorded, but no rest.
+      const once = wrapWithRetryAndBreaker(
+        { name: 'bing', search: async () => { throw new Error('Bing returned 500'); } },
+        { retryAttempts: 1 },
+      );
+      await expect(once.search('q')).rejects.toThrow();
       const summary = getEngineHealthSummary();
-      const ddg = summary.find((e) => e.name === 'duckduckgo');
-      expect(ddg).toBeDefined();
-      expect(ddg!.breaker).toBeUndefined();
-      expect(ddg!.lastError).toBeUndefined();
+      expect(summary.find((e) => e.name === 'duckduckgo')?.resting).toBeUndefined();
+      expect(summary.find((e) => e.name === 'bing')?.resting).toBeUndefined();
     });
   });
 });

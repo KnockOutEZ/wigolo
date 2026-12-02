@@ -2,6 +2,7 @@ import { parseHTML } from 'linkedom';
 import type { SearchEngine, SearchEngineOptions, RawSearchResult } from '../../types.js';
 import { decodeBingTrackerUrl } from './bing.js';
 import { createLogger } from '../../logger.js';
+import { engineHttpError } from '../core/engine-base.js';
 
 const log = createLogger('search');
 
@@ -86,7 +87,7 @@ export class BingNewsEngine implements SearchEngine {
       },
     });
 
-    if (!response.ok) throw new Error(`Bing News returned ${response.status}`);
+    if (!response.ok) throw engineHttpError('Bing News', response);
 
     const html = await response.text();
     return this.parseResults(html, maxResults);
