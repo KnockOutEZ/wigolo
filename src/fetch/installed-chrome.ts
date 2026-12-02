@@ -302,15 +302,17 @@ async function stopChrome(child: ChildProcess, spawn: LauncherDeps['spawn']): Pr
   }
 }
 
-async function removeProfile(dir: string): Promise<void> {
+async function removeProfile(dir: string): Promise<boolean> {
   try {
     // Windows holds profile files briefly after Chrome exits (EBUSY / EPERM).
     await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    return true;
   } catch (err) {
     log.warn('could not remove a temporary Chrome profile', {
       dir,
       error: err instanceof Error ? err.message : String(err),
     });
+    return false;
   }
 }
 
@@ -425,9 +427,13 @@ export async function launchInstalledChrome(
 
   let closing: Promise<void> | null = null;
   const close = (): Promise<void> => {
+    // A profile that could not be removed stays guarded, so the guard tries
+    // again when wigolo exits.
     closing ??= stopChrome(child, deps.spawn)
       .then(() => removeProfile(profileDir))
-      .finally(release);
+      .then((removed) => {
+        if (removed) release();
+      });
     return closing;
   };
 

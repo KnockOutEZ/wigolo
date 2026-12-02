@@ -234,7 +234,7 @@ describe('browser reaper: a hard kill of wigolo leaves no browser behind', () =>
   );
 
   it.runIf(process.platform !== 'win32')(
-    "does not hand wigolo's API token to the reaper",
+    "does not hand wigolo's API token to the reaper, and runs it as plain Node in the packaged binary",
     async () => {
       const dir = makeDir(`wigolo-installed-chrome-${process.pid}-Tt12Kk`);
       const browser = fakeBrowser(dir);
@@ -247,6 +247,8 @@ describe('browser reaper: a hard kill of wigolo leaves no browser behind', () =>
           : execFileSync('ps', ['eww', '-o', 'command=', '-p', String(out.reaper)], { encoding: 'utf8' });
       expect(env).toContain('PATH=');
       expect(env).not.toContain('cq836-secret-token');
+      // Without this the packaged binary starts wigolo again instead of the reaper.
+      expect(env).toContain('PKG_EXECPATH=PKG_INVOKE_NODEJS');
     },
     30_000,
   );

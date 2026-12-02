@@ -162,7 +162,9 @@ function startReaper(): Reaper | null {
       detached: true,
       stdio: ['pipe', 'ignore', 'ignore'],
       windowsHide: true,
-      env: sanitizedChildEnv({ stripProxy: true }),
+      // In the packaged binary the executable runs the bundled app unless
+      // told to act as plain Node; this keeps `-e` working there.
+      env: { ...sanitizedChildEnv({ stripProxy: true }), PKG_EXECPATH: 'PKG_INVOKE_NODEJS' },
     });
   } catch (err) {
     log.warn('browser guard could not start; a hard kill may leave a browser running', {
