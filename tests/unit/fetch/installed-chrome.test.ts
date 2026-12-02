@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { spawn as nodeSpawn } from 'node:child_process';
+import { EventEmitter } from 'node:events';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -31,6 +32,8 @@ function deps(locate: () => Promise<string | null> = async () => '/fake/Google C
     locate,
     tmpRoot,
     spawn: (command, args, options) => {
+      // close() on Windows runs the real process-tree kill through this seam.
+      if (command === 'taskkill') return nodeSpawn(command, args, options);
       spawnedWith.push(command);
       return nodeSpawn(process.execPath, [FAKE_CHROME, ...args], options);
     },
@@ -300,6 +303,66 @@ describe('launchInstalledChrome: teardown', () => {
     expect(existsSync(chrome.profileDir)).toBe(false);
   });
 
+  // When Chrome's main process dies on its own, its renderers can stay alive in
+  // its process group for many seconds (seen on real Chrome: 3 renderers for
+  // over 20 s). A group that still has members cannot have been handed to
+  // another process, so ending it is safe, and leaving it is a leak.
+  it.skipIf(process.platform === 'win32')(
+    'close after the main process died kills a helper still left in its group, then removes the profile',
+    async () => {
+      process.env.FAKE_CHROME_MODE = 'orphan-helper';
+      const chrome = await launchOk();
+      const helper = starts()[0].helperPid as number;
+      expect(await gone(chrome.pid)).toBe(true);
+      expect(alive(helper)).toBe(true);
+
+      await chrome.close();
+
+      expect(await gone(helper)).toBe(true);
+      await new Promise((r) => setTimeout(r, 300));
+      expect(existsSync(chrome.profileDir)).toBe(false);
+    },
+  );
+
+  // Windows has no process groups, so close() runs the system's process-tree
+  // kill. If that tool hangs, close() must still finish: callers await it in
+  // their own teardown.
+  it('close finishes even when the Windows process-tree kill hangs', async () => {
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform') as PropertyDescriptor;
+    Object.defineProperty(process, 'platform', { value: 'win32' });
+    const treeKills: Array<{ args: string[]; killed: boolean }> = [];
+    try {
+      const res = await launchInstalledChrome({}, {
+        ...deps(),
+        spawn: (command, args, options) => {
+          if (command === 'taskkill') {
+            const stuck = new EventEmitter() as EventEmitter & { kill: () => boolean };
+            const entry = { args, killed: false };
+            stuck.kill = () => {
+              entry.killed = true;
+              return true;
+            };
+            treeKills.push(entry);
+            return stuck as unknown as ReturnType<LauncherDeps['spawn']>;
+          }
+          spawnedWith.push(command);
+          return nodeSpawn(process.execPath, [FAKE_CHROME, ...args], options);
+        },
+      });
+      if (!res.ok) throw new Error(`launch failed: ${res.detail}`);
+      const t0 = Date.now();
+      await res.chrome.close();
+      expect(Date.now() - t0).toBeLessThan(8_000);
+      expect(treeKills).toHaveLength(1);
+      expect(treeKills[0].args).toEqual(['/pid', String(res.chrome.pid), '/T', '/F']);
+      expect(treeKills[0].killed).toBe(true);
+      expect(await gone(res.chrome.pid)).toBe(true);
+      expect(existsSync(res.chrome.profileDir)).toBe(false);
+    } finally {
+      Object.defineProperty(process, 'platform', platform);
+    }
+  }, 15_000);
+
   it('a Chrome that exits during start is reported and leaves no profile behind', async () => {
     process.env.FAKE_CHROME_MODE = 'exit';
     const res = await launchInstalledChrome({}, deps());
@@ -337,6 +400,7 @@ describe('launchInstalledChrome: teardown', () => {
     const res = await launchInstalledChrome({ signal: ctl.signal, timeoutMs: 5_000 }, {
       ...deps(),
       spawn: (command, args, options) => {
+        if (command === 'taskkill') return nodeSpawn(command, args, options);
         ctl.abort();
         spawnedWith.push(command);
         return nodeSpawn(process.execPath, [FAKE_CHROME, ...args], options);
