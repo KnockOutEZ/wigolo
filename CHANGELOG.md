@@ -13,7 +13,7 @@
 
 ### Fixed
 - A result page that search reads and finds blocked by a bot check now carries `fetch_failed: "blocked_by_challenge"` (or the other fetch error) instead of empty page text, also when the search is served from the cache. A page that loaded with no text to extract still comes back as read, with empty text. (#845)
-- A browser wigolo starts no longer outlives wigolo. If wigolo is killed or crashes, a small guard process it started ends that browser, helper processes included, and removes its temporary profile. Temporary browser profiles left by an earlier crash are removed the next time wigolo starts; a profile whose wigolo is still running is kept. Profile copies from the sign-in import path, and profiles from earlier releases, which carry no owner, are removed once they are an hour old. (#836)
+- A browser wigolo starts no longer outlives wigolo. If wigolo is killed or crashes, a small guard process it started ends that browser, helper processes included, and removes its temporary profile. Temporary browser profiles left by an earlier crash are removed the next time wigolo starts, once no process runs under the crashed wigolo's process id; a profile whose wigolo is still running is kept. Profile copies from the sign-in import path, and profiles from earlier releases, which carry no owner, are removed once they are an hour old. (#836)
 
 ## v0.3.5 — 2026-11-30
 
