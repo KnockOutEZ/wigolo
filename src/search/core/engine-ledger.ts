@@ -3,15 +3,30 @@
 // MCP server, the daemon) holds in the next.
 //
 // Each update runs under a per-engine lock file, so two processes recording the
-// same engine do not lose each other's failure (and with it a rest). The one
-// exception: a lock held past LOCK_WAIT_MS by a crashed or stalled holder, when
-// the update runs without it rather than stall a search. The record is replaced
-// by an atomic rename, so a lock-free reader always sees a whole record.
+// same engine do not lose each other's failure (and with it a rest). The
+// exceptions: a lock held past LOCK_WAIT_MS by a crashed or stalled holder, when
+// the update runs without it rather than stall a search, and a folder that
+// refuses the lock, when the update is not saved. The record is replaced by an
+// atomic rename, so a lock-free reader always sees a whole record.
 
 import { randomUUID } from 'node:crypto';
-import { closeSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import {
+  closeSync,
+  linkSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+  type Stats,
+} from 'node:fs';
 import { join } from 'node:path';
 import { getConfig } from '../../config.js';
+import { createLogger } from '../../logger.js';
+
+const log = createLogger('search');
 
 const REASONS = ['challenge', 'rate-limit', 'timeout', 'error'] as const;
 export type EngineFailureReason = (typeof REASONS)[number];
@@ -111,59 +126,138 @@ function sleepSync(ms: number): void {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
 
-// Holds the engine's lock file for the read-compute-write. Waits are about a
-// millisecond in practice. If the lock cannot be had within LOCK_WAIT_MS the
-// update runs without it: a health record must never stall a search. Two such
-// updates can then overwrite each other.
-function withEngineLock<T>(engine: string, update: () => T): T {
-  mkdirSync(ledgerDir(), { recursive: true });
+type LockOutcome = 'held' | 'timed-out' | 'unavailable';
+
+// Runs the read-compute-write under the engine's lock file. Waits are about a
+// millisecond in practice. A health record must never stall or break a search:
+// if the lock cannot be had within LOCK_WAIT_MS the update runs without it (two
+// such updates can then overwrite each other), and if the folder refuses the lock
+// at all the update is computed and returned but not written.
+function updateRecord(engine: string, compute: (prev: EngineRecord | undefined) => EngineRecord): EngineRecord {
   const lock = `${recordPath(engine)}.lock`;
   // Written into the lock, so the holder only removes a lock it still owns.
   const token = `${process.pid}-${randomUUID()}`;
+  const outcome = acquireLock(lock, token);
+  try {
+    const record = compute(readEngineRecord(engine));
+    if (outcome !== 'unavailable') writeRecord(record);
+    return record;
+  } finally {
+    if (outcome === 'held') releaseLock(lock, token);
+  }
+}
+
+function acquireLock(lock: string, token: string): LockOutcome {
   const deadline = Date.now() + LOCK_WAIT_MS;
-  let owned = false;
-  while (!owned) {
+  for (;;) {
     let fd: number;
     try {
+      mkdirSync(ledgerDir(), { recursive: true });
       fd = openSync(lock, 'wx');
     } catch (err) {
-      // EPERM: Windows reports a lock file pending deletion this way.
-      const code = (err as NodeJS.ErrnoException).code;
-      if (code !== 'EEXIST' && code !== 'EPERM') throw err;
-      let age = 0;
-      try {
-        age = Date.now() - statSync(lock).mtimeMs;
-      } catch {
-        continue;
-      }
-      // Math.abs: a lock dated in the future by a skewed clock is no fresher than a dead one.
-      if (Math.abs(age) > LOCK_STALE_MS) {
-        rmSync(lock, { force: true });
-        continue;
-      }
-      if (Date.now() > deadline) break;
+      // Only an existing lock is contention. Anything else (a read-only or
+      // immutable folder, access denied, a bad name) will not clear by waiting.
+      if ((err as NodeJS.ErrnoException).code !== 'EEXIST') return giveUp(err);
+      takeOverIfStale(lock, token);
+      if (Date.now() > deadline) return 'timed-out';
       sleepSync(1);
       continue;
     }
     try {
       writeFileSync(fd, token);
+      closeSync(fd);
+      return 'held';
     } catch (err) {
-      // Best effort, so the write error is the one reported.
       try {
         closeSync(fd);
+      } catch {
+        /* already closed */
+      }
+      try {
         rmSync(lock, { force: true });
       } catch {
         /* the stale check clears it later */
       }
-      throw err;
+      return giveUp(err);
     }
-    closeSync(fd);
-    owned = true;
+  }
+}
+
+function giveUp(err: unknown): LockOutcome {
+  log.warn('engine health ledger unavailable; this update is not saved', {
+    code: (err as NodeJS.ErrnoException).code,
+    error: String(err),
+  });
+  return 'unavailable';
+}
+
+const isStale = (st: Stats) => Math.abs(Date.now() - st.mtimeMs) > LOCK_STALE_MS;
+
+// A lock older than LOCK_STALE_MS, or dated that far in the future by a skewed
+// clock, was left by a process that died mid-update. Several waiters can judge
+// the same dead lock stale at once; if each removed it, a slow one would remove
+// the lock a fast one had just created, and both would update at once. So only
+// the waiter that creates the `.takeover` guard may take a lock over, and it
+// checks the lock again once it holds the guard: a lock created after an earlier
+// takeover is fresh by then and stays. The lock is moved to a unique name and
+// confirmed to be the file judged stale before it is deleted; a live lock moved
+// by mistake (its holder woke and was replaced in between) is linked back, which
+// never overwrites a newer lock.
+function takeOverIfStale(lock: string, token: string): void {
+  try {
+    if (!isStale(statSync(lock))) return;
+  } catch {
+    return; // released meanwhile: the next attempt can take it
+  }
+  const guard = `${lock}.takeover`;
+  try {
+    closeSync(openSync(guard, 'wx'));
+  } catch {
+    // Another waiter is taking over. A guard as old as a dead lock was left by a
+    // process that died in the few microseconds it holds one.
+    try {
+      if (isStale(statSync(guard))) rmSync(guard, { force: true });
+    } catch {
+      /* gone already */
+    }
+    return;
   }
   try {
-    return update();
+    let judged: Stats;
+    try {
+      judged = statSync(lock);
+    } catch {
+      return;
+    }
+    if (!isStale(judged)) return;
+    const moved = `${lock}.stale-${token}`;
+    try {
+      renameSync(lock, moved);
+    } catch {
+      return;
+    }
+    try {
+      let same = false;
+      try {
+        const st = statSync(moved);
+        same = st.ino === judged.ino && st.mtimeMs === judged.mtimeMs;
+      } catch {
+        /* cannot confirm: treat it as live */
+      }
+      if (!same) linkSync(moved, lock);
+    } catch {
+      /* a newer lock already stands; the moved one goes */
+    } finally {
+      rmSync(moved, { force: true });
+    }
+  } catch {
+    /* best effort: the next attempt retries */
   } finally {
-    if (owned) releaseLock(lock, token);
+    try {
+      rmSync(guard, { force: true });
+    } catch {
+      /* the stale check above clears it */
+    }
   }
 }
 
@@ -183,8 +277,7 @@ function backoffMs(consecutiveFailures: number): number {
 }
 
 export function recordEngineFailure(engine: string, failure: EngineFailure, now = Date.now()): EngineRecord {
-  return withEngineLock(engine, () => {
-    const prev = readEngineRecord(engine);
+  return updateRecord(engine, (prev) => {
     const consecutiveFailures = (prev?.consecutiveFailures ?? 0) + 1;
     let restingUntil: number;
     const retryAfterMs = failure.retryAfterMs;
@@ -199,7 +292,7 @@ export function recordEngineFailure(engine: string, failure: EngineFailure, now 
       const held = Math.min(prev?.restingUntil ?? 0, now + RETRY_AFTER_MAX_MS);
       restingUntil = Math.max(held, restMs > 0 ? now + restMs : 0);
     }
-    const record: EngineRecord = {
+    return {
       engine,
       ...(prev?.lastSuccessAt !== undefined ? { lastSuccessAt: prev.lastSuccessAt } : {}),
       lastFailureAt: now,
@@ -207,15 +300,12 @@ export function recordEngineFailure(engine: string, failure: EngineFailure, now 
       consecutiveFailures,
       restingUntil,
     };
-    writeRecord(record);
-    return record;
   });
 }
 
 export function recordEngineSuccess(engine: string, now = Date.now()): EngineRecord {
-  return withEngineLock(engine, () => {
-    const prev = readEngineRecord(engine);
-    const record: EngineRecord = {
+  return updateRecord(engine, (prev) => {
+    return {
       engine,
       lastSuccessAt: now,
       ...(prev?.lastFailureAt !== undefined ? { lastFailureAt: prev.lastFailureAt } : {}),
@@ -223,8 +313,6 @@ export function recordEngineSuccess(engine: string, now = Date.now()): EngineRec
       consecutiveFailures: 0,
       restingUntil: 0,
     };
-    writeRecord(record);
-    return record;
   });
 }
 

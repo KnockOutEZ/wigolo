@@ -18,6 +18,9 @@ import {
 const fsHooks = vi.hoisted(() => ({
   onRead: undefined as ((path: unknown) => void) | undefined,
   onRm: undefined as ((path: unknown) => void) | undefined,
+  onOpen: undefined as ((path: unknown) => void) | undefined,
+  afterStat: undefined as ((path: unknown) => void) | undefined,
+  afterRename: undefined as ((from: unknown) => void) | undefined,
 }));
 vi.mock('node:fs', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs')>();
@@ -31,6 +34,19 @@ vi.mock('node:fs', async (importOriginal) => {
       fsHooks.onRm?.(args[0]);
       return actual.rmSync(...args);
     }) as typeof actual.rmSync,
+    openSync: ((...args: Parameters<typeof actual.openSync>) => {
+      fsHooks.onOpen?.(args[0]);
+      return actual.openSync(...args);
+    }) as typeof actual.openSync,
+    renameSync: ((...args: Parameters<typeof actual.renameSync>) => {
+      actual.renameSync(...args);
+      fsHooks.afterRename?.(args[0]);
+    }) as typeof actual.renameSync,
+    statSync: ((...args: Parameters<typeof actual.statSync>) => {
+      const result = actual.statSync(...args);
+      fsHooks.afterStat?.(args[0]);
+      return result;
+    }) as typeof actual.statSync,
   };
 });
 
@@ -54,6 +70,9 @@ beforeEach(() => {
 afterEach(() => {
   fsHooks.onRead = undefined;
   fsHooks.onRm = undefined;
+  fsHooks.onOpen = undefined;
+  fsHooks.afterStat = undefined;
+  fsHooks.afterRename = undefined;
   if (savedDataDir === undefined) delete process.env.WIGOLO_DATA_DIR;
   else process.env.WIGOLO_DATA_DIR = savedDataDir;
   resetConfig();
@@ -267,6 +286,133 @@ describe('engine ledger — lock file', () => {
     };
     recordEngineFailure('bing', { reason: 'error' }, T0);
     expect(readFileSync(lockPath(), 'utf8')).toBe('successor');
+  });
+
+  it('waits on a live lock with a pause between tries, then gives up after about a second', () => {
+    plantLock(Date.now());
+    let attempts = 0;
+    fsHooks.onOpen = (p) => {
+      if (String(p) === lockPath()) attempts++;
+    };
+    const started = Date.now();
+    expect(recordEngineFailure('bing', { reason: 'error' }, T0).consecutiveFailures).toBe(1);
+    const waited = Date.now() - started;
+    // A health record never stalls a search for long, and the wait does not spin a core.
+    expect(waited).toBeGreaterThanOrEqual(1_000);
+    expect(waited).toBeLessThan(1_900);
+    expect(attempts).toBeLessThan(1_500);
+    expect(readFileSync(lockPath(), 'utf8')).toBe('someone-else');
+  });
+
+  // Refusals as Windows reports access denied (EPERM) and as POSIX does (EACCES).
+  for (const code of ['EPERM', 'EACCES']) {
+    it(`a ledger folder that refuses the lock file (${code}) costs the search nothing: no hang, no throw, no write`, () => {
+      // No lock file exists, so this is not contention. The old loop treated EPERM as
+      // contention, its stat then failed with ENOENT, and it retried forever without a sleep.
+      let attempts = 0;
+      fsHooks.onOpen = (p) => {
+        if (!String(p).endsWith('.lock')) return;
+        attempts++;
+        // Let a broken loop out eventually, so a regression fails this test instead of hanging the run.
+        if (attempts < 20_000) throw Object.assign(new Error(`${code}: refused`), { code });
+      };
+      const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+      const started = Date.now();
+      let rec;
+      let logged: string[] = [];
+      try {
+        rec = recordEngineFailure('bing', { reason: 'challenge' }, T0);
+      } finally {
+        logged = stderr.mock.calls.map(([line]) => String(line));
+        stderr.mockRestore();
+      }
+      expect(Date.now() - started).toBeLessThan(1_000);
+      expect(attempts).toBe(1);
+      // The caller still learns the rest it would have recorded; nothing reaches the disk.
+      expect(rec).toMatchObject({ consecutiveFailures: 1, restingUntil: T0 + 10 * MIN });
+      expect(readEngineRecord('bing')).toBeUndefined();
+      expect(logged.some((line) => line.includes('engine health ledger') && line.includes(code))).toBe(true);
+    });
+  }
+
+  // Any waiter that moves a lock away leaves the path empty for a moment; a third
+  // waiter that creates its lock then would hold it alongside the rightful holder.
+  const thirdWaiterGrabsEmptyPath = () => {
+    fsHooks.afterRename = (from) => {
+      if (String(from) !== lockPath()) return;
+      fsHooks.afterRename = undefined;
+      writeFileSync(lockPath(), 'third-waiter', { flag: 'wx' });
+    };
+  };
+
+  it('two waiters that judge the same dead lock stale never both hold it', () => {
+    plantLock(Date.now() - 10_000);
+    fsHooks.afterStat = (p) => {
+      if (String(p) !== lockPath()) return;
+      fsHooks.afterStat = undefined;
+      // Right after this waiter judged the lock stale, another waiter that judged
+      // the same dead lock stale takes it over first and is now mid-update.
+      rmSync(lockPath());
+      writeFileSync(lockPath(), 'other-waiter');
+    };
+    thirdWaiterGrabsEmptyPath();
+    recordEngineFailure('bing', { reason: 'error' }, T0);
+    // The other waiter's fresh lock must survive in place: removing or moving it lets two update at once.
+    expect(readFileSync(lockPath(), 'utf8')).toBe('other-waiter');
+    expect(readdirSync(ledgerDir()).sort()).toEqual(['bing.json', 'bing.json.lock']);
+  });
+
+  it('only one waiter at a time may take a dead lock over', () => {
+    plantLock(Date.now() - 10_000);
+    const guard = `${lockPath()}.takeover`;
+    let stats = 0;
+    let rivalTookOver = false;
+    fsHooks.afterStat = (p) => {
+      if (String(p) !== lockPath() || ++stats !== 2) return;
+      fsHooks.afterStat = undefined;
+      // This waiter has re-checked the dead lock and is about to move it. A rival
+      // waiter that judged it stale too tries its own takeover now, by the same rules.
+      try {
+        writeFileSync(guard, '', { flag: 'wx' });
+      } catch {
+        return; // refused: a takeover is in progress
+      }
+      rivalTookOver = true;
+      rmSync(lockPath());
+      writeFileSync(lockPath(), 'rival');
+      rmSync(guard);
+    };
+    expect(recordEngineFailure('bing', { reason: 'error' }, T0).consecutiveFailures).toBe(1);
+    // Two takeovers at once is how one waiter moves the lock the other has just created.
+    expect(rivalTookOver).toBe(false);
+    expect(readdirSync(ledgerDir())).toEqual(['bing.json']);
+  });
+
+  it('a lock that turns live during the takeover is put back, not deleted', () => {
+    plantLock(Date.now() - 10_000);
+    let stats = 0;
+    fsHooks.afterStat = (p) => {
+      if (String(p) !== lockPath() || ++stats !== 2) return;
+      fsHooks.afterStat = undefined;
+      // Between the guarded re-check and the move, the stalled holder woke and was replaced.
+      rmSync(lockPath());
+      writeFileSync(lockPath(), 'new-holder');
+    };
+    recordEngineFailure('bing', { reason: 'error' }, T0);
+    expect(readFileSync(lockPath(), 'utf8')).toBe('new-holder');
+    expect(readdirSync(ledgerDir()).sort()).toEqual(['bing.json', 'bing.json.lock']);
+  });
+
+  it('a takeover guard left by a crashed waiter does not block takeovers for good', () => {
+    plantLock(Date.now() - 10_000);
+    const guard = `${lockPath()}.takeover`;
+    writeFileSync(guard, '');
+    utimesSync(guard, (Date.now() - 10_000) / 1000, (Date.now() - 10_000) / 1000);
+    const started = Date.now();
+    expect(recordEngineFailure('bing', { reason: 'error' }, T0).consecutiveFailures).toBe(1);
+    // Without clearing the dead guard every update would wait out the full second and leave the dead lock.
+    expect(Date.now() - started).toBeLessThan(500);
+    expect(readdirSync(ledgerDir())).toEqual(['bing.json']);
   });
 });
 
