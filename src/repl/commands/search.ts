@@ -51,10 +51,8 @@ export async function executeSearch(args: ParsedArgs, deps: ReplDeps): Promise<S
       input.to_date = args.flags['to-date'];
       consumed.add('to-date');
     }
-    if (args.flags['no-content'] === 'true') {
-      input.include_content = false;
-      consumed.add('no-content');
-    }
+    // An explicit --read wins over --no-content (which the bridge maps to read: 0).
+    if (args.flags.read !== undefined) consumed.add('no-content');
 
     const rest: Record<string, string> = {};
     for (const [k, v] of Object.entries(args.flags)) {
