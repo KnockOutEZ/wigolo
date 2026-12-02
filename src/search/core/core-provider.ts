@@ -20,7 +20,7 @@ import { applyContextRank } from './context-rank.js';
 import { expandQuery, LOW_RECALL_THRESHOLD } from './query-expansion.js';
 import { dedupAgainstRecentUrls } from './recent-cache-dedup.js';
 import { foldRerankIntoOrdering } from './rerank-fold.js';
-import { applyScoreFloor, DEFAULT_SEARCH_SCORE_FLOOR } from './score-floor.js';
+import { applyLexicalFloor, applyScoreFloor, DEFAULT_SEARCH_SCORE_FLOOR } from './score-floor.js';
 import { capPerSite, MAX_RESULTS_PER_SITE } from './site-cap.js';
 import { recencyDemotion, hasTemporalIntent } from './recency-boost.js';
 import {
@@ -737,11 +737,21 @@ export class CoreSearchProvider implements SearchProvider {
       // results entirely (the kept-0 case). Rescue each engine's best result
       // when the query-wide floor would leave it with none — keeps cross-engine
       // keep like-for-like. Per-result on `engine`, one rescue per engine.
-      const floored = applyScoreFloor(processed, floor, {
-        perEngineKeep: 1,
-        degraded: poolIsDegraded,
-        lexicalAlignmentOf,
-      });
+      // A collapsed pool keeps its raw fused scores (the orchestrator does not
+      // stretch a weak collapsed top), and those sit under the score floor
+      // whatever the page says. Only the model rescores them into [0, 1]; when
+      // it did not run (or failed), gate the pool on lexical match instead.
+      const rescored = processed.some(
+        (r) => r.evidence_score?.components.cross_encoder !== undefined,
+      );
+      const floored =
+        poolIsDegraded && !rescored
+          ? applyLexicalFloor(processed, lexicalAlignmentOf)
+          : applyScoreFloor(processed, floor, {
+              perEngineKeep: 1,
+              degraded: poolIsDegraded,
+              lexicalAlignmentOf,
+            });
       // A degraded pool that the lexical gate emptied entirely (every survivor
       // was zero-lexical junk) surfaces 'no_lexical_match' so callers see WHY
       // the response is empty rather than a bare zero-result.

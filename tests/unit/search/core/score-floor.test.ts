@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { applyScoreFloor, DEFAULT_SEARCH_SCORE_FLOOR } from '../../../../src/search/core/score-floor.js';
+import { applyLexicalFloor, applyScoreFloor, DEFAULT_SEARCH_SCORE_FLOOR } from '../../../../src/search/core/score-floor.js';
 
 // Honest minimal scored shape: applyScoreFloor only reads relevance_score and
 // keeps the rest of the object intact, so a tiny structural fixture is enough.
@@ -226,5 +226,33 @@ describe('applyScoreFloor — degraded-pool lexical gate', () => {
       perEngineKeep: 1,
     });
     expect(kept.map((r) => r.url)).toEqual(['https://top.example/', 'https://partial.example/']);
+  });
+});
+
+// A collapsed pool that no model rescored keeps raw fused scores far under the
+// score floor, so lexical match is the only signal left to tell on-topic pages
+// from junk. The cut sits at the same 0.4 the degraded top-1 exemption uses.
+describe('applyLexicalFloor', () => {
+  const lex = (r: { lex: number }) => r.lex;
+
+  it('keeps every result at or above 0.4 lexical match, in input order, whatever its score', () => {
+    const results = [
+      { url: 'https://b.example/', relevance_score: 0.021, lex: 1 },
+      { url: 'https://a.example/', relevance_score: 0.034, lex: 0.4 },
+      { url: 'https://c.example/', relevance_score: 0.02, lex: 0.8 },
+    ];
+    const { kept, dropped } = applyLexicalFloor(results, lex);
+    expect(kept.map((r) => r.url)).toEqual(['https://b.example/', 'https://a.example/', 'https://c.example/']);
+    expect(dropped).toEqual([]);
+  });
+
+  it('drops results under 0.4 even when they hold the highest score (no top-1 exemption)', () => {
+    const results = [
+      { url: 'https://junk.example/', relevance_score: 0.04, lex: 0.39 },
+      { url: 'https://none.example/', relevance_score: 0.03, lex: 0 },
+    ];
+    const { kept, dropped } = applyLexicalFloor(results, lex);
+    expect(kept).toEqual([]);
+    expect(dropped.map((r) => r.url)).toEqual(['https://junk.example/', 'https://none.example/']);
   });
 });

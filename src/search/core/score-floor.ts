@@ -84,6 +84,24 @@ const RESCUE_MIN_FLOOR_FRACTION = 0.5;
 const DEGRADED_LOW_LEXICAL = 0.4;
 
 /**
+ * Floor for a collapsed pool that no model rescored. Its raw fused scores
+ * (~0.02-0.04, never stretched to [0, 1]) all sit under the score floor, so
+ * the score cannot tell on-topic from junk there. Keeps the results whose
+ * lexical alignment reaches DEGRADED_LOW_LEXICAL, in input order.
+ */
+export function applyLexicalFloor<T>(
+  results: T[],
+  lexicalAlignmentOf: (r: T) => number,
+): ScoreFloorResult<T> {
+  const kept: T[] = [];
+  const dropped: T[] = [];
+  for (const r of results) {
+    (lexicalAlignmentOf(r) >= DEGRADED_LOW_LEXICAL ? kept : dropped).push(r);
+  }
+  return { kept, dropped };
+}
+
+/**
  * Partition a ranked result set by a relevance-score floor.
  *
  * - `floor <= 0` is a no-op: everything is kept (preserves legacy behaviour
