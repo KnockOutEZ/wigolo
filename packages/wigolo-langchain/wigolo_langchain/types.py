@@ -14,7 +14,7 @@ class SearchInput(BaseModel):
     max_results: int = Field(default=5, ge=1, le=20, description="Max results to return")
     read: int = Field(
         default=3, ge=0, le=3, strict=True,
-        description="Read the top N result pages for full content, 0-3 (0 returns snippets only)",
+        description="How many top result pages wigolo reads for evidence excerpts, 0-3 (0 returns snippets only)",
     )
     content_max_chars: int = Field(default=30000, ge=0, description="Max chars per result content")
     max_total_chars: int = Field(default=50000, ge=0, description="Max total chars across all results")

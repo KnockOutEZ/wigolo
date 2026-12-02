@@ -103,7 +103,7 @@ class TestWigoloSearchToolRun:
         await WigoloSearchTool(client=mock_client).ainvoke({"query": "q"})
 
         params = mock_client.call_tool.call_args[0][1]
-        # WHY: the tool promises full page content, and wigolo search reads no
+        # WHY: the tool returns page evidence, and wigolo search reads no
         # pages unless asked. include_content is deprecated and goes away.
         assert params["read"] == 3
         assert "include_content" not in params
