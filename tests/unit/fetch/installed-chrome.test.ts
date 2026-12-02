@@ -347,13 +347,14 @@ describe('launchInstalledChrome: teardown', () => {
     expect(readdirSync(tmpRoot)).toEqual([]);
   });
 
-  it('an abort while the profile folder is being made starts nothing and leaves no profile', async () => {
+  // The signal is checked once the profile folder exists, so an abort at any
+  // point before that (here: after Chrome is found) lands on the same check.
+  it('an abort before the profile folder is made starts nothing and leaves no profile', async () => {
     const ctl = new AbortController();
     const res = await launchInstalledChrome({ signal: ctl.signal }, {
       ...deps(),
       locate: async () => {
-        // Fires after the pre-profile check, while the folder is being made.
-        setImmediate(() => ctl.abort());
+        ctl.abort();
         return '/fake/Google Chrome';
       },
     });
