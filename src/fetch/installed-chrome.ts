@@ -332,6 +332,10 @@ export async function launchInstalledChrome(
   } catch (err) {
     return { ok: false, reason: 'launch-failed', detail: `no temporary profile: ${String(err)}` };
   }
+  if (opts.signal?.aborted) {
+    await removeProfile(profileDir);
+    return { ok: false, reason: 'launch-failed', detail: 'aborted before start' };
+  }
 
   let child: ChildProcess;
   try {
