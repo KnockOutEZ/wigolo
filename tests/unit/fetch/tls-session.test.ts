@@ -271,6 +271,27 @@ describe('EngineSession through the impersonation tier', () => {
     expect(fake.created).toEqual([{ browser: 'chrome_142', os: 'windows' }]);
   });
 
+  it('keeps the profile it was built with when the caller later changes its options', async () => {
+    // WHY: the session and its plain fallback must name one browser. If a
+    // later change to the caller's object reached the next mint, the session
+    // would switch browser while the fallback still named the first one.
+    const fake = makeFakeBackend();
+    _setTlsBackendForTests(fake.backend);
+    const opts: { engine: string; browser: string; os?: 'windows' | 'macos' | 'linux' } = { engine: 'eng', browser: 'chrome_142', os: 'windows' };
+    const s = new EngineSession(opts);
+    opts.browser = 'firefox_143';
+    opts.os = 'macos';
+
+    await s.fetch(SEARCH);
+    await s.discard();
+    await s.fetch(SEARCH);
+
+    expect(fake.created).toEqual([
+      { browser: 'chrome_142', os: 'windows' },
+      { browser: 'chrome_142', os: 'windows' },
+    ]);
+  });
+
   it('drops browser-naming headers the engine tries to set', async () => {
     // WHY: a hand-set User-Agent that disagrees with the connection's profile
     // is exactly the mismatch that drew off-topic pages. The profile supplies
@@ -451,6 +472,18 @@ describe('EngineSession with the impersonation tier unavailable', () => {
     // guessed browser name. Failing at construction surfaces it in the
     // engine's own tests instead of in a degraded run.
     for (const [browser, os] of [['firefox_143', 'linux'], ['chrome_100', 'windows'], ['safari_ios_18.1.1', undefined], ['okhttp_4.12', undefined]] as const) {
+      expect(() => new EngineSession({ engine: 'eng', browser, os }), `${browser}/${os}`).toThrow(/User-Agent/);
+    }
+  });
+
+  it('refuses a profile name the native module does not ship, even when the pattern could build one', () => {
+    // WHY: wreq-js rejects an unknown profile, so with the native module every
+    // request would fail, while without it the fallback would invent a browser
+    // ("Chrome/999") no real session ever sends. Both machines must agree.
+    for (const browser of ['chrome_999', 'chrome_148', 'chrome_111', 'firefox_150', 'safari_19', 'safari_17.1']) {
+      expect(profileUserAgent(browser, 'windows'), browser).toBeUndefined();
+    }
+    for (const [browser, os] of [['chrome_999', undefined], ['safari_19', undefined]] as const) {
       expect(() => new EngineSession({ engine: 'eng', browser, os }), `${browser}/${os}`).toThrow(/User-Agent/);
     }
   });

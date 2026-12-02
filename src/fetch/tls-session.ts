@@ -82,17 +82,43 @@ const MAC_OS = 'Macintosh; Intel Mac OS X 10_15_7';
 const CHROMIUM_PLATFORM = { windows: 'Windows NT 10.0; Win64; x64', macos: MAC_OS, linux: 'X11; Linux x86_64' } as const;
 const FIREFOX_PLATFORM = { windows: 'Windows NT 10.0; Win64; x64', macos: 'Macintosh; Intel Mac OS X 10.15' } as const;
 
+/** The profile names wreq-js 2.3.1 ships (`getProfiles()`); it rejects any other.
+ *  tls-session-native-ua.test.ts checks this equals the installed module's list. */
+export const NATIVE_PROFILES: ReadonlySet<string> = new Set([
+  'chrome_100', 'chrome_101', 'chrome_104', 'chrome_105', 'chrome_106', 'chrome_107', 'chrome_108',
+  'chrome_109', 'chrome_110', 'chrome_114', 'chrome_116', 'chrome_117', 'chrome_118', 'chrome_119',
+  'chrome_120', 'chrome_123', 'chrome_124', 'chrome_126', 'chrome_127', 'chrome_128', 'chrome_129',
+  'chrome_130', 'chrome_131', 'chrome_132', 'chrome_133', 'chrome_134', 'chrome_135', 'chrome_136',
+  'chrome_137', 'chrome_138', 'chrome_139', 'chrome_140', 'chrome_141', 'chrome_142', 'chrome_143',
+  'chrome_144', 'chrome_145', 'chrome_146', 'chrome_147', 'edge_101', 'edge_122', 'edge_127',
+  'edge_131', 'edge_134', 'edge_135', 'edge_136', 'edge_137', 'edge_138', 'edge_139', 'edge_140',
+  'edge_141', 'edge_142', 'edge_143', 'edge_144', 'edge_145', 'edge_146', 'edge_147', 'opera_116',
+  'opera_117', 'opera_118', 'opera_119', 'opera_120', 'opera_121', 'opera_122', 'opera_123',
+  'opera_124', 'opera_125', 'opera_126', 'opera_127', 'opera_128', 'opera_129', 'opera_130',
+  'firefox_109', 'firefox_117', 'firefox_128', 'firefox_133', 'firefox_135', 'firefox_private_135',
+  'firefox_android_135', 'firefox_136', 'firefox_private_136', 'firefox_139', 'firefox_142',
+  'firefox_143', 'firefox_144', 'firefox_145', 'firefox_146', 'firefox_147', 'firefox_148',
+  'firefox_149', 'safari_ios_17.2', 'safari_ios_17.4.1', 'safari_ios_16.5', 'safari_15.3',
+  'safari_15.5', 'safari_15.6.1', 'safari_16', 'safari_16.5', 'safari_17.0', 'safari_17.2.1',
+  'safari_17.4.1', 'safari_17.5', 'safari_17.6', 'safari_18', 'safari_ipad_18', 'safari_18.2',
+  'safari_ios_18.1.1', 'safari_18.3', 'safari_18.3.1', 'safari_18.5', 'safari_26', 'safari_26.1',
+  'safari_26.2', 'safari_ipad_26', 'safari_ipad_26.2', 'safari_ios_26', 'safari_ios_26.2',
+  'okhttp_3.9', 'okhttp_3.11', 'okhttp_3.13', 'okhttp_3.14', 'okhttp_4.9', 'okhttp_4.10',
+  'okhttp_4.12', 'okhttp_5',
+]);
+
 /**
  * The User-Agent the native profile sends, so the plain fallback names the
  * same browser. The native strings are compiled into the wreq-js binary, which
  * is exactly what is missing when the fallback runs, so they are rebuilt here
- * from the pattern they follow in wreq-js 2.3.1. Only profiles checked to
- * follow it are accepted: Chrome 109+, Edge 142-145, Firefox 142+ on Windows
- * and macOS, and Safari except 17.2.1; the native default OS is macOS.
+ * from the pattern they follow in wreq-js 2.3.1. Only shipped profiles checked
+ * to follow it are accepted: Chrome 109+, Edge 142-145, Firefox 142+ on
+ * Windows and macOS, and Safari except 17.2.1; the native default OS is macOS.
  * Returns undefined for any other profile. tls-session-native-ua.test.ts
  * compares every accepted profile against the native module.
  */
 export function profileUserAgent(browser: string, os: EngineSessionOptions['os'] = 'macos'): string | undefined {
+  if (!NATIVE_PROFILES.has(browser)) return undefined;
   const chromium = /^(chrome|edge)_(\d+)$/.exec(browser);
   if (chromium) {
     const major = Number(chromium[2]);
@@ -146,8 +172,11 @@ function neutralHeaders(...sets: Array<Record<string, string> | undefined>): Rec
 export class EngineSession {
   private live: Promise<LiveSession> | null = null;
   private readonly fallbackUserAgent: string;
+  private readonly opts: Readonly<EngineSessionOptions>;
 
-  constructor(private readonly opts: EngineSessionOptions) {
+  constructor(opts: EngineSessionOptions) {
+    // A copy, so a later change to the caller's object cannot switch the identity.
+    this.opts = Object.freeze({ ...opts, headers: opts.headers && { ...opts.headers } });
     const ua = profileUserAgent(opts.browser, opts.os);
     if (!ua) {
       throw new Error(`engine session: no known User-Agent for profile ${opts.browser}${opts.os ? `/${opts.os}` : ''}; pick a supported profile`);

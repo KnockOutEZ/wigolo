@@ -1,7 +1,7 @@
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { profileUserAgent } from '../../../src/fetch/tls-session.js';
+import { NATIVE_PROFILES, profileUserAgent } from '../../../src/fetch/tls-session.js';
 
 // The real native module, not the test backend. Absent means the package is
 // not installed (it is an optional dependency) or has no binary for this
@@ -35,6 +35,12 @@ describe('plain-fallback User-Agent against the native module', () => {
 
   afterAll(async () => {
     await new Promise<void>((resolve) => server.close(() => resolve()));
+  });
+
+  it.runIf(native !== null)('knows exactly the profile names the native module ships', () => {
+    // WHY: the fallback accepts only names the native module would accept.
+    // A wreq-js upgrade that adds or drops a profile must update that list.
+    expect([...NATIVE_PROFILES].sort()).toEqual([...(native as WreqModule).getProfiles()].sort());
   });
 
   it.runIf(native !== null)('names the same browser as the native session for every profile it accepts', async () => {
