@@ -59,6 +59,51 @@ class TestWigoloSearchRetrieverConfig:
         retriever = WigoloSearchRetriever(client=MagicMock(), category="code")
         assert retriever.category == "code"
 
+    def test_read_rejects_values_outside_zero_to_three(self):
+        # WHY: wigolo refuses read outside 0..3; a bad value should fail when the
+        # retriever is built, not on every later query.
+        # read=True (a straight rename of include_content=True) would otherwise
+        # slip through as 1 page.
+        for bad in (-1, 4, True, "2"):
+            with pytest.raises(ValueError):
+                WigoloSearchRetriever(client=MagicMock(), read=bad)
+
+
+    def test_refuses_include_content_instead_of_ignoring_it(self):
+        # WHY: unknown fields are ignored, so include_content=False (asking for
+        # snippets) would quietly read three pages. Refusing it names read.
+        for old in (True, False):
+            with pytest.raises(ValueError, match="use read"):
+                WigoloSearchRetriever(client=MagicMock(), include_content=old)
+
+class TestWigoloSearchRetrieverRead:
+    """The retriever asks wigolo to read result pages with read, not include_content."""
+
+    @pytest.mark.asyncio
+    async def test_sends_read_three_by_default_and_never_include_content(self):
+        mock_client = AsyncMock(spec=WigoloMcpClient)
+        mock_client.call_tool = AsyncMock(return_value=_make_search_output())
+
+        await WigoloSearchRetriever(client=mock_client).ainvoke("q")
+
+        params = mock_client.call_tool.call_args[0][1]
+        # WHY: Documents are built from page markdown, and wigolo search reads no
+        # pages unless asked. include_content is deprecated and goes away.
+        assert params["read"] == 3
+        assert "include_content" not in params
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("read", [0, 1, 2, 3])
+    async def test_sends_the_read_value_it_is_given(self, read):
+        mock_client = AsyncMock(spec=WigoloMcpClient)
+        mock_client.call_tool = AsyncMock(return_value=_make_search_output())
+
+        await WigoloSearchRetriever(client=mock_client, read=read).ainvoke("q")
+
+        params = mock_client.call_tool.call_args[0][1]
+        # WHY: read: 0 must reach wigolo as 0 (snippets only), not be dropped.
+        assert params["read"] == read
+
 
 class TestWigoloSearchRetrieverDocuments:
     """Test document retrieval."""
