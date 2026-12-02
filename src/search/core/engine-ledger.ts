@@ -15,6 +15,7 @@ import {
   linkSync,
   mkdirSync,
   openSync,
+  readdirSync,
   readFileSync,
   renameSync,
   rmSync,
@@ -22,7 +23,7 @@ import {
   writeFileSync,
   type Stats,
 } from 'node:fs';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { getConfig } from '../../config.js';
 import { createLogger } from '../../logger.js';
 
@@ -49,8 +50,8 @@ export interface EngineFailure {
 }
 
 const CHALLENGE_REST_MS = 10 * 60_000;
-/** Failures below this count are blips and earn no rest. */
-const BACKOFF_THRESHOLD = 3;
+/** Failures in a row below this count are blips and earn no rest. */
+export const REST_FAILURE_THRESHOLD = 3;
 const BACKOFF_BASE_MS = 60_000;
 const BACKOFF_MAX_MS = 30 * 60_000;
 const RETRY_AFTER_MAX_MS = 24 * 60 * 60_000;
@@ -110,7 +111,8 @@ function writeRecord(record: EngineRecord): void {
       } catch (err) {
         // Windows refuses to replace a file another process has open for a moment.
         const code = (err as NodeJS.ErrnoException).code;
-        if (attempt >= 20 || (code !== 'EPERM' && code !== 'EACCES' && code !== 'EBUSY')) throw err;
+        if (attempt >= EPERM_RETRIES || (code !== 'EPERM' && code !== 'EACCES' && code !== 'EBUSY')) throw err;
+        sleepSync(1); // long enough to outlast an antivirus scan or an open-file hold
       }
     }
   } catch (err) {
@@ -121,6 +123,24 @@ function writeRecord(record: EngineRecord): void {
       /* the original error is the one worth reporting */
     }
     throw err;
+  }
+}
+
+let swept = false;
+
+// A writer that crashed between its write and its rename leaves a temp file.
+// The first update in each process removes those old enough to be orphans.
+function sweepOrphanedTemps(): void {
+  if (swept) return;
+  swept = true;
+  try {
+    for (const name of readdirSync(ledgerDir())) {
+      if (!name.includes('.json.tmp-')) continue;
+      const path = join(ledgerDir(), name);
+      if (isStale(statSync(path))) rmSync(path, { force: true });
+    }
+  } catch {
+    /* no folder yet, or a file vanished mid-sweep: nothing to clear */
   }
 }
 
@@ -136,6 +156,7 @@ type LockOutcome = 'held' | 'timed-out' | 'unavailable';
 // such updates can then overwrite each other), and if the folder refuses the lock
 // at all the update is computed and returned but not written.
 function updateRecord(engine: string, compute: (prev: EngineRecord | undefined) => EngineRecord): EngineRecord {
+  sweepOrphanedTemps();
   const lock = `${recordPath(engine)}.lock`;
   // Written into the lock, so the holder only removes a lock it still owns.
   const token = `${process.pid}-${randomUUID()}`;
@@ -152,10 +173,15 @@ function updateRecord(engine: string, compute: (prev: EngineRecord | undefined) 
 function acquireLock(lock: string, token: string): LockOutcome {
   const deadline = Date.now() + LOCK_WAIT_MS;
   let epermRetries = 0;
+  try {
+    mkdirSync(ledgerDir(), { recursive: true });
+  } catch (err) {
+    // A file in the folder's place, or a read-only parent: waiting will not fix it.
+    return giveUp(err);
+  }
   for (;;) {
     let fd: number;
     try {
-      mkdirSync(ledgerDir(), { recursive: true });
       fd = openSync(lock, 'wx');
     } catch (err) {
       const code = (err as NodeJS.ErrnoException).code;
@@ -300,8 +326,8 @@ function releaseLock(lock: string, token: string): void {
 }
 
 function backoffMs(consecutiveFailures: number): number {
-  if (consecutiveFailures < BACKOFF_THRESHOLD) return 0;
-  return Math.min(BACKOFF_BASE_MS * 2 ** (consecutiveFailures - BACKOFF_THRESHOLD), BACKOFF_MAX_MS);
+  if (consecutiveFailures < REST_FAILURE_THRESHOLD) return 0;
+  return Math.min(BACKOFF_BASE_MS * 2 ** (consecutiveFailures - REST_FAILURE_THRESHOLD), BACKOFF_MAX_MS);
 }
 
 export function recordEngineFailure(engine: string, failure: EngineFailure, now = Date.now()): EngineRecord {
@@ -348,6 +374,30 @@ export function recordEngineSuccess(engine: string, now = Date.now()): EngineRec
 export function restRemainingMs(engine: string, now = Date.now()): number {
   const record = readEngineRecord(engine);
   return record ? Math.min(Math.max(0, record.restingUntil - now), RETRY_AFTER_MAX_MS) : 0;
+}
+
+/** Every readable record in the ledger, for `doctor` and the health reset. */
+export function listEngineRecords(): EngineRecord[] {
+  let names: string[];
+  try {
+    names = readdirSync(ledgerDir()).filter((n) => n.endsWith('.json'));
+  } catch {
+    return [];
+  }
+  const out: EngineRecord[] = [];
+  for (const name of names) {
+    let engine: unknown;
+    try {
+      engine = (JSON.parse(readFileSync(join(ledgerDir(), name), 'utf8')) as { engine?: unknown } | null)?.engine;
+    } catch {
+      continue;
+    }
+    // A record only counts under its own file name, as readEngineRecord finds it.
+    if (typeof engine !== 'string' || basename(recordPath(engine)) !== name) continue;
+    const record = readEngineRecord(engine);
+    if (record) out.push(record);
+  }
+  return out;
 }
 
 /** Forget every engine. Test runs and referee sets call this before they start. */

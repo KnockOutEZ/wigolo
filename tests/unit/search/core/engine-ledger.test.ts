@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { resetConfig } from '../../../../src/config.js';
 import {
+  listEngineRecords,
   readEngineRecord,
   recordEngineFailure,
   recordEngineSuccess,
@@ -21,6 +22,7 @@ const fsHooks = vi.hoisted(() => ({
   onOpen: undefined as ((path: unknown) => void) | undefined,
   afterStat: undefined as ((path: unknown) => void) | undefined,
   afterRename: undefined as ((from: unknown) => void) | undefined,
+  onRename: undefined as ((from: unknown) => void) | undefined,
   onWrite: undefined as ((target: unknown) => void) | undefined,
 }));
 vi.mock('node:fs', async (importOriginal) => {
@@ -44,6 +46,7 @@ vi.mock('node:fs', async (importOriginal) => {
       return actual.openSync(...args);
     }) as typeof actual.openSync,
     renameSync: ((...args: Parameters<typeof actual.renameSync>) => {
+      fsHooks.onRename?.(args[0]);
       actual.renameSync(...args);
       fsHooks.afterRename?.(args[0]);
     }) as typeof actual.renameSync,
@@ -78,6 +81,7 @@ afterEach(() => {
   fsHooks.onOpen = undefined;
   fsHooks.afterStat = undefined;
   fsHooks.afterRename = undefined;
+  fsHooks.onRename = undefined;
   fsHooks.onWrite = undefined;
   if (savedDataDir === undefined) delete process.env.WIGOLO_DATA_DIR;
   else process.env.WIGOLO_DATA_DIR = savedDataDir;
@@ -490,6 +494,72 @@ describe('engine ledger — lock file', () => {
     // Without clearing the dead guard every update would wait out the full second and leave the dead lock.
     expect(Date.now() - started).toBeLessThan(500);
     expect(readdirSync(ledgerDir())).toEqual(['bing.json']);
+  });
+
+  it('never takes a dead lock over while another waiter holds the takeover guard', () => {
+    // Moving the lock without the guard is how a slow waiter removes a lock a fast one just created.
+    plantLock(Date.now() - 10_000);
+    writeFileSync(`${lockPath()}.takeover`, '');
+    const started = Date.now();
+    expect(recordEngineFailure('bing', { reason: 'error' }, T0).consecutiveFailures).toBe(1);
+    expect(Date.now() - started).toBeGreaterThanOrEqual(1_000);
+    expect(readFileSync(lockPath(), 'utf8')).toBe('someone-else');
+  });
+
+  it('a file in the ledger folder\'s place gives up at once instead of waiting it out as contention', () => {
+    writeFileSync(ledgerDir(), 'not a folder');
+    const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    const started = Date.now();
+    let rec;
+    try {
+      rec = recordEngineFailure('bing', { reason: 'challenge' }, T0);
+    } finally {
+      stderr.mockRestore();
+    }
+    // The search that recorded it must not stall: the folder error does not clear by waiting.
+    expect(Date.now() - started).toBeLessThan(200);
+    expect(rec).toMatchObject({ consecutiveFailures: 1, restingUntil: T0 + 10 * MIN });
+  });
+
+  it('a record held open by another program (as on Windows) is retried with a pause, not spun', () => {
+    let refusals = 0;
+    fsHooks.onRename = (from) => {
+      if (String(from).includes('.tmp-') && ++refusals <= 5) throw Object.assign(new Error('EBUSY: held'), { code: 'EBUSY' });
+    };
+    const started = Date.now();
+    recordEngineFailure('bing', { reason: 'error' }, T0);
+    expect(readEngineRecord('bing')?.consecutiveFailures).toBe(1);
+    // Five pauses of at least a millisecond: an antivirus hold outlasts a spin of no length.
+    expect(Date.now() - started).toBeGreaterThanOrEqual(5);
+  });
+});
+
+describe('engine ledger — listing and leftovers', () => {
+  it('lists every readable record and nothing else, for doctor and the health reset', () => {
+    recordEngineFailure('bing', { reason: 'challenge' }, T0);
+    recordEngineSuccess('wikipedia', T0);
+    writeFileSync(join(ledgerDir(), 'junk.json'), '{');
+    // A record whose name does not match its file is not the engine's record.
+    writeFileSync(join(ledgerDir(), 'mdn.json'), JSON.stringify({ engine: 'bing', consecutiveFailures: 0, restingUntil: 0 }));
+    expect(listEngineRecords().map((r) => r.engine).sort()).toEqual(['bing', 'wikipedia']);
+  });
+
+  it('an empty or missing ledger lists nothing', () => {
+    expect(listEngineRecords()).toEqual([]);
+  });
+
+  it('the first update in a process clears temp files left by a crashed writer, but not a live one', async () => {
+    mkdirSync(ledgerDir(), { recursive: true });
+    const orphan = join(ledgerDir(), 'bing.json.tmp-1-dead');
+    const live = join(ledgerDir(), 'bing.json.tmp-2-live');
+    writeFileSync(orphan, '{');
+    writeFileSync(live, '{');
+    utimesSync(orphan, (Date.now() - 10_000) / 1000, (Date.now() - 10_000) / 1000);
+    vi.resetModules();
+    const fresh = await import('../../../../src/search/core/engine-ledger.js');
+    fresh.recordEngineFailure('wikipedia', { reason: 'error' }, T0);
+    expect(existsSync(orphan)).toBe(false);
+    expect(existsSync(live)).toBe(true);
   });
 });
 
