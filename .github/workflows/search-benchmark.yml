@@ -86,6 +86,15 @@ jobs:
 
       - name: Run referee
         run: |
+          echo "step pid $$ pgid $(ps -o pgid= -p $$) sid $(ps -o sid= -p $$)"
+          ps -eo pid,pgid,sid,ppid,user,args | grep -i runner | grep -v grep | cut -c1-200 || true
+          cat /etc/needrestart/needrestart.conf 2>/dev/null | grep -v '^#' | grep -v '^$' | head -20 || true
+          ( while true; do echo "=== MON $(date +%T)"; free -m | sed -n 2p; df -h / | tail -1;
+              ps -eo pid,pgid,sid,ppid,user,rss,etime,args --sort=-rss | head -30 | cut -c1-240;
+              ps -eo pid,pgid,user,args | grep -E 'apt|dpkg|needrestart|sudo|install' | grep -v grep | cut -c1-240;
+              sudo dmesg 2>/dev/null | tail -5;
+              ls benchmarks/referee/runs/*/traces 2>/dev/null;
+              sleep 4; done ) &
           if [ "$SET" = "surface" ]; then
             npm run referee:surface -- ${BUILD_DIR:+--build "$BUILD_DIR"}
           elif [ -n "${BUILD_DIR:-}" ]; then
