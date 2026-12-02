@@ -493,6 +493,34 @@ describe('read on a cached row', () => {
     expect(withText(second.data.results)).toEqual([URLS[1]]);
   });
 
+  // WHY: a cache hit must answer the same as the call that filled the row. When
+  // every page read had no text, the repeat still has to build the evidence
+  // shape (citations) instead of dropping it because no body is non-empty.
+  it('a repeat call where every read page had no text keeps the first call citations', async () => {
+    const router = {
+      fetch: vi.fn((url: string) =>
+        Promise.resolve({ ...page(url), html: '<html><head></head><body></body></html>' }),
+      ),
+      prewarmBrowser: vi.fn(async () => {}),
+    };
+    const input = { query: 'repeat all empty', read: 1 };
+
+    const first = await new CoreSearchProvider().search(input, { router } as never);
+    expect(first.ok).toBe(true);
+    if (!first.ok) return;
+    expect(router.fetch).toHaveBeenCalledTimes(1);
+    expect(first.data.citations?.length ?? 0).toBeGreaterThan(0);
+
+    const second = await new CoreSearchProvider().search(input, { router } as never);
+    expect(second.ok).toBe(true);
+    if (!second.ok) return;
+    expect(runV1Search).toHaveBeenCalledTimes(1);
+    expect(router.fetch).toHaveBeenCalledTimes(1);
+    expect(second.data.results[0].cached).toBe(true);
+    expect(second.data.citations).toEqual(first.data.citations);
+    expect(second.data.evidence).toEqual(first.data.evidence);
+  });
+
   // WHY: a page whose body the char budget dropped was read; reading it again
   // would give the same result, so the row must be served.
   it('a row whose top page was cut by the char budget is served without reading', async () => {

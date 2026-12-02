@@ -304,7 +304,9 @@ export class CoreSearchProvider implements SearchProvider {
           enginesUsed = cached.engines_used;
           servedFromCache = true;
           cachedAt = cached.searched_at;
-          contentFetched = items.some(hasPageText);
+          // A row whose read pages are all settled stands in for the read, even
+          // when every one of them had empty text.
+          contentFetched = items.some(hasPageText) || (readPages && !textMissing);
         }
       } catch (err) {
         log.debug('cache lookup failed', { error: String(err) });
