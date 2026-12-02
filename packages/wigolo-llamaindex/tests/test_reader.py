@@ -224,6 +224,18 @@ class TestWigoloSearchReaderConfig:
         with pytest.raises(ValueError):
             WigoloSearchReader(client=MagicMock(), read=bad)
 
+    @pytest.mark.parametrize("old", [True, False])
+    def test_refuses_include_content_with_an_error_that_names_read(self, old):
+        # WHY: include_content was replaced by read. A caller upgrading should be
+        # told what to pass instead, not just that the keyword is unknown.
+        with pytest.raises(TypeError, match="use read"):
+            WigoloSearchReader(client=MagicMock(), include_content=old)
+
+    def test_still_refuses_other_unknown_keywords(self):
+        # WHY: catching include_content must not make the reader swallow typos.
+        with pytest.raises(TypeError, match="max_result"):
+            WigoloSearchReader(client=MagicMock(), max_result=3)
+
 
 class TestWigoloSearchReaderRead:
     """The reader asks wigolo to read result pages with read, not include_content."""

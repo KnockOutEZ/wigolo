@@ -134,7 +134,15 @@ class WigoloSearchReader(BaseReader):
         time_range: Optional[str] = None,
         from_date: Optional[str] = None,
         to_date: Optional[str] = None,
+        **kwargs: Any,
     ) -> None:
+        if "include_content" in kwargs:
+            raise TypeError("include_content was removed; use read (0 to 3, 0 for snippets only)")
+        if kwargs:
+            raise TypeError(
+                f"{type(self).__name__}.__init__() got an unexpected keyword argument "
+                f"{next(iter(kwargs))!r}"
+            )
         # bool is an int in Python; read=True must not pass as 1 page.
         if isinstance(read, bool) or not isinstance(read, int) or not 0 <= read <= 3:
             raise ValueError(f"read must be a whole number from 0 to 3; got {read!r}")
