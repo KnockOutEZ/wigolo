@@ -4,7 +4,7 @@ import type { EngineEntry } from '../../../src/search/core/engine-base.js';
 import { BingEngine, _resetBingSessionForTests } from '../../../src/search/engines/bing.js';
 import { _setTlsBackendForTests } from '../../../src/fetch/tls-tier.js';
 import { makeFakeBackend } from '../../helpers/fake-tls-session.js';
-import { DuckDuckGoEngine } from '../../../src/search/engines/duckduckgo.js';
+import { DuckDuckGoEngine, _resetDuckDuckGoSessionForTests } from '../../../src/search/engines/duckduckgo.js';
 
 const verticalState: {
   general: EngineEntry[];
@@ -91,24 +91,17 @@ describe('country option (sub-ticket 3.5)', () => {
     expect(searched?.url).toContain('cc=gb');
   });
 
-  it('DuckDuckGo engine includes kl=<country>-<lang> in body params when option set', async () => {
-    let calledUrl = '';
-    const fetchMock = vi.fn(async (input: string) => {
-      calledUrl = input;
-      return {
-        ok: true,
-        text: async () => '<html><body></body></html>',
-      } as Response;
-    });
-    const orig = globalThis.fetch;
-    globalThis.fetch = fetchMock as unknown as typeof fetch;
+  it('DuckDuckGo engine includes kl=<country>-<lang> in the form when option set', async () => {
+    const fake = makeFakeBackend(() => ({ status: 200, body: '<html><body></body></html>' }));
+    _setTlsBackendForTests(fake.backend);
     try {
-      const e = new DuckDuckGoEngine();
-      await e.search('q', { country: 'gb', language: 'en', timeoutMs: 1000 });
+      await new DuckDuckGoEngine().search('q', { country: 'gb', language: 'en', timeoutMs: 1000 });
     } finally {
-      globalThis.fetch = orig;
+      await _resetDuckDuckGoSessionForTests();
+      _setTlsBackendForTests(null);
     }
-    expect(calledUrl).toContain('kl=gb-en');
+    const form = fake.calls.find((c) => c.method === 'POST');
+    expect(new URLSearchParams(form?.body).get('kl')).toBe('gb-en');
   });
 
   it('omits cc when country not set on Bing', async () => {

@@ -192,6 +192,16 @@ export function engineHttpError(
   return Object.assign(new Error(`${label} returned ${response.status}`), retryAfterMs !== undefined ? { retryAfterMs } : {});
 }
 
+/** An engine was shown a challenge (a captcha or bot check). The retry loop
+ * never retries it: asking again at once deepens the block. The ledger records
+ * it as a challenge and rests the engine. */
+export class EngineChallengeError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'EngineChallengeError';
+  }
+}
+
 /** Read the ledger reason from an engine error. Pure + engine-agnostic: keyed on
  * the error text and type, never on an engine name. */
 export function classifyEngineFailure(err: unknown): EngineFailure {
@@ -302,7 +312,7 @@ export function wrapWithRetryAndBreaker(
           return results;
         } catch (err) {
           lastErr = err;
-          if (attempt >= retryAttempts || restRemainingMs(engine.name) > 0) break;
+          if (attempt >= retryAttempts || err instanceof EngineChallengeError || restRemainingMs(engine.name) > 0) break;
           // Let the engine react to the retryable error before the next
           // attempt (e.g. rotate its browser fingerprint on a 403).
           onRetry?.(attempt, err);
