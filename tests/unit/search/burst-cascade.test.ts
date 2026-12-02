@@ -75,18 +75,15 @@ describe('failure-aware engine rests', () => {
       { retryAttempts: 1 },
     );
 
-    for (let i = 0; i < 3; i++) {
-      await settleCall(rateLimited);
-      await settleCall(forbidden);
-    }
-
-    const rl = restRemainingMs('rl');
-    const fb = restRemainingMs('fb');
-    expect(rl).toBe(5_000);
-    expect(fb).toBe(60_000);
+    // Each rest is read right after its own calls: pacing moves the fake clock
+    // between requests to one engine.
+    for (let i = 0; i < 3; i++) await settleCall(rateLimited);
+    expect(restRemainingMs('rl')).toBe(5_000);
+    for (let i = 0; i < 3; i++) await settleCall(forbidden);
+    expect(restRemainingMs('fb')).toBe(60_000);
 
     // Past the 429's wait but not the 403's: one is callable, the other still dark.
-    vi.advanceTimersByTime(rl + 1);
+    vi.advanceTimersByTime(restRemainingMs('rl') + 1);
     expect(restRemainingMs('rl')).toBe(0);
     expect(restRemainingMs('fb')).toBeGreaterThan(0);
   });

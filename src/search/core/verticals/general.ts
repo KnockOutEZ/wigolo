@@ -13,9 +13,9 @@ import {
 import { getConfig } from '../../../config.js';
 import { getPluginEngineEntries } from '../plugin-engines.js';
 
-// Marginalia rate-limits (429) aggressively under a burst. Spacing its calls
-// at least this far apart keeps it in the pool instead of tripping its breaker;
-// a call inside the interval is skipped, never queued (no pool-deadline cost).
+// Marginalia rate-limits (429) aggressively under a burst, so its requests get
+// a longer gap than the default pacing. A request whose slot would not start
+// before the pool deadline is skipped.
 registerEngineMinInterval('marginalia', MARGINALIA_MIN_INTERVAL_MS);
 
 // Pool diversity matters more than weight precision: every additional
