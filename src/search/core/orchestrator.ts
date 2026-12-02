@@ -818,8 +818,7 @@ export async function runV1Search(
   }
 
   const maxResults = requestedMax;
-  // Cap per site before the cut so other sites' results are still in the list.
-  let results = capPerSite(merged, MAX_RESULTS_PER_SITE).slice(0, maxResults);
+  let results = merged;
 
   // Pool COLLAPSE signal (distinct from a benign starvation backfill):
   // the primary wave left fewer than half the dispatched engines healthy — the
@@ -886,6 +885,9 @@ export async function runV1Search(
   if (threshold > 0) {
     results = results.filter((r) => r.relevance_score >= threshold);
   }
+  // Cap per site after the threshold and before the cut, so other sites'
+  // results are still in the list and dropped results take no slot.
+  results = capPerSite(results, MAX_RESULTS_PER_SITE).slice(0, maxResults);
 
   if (breakdowns) {
     results = results.map((r) => {

@@ -115,3 +115,29 @@ describe('the per-site cap runs before the orchestrator cuts its list', () => {
     expect(out.results.map((r) => r.url)).toEqual([0, 1, 2, 3, 4].map((i) => `https://big.example/${i}`));
   });
 });
+
+describe('the per-site cap runs after the relevance threshold', () => {
+  it('results the threshold removes do not take slots from a qualifying result', async () => {
+    const { resetConfig } = await import('../../../../src/config.js');
+    const prev = process.env.WIGOLO_RELEVANCE_THRESHOLD;
+    process.env.WIGOLO_RELEVANCE_THRESHOLD = '0.6';
+    resetConfig();
+    try {
+      const page = (url: string, title: string): RawSearchResult => ({ title, url, snippet: title, relevance_score: 1, engine: 'bing' });
+      verticalState.general = [{ engine: { name: 'bing', search: vi.fn(async () => [
+        page('https://big.example/1', 'threshold cap page'),
+        page('https://big.example/2', 'threshold cap page'),
+        page('https://big.example/3', 'threshold cap page'),
+        page('https://small.example/1', 'unrelated'),
+        page('https://small.example/2', 'unrelated'),
+        page('https://small.example/3', 'unrelated'),
+      ]) } }];
+      const out = await runV1Search({ query: 'threshold cap page', maxResults: 3 });
+      expect(out.results.map((r) => r.url)).toEqual(['https://big.example/1', 'https://big.example/2', 'https://big.example/3']);
+    } finally {
+      if (prev === undefined) delete process.env.WIGOLO_RELEVANCE_THRESHOLD;
+      else process.env.WIGOLO_RELEVANCE_THRESHOLD = prev;
+      resetConfig();
+    }
+  });
+});
