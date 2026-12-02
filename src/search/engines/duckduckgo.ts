@@ -74,14 +74,14 @@ export class DuckDuckGoEngine implements SearchEngine {
 
     // 202 is DuckDuckGo's challenge page, not a result page.
     if (response.status === 202) throw new EngineChallengeError('DDG returned 202 challenge');
-    if (response.status < 200 || response.status >= 300) throw engineHttpError('DDG', response);
 
     const results = this.parseResults(response.text, maxResults);
-    // A page that parsed to results is a result page, even if a title or
-    // snippet mentions a captcha widget.
+    // A page that parsed to results is a result page, even if it carries a
+    // captcha widget. A challenge page is a challenge whatever its status.
     if (results.length === 0 && isCaptchaHtml(response.text)) {
       throw new EngineChallengeError('DDG returned a challenge page');
     }
+    if (response.status < 200 || response.status >= 300) throw engineHttpError('DDG', response);
     return results;
   }
 

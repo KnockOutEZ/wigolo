@@ -233,6 +233,20 @@ describe('DuckDuckGoEngine', () => {
       expect(readEngineRecord('duckduckgo')?.reason).toBe('challenge');
     });
 
+    it('a challenge page served with an error status is a challenge, not a retryable error', async () => {
+      // WHY: the status a challenge page comes with is DuckDuckGo's choice.
+      // Read as a plain 403, it would be retried at once and rested as a
+      // generic error instead of a challenge.
+      const fake = serve(() => ({ status: 403, body: '<html><body><form id="challenge-form" action="/x"></form></body></html>' }));
+
+      await expect(wrapWithRetryAndBreaker(new DuckDuckGoEngine(), { retryAttempts: 3 }).search('q')).rejects.toBeInstanceOf(
+        EngineChallengeError,
+      );
+
+      expect(fake.calls.filter((c) => c.method === 'POST')).toHaveLength(1);
+      expect(readEngineRecord('duckduckgo')?.reason).toBe('challenge');
+    });
+
     it('other failures still get their one retry, on the same session', async () => {
       // WHY: only a challenge means "stop asking from here". A passing 503 is
       // worth one more try, and that try keeps the same browser identity.
