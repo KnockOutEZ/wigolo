@@ -586,6 +586,7 @@ export class CoreSearchProvider implements SearchProvider {
             if (o.cooldownRemainingMs !== undefined && existing.cooldown_remaining_ms === undefined) {
               existing.cooldown_remaining_ms = o.cooldownRemainingMs;
             }
+            if (o.transport) existing.transport = o.transport;
           } else {
             telemetryByEngine.set(o.engine, {
               name: o.engine,
@@ -598,6 +599,7 @@ export class CoreSearchProvider implements SearchProvider {
               ...(o.cooldownRemainingMs !== undefined
                 ? { cooldown_remaining_ms: o.cooldownRemainingMs }
                 : {}),
+              ...(o.transport ? { transport: o.transport } : {}),
             });
           }
         }
