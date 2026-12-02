@@ -329,7 +329,7 @@ describe('cdpDirectFetch — start the installed Chrome + orchestrate the raw-CD
     expect(h.closeChrome).toHaveBeenCalledTimes(1);
   });
 
-  it('block-detection: a challenge/block body (served at 200) returns null + tears down (honest fallback)', async () => {
+  it('block-detection: a challenge/block body (served at 200) is reported as a challenge, never as content, + tears down', async () => {
     // WHY: cdp-direct navigates + reads the DOM; it has no real HTTP status, so
     // a bot wall serving its denial/challenge page at 200 would otherwise be
     // returned as successful content. It must classify the body and fall back.
@@ -343,7 +343,11 @@ describe('cdpDirectFetch — start the installed Chrome + orchestrate the raw-CD
     const h = makeHarness({ transport: rec.transport });
     _setCdpDirectFetchDepsForTests(h.deps);
     const result = await cdpDirectFetch('https://example.com', { lookup: PUBLIC_LOOKUP, timeoutMs: 1500 });
-    expect(result).toBeNull(); // block detected → fall back, do NOT serve the wall
+    // Block detected → do NOT serve the wall. Say it was a challenge (not a
+    // launch or connect failure), so the caller can retry on the bundled
+    // browser or report the read as blocked.
+    expect(result).toEqual({ challenged: true, challengeClass: expect.any(String) });
+    expect(result && 'challengeClass' in result ? result.challengeClass : 'none').not.toBe('none');
     expect(rec.calls).toContain('Page.navigate'); // it did fetch, then rejected the body
     expect(h.closeChrome).toHaveBeenCalledTimes(1);
   });
