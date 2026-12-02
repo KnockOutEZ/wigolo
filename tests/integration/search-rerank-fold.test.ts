@@ -152,6 +152,31 @@ describe('rerank-fold — D4 junk-floor mechanism fixture (degraded single-junk 
     expect(out.data.engine_pool?.reasons ?? []).not.toContain('no_lexical_match');
   });
 
+  it('deep: once the model rescored a collapsed pool, its scores decide, not the lexical floor', async () => {
+    // The lexical floor stands in for the model only when the model did not
+    // run. Here it did: a page sharing one of four query words (0.25, under the
+    // 0.4 lexical floor) that the model scores as the answer must survive.
+    verticalState.general = [
+      makeEntry('bing', [
+        makeResult('bing', 'https://k8s.example/ingress', 'kubernetes ingress controller setup', 'configure kubernetes ingress controller'),
+        makeResult('bing', 'https://k8s.example/networking', 'kubernetes networking guide', 'routing traffic into a cluster'),
+      ]),
+      emptyEntry('ddg'),
+      emptyEntry('wikipedia'),
+    ];
+    rerankScores['kubernetes ingress controller setup'] = 6;
+    rerankScores['kubernetes networking guide'] = 8;
+
+    const out = await new CoreSearchProvider().search(
+      { query: 'kubernetes ingress controller setup', search_depth: 'deep', include_content: false },
+      ctx,
+    );
+    expect(out.ok).toBe(true);
+    if (!out.ok) return;
+    expect(out.data.engine_pool?.degraded).toBe(true);
+    expect(out.data.results.map((r) => r.url)).toContain('https://k8s.example/networking');
+  });
+
   it('MUST-NOT-FIRE: a HEALTHY pool with a zero-lexical result does NOT empty', async () => {
     // Two healthy engines (not degraded). Even a zero-lexical result keeps the
     // top-1 exemption — the gates only fire on a degraded pool.
