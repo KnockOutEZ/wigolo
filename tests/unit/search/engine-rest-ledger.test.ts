@@ -5,7 +5,7 @@
 // honoured everywhere, and that a resting engine costs a search nothing.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { spawn } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -182,6 +182,57 @@ describe('engine rests in one process', () => {
     });
     await expect(wrapped.search('q')).rejects.toThrow('Bing returned 500');
     expect(calls).toBe(1);
+  });
+
+  it('a burst of calls that fail together earns the first rest, not a longer one', async () => {
+    // A brief network drop during research, which runs several searches at once:
+    // every call already out fails. That is one outage, not eight in a row.
+    const engine = {
+      name: 'burst',
+      calls: 0,
+      async search(): Promise<RawSearchResult[]> {
+        engine.calls++;
+        await new Promise((r) => setTimeout(r, 20));
+        throw new Error('Burst returned 503');
+      },
+    };
+    const wrapped = wrapWithRetryAndBreaker(engine);
+    const started = Date.now();
+    await Promise.all(Array.from({ length: 8 }, () => wrapped.search('q').catch(() => undefined)));
+    const rec = readEngineRecord('burst');
+    expect(rec?.consecutiveFailures).toBe(3);
+    expect(rec!.restingUntil - started).toBeGreaterThan(MIN);
+    expect(rec!.restingUntil - Date.now()).toBeLessThanOrEqual(MIN);
+    await expect(wrapped.search('q')).rejects.toBeInstanceOf(BreakerOpenError);
+  });
+
+  it('a call made after a rest ends and fails again escalates the rest', async () => {
+    mkdirSync(join(dataDir, 'engine-health'), { recursive: true });
+    const now = Date.now();
+    writeFileSync(
+      join(dataDir, 'engine-health', 'again.json'),
+      JSON.stringify({ engine: 'again', consecutiveFailures: 3, restingUntil: now - 1, restingSince: now - MIN - 1 }),
+    );
+    const wrapped = wrapWithRetryAndBreaker(counting('again', () => new Error('Again returned 500')), { retryAttempts: 1 });
+    await expect(wrapped.search('q')).rejects.toThrow('Again returned 500');
+    const rec = readEngineRecord('again');
+    expect(rec?.consecutiveFailures).toBe(4);
+    expect(rec!.restingUntil - Date.now()).toBeGreaterThan(1.9 * MIN);
+  });
+
+  it('a rest dated more than a day ahead by a wrong clock does not keep the engine out', async () => {
+    mkdirSync(join(dataDir, 'engine-health'), { recursive: true });
+    writeFileSync(
+      join(dataDir, 'engine-health', 'skewed.json'),
+      JSON.stringify({ engine: 'skewed', consecutiveFailures: 3, restingUntil: Date.now() + 365 * 24 * 60 * MIN }),
+    );
+    const engine = counting('skewed');
+    const [o] = await runEnginesParallel([{ engine: wrapWithRetryAndBreaker(engine) }], 'q');
+    expect(o).toMatchObject({ ok: true });
+    expect(o.skipped).toBeUndefined();
+    expect(engine.calls).toBe(1);
+    // The success clears the bad date, so doctor stops showing it too.
+    expect(readEngineRecord('skewed')).toMatchObject({ consecutiveFailures: 0, restingUntil: 0 });
   });
 
   it('a clean engine that succeeds costs no ledger write', async () => {

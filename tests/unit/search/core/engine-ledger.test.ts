@@ -191,13 +191,39 @@ describe('engine ledger — rest periods', () => {
     expect(recordEngineFailure('bing', { reason: 'error' }, T0).consecutiveFailures).toBe(1);
   });
 
-  it('a later failure never shortens a rest already in force, but Retry-After still sets it exactly', () => {
-    // A challenge rests the engine; a request already in flight then times out. The rest must hold.
+  it('a later failure never shortens a rest already in force, not even with a shorter Retry-After', () => {
+    // A challenge rests the engine for 10 minutes. A short Retry-After from another
+    // request must not let the engine be called again while the challenge stands.
     recordEngineFailure('duckduckgo', { reason: 'challenge' }, T0);
     const after = recordEngineFailure('duckduckgo', { reason: 'timeout' }, T0 + 1000);
     expect(after.reason).toBe('timeout');
     expect(after.restingUntil).toBe(T0 + 10 * MIN);
-    expect(recordEngineFailure('duckduckgo', { reason: 'rate-limit', retryAfterMs: 5000 }, T0 + 2000).restingUntil).toBe(T0 + 7000);
+    expect(recordEngineFailure('duckduckgo', { reason: 'rate-limit', retryAfterMs: 5000 }, T0 + 2000).restingUntil).toBe(T0 + 10 * MIN);
+    // A longer Retry-After still lengthens it.
+    expect(recordEngineFailure('duckduckgo', { reason: 'rate-limit', retryAfterMs: 20 * MIN }, T0 + 3000).restingUntil).toBe(T0 + 3000 + 20 * MIN);
+  });
+
+  it('failures from calls already out when the rest began neither lengthen it nor add to the streak', () => {
+    // A brief network drop during research: eight searches were in flight and all fail together.
+    // That is one outage, so it earns the first rest (1 minute), not a 30-minute one.
+    let rec = recordEngineFailure('bing', { reason: 'error', startedAt: T0 }, T0 + 10);
+    for (let i = 1; i < 8; i++) rec = recordEngineFailure('bing', { reason: 'error', startedAt: T0 }, T0 + 10 + i);
+    expect(rec.consecutiveFailures).toBe(3);
+    expect(rec.restingUntil).toBe(T0 + 12 + MIN);
+    // Not even a Retry-After from such a call lengthens it.
+    rec = recordEngineFailure('bing', { reason: 'rate-limit', retryAfterMs: DAY, startedAt: T0 }, T0 + 30);
+    expect(rec).toMatchObject({ consecutiveFailures: 3, restingUntil: T0 + 12 + MIN });
+  });
+
+  it('a call that starts after the rest began still counts, so sequential failures keep escalating', () => {
+    for (let i = 0; i < 3; i++) recordEngineFailure('bing', { reason: 'error', startedAt: T0 + i }, T0 + i);
+    // Another process, unaware of the rest, starts a call after it began: that is a new failure.
+    let rec = recordEngineFailure('bing', { reason: 'error', startedAt: T0 + 5 }, T0 + 6);
+    expect(rec).toMatchObject({ consecutiveFailures: 4, restingUntil: T0 + 6 + 2 * MIN });
+    // After the rest ends, the next call fails again: 4 minutes.
+    const t = T0 + 3 * MIN;
+    rec = recordEngineFailure('bing', { reason: 'error', startedAt: t }, t + 5);
+    expect(rec).toMatchObject({ consecutiveFailures: 5, restingUntil: t + 5 + 4 * MIN });
   });
 
   it('a failed write leaves no temporary file behind', () => {
@@ -232,12 +258,16 @@ describe('engine ledger — rest periods', () => {
     expect(recordEngineFailure('brave', { reason: 'error', retryAfterMs: Number.POSITIVE_INFINITY }, T0).restingUntil).toBe(0);
   });
 
-  it('a rest written by a process whose clock runs far ahead is held to one day', () => {
+  it('a rest further out than any rule allows (a clock wrong by over a day) is not a rest', () => {
+    // Held to one day, it would never end: the engine is skipped, so no failure ever comes to trim it.
     mkdirSync(ledgerDir(), { recursive: true });
     writeFileSync(join(ledgerDir(), 'bing.json'), JSON.stringify({ engine: 'bing', consecutiveFailures: 1, restingUntil: T0 + 365 * DAY }));
-    expect(restRemainingMs('bing', T0)).toBe(DAY);
-    // The next failure rewrites the rest within the cap instead of carrying the bad date forward.
-    expect(recordEngineFailure('bing', { reason: 'error' }, T0).restingUntil).toBe(T0 + DAY);
+    expect(restRemainingMs('bing', T0)).toBe(0);
+    // The next failure does not carry the bad date forward: one more blip earns no rest.
+    expect(recordEngineFailure('bing', { reason: 'error' }, T0)).toMatchObject({ consecutiveFailures: 2, restingUntil: 0 });
+    // A rest of exactly the cap still holds.
+    recordEngineFailure('brave', { reason: 'rate-limit', retryAfterMs: DAY }, T0);
+    expect(restRemainingMs('brave', T0)).toBe(DAY);
   });
 
   it('engine names that differ only in punctuation or case get separate records', () => {

@@ -45,7 +45,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { runDoctor, runDoctorColdChecks } from '../../../src/cli/doctor.js';
 import { resetBreakers } from '../../../src/search/core/engine-base.js';
-import { listEngineRecords } from '../../../src/search/core/engine-ledger.js';
+import { listEngineRecords, recordEngineFailure } from '../../../src/search/core/engine-ledger.js';
 
 function okProc(stdout = ''): ReturnType<typeof spawnSync> {
   return { status: 0, stdout, stderr: '', signal: null, pid: 1, output: [], error: undefined } as ReturnType<typeof spawnSync>;
@@ -242,6 +242,25 @@ describe('doctor --fix', () => {
     expect(outBuffer).toContain('engine rests cleared');
     const after = (await runDoctorColdChecks('/tmp/.wigolo')).find((c) => c.name === 'breakers');
     expect(after).toMatchObject({ status: 'ok', detail: 'none resting' });
+  });
+
+  it('does not list a rest dated more than a day ahead by a wrong clock, since search no longer honours it', async () => {
+    mockHealthy();
+    const actualFs = await vi.importActual<typeof import('node:fs')>('node:fs');
+    const isLedger = (p: unknown) => String(p).includes('engine-health');
+    const readFile = vi.mocked(readFileSync).getMockImplementation();
+    const readDir = vi.mocked(readdirSync).getMockImplementation();
+    vi.mocked(readFileSync).mockImplementation(((p: never, o: never) =>
+      isLedger(p) ? actualFs.readFileSync(p, o) : readFile?.(p, o)) as never);
+    vi.mocked(readdirSync).mockImplementation(((p: never, o: never) =>
+      isLedger(p) ? actualFs.readdirSync(p, o) : (readDir?.(p, o) ?? [])) as never);
+
+    // Written by a process whose clock ran a year ahead.
+    const yearAhead = Date.now() + 365 * 24 * 60 * 60_000;
+    recordEngineFailure('doctor-skew-probe', { reason: 'challenge' }, yearAhead);
+    expect(listEngineRecords().map((r) => r.engine)).toEqual(['doctor-skew-probe']);
+    const check = (await runDoctorColdChecks('/tmp/.wigolo')).find((c) => c.name === 'breakers');
+    expect(check).toMatchObject({ status: 'ok', detail: 'none resting' });
   });
 
   it('is idempotent — a second --fix run reports nothing to fix and changes nothing', async () => {

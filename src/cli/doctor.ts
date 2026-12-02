@@ -34,7 +34,7 @@ import { probeOllama, resolveProbeBaseUrl, maybeOllamaHint, DEFAULT_PROBE_TIMEOU
 import { resolveLocalModelTier, type LocalModelTier } from '../integrations/cloud/llm/local-tier.js';
 import { installBrowser, installEmbeddings, wipeSearxngState } from './warmup.js';
 import { resetBreakers } from '../search/core/engine-base.js';
-import { listEngineRecords } from '../search/core/engine-ledger.js';
+import { listEngineRecords, restRemainingMs } from '../search/core/engine-ledger.js';
 import { searxngConfigured } from '../searxng/enabled.js';
 import { getVersion } from './help.js';
 
@@ -499,7 +499,7 @@ export interface DoctorReport {
 function restingEngines(): string[] {
   const now = Date.now();
   return listEngineRecords()
-    .filter((r) => r.restingUntil > now)
+    .filter((r) => restRemainingMs(r.engine, now) > 0)
     .map((r) => r.engine)
     .sort();
 }

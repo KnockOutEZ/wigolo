@@ -41,12 +41,17 @@ export interface EngineRecord {
   consecutiveFailures: number;
   /** Epoch ms before which the engine should not be called. 0 = not resting. */
   restingUntil: number;
+  /** Epoch ms the rest in force began. Unset when not resting. */
+  restingSince?: number;
 }
 
 export interface EngineFailure {
   reason: EngineFailureReason;
-  /** Parsed `Retry-After`, in ms. When finite it sets the rest exactly (capped at one day). */
+  /** Parsed `Retry-After`, in ms. When finite it sets the rest (capped at one day), but never shortens one in force. */
   retryAfterMs?: number;
+  /** Epoch ms the failed call started. A call already out when the rest in force
+   * began failed in the outage that earned it: it adds nothing to the record. */
+  startedAt?: number;
 }
 
 const CHALLENGE_REST_MS = 10 * 60_000;
@@ -92,6 +97,7 @@ export function readEngineRecord(engine: string): EngineRecord | undefined {
     !isTime(r.restingUntil) ||
     (r.lastSuccessAt !== undefined && !isTime(r.lastSuccessAt)) ||
     (r.lastFailureAt !== undefined && !isTime(r.lastFailureAt)) ||
+    (r.restingSince !== undefined && !isTime(r.restingSince)) ||
     (r.reason !== undefined && !REASONS.includes(r.reason))
   ) {
     return undefined;
@@ -343,22 +349,35 @@ function backoffMs(consecutiveFailures: number): number {
   return Math.min(BACKOFF_BASE_MS * 2 ** (consecutiveFailures - REST_FAILURE_THRESHOLD), BACKOFF_MAX_MS);
 }
 
+// A rest further out than any rule allows was dated by a clock wrong by over a
+// day. It is not a rest: held to the cap it would never end, because a skipped
+// engine records no failure to correct it.
+function restLeftMs(record: EngineRecord, now: number): number {
+  const left = record.restingUntil - now;
+  return left > 0 && left <= RETRY_AFTER_MAX_MS ? left : 0;
+}
+
 export function recordEngineFailure(engine: string, failure: EngineFailure, now = Date.now()): EngineRecord {
   return updateRecord(engine, (prev) => {
+    const held = prev && restLeftMs(prev, now) > 0 ? prev.restingUntil : 0;
+    // Every call out during a network drop fails at once. Counted one by one they
+    // would escalate a single outage to the longest rest.
+    if (prev && held > 0 && failure.startedAt !== undefined && prev.restingSince !== undefined && failure.startedAt <= prev.restingSince) {
+      return prev;
+    }
     const consecutiveFailures = (prev?.consecutiveFailures ?? 0) + 1;
-    let restingUntil: number;
+    let restMs: number;
     const retryAfterMs = failure.retryAfterMs;
     // NaN or Infinity would be stored as null and lose the streak: treat as absent.
     if (retryAfterMs !== undefined && Number.isFinite(retryAfterMs)) {
-      restingUntil = now + Math.min(Math.max(0, retryAfterMs), RETRY_AFTER_MAX_MS);
+      restMs = Math.min(Math.max(0, retryAfterMs), RETRY_AFTER_MAX_MS);
     } else {
-      let restMs = backoffMs(consecutiveFailures);
+      restMs = backoffMs(consecutiveFailures);
       if (failure.reason === 'challenge') restMs = Math.max(restMs, CHALLENGE_REST_MS);
-      // A failure never shortens a rest already in force. A rest further out
-      // than any rule allows came from a skewed clock and is cut to the cap.
-      const held = Math.min(prev?.restingUntil ?? 0, now + RETRY_AFTER_MAX_MS);
-      restingUntil = Math.max(held, restMs > 0 ? now + restMs : 0);
     }
+    // A failure never shortens a rest already in force.
+    const restingUntil = Math.max(held, restMs > 0 ? now + restMs : 0);
+    const restingSince = restingUntil === 0 ? undefined : restingUntil > held ? now : (prev?.restingSince ?? now);
     return {
       engine,
       ...(prev?.lastSuccessAt !== undefined ? { lastSuccessAt: prev.lastSuccessAt } : {}),
@@ -366,6 +385,7 @@ export function recordEngineFailure(engine: string, failure: EngineFailure, now 
       reason: failure.reason,
       consecutiveFailures,
       restingUntil,
+      ...(restingSince !== undefined ? { restingSince } : {}),
     };
   });
 }
@@ -386,7 +406,7 @@ export function recordEngineSuccess(engine: string, now = Date.now()): EngineRec
 /** Milliseconds the engine has left to rest; 0 when it may be called. Never more than one day. */
 export function restRemainingMs(engine: string, now = Date.now()): number {
   const record = readEngineRecord(engine);
-  return record ? Math.min(Math.max(0, record.restingUntil - now), RETRY_AFTER_MAX_MS) : 0;
+  return record ? restLeftMs(record, now) : 0;
 }
 
 /** Every readable record in the ledger, for `doctor` and the health reset. */

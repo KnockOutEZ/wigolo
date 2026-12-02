@@ -302,7 +302,7 @@ export function wrapWithRetryAndBreaker(
         }
       }
 
-      const failure = classifyEngineFailure(lastErr);
+      const failure = { ...classifyEngineFailure(lastErr), startedAt: now };
       recordSafely(engine.name, () => {
         const rec = recordEngineFailure(engine.name, failure);
         if (rec.restingUntil > Date.now()) {
