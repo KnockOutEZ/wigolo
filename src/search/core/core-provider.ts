@@ -37,7 +37,7 @@ import { buildEngineWarnings } from './engine-warnings.js';
 import { faviconUrlFor } from './favicon.js';
 import { runSynthesis } from '../answer-synthesis.js';
 import { applyEvidenceDefault, renderCitationsXml } from '../evidence.js';
-import { fetchContentForResults } from '../content-fetch.js';
+import { fetchContentForResults, TIMEOUT_FLAGS } from '../content-fetch.js';
 import { noteIncludeContentDeprecated, pageReadPlan, readRefusal } from '../page-read.js';
 import {
   buildSearchCacheKey,
@@ -85,6 +85,14 @@ function matchesAnyDomain(url: string, domains: string[]): boolean {
 
 function hasPageText(item: SearchResultItem): boolean {
   return typeof item.markdown_content === 'string' && item.markdown_content.length > 0;
+}
+
+// Whether a cached row records a finished read of this page: its text, a body
+// dropped by the char budget, or a failure of the page itself. A timeout
+// belongs to the call that hit it, not the page, so the page counts as unread.
+function pageReadSettled(item: SearchResultItem): boolean {
+  if (item.fetch_failed) return !TIMEOUT_FLAGS.has(item.fetch_failed);
+  return hasPageText(item) || item.content_truncated === true;
 }
 
 // Resolves when `work` settles or the deadline passes, whichever is first.
@@ -262,15 +270,14 @@ export class CoreSearchProvider implements SearchProvider {
     if (!input.force_refresh) {
       try {
         const cached = getCachedSearchResults(cacheKey);
-        // The cache key ignores include_content, so a row without page text
-        // cannot answer a call that reads pages. ultra-fast is cache-only and
-        // cannot read them, so it serves the row and says the text is missing.
-        // With read: N, each of the top N must hold text or a failed read.
+        // The cache key ignores the read count, so a row answers a call that
+        // reads pages only when each page that call would read is settled in
+        // the row: the top N for read: N, the top max_fetches (or every
+        // result) for an implied read. Backup bodies sit past that cap.
+        // ultra-fast is cache-only and cannot read pages, so it serves the row
+        // and says the text is missing.
         const textMissing =
-          readPages &&
-          (readPlan.exact
-            ? (cached?.results ?? []).slice(0, readPlan.limit).some((r) => !hasPageText(r) && !r.fetch_failed)
-            : !(cached?.results.some(hasPageText) ?? false));
+          readPages && (cached?.results ?? []).slice(0, readPlan.limit).some((r) => !pageReadSettled(r));
         if (cached && !cached.stale && (!textMissing || depth === 'ultra-fast')) {
           if (textMissing) pageTextNotCached = true;
           // Defence-in-depth (sub-ticket 2.3): re-apply caller filters on
@@ -925,7 +932,7 @@ export class CoreSearchProvider implements SearchProvider {
     if (ultraFastMiss) {
       data.notice = 'cache miss, retry with search_depth=fast or higher';
     } else if (pageTextNotCached) {
-      data.notice = 'page text was not cached; results carry snippets only, retry with search_depth=balanced to read pages';
+      data.notice = 'page text was not cached for every page this call reads; results without it carry snippets only, retry with search_depth=balanced to read pages';
     }
     noteIncludeContentDeprecated(input, data);
 

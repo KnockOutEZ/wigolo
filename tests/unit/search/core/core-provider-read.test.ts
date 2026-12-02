@@ -322,7 +322,7 @@ describe('read on a cached row', () => {
       key('cached text and failure'),
       URLS.map((url, i) => ({
         title: `R${i}`, url, snippet: `s${i}`, relevance_score: 1 - i * 0.05,
-        ...(i === 0 ? { markdown_content: PAGE_TEXT } : i === 1 ? { fetch_failed: 'stage_timeout' } : {}),
+        ...(i === 0 ? { markdown_content: PAGE_TEXT } : i === 1 ? { fetch_failed: 'http 404' } : {}),
       })),
       ['e1'],
     );
@@ -336,7 +336,124 @@ describe('read on a cached row', () => {
     expect(r.ok).toBe(true);
     if (!r.ok) return;
     expect(router.fetch).not.toHaveBeenCalled();
-    expect(r.data.results[1].fetch_failed).toBe('stage_timeout');
+    expect(r.data.results[1].fetch_failed).toBe('http 404');
+  });
+
+  // WHY: a timeout says the call ran out of time, not that the page is broken.
+  // Serving it from the cache would hand every later call the same timeout
+  // (and, with the snippet fallback, the snippet posing as page text).
+  it.each([
+    ['stage_timeout', { fetch_failed: 'stage_timeout', markdown_content: 's1', content_from_snippet: true }],
+    ['total_timeout', { fetch_failed: 'total_timeout' }],
+    ['timeout', { fetch_failed: 'timeout' }],
+  ])('a row whose top page timed out (%s) is not served; the pages are read again', async (_flag, marker) => {
+    cacheSearchResults(
+      key('cached timeout'),
+      URLS.map((url, i) => ({
+        title: `R${i}`, url, snippet: `s${i}`, relevance_score: 1 - i * 0.05,
+        ...(i === 0 ? { markdown_content: PAGE_TEXT } : i === 1 ? marker : {}),
+      })),
+      ['e1'],
+    );
+    const router = spyRouter();
+
+    const r = await new CoreSearchProvider().search(
+      { query: 'cached timeout', read: 2, include_full_markdown: true },
+      { router } as never,
+    );
+
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(fetchedUrls(router).sort()).toEqual([URLS[0], URLS[1]]);
+    expect(withText(r.data.results)).toEqual([URLS[0], URLS[1]]);
+    expect(r.data.results[1].fetch_failed).toBeUndefined();
+  });
+
+  // WHY: a page whose body the char budget dropped was read; reading it again
+  // would give the same result, so the row must be served.
+  it('a row whose top page was cut by the char budget is served without reading', async () => {
+    cacheSearchResults(
+      key('cached truncated'),
+      URLS.map((url, i) => ({
+        title: `R${i}`, url, snippet: `s${i}`, relevance_score: 1 - i * 0.05,
+        ...(i === 0 ? { markdown_content: PAGE_TEXT } : i === 1 ? { content_truncated: true } : {}),
+      })),
+      ['e1'],
+    );
+    const router = spyRouter();
+
+    const r = await new CoreSearchProvider().search(
+      { query: 'cached truncated', read: 2, include_full_markdown: true },
+      { router } as never,
+    );
+
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(router.fetch).not.toHaveBeenCalled();
+    expect(r.data.results[1].content_truncated).toBe(true);
+  });
+
+  // WHY: a row a read: N call wrote holds text for N pages. An answer-format or
+  // include_full_markdown call reads every result, so serving it that row would
+  // quietly return N bodies instead of five, marked cached, with no notice.
+  it.each([1, 3])('a row a read: %s call wrote does not answer a later implied read', async (n) => {
+    const first = spyRouter();
+    await new CoreSearchProvider().search({ query: 'read then implied', read: n }, { router: first } as never);
+    expect(first.fetch).toHaveBeenCalledTimes(n);
+
+    const second = spyRouter();
+    const r = await new CoreSearchProvider().search(
+      { query: 'read then implied', include_full_markdown: true },
+      { router: second } as never,
+    );
+
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(second.fetch).toHaveBeenCalledTimes(5);
+    expect(withText(r.data.results)).toEqual(URLS);
+  });
+
+  // WHY: ultra-fast never reads pages. Served a row that a read: 1 call wrote,
+  // it returns the one body it has and says the others were not cached,
+  // instead of claiming every result is snippet-only or saying nothing.
+  it('ultra-fast serves a partly read row with its bodies and a notice', async () => {
+    cacheSearchResults(
+      buildSearchCacheKey('cached partial ultra', { search_depth: 'ultra-fast', reranker: getConfig().reranker }),
+      URLS.map((url, i) => ({ title: `R${i}`, url, snippet: `s${i}`, relevance_score: 1 - i * 0.05, ...(i === 0 ? { markdown_content: PAGE_TEXT } : {}) })),
+      ['e1'],
+    );
+    const router = spyRouter();
+
+    const r = await new CoreSearchProvider().search(
+      { query: 'cached partial ultra', search_depth: 'ultra-fast', include_full_markdown: true },
+      { router } as never,
+    );
+
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(router.fetch).not.toHaveBeenCalled();
+    expect(withText(r.data.results)).toEqual([URLS[0]]);
+    expect(r.data.notice).toMatch(/page text was not cached for every page this call reads; results without it carry snippets only/);
+  });
+
+  // WHY: the implied read's own row (every page read) must still answer it.
+  it('an implied read is served from a row where every page was read', async () => {
+    cacheSearchResults(
+      key('cached all read'),
+      URLS.map((url, i) => ({ title: `R${i}`, url, snippet: `s${i}`, relevance_score: 1 - i * 0.05, markdown_content: PAGE_TEXT })),
+      ['e1'],
+    );
+    const router = spyRouter();
+
+    const r = await new CoreSearchProvider().search(
+      { query: 'cached all read', include_full_markdown: true },
+      { router } as never,
+    );
+
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(router.fetch).not.toHaveBeenCalled();
+    expect(withText(r.data.results)).toEqual(URLS);
   });
 
   // WHY: implied reads with max_fetches keep backup pages. A row where result 1
