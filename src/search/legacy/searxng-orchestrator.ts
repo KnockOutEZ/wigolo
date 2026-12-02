@@ -96,10 +96,9 @@ function legacyEngineCounts(attempted: number, errors: string[]): EngineCounts {
   return { total: Math.max(attempted, failed), failed };
 }
 
-// The cache key is the query text alone, so a hit must re-apply the request's
-// filters, and a call that does not read pages must not get stored page text.
 // Stored sets are filtered and capped, so the key carries every option that
-// shapes the set; a narrower request's set never answers a broader one.
+// shapes the set; a narrower request's set never answers a broader one, and a
+// hit needs no re-filtering.
 function legacyCacheKey(query: string, input: SearchInput): string {
   return buildSearchCacheKey(query, {
     category: input.category,
@@ -114,14 +113,9 @@ function legacyCacheKey(query: string, input: SearchInput): string {
   });
 }
 
-function cachedForRequest(results: SearchResultItem[], input: SearchInput): SearchResultItem[] {
-  return applyAllFilters(results, {
-    includeDomains: input.include_domains,
-    excludeDomains: input.exclude_domains,
-    fromDate: input.from_date,
-    toDate: input.to_date,
-    category: input.category,
-  }).map(({ markdown_content, fetch_failed, content_truncated, content_from_snippet, ...rest }) => rest);
+// A call that does not read pages must not get page text an earlier call stored.
+function withoutPageText(results: SearchResultItem[]): SearchResultItem[] {
+  return results.map(({ markdown_content, fetch_failed, content_truncated, content_from_snippet, ...rest }) => rest);
 }
 
 export async function runSearxngSearch(
@@ -242,13 +236,12 @@ export async function runSearxngSearch(
     const cached = input.force_refresh
       ? null
       : getCachedSearchResults(cacheKey, { staleMaxSeconds });
-    const servable = cached && !includeContent ? cachedForRequest(cached.results, input) : [];
-    if (cached && servable.length > 0) {
+    if (cached && !includeContent) {
       log.info('serving multi-query search results from cache', {
         queries: normalizedQueries,
         stale: cached.stale ?? false,
       });
-      const stamped: SearchResultItem[] = servable.slice(0, maxResults).map(r => ({
+      const stamped: SearchResultItem[] = withoutPageText(cached.results).slice(0, maxResults).map(r => ({
         ...r,
         cached: true,
         cached_at: cached.searched_at,
@@ -452,13 +445,12 @@ export async function runSearxngSearch(
   const cached = input.force_refresh
     ? null
     : getCachedSearchResults(legacyCacheKey(queryStr, input), { staleMaxSeconds });
-  const servable = cached && !includeContent ? cachedForRequest(cached.results, input) : [];
-  if (cached && servable.length > 0) {
+  if (cached && !includeContent) {
     log.info('serving search results from cache', {
       query: queryStr,
       stale: cached.stale ?? false,
     });
-    const stamped: SearchResultItem[] = servable.slice(0, maxResults).map(r => ({
+    const stamped: SearchResultItem[] = withoutPageText(cached.results).slice(0, maxResults).map(r => ({
       ...r,
       cached: true,
       cached_at: cached.searched_at,

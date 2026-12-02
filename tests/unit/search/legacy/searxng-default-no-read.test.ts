@@ -89,22 +89,24 @@ describe('legacy search does not read result pages by default', () => {
     expect(router.fetch).toHaveBeenCalled();
   });
 
-  // WHY: this backend's cache key is the query text alone. Before, a default
-  // search read pages and so never used the cache-hit path; now it does. A hit
-  // must still honour the request's filters and must not hand back page text.
-  it('a cache hit still applies include_domains', async () => {
-    const router = routerSpy();
-    const first = engines();
-    await runSearxngSearch({ query: 'rust ownership borrowing' }, { engines: first, router: router as unknown as SmartRouter });
+  // WHY: before, a default search read pages and so never used the cache-hit
+  // path; now it does. The cache key carries include_domains, so an unfiltered
+  // set stored by an earlier call never answers a domain-scoped one: the scoped
+  // call goes to the engines and gets only the domain it asked for.
+  it('an unfiltered cached set does not answer an include_domains request', async () => {
+    const router = routerSpy() as unknown as SmartRouter;
+    await runSearxngSearch({ query: 'rust ownership borrowing' }, { engines: engines(), router });
 
+    const scoped = engines();
     const r = await runSearxngSearch(
       { query: 'rust ownership borrowing', include_domains: ['example2.com'] },
-      { engines: engines(), router: router as unknown as SmartRouter },
+      { engines: scoped, router },
     );
     expect(r.ok).toBe(true);
     if (!r.ok) return;
-    expect(r.data.results.length).toBeGreaterThan(0);
-    for (const x of r.data.results) expect(new URL(x.url).hostname).toBe('example2.com');
+    expect(scoped[0].search).toHaveBeenCalled();
+    expect(r.data.results.some((x) => x.cached)).toBe(false);
+    expect(r.data.results.map((x) => new URL(x.url).hostname)).toEqual(['example2.com']);
   });
 
   it('a cache hit without include_content returns no page text', async () => {
