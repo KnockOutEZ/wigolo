@@ -148,6 +148,18 @@ describe('MojeekEngine', () => {
       expect(fake.calls).toHaveLength(1);
     });
 
+    it('a captcha page sent with an error status is still a challenge', async () => {
+      // WHY: the page decides, not the status. A captcha served as a 403
+      // read as a plain HTTP error was retried on the same identity and
+      // recorded as a failure, not as the challenge it is.
+      serve('<html><head><title>Captcha</title></head><body>Please verify you are human</body></html>', 403);
+      const wrapped = wrapWithRetryAndBreaker(new MojeekEngine());
+
+      const err = await wrapped.search('q', { timeoutMs: 1000 }).catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(EngineChallengeError);
+      expect(fake.calls).toHaveLength(1);
+    });
+
     it('returns results when a result page mentions a captcha widget', async () => {
       serve(SAMPLE_HTML.replace('</body>', '<p>Please verify you are human with hcaptcha</p></body>'));
       const results = await new MojeekEngine().search('q', { timeoutMs: 1000 });

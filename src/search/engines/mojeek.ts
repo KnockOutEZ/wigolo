@@ -50,14 +50,14 @@ export class MojeekEngine implements SearchEngine {
       headers: { Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8' },
     });
 
-    if (response.status < 200 || response.status >= 300) throw engineHttpError('Mojeek', response);
-
     const results = this.parseResults(response.text, maxResults);
     // A page that parsed to results is a result page, even if a title or
-    // snippet mentions a captcha widget.
+    // snippet mentions a captcha widget. A captcha page is a challenge
+    // whatever its status.
     if (results.length === 0 && isCaptchaHtml(response.text)) {
       throw new EngineChallengeError('Mojeek returned captcha challenge');
     }
+    if (response.status < 200 || response.status >= 300) throw engineHttpError('Mojeek', response);
     return results;
   }
 
