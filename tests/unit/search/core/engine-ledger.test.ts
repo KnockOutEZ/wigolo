@@ -550,16 +550,26 @@ describe('engine ledger — listing and leftovers', () => {
 
   it('the first update in a process clears temp files left by a crashed writer, but not a live one', async () => {
     mkdirSync(ledgerDir(), { recursive: true });
-    const orphan = join(ledgerDir(), 'bing.json.tmp-1-dead');
-    const live = join(ledgerDir(), 'bing.json.tmp-2-live');
-    writeFileSync(orphan, '{');
-    writeFileSync(live, '{');
-    utimesSync(orphan, (Date.now() - 10_000) / 1000, (Date.now() - 10_000) / 1000);
+    const deadPid = await new Promise<number>((resolve) => {
+      const p = spawn(process.execPath, ['-e', '']);
+      p.on('exit', () => resolve(p.pid!));
+    });
+    const old = (Date.now() - 10_000) / 1000;
+    const orphan = join(ledgerDir(), `bing.json.tmp-${deadPid}-dead`);
+    const young = join(ledgerDir(), `bing.json.tmp-${deadPid}-young`);
+    // A live writer that stalled past the stale age between its write and its rename.
+    const stalled = join(ledgerDir(), `bing.json.tmp-${process.pid}-stalled`);
+    // A writer we may not signal (another user's process; pid 1 here) may still be live.
+    const foreign = join(ledgerDir(), 'bing.json.tmp-1-foreign');
+    for (const f of [orphan, young, stalled, foreign]) writeFileSync(f, '{');
+    for (const f of [orphan, stalled, foreign]) utimesSync(f, old, old);
     vi.resetModules();
     const fresh = await import('../../../../src/search/core/engine-ledger.js');
     fresh.recordEngineFailure('wikipedia', { reason: 'error' }, T0);
     expect(existsSync(orphan)).toBe(false);
-    expect(existsSync(live)).toBe(true);
+    expect(existsSync(young)).toBe(true);
+    expect(existsSync(stalled)).toBe(true);
+    expect(existsSync(foreign)).toBe(true);
   });
 });
 

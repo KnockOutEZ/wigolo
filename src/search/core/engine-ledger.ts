@@ -128,14 +128,27 @@ function writeRecord(record: EngineRecord): void {
 
 let swept = false;
 
+// True unless the process is known to be gone. EPERM means it exists but
+// belongs to someone else.
+function processAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code !== 'ESRCH';
+  }
+}
+
 // A writer that crashed between its write and its rename leaves a temp file.
-// The first update in each process removes those old enough to be orphans.
+// The first update in each process removes those that are old and whose writer
+// (the pid in the name) is gone; a live writer that stalled keeps its file.
 function sweepOrphanedTemps(): void {
   if (swept) return;
   swept = true;
   try {
     for (const name of readdirSync(ledgerDir())) {
-      if (!name.includes('.json.tmp-')) continue;
+      const pid = Number(/\.json\.tmp-(\d+)-/.exec(name)?.[1]);
+      if (!Number.isSafeInteger(pid) || processAlive(pid)) continue;
       const path = join(ledgerDir(), name);
       if (isStale(statSync(path))) rmSync(path, { force: true });
     }

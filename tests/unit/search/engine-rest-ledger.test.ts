@@ -151,6 +151,39 @@ describe('engine rests in one process', () => {
     expect(readEngineRecord('flaky')).toMatchObject({ consecutiveFailures: 1, restingUntil: 0 });
   });
 
+  it('a rest another process records mid-call stops the in-call retry: no second request', async () => {
+    let calls = 0;
+    const wrapped = wrapWithRetryAndBreaker({
+      name: 'duckduckgo',
+      async search() {
+        calls++;
+        // While this request is out, another process is challenged and rests the engine.
+        recordEngineFailure('duckduckgo', { reason: 'challenge' });
+        throw new Error('DDG returned 500');
+      },
+    });
+    const started = Date.now();
+    await expect(wrapped.search('q')).rejects.toThrow('DDG returned 500');
+    expect(calls).toBe(1);
+    // No retry wait either: the rest is known before the wait would start.
+    expect(Date.now() - started).toBeLessThan(80);
+  });
+
+  it('a rest recorded during the retry wait stops the retry before it is sent', async () => {
+    let calls = 0;
+    const wrapped = wrapWithRetryAndBreaker({
+      name: 'bing',
+      async search() {
+        calls++;
+        // Another process rests the engine just after this attempt fails, inside the wait.
+        setTimeout(() => recordEngineFailure('bing', { reason: 'challenge' }), 10);
+        throw new Error('Bing returned 500');
+      },
+    });
+    await expect(wrapped.search('q')).rejects.toThrow('Bing returned 500');
+    expect(calls).toBe(1);
+  });
+
   it('a clean engine that succeeds costs no ledger write', async () => {
     const wrapped = wrapWithRetryAndBreaker(counting('healthy'));
     await wrapped.search('q');

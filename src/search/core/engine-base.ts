@@ -278,6 +278,8 @@ export function wrapWithRetryAndBreaker(
 
       let lastErr: unknown;
       for (let attempt = 1; attempt <= retryAttempts; attempt++) {
+        // Another process may have rested the engine during the last attempt or the wait.
+        if (attempt > 1 && restRemainingMs(engine.name) > 0) break;
         try {
           const results = await engine.search(query, options);
           // Only a streak or a rest needs clearing; a clean engine costs no write.
@@ -288,16 +290,15 @@ export function wrapWithRetryAndBreaker(
           return results;
         } catch (err) {
           lastErr = err;
-          if (attempt < retryAttempts) {
-            // Let the engine react to the retryable error before the next
-            // attempt (e.g. rotate its browser fingerprint on a 403).
-            onRetry?.(attempt, err);
-            const backoffMs = Math.min(
-              RETRY_BACKOFF_BASE_MS * 3 ** (attempt - 1),
-              MAX_RETRY_BACKOFF_MS,
-            );
-            await new Promise((r) => setTimeout(r, backoffMs));
-          }
+          if (attempt >= retryAttempts || restRemainingMs(engine.name) > 0) break;
+          // Let the engine react to the retryable error before the next
+          // attempt (e.g. rotate its browser fingerprint on a 403).
+          onRetry?.(attempt, err);
+          const backoffMs = Math.min(
+            RETRY_BACKOFF_BASE_MS * 3 ** (attempt - 1),
+            MAX_RETRY_BACKOFF_MS,
+          );
+          await new Promise((r) => setTimeout(r, backoffMs));
         }
       }
 
