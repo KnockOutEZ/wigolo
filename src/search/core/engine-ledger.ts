@@ -371,12 +371,17 @@ function restLeftMs(record: EngineRecord, now: number): number {
   return left > 0 && left <= RETRY_AFTER_MAX_MS ? left : 0;
 }
 
-export function recordEngineFailure(engine: string, failure: EngineFailure, now = Date.now()): EngineRecord {
+export function recordEngineFailure(engine: string, failure: EngineFailure, at?: number): EngineRecord {
   return updateRecord(engine, (prev) => {
+    // Read the clock once the lock is held: a rest written while this update
+    // waited must not look further out than it is.
+    const now = at ?? Date.now();
     const held = prev && restLeftMs(prev, now) > 0 ? prev.restingUntil : 0;
     // Every call out during a network drop fails at once. Counted one by one they
-    // would escalate a single outage to the longest rest.
-    if (prev && held > 0 && failure.startedAt !== undefined && prev.restingSince !== undefined && failure.startedAt <= prev.restingSince) {
+    // would escalate a single outage to the longest rest. That holds after a short
+    // rest has ended too. A start dated ahead of now came from a wrong clock.
+    const since = prev?.restingSince;
+    if (prev && since !== undefined && since <= now && failure.startedAt !== undefined && failure.startedAt <= since) {
       return prev;
     }
     const consecutiveFailures = (prev?.consecutiveFailures ?? 0) + 1;

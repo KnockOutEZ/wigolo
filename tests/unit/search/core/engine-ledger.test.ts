@@ -215,6 +215,37 @@ describe('engine ledger — rest periods', () => {
     expect(rec).toMatchObject({ consecutiveFailures: 3, restingUntil: T0 + 12 + MIN });
   });
 
+  it('a call already out when a short rest began adds nothing even if it fails after that rest ends', () => {
+    recordEngineFailure('bing', { reason: 'error', startedAt: T0 }, T0);
+    recordEngineFailure('bing', { reason: 'error', startedAt: T0 }, T0 + 1);
+    // Retry-After: 1 rests the engine for one second.
+    recordEngineFailure('bing', { reason: 'rate-limit', retryAfterMs: 1000, startedAt: T0 }, T0 + 2);
+    // A request from before that rest fails two seconds later: still the same outage.
+    let rec = recordEngineFailure('bing', { reason: 'error', startedAt: T0 }, T0 + 2000);
+    expect(rec).toMatchObject({ consecutiveFailures: 3, restingUntil: T0 + 1002 });
+    // A request started after the rest ended is a new failure.
+    rec = recordEngineFailure('bing', { reason: 'error', startedAt: T0 + 1500 }, T0 + 2500);
+    expect(rec).toMatchObject({ consecutiveFailures: 4, restingUntil: T0 + 2500 + 2 * MIN });
+  });
+
+  it('a one-day rest written while this update waited for the lock is kept, not mistaken for a wrong clock', () => {
+    // Another writer records a one-day Retry-After at T0 + 500 while this update, called at T0, waits.
+    mkdirSync(ledgerDir(), { recursive: true });
+    writeFileSync(
+      join(ledgerDir(), 'bing.json'),
+      JSON.stringify({ engine: 'bing', consecutiveFailures: 1, restingUntil: T0 + 500 + DAY, restingSince: T0 + 500 }),
+    );
+    let calls = 0;
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => (calls++ === 0 ? T0 : T0 + 500));
+    let rec;
+    try {
+      rec = recordEngineFailure('bing', { reason: 'error' });
+    } finally {
+      clock.mockRestore();
+    }
+    expect(rec).toMatchObject({ consecutiveFailures: 2, restingUntil: T0 + 500 + DAY });
+  });
+
   it('a call that starts after the rest began still counts, so sequential failures keep escalating', () => {
     for (let i = 0; i < 3; i++) recordEngineFailure('bing', { reason: 'error', startedAt: T0 + i }, T0 + i);
     // Another process, unaware of the rest, starts a call after it began: that is a new failure.
@@ -265,6 +296,12 @@ describe('engine ledger — rest periods', () => {
     expect(restRemainingMs('bing', T0)).toBe(0);
     // The next failure does not carry the bad date forward: one more blip earns no rest.
     expect(recordEngineFailure('bing', { reason: 'error' }, T0)).toMatchObject({ consecutiveFailures: 2, restingUntil: 0 });
+    // Nor does its start time hold back later failures: a call made now still counts.
+    writeFileSync(
+      join(ledgerDir(), 'mojeek.json'),
+      JSON.stringify({ engine: 'mojeek', consecutiveFailures: 3, restingUntil: T0 + 365 * DAY, restingSince: T0 + 365 * DAY - MIN }),
+    );
+    expect(recordEngineFailure('mojeek', { reason: 'error', startedAt: T0 }, T0 + 5)).toMatchObject({ consecutiveFailures: 4, restingUntil: T0 + 5 + 2 * MIN });
     // A rest of exactly the cap still holds.
     recordEngineFailure('brave', { reason: 'rate-limit', retryAfterMs: DAY }, T0);
     expect(restRemainingMs('brave', T0)).toBe(DAY);
