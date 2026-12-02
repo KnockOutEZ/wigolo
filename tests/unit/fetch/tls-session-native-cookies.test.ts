@@ -27,11 +27,16 @@ async function nativeInstalled(): Promise<boolean> {
 }
 const native = await nativeInstalled();
 
-function filesContaining(root: string, needle: string): string[] {
+function filesContaining(root: string, needle: string, recursive = true): string[] {
   const hits: string[] = [];
-  for (const rel of readdirSync(root, { recursive: true }) as string[]) {
+  for (const rel of readdirSync(root, { recursive }) as string[]) {
     const path = join(root, rel);
-    if (statSync(path).isFile() && readFileSync(path).includes(needle)) hits.push(rel);
+    try {
+      if (statSync(path).isFile() && readFileSync(path).includes(needle)) hits.push(rel);
+    } catch (err) {
+      // A file another test removed between the listing and the read.
+      if ((err as { code?: string }).code !== 'ENOENT') throw err;
+    }
   }
   return hits;
 }
@@ -81,7 +86,6 @@ describe('engine session cookies through the native module', () => {
     }
     resetConfig();
     _setTlsBackendForTests(null);
-    const cwdBefore = readdirSync(process.cwd()).sort();
 
     const first = new EngineSession({ engine: 'cookie-probe', browser: 'chrome_142', os: 'windows', warmupUrl: `${base}/` });
     const used = await first.fetch(`${base}/search`);
@@ -97,6 +101,8 @@ describe('engine session cookies through the native module', () => {
     expect(fresh.text).toBe('');
 
     expect(filesContaining(root, token)).toEqual([]);
-    expect(readdirSync(process.cwd()).sort()).toEqual(cwdBefore);
+    // Other test files run alongside this one and may add files to the working
+    // directory, so check what the files hold, not how many there are.
+    expect(filesContaining(process.cwd(), token, false)).toEqual([]);
   }, 30_000);
 });
