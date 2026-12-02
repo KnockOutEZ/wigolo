@@ -56,6 +56,12 @@ describe('parseSizeArgs', () => {
   it('rejects a version that is not a plain semver, since it becomes an npm spec', () => {
     expect(() => parseSizeArgs(['--published', 'latest; rm -rf'])).toThrow(/version/);
   });
+
+  it('refuses an unknown flag or stray argument instead of measuring the source, which downloads about 1 GB', () => {
+    expect(() => parseSizeArgs(['--publish', '0.3.4'])).toThrow(/unknown flag "--publish"/);
+    expect(() => parseSizeArgs(['--build', 'dist'])).toThrow(/unknown flag "--build"/);
+    expect(() => parseSizeArgs(['0.3.4'])).toThrow(/unexpected argument "0.3.4"/);
+  });
 });
 
 const steps: SizeStep[] = [

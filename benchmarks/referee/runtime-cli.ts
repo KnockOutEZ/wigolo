@@ -7,14 +7,14 @@ import { buildRuntimeReport, cleanup, measureAll, setRoot, writeReport } from '.
 
 const here = dirname(fileURLToPath(import.meta.url));
 
-if (process.platform === 'win32') {
-  process.stderr.write('referee:runtime samples memory with `ps`, which Windows does not have; run it on macOS or Linux\n');
+let args: ReturnType<typeof parseArgs> = {};
+try { args = parseArgs(process.argv.slice(2), ['build', 'run']); } catch (e) {
+  process.stderr.write(`${(e as Error).message}\nusage: npm run referee:runtime -- [--build <dir with index.js>] [--run <id>]\n`);
   process.exit(2);
 }
 
-let args: ReturnType<typeof parseArgs> = {};
-try { args = parseArgs(process.argv.slice(2)); } catch (e) {
-  process.stderr.write(`${(e as Error).message}\nusage: npm run referee:runtime -- [--build <dir with index.js>] [--run <id>]\n`);
+if (process.platform === 'win32') {
+  process.stderr.write('referee:runtime samples memory with `ps`, which Windows does not have; run it on macOS or Linux\n');
   process.exit(2);
 }
 
