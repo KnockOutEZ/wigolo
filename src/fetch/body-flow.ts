@@ -45,6 +45,7 @@ function withoutPause(controller: Dispatcher.DispatchController): Dispatcher.Dis
 function keepReadingHandler(handler: Dispatcher.DispatchHandler, maxBytes: number): Dispatcher.DispatchHandler {
   let received = 0;
   let over = false;
+  let errored = false;
   return new Proxy(handler, {
     get(target, key) {
       const value: unknown = Reflect.get(target, key, target);
@@ -57,12 +58,32 @@ function keepReadingHandler(handler: Dispatcher.DispatchHandler, maxBytes: numbe
           if (maxBytes >= 0 && received > maxBytes) {
             over = true;
             // The error the HTTP client raises for its own `maxResponseSize`, which `readCapped`
-            // reports as ResponseTooLargeError. The abort destroys the socket, so the parser
-            // stops before its next chunk.
-            controller.abort(new errors.ResponseExceededMaxSizeError());
+            // reports as ResponseTooLargeError. It is raised on the next turn, not inside the
+            // parser's callback: when the headers and this chunk came in one socket read, fetch
+            // has not built its body stream yet, and an error delivered now leaves the request
+            // hanging, or throws back into the parser and pauses it, which is #820's crash.
+            const err = new errors.ResponseExceededMaxSizeError();
+            setImmediate(() => {
+              try { controller.abort(err); } catch { /* the handler still gets the error below */ }
+              // A response that completed in the meantime takes no abort; report it here.
+              if (!errored) {
+                errored = true;
+                try { target.onResponseError?.(controller, err); } catch { /* handler's own failure */ }
+              }
+            });
             return;
           }
           value.call(target, withoutPause(controller), chunk);
+        };
+      }
+      if (key === 'onResponseEnd') {
+        // A body cut at the bound must not be reported complete.
+        return (...args: unknown[]) => { if (!over) Reflect.apply(value, target, args); };
+      }
+      if (key === 'onResponseError') {
+        return (...args: unknown[]) => {
+          errored = true;
+          Reflect.apply(value, target, args);
         };
       }
       return value.bind(target);

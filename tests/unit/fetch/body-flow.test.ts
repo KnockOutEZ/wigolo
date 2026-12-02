@@ -307,6 +307,56 @@ describe('the response cap bounds what a compressed body can queue', () => {
     for (const n of sent) expect(n).toBeLessThan(SENT_BOUND);
   }, 120_000);
 
+  it('ends a response whose headers and over-cap body arrive in one read', async () => {
+    // The whole response, `Connection: close` included, sits in one socket read, so the cap
+    // fires in the same parser pass that delivered the headers, before fetch has its body
+    // stream. Raised there, the error left every request hanging (Node 22.14) or crashed the
+    // process with #820's assertion (Node 22.23).
+    const script = `
+      import { createServer } from 'node:net';
+      import { pathToFileURL } from 'node:url';
+      const src = ${JSON.stringify(pathToFileURL(SRC).href)};
+      setTimeout(() => { process.stdout.write('HUNG'); process.exit(3); }, 20_000).unref();
+      const body = Buffer.alloc(4096, 'x');
+      const server = createServer((sock) => {
+        sock.on('error', () => {});
+        sock.once('data', () => sock.end(Buffer.concat([
+          Buffer.from('HTTP/1.1 200 OK\\r\\nContent-Length: 4096\\r\\nConnection: close\\r\\n\\r\\n'), body])));
+      });
+      server.listen(0, '127.0.0.1', async () => {
+        const port = server.address().port;
+        const { installBodyFlowGlobally } = await import(src + '/fetch/body-flow.ts');
+        installBodyFlowGlobally();
+        const { readCapped } = await import(src + '/fetch/read-capped.ts');
+        const { httpFetch } = await import(src + '/fetch/http-client.ts');
+        const code = (err) => err.code ?? err.message;
+        const viaFetch = Array.from({ length: 10 }, () =>
+          fetch('http://127.0.0.1:' + port + '/').then((r) => readCapped(r, 1024)).then(() => 'ok', code));
+        const viaHttpFetch = Array.from({ length: 10 }, () =>
+          httpFetch('http://localhost:' + port + '/', { allowPrivate: true }).then(() => 'ok', code));
+        process.stdout.write(JSON.stringify(await Promise.all([...viaFetch, ...viaHttpFetch])));
+        process.exit(0);
+      });
+    `;
+    const r = await new Promise<{ code: number | null; stdout: string; stderr: string }>((resolve, reject) => {
+      const p = spawn(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', script], {
+        stdio: ['ignore', 'pipe', 'pipe'],
+        env: { ...process.env, WIGOLO_MAX_RESPONSE_BYTES: '1024' },
+      });
+      let stdout = '';
+      let stderr = '';
+      p.stdout.on('data', (d) => (stdout += String(d)));
+      p.stderr.on('data', (d) => (stderr += String(d)));
+      p.on('error', reject);
+      p.on('close', (code) => resolve({ code, stdout, stderr }));
+    });
+    expect(r.stderr).not.toContain('ERR_ASSERTION');
+    expect(r.stdout).not.toBe('HUNG');
+    expect(r.code, r.stderr.slice(-2000)).toBe(0);
+    const results = JSON.parse(r.stdout) as string[];
+    expect(results).toEqual(results.map(() => 'response_too_large'));
+  }, 60_000);
+
   it('lets a model download inside withDownloadLimit pass the response cap', async () => {
     // The embedding and reranker models (66-133 MB files) download through the global fetch.
     const r = await runClient(`
@@ -372,26 +422,60 @@ describe('keepBodiesFlowing', () => {
     expect(calls).toEqual(['cap']);
   });
 
-  it('passes a response of exactly the bound and ends the next byte with the wire-cap error', () => {
+  const nextTurn = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
+  const codeOf = (err: unknown): unknown => (err as { code?: string }).code;
+
+  it('passes a response of exactly the bound and ends the next byte with the wire-cap error', async () => {
     const { fake, handler } = capture();
     const calls: unknown[] = [];
     const controller = fakeController(calls);
     const chunks: string[] = [];
-    keepBodiesFlowing(fake, 4).dispatch(req, { onResponseData: (_c, chunk) => { chunks.push(String(chunk)); } });
+    const errorsSeen: unknown[] = [];
+    let ended = false;
+    keepBodiesFlowing(fake, 4).dispatch(req, {
+      onResponseData: (_c, chunk) => { chunks.push(String(chunk)); },
+      onResponseEnd: () => { ended = true; },
+      onResponseError: (_c, err) => { errorsSeen.push(codeOf(err)); },
+    });
 
     handler().onResponseData!(controller, Buffer.from('ab'));
     handler().onResponseData!(controller, Buffer.from('cd'));
     expect(chunks).toEqual(['ab', 'cd']);
-    expect(calls).toEqual([]);
 
     handler().onResponseData!(controller, Buffer.from('e'));
-    // `readCapped` maps this code to ResponseTooLargeError.
-    expect(calls).toEqual(['UND_ERR_RES_EXCEEDED_MAX_SIZE']);
     // The over-cap chunk and anything the parser still hands over are dropped, not queued, and
-    // the connection is aborted only once.
+    // a completion the parser reaches in the same read must not report a cut body as whole.
     handler().onResponseData!(controller, Buffer.from('fgh'));
+    handler().onResponseEnd!(controller, {});
     expect(chunks).toEqual(['ab', 'cd']);
-    expect(calls).toHaveLength(1);
+    expect(ended).toBe(false);
+    // Nothing is raised inside the parser's callback: fetch may not have built its body yet.
+    expect(calls).toEqual([]);
+    expect(errorsSeen).toEqual([]);
+
+    await nextTurn();
+    // `readCapped` maps this code to ResponseTooLargeError. The fake controller's abort does
+    // not report back, as with a response that already completed, so the wrapper does.
+    expect(calls).toEqual(['UND_ERR_RES_EXCEEDED_MAX_SIZE']);
+    expect(errorsSeen).toEqual(['UND_ERR_RES_EXCEEDED_MAX_SIZE']);
+  });
+
+  it('reports the cut exactly once when the abort itself reaches the handler', async () => {
+    const { fake, handler } = capture();
+    const errorsSeen: unknown[] = [];
+    keepBodiesFlowing(fake, 1).dispatch(req, {
+      onResponseData: () => {},
+      onResponseError: (_c, err) => { errorsSeen.push(codeOf(err)); },
+    });
+    // The HTTP client's abort calls the handler's error callback before returning.
+    const controller: Dispatcher.DispatchController = {
+      aborted: false, paused: false, reason: null,
+      abort: (reason) => handler().onResponseError!(controller, reason as Error),
+      pause: () => {}, resume: () => {},
+    };
+    handler().onResponseData!(controller, Buffer.from('ab'));
+    await nextTurn();
+    expect(errorsSeen).toEqual(['UND_ERR_RES_EXCEEDED_MAX_SIZE']);
   });
 
   it('counts each request on its own', () => {
@@ -409,11 +493,12 @@ describe('keepBodiesFlowing', () => {
     expect(calls).toEqual([]);
   });
 
-  it('treats only -1 as no bound: a bound of 0 ends the first byte', () => {
+  it('treats only -1 as no bound: a bound of 0 ends the first byte', async () => {
     const { fake, handler } = capture();
     const calls: unknown[] = [];
     keepBodiesFlowing(fake, 0).dispatch(req, { onResponseData: () => { calls.push('data'); } });
     handler().onResponseData!(fakeController(calls), Buffer.from('a'));
+    await nextTurn();
     expect(calls).toEqual(['UND_ERR_RES_EXCEEDED_MAX_SIZE']);
   });
 
