@@ -292,6 +292,28 @@ describe('EngineSession through the impersonation tier', () => {
     ]);
   });
 
+  it('builds the fallback User-Agent from the same copy the session uses', async () => {
+    // WHY: options read twice could disagree (a getter, a proxy). The session
+    // copy reads `browser` once; the fallback must name that same browser.
+    _setTlsBackendForTests({ fetch: vi.fn() });
+    const plainFetch = vi.fn(async (_url: string, _init?: RequestInit) => new Response('plain', { status: 200 }));
+    vi.stubGlobal('fetch', plainFetch);
+    let reads = 0;
+    const opts = {
+      engine: 'eng',
+      os: 'windows' as const,
+      get browser() {
+        return reads++ === 0 ? 'chrome_142' : 'firefox_143';
+      },
+    };
+    const s = new EngineSession(opts);
+
+    await s.fetch(SEARCH);
+
+    const headers = plainFetch.mock.calls[0][1]?.headers as Record<string, string>;
+    expect(headers['User-Agent']).toContain('Chrome/142.0.0.0');
+  });
+
   it('drops browser-naming headers the engine tries to set', async () => {
     // WHY: a hand-set User-Agent that disagrees with the connection's profile
     // is exactly the mismatch that drew off-topic pages. The profile supplies

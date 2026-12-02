@@ -177,9 +177,10 @@ export class EngineSession {
   constructor(opts: EngineSessionOptions) {
     // A copy, so a later change to the caller's object cannot switch the identity.
     this.opts = Object.freeze({ ...opts, headers: opts.headers && { ...opts.headers } });
-    const ua = profileUserAgent(opts.browser, opts.os);
+    const { browser, os } = this.opts;
+    const ua = profileUserAgent(browser, os);
     if (!ua) {
-      throw new Error(`engine session: no known User-Agent for profile ${opts.browser}${opts.os ? `/${opts.os}` : ''}; pick a supported profile`);
+      throw new Error(`engine session: no known User-Agent for profile ${browser}${os ? `/${os}` : ''}; pick a supported profile`);
     }
     this.fallbackUserAgent = ua;
   }
