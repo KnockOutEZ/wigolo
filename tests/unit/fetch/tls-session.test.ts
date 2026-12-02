@@ -455,6 +455,37 @@ describe('EngineSession with the impersonation tier unavailable', () => {
     }
   });
 
+  it('refuses the profiles whose native User-Agent breaks the pattern, and keeps the edges that follow it', () => {
+    // WHY: the fallback must name the same browser the native session would.
+    // In wreq-js 2.3.1 these profiles send a string the pattern cannot build
+    // (Edge 134-141 drop the Edg/ token, Edge 146-147 carry a full Edg/ build,
+    // Firefox before 142 on Windows drops "Win64; x64", Firefox 109/117 on
+    // macOS use other OS and Gecko tokens, Safari 17.2.1 sends Version/16.0).
+    // A machine without the native binary would otherwise present a different
+    // browser than one with it. The accepted edges pin each range so a range
+    // cannot quietly shrink.
+    const refused: Array<[string, 'windows' | 'macos' | 'linux' | undefined]> = [
+      ['chrome_108', 'windows'],
+      ['edge_134', 'windows'], ['edge_141', 'macos'], ['edge_141', 'linux'],
+      ['edge_146', 'windows'], ['edge_147', undefined],
+      ['firefox_139', 'windows'], ['firefox_128', 'windows'],
+      ['firefox_109', 'macos'], ['firefox_117', undefined],
+      ['safari_17.2.1', undefined], ['safari_17.2.1', 'windows'],
+    ];
+    for (const [browser, os] of refused) {
+      expect(profileUserAgent(browser, os), `${browser}/${os}`).toBeUndefined();
+    }
+    const accepted: Array<[string, 'windows' | 'macos' | 'linux' | undefined]> = [
+      ['chrome_109', 'windows'], ['chrome_147', 'linux'],
+      ['edge_142', 'windows'], ['edge_145', 'macos'], ['edge_145', 'linux'],
+      ['firefox_142', 'windows'], ['firefox_142', 'macos'], ['firefox_149', undefined],
+      ['safari_15.3', undefined], ['safari_17.0', 'windows'], ['safari_17.4.1', 'linux'], ['safari_26.2', undefined],
+    ];
+    for (const [browser, os] of accepted) {
+      expect(profileUserAgent(browser, os), `${browser}/${os}`).toMatch(/^Mozilla\/5\.0 /);
+    }
+  });
+
   it('a backend without session support counts as unavailable', async () => {
     // WHY: an older native build that only has one-shot fetch cannot hold a
     // session; using it would silently drop the cookies and warm-up.

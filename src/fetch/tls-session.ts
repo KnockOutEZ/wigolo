@@ -84,25 +84,33 @@ const FIREFOX_PLATFORM = { windows: 'Windows NT 10.0; Win64; x64', macos: 'Macin
 
 /**
  * The User-Agent the native profile sends, so the plain fallback names the
- * same browser. Covers the desktop Chrome/Edge (109+), Firefox (Windows,
- * macOS) and Safari profiles, whose strings follow a fixed pattern in wreq-js
- * 2.3.1; the native default OS is macOS. Returns undefined for any other
- * profile (older Chromium builds carry full build numbers, Firefox on Linux
- * changes form between versions, mobile profiles differ).
+ * same browser. The native strings are compiled into the wreq-js binary, which
+ * is exactly what is missing when the fallback runs, so they are rebuilt here
+ * from the pattern they follow in wreq-js 2.3.1. Only profiles checked to
+ * follow it are accepted: Chrome 109+, Edge 142-145, Firefox 142+ on Windows
+ * and macOS, and Safari except 17.2.1; the native default OS is macOS.
+ * Returns undefined for any other profile. tls-session-native-ua.test.ts
+ * compares every accepted profile against the native module.
  */
 export function profileUserAgent(browser: string, os: EngineSessionOptions['os'] = 'macos'): string | undefined {
   const chromium = /^(chrome|edge)_(\d+)$/.exec(browser);
-  if (chromium && Number(chromium[2]) >= 109) {
-    const v = `${chromium[2]}.0.0.0`;
+  if (chromium) {
+    const major = Number(chromium[2]);
+    const isEdge = chromium[1] === 'edge';
+    // Edge 134-141 send no Edg/ token and Edge 146+ a full Edg/ build number.
+    if (isEdge ? major < 142 || major > 145 : major < 109) return undefined;
+    const v = `${major}.0.0.0`;
     const base = `Mozilla/5.0 (${CHROMIUM_PLATFORM[os]}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${v} Safari/537.36`;
-    return chromium[1] === 'edge' ? `${base} Edg/${v}` : base;
+    return isEdge ? `${base} Edg/${v}` : base;
   }
   const firefox = /^firefox_(\d+)$/.exec(browser);
-  if (firefox && os !== 'linux') {
+  // Earlier Firefox profiles drop "Win64; x64" on Windows, and 109/117 use other macOS and Gecko tokens.
+  if (firefox && Number(firefox[1]) >= 142 && os !== 'linux') {
     return `Mozilla/5.0 (${FIREFOX_PLATFORM[os]}; rv:${firefox[1]}.0) Gecko/20100101 Firefox/${firefox[1]}.0`;
   }
   const safari = /^safari_(\d+(?:\.\d+)*)$/.exec(browser);
-  if (safari) {
+  // Safari 17.2.1 sends Version/16.0.
+  if (safari && safari[1] !== '17.2.1') {
     const v = safari[1].includes('.') ? safari[1] : `${safari[1]}.0`;
     return `Mozilla/5.0 (${MAC_OS}) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/${v} Safari/605.1.15`;
   }
