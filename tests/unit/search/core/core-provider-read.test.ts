@@ -3,6 +3,7 @@ import type { RawSearchResult, SearchResultItem } from '../../../../src/types.js
 import { initDatabase, closeDatabase } from '../../../../src/cache/db.js';
 import { buildSearchCacheKey, cacheSearchResults } from '../../../../src/cache/store.js';
 import { getConfig, resetConfig } from '../../../../src/config.js';
+import { coerceFlags } from '../../../../src/cli/flag-bridge.js';
 
 const runV1Search = vi.fn();
 vi.mock('../../../../src/search/core/orchestrator.js', () => ({ runV1Search }));
@@ -157,6 +158,32 @@ describe('search read: N', () => {
     expect(r.error_reason).toContain('got object');
   });
 
+  // WHY: many clients send null for an option they leave unset. Refusing it as
+  // "got object" blames the caller for a value they never chose.
+  it('read: null is treated as unset', async () => {
+    const router = spyRouter();
+    const r = await new CoreSearchProvider().search(
+      { query: 'null read', read: null as unknown as number },
+      { router } as never,
+    );
+
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(router.fetch).not.toHaveBeenCalled();
+  });
+
+  it('read: null leaves an implied read in place', async () => {
+    const router = spyRouter();
+    const r = await new CoreSearchProvider().search(
+      { query: 'null read implied', read: null as unknown as number, include_full_markdown: true },
+      { router } as never,
+    );
+
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(router.fetch).toHaveBeenCalledTimes(5);
+  });
+
   // WHY: the refusal echoes the value; a hostile megabyte string must not be
   // copied back into the reply.
   it('a huge non-numeric read is refused without echoing it whole', async () => {
@@ -182,6 +209,22 @@ describe('search read: N', () => {
     if (!r.ok) return;
     expect(fetchedUrls(router).sort()).toEqual([URLS[0], URLS[1], URLS[2]]);
     expect(r.data.notice).toMatch(/include_content is deprecated.*read/);
+  });
+
+  // WHY: --no-content is meant to keep working, so its input must turn reading
+  // off without the deprecation notice include_content draws.
+  it('the CLI --no-content input reads nothing and adds no deprecation notice', async () => {
+    const router = spyRouter();
+    const { input: flags } = coerceFlags('search', { 'no-content': 'true' });
+    const r = await new CoreSearchProvider().search(
+      { query: 'cli no content', include_full_markdown: true, ...flags },
+      { router } as never,
+    );
+
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(router.fetch).not.toHaveBeenCalled();
+    expect(r.data.notice ?? '').not.toMatch(/deprecated/);
   });
 
   it('include_content: false reads nothing and says it is deprecated', async () => {
@@ -367,6 +410,87 @@ describe('read on a cached row', () => {
     expect(fetchedUrls(router).sort()).toEqual([URLS[0], URLS[1]]);
     expect(withText(r.data.results)).toEqual([URLS[0], URLS[1]]);
     expect(r.data.results[1].fetch_failed).toBeUndefined();
+  });
+
+  // WHY: a page that loaded but whose extractor found no text was read; reading
+  // it again gives the same empty text. Treating it as unread made every repeat
+  // of that search skip the cache and search the engines again.
+  it('a row whose top page loaded with empty text is served without searching again', async () => {
+    cacheSearchResults(
+      key('cached empty text'),
+      URLS.map((url, i) => ({
+        title: `R${i}`, url, snippet: `s${i}`, relevance_score: 1 - i * 0.05,
+        ...(i === 0 ? { markdown_content: '' } : i === 1 ? { markdown_content: PAGE_TEXT } : {}),
+      })),
+      ['e1'],
+    );
+    const router = spyRouter();
+
+    const r = await new CoreSearchProvider().search(
+      { query: 'cached empty text', read: 2 },
+      { router } as never,
+    );
+
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(runV1Search).not.toHaveBeenCalled();
+    expect(router.fetch).not.toHaveBeenCalled();
+    expect(r.data.results[0].cached).toBe(true);
+  });
+
+  // WHY: empty text counts as a finished read only when the page loaded. A page
+  // that timed out with empty text keeps the timeout rule and is read again.
+  it.each([
+    ['timeout', { fetch_failed: 'timeout', markdown_content: '' }],
+    ['stage_timeout', { fetch_failed: 'stage_timeout', markdown_content: '' }],
+    ['total_timeout', { fetch_failed: 'total_timeout', markdown_content: '' }],
+  ])('a row whose top page timed out (%s) with empty text is not served', async (_flag, marker) => {
+    cacheSearchResults(
+      key('cached empty timeout'),
+      URLS.map((url, i) => ({
+        title: `R${i}`, url, snippet: `s${i}`, relevance_score: 1 - i * 0.05,
+        ...(i === 0 ? marker : i === 1 ? { markdown_content: PAGE_TEXT } : {}),
+      })),
+      ['e1'],
+    );
+    const router = spyRouter();
+
+    const r = await new CoreSearchProvider().search(
+      { query: 'cached empty timeout', read: 2 },
+      { router } as never,
+    );
+
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(runV1Search).toHaveBeenCalledTimes(1);
+    expect(fetchedUrls(router).sort()).toEqual([URLS[0], URLS[1]]);
+  });
+
+  // WHY: the same gap end to end. The first call reads a page that loads but
+  // holds nothing the extractor keeps; the repeat call must come from the cache.
+  it('a repeat read: N call is served from the cache when a read page had no text', async () => {
+    const router = {
+      fetch: vi.fn((url: string) =>
+        Promise.resolve(url === URLS[0] ? { ...page(url), html: '<html><head></head><body></body></html>' } : page(url)),
+      ),
+      prewarmBrowser: vi.fn(async () => {}),
+    };
+
+    const first = await new CoreSearchProvider().search({ query: 'repeat empty page', read: 2, include_full_markdown: true }, { router } as never);
+    expect(first.ok).toBe(true);
+    if (!first.ok) return;
+    expect(first.data.results[0].fetch_failed).toBeUndefined();
+    expect(first.data.results[0].markdown_content).toBe('');
+    expect(runV1Search).toHaveBeenCalledTimes(1);
+    expect(router.fetch).toHaveBeenCalledTimes(2);
+
+    const second = await new CoreSearchProvider().search({ query: 'repeat empty page', read: 2, include_full_markdown: true }, { router } as never);
+    expect(second.ok).toBe(true);
+    if (!second.ok) return;
+    expect(runV1Search).toHaveBeenCalledTimes(1);
+    expect(router.fetch).toHaveBeenCalledTimes(2);
+    expect(second.data.results[0].cached).toBe(true);
+    expect(withText(second.data.results)).toEqual([URLS[1]]);
   });
 
   // WHY: a page whose body the char budget dropped was read; reading it again
