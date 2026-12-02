@@ -38,6 +38,7 @@ import { faviconUrlFor } from './favicon.js';
 import { runSynthesis } from '../answer-synthesis.js';
 import { applyEvidenceDefault, renderCitationsXml } from '../evidence.js';
 import { fetchContentForResults } from '../content-fetch.js';
+import { pageTextRequested } from '../page-read.js';
 import {
   buildSearchCacheKey,
   cacheSearchResults,
@@ -194,12 +195,9 @@ export class CoreSearchProvider implements SearchProvider {
     // waste budget. We short-circuit include_content so the orchestrator
     // never spins up the router pool for an images call.
     const isImagesCategory = category === 'images';
-    // Result pages are read only on request: include_content: true, or an
-    // answer format, whose synthesis needs page text. A default search returns
-    // title, URL and snippet without starting a browser.
-    const wantsAnswer = input.format === 'answer' || input.format === 'stream_answer';
-    const readPages =
-      (input.include_content ?? wantsAnswer) && depth !== 'fast' && !isImagesCategory;
+    // Result pages are read only on request (see pageTextRequested). A default
+    // search returns title, URL and snippet without starting a browser.
+    const readPages = pageTextRequested(input) && depth !== 'fast' && !isImagesCategory;
 
     const start = Date.now();
 

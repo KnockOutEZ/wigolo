@@ -166,7 +166,6 @@ describe('max_tokens_out budget', () => {
   it('search: per-result markdown_content honours budget when include_full_markdown=true', async () => {
     const input: SearchInput = {
       query: 'rust async',
-      include_content: true,
       max_tokens_out: 400,
       include_full_markdown: true,
     };

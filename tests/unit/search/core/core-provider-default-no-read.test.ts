@@ -99,6 +99,45 @@ describe('search does not read result pages by default', () => {
     // with include_full_markdown); either way it is in the response.
     expect(JSON.stringify(r.data)).toContain(PAGE_TEXT);
   });
+
+  // WHY: include_full_markdown asks for each result's full body. Returning no
+  // body because include_content was left unset silently breaks that request.
+  it('include_full_markdown: true reads the pages and returns their full text', async () => {
+    const router = spyRouter();
+    const r = await new CoreSearchProvider().search(
+      { query: 'full markdown reads pages', include_full_markdown: true },
+      { router } as never,
+    );
+
+    expect(r.ok).toBe(true);
+    expect(router.fetch).toHaveBeenCalled();
+    if (!r.ok) return;
+    expect(r.data.results[0].markdown_content).toContain(PAGE_TEXT);
+  });
+
+  // WHY: deep depth promises the most enrichment a search can give, and that
+  // includes the result pages.
+  it("search_depth: 'deep' reads the pages", async () => {
+    const router = spyRouter();
+    const r = await new CoreSearchProvider().search(
+      { query: 'deep depth reads pages', search_depth: 'deep' },
+      { router } as never,
+    );
+
+    expect(r.ok).toBe(true);
+    expect(router.fetch).toHaveBeenCalled();
+    if (!r.ok) return;
+    expect(JSON.stringify(r.data)).toContain(PAGE_TEXT);
+  });
+
+  it('an explicit include_content: false wins over include_full_markdown and deep', async () => {
+    const router = spyRouter();
+    await new CoreSearchProvider().search(
+      { query: 'explicit off wins', include_full_markdown: true, search_depth: 'deep', include_content: false },
+      { router } as never,
+    );
+    expect(router.fetch).not.toHaveBeenCalled();
+  });
 });
 
 // WHY: without page text the reply size is driven by the result count. The
@@ -166,6 +205,23 @@ describe('search cache respects whether page text was asked for', () => {
     expect(router.fetch).not.toHaveBeenCalled();
   });
 
+  it('include_full_markdown: true is not answered by a row that holds no page text', async () => {
+    cacheSearchResults(key('cached snippets for full markdown'), [
+      { title: 'A', url: 'https://a.example/doc', snippet: 'alpha snippet', relevance_score: 1 },
+    ], ['e1']);
+    const router = spyRouter();
+
+    const r = await new CoreSearchProvider().search(
+      { query: 'cached snippets for full markdown', include_full_markdown: true },
+      { router } as never,
+    );
+
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(router.fetch).toHaveBeenCalled();
+    expect(r.data.results[0].markdown_content).toContain(PAGE_TEXT);
+  });
+
   it('include_content: true is not answered by a row that holds no page text', async () => {
     const snippetsOnly: SearchResultItem[] = [
       { title: 'A', url: 'https://a.example/doc', snippet: 'alpha snippet', relevance_score: 1 },
@@ -184,3 +240,4 @@ describe('search cache respects whether page text was asked for', () => {
     expect(JSON.stringify(r.data)).toContain(PAGE_TEXT);
   });
 });
+

@@ -21,6 +21,7 @@ import { filterByLanguageWithFallback } from '../language-filter.js';
 import { hasRecencyIntent } from '../reranker/recency.js';
 import { buildSearchCacheKey, cacheSearchResults, getCachedSearchResults } from '../../cache/store.js';
 import { fetchContentForResults } from '../content-fetch.js';
+import { pageTextRequested } from '../page-read.js';
 import { getConfig } from '../../config.js';
 import { resolveMode } from '../../util/mode.js';
 import { createLogger } from '../../logger.js';
@@ -157,9 +158,7 @@ export async function runSearxngSearch(
 
   const maxResults = Math.min(input.max_results ?? DEFAULT_MAX_RESULTS, MAX_RESULTS_CAP);
   // An image result's url is its source page, not the asset; never read it.
-  const includeContent =
-    (input.include_content ?? (input.format === 'answer' || input.format === 'stream_answer')) &&
-    input.category !== 'images';
+  const includeContent = pageTextRequested(input) && input.category !== 'images';
   const contentMaxChars = input.content_max_chars ?? DEFAULT_CONTENT_MAX_CHARS;
   const maxContentChars = input.max_content_chars;
   const maxTotalChars = input.max_total_chars ?? DEFAULT_MAX_TOTAL_CHARS;
