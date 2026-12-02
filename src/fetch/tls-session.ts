@@ -7,14 +7,16 @@
  * a challenge and ignores the page-fetch profile setting. The profile supplies
  * every browser-naming header; any the engine passes are dropped.
  *
- * When the tier is unavailable the request goes out as a plain fetch, still
- * naming the engine's profile in its User-Agent, and the engine's transport is
+ * When the tier is unavailable, or a configured proxy applies to the URL (the
+ * tier connects directly), the request goes out as a plain fetch, still naming
+ * the engine's profile in its User-Agent, and the engine's transport is
  * recorded as degraded for engine telemetry.
  */
 
 import { getConfig } from '../config.js';
 import { createLogger } from '../logger.js';
 import { anySignal } from '../util/abort.js';
+import { shouldProxyHop } from './proxy-dispatcher.js';
 import { TlsTierUnavailableError, headersToRecord, loadBackend, type WreqSession } from './tls-tier.js';
 
 const log = createLogger('fetch');
@@ -190,6 +192,7 @@ export class EngineSession {
     const timeout = AbortSignal.timeout(req.timeoutMs ?? getConfig().fetchTimeoutMs);
     const combined = req.signal ? anySignal([req.signal, timeout]) : { signal: timeout, cleanup: () => {} };
     try {
+      if (shouldProxyHop(url)) return await this.plainFetch(url, headers, combined.signal);
       let live: LiveSession;
       try {
         live = await raceAbort(this.current(combined.signal), combined.signal);
@@ -283,7 +286,7 @@ export class EngineSession {
 
   private async plainFetch(url: string, headers: Record<string, string>, signal: AbortSignal): Promise<EngineSessionResponse> {
     if (getEngineTransport(this.opts.engine) !== 'degraded') {
-      log.warn('engine session tier unavailable; using a plain request', { engine: this.opts.engine });
+      log.warn('engine session tier unavailable or proxied; using a plain request', { engine: this.opts.engine });
     }
     engineTransports.set(this.opts.engine, 'degraded');
     const resp = await fetch(url, { headers: { ...headers, 'User-Agent': this.fallbackUserAgent }, signal });

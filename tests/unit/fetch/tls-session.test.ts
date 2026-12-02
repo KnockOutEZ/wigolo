@@ -10,52 +10,8 @@ import {
   getEngineTransport,
   profileUserAgent,
 } from '../../../src/fetch/tls-session.js';
-
-// A fake wreq-js session: an in-memory cookie jar fed by `set-cookie`, the
-// same contract the real native session keeps. Each call records which
-// session instance served it so tests can tell reuse from replacement.
-interface Call {
-  sessionNo: number;
-  url: string;
-  headers: Record<string, string>;
-  cookieSent: string | undefined;
-}
-
-function makeFakeBackend(respond: (url: string) => { status: number; body: string; setCookie?: string } = () => ({ status: 200, body: 'ok' })) {
-  const calls: Call[] = [];
-  const created: Array<{ browser?: string; os?: string }> = [];
-  const closed: number[] = [];
-  let sessionCount = 0;
-  const createSession = vi.fn(async (opts: { browser?: string; os?: string }) => {
-    const sessionNo = ++sessionCount;
-    created.push({ browser: opts.browser, os: opts.os });
-    const jar = new Map<string, string>();
-    return {
-      fetch: async (url: string, init?: { headers?: Record<string, string> }) => {
-        const cookieSent = jar.size > 0 ? [...jar].map(([k, v]) => `${k}=${v}`).join('; ') : undefined;
-        calls.push({ sessionNo, url, headers: { ...(init?.headers ?? {}) }, cookieSent });
-        const r = respond(url);
-        if (r.setCookie) {
-          const [k, v] = r.setCookie.split('=');
-          jar.set(k, v);
-        }
-        return {
-          status: r.status,
-          url,
-          headers: { entries: () => [['content-type', 'text/html']] as Iterable<[string, string]> },
-          text: async () => r.body,
-        };
-      },
-      close: async () => {
-        closed.push(sessionNo);
-      },
-    };
-  });
-  const fetchFn = vi.fn(async () => {
-    throw new Error('the sessionless tier fetch must not be used for engine sessions');
-  });
-  return { backend: { fetch: fetchFn, createSession }, createSession, calls, created, closed };
-}
+import { makeFakeBackend } from '../../helpers/fake-tls-session.js';
+import { installProxyDispatcher, resetProxyDispatcher } from '../../../src/fetch/proxy-dispatcher.js';
 
 const SEARCH = 'https://engine.test/search?q=x';
 const HOME = 'https://engine.test/';
@@ -562,5 +518,46 @@ describe('EngineSession with the impersonation tier unavailable', () => {
     await s.fetch(SEARCH);
 
     expect(getEngineTransport('eng')).toBe('session');
+  });
+});
+
+describe('EngineSession behind a configured proxy', () => {
+  afterEach(() => {
+    resetProxyDispatcher();
+  });
+
+  it('sends the request through the proxy as a plain request, not directly through the tier', async () => {
+    // WHY: the impersonation tier connects directly. Behind a proxy that is
+    // the only way out (or that the user set for privacy), a session request
+    // would fail or leak around it. Search engines honour the proxy settings,
+    // so a proxied engine request takes the plain path and says it is degraded.
+    vi.stubEnv('HTTPS_PROXY', 'http://127.0.0.1:9');
+    resetConfig();
+    expect(installProxyDispatcher()).not.toBeNull();
+    const fake = makeFakeBackend();
+    _setTlsBackendForTests(fake.backend);
+    const plain = vi.fn(async () => new Response('ok', { status: 200 }));
+    vi.stubGlobal('fetch', plain);
+
+    const r = await new EngineSession({ engine: 'proxied', browser: 'chrome_142', os: 'windows', warmupUrl: HOME }).fetch(SEARCH);
+
+    expect(r.transport).toBe('plain');
+    expect(fake.createSession).not.toHaveBeenCalled();
+    expect(plain).toHaveBeenCalledTimes(1);
+    expect(getEngineTransport('proxied')).toBe('degraded');
+  });
+
+  it('keeps using the session for a host the proxy settings exclude', async () => {
+    vi.stubEnv('HTTPS_PROXY', 'http://127.0.0.1:9');
+    vi.stubEnv('NO_PROXY', 'engine.test');
+    resetConfig();
+    installProxyDispatcher();
+    const fake = makeFakeBackend();
+    _setTlsBackendForTests(fake.backend);
+
+    const r = await new EngineSession({ engine: 'direct', browser: 'chrome_142' }).fetch(SEARCH);
+
+    expect(r.transport).toBe('session');
+    expect(fake.createSession).toHaveBeenCalledTimes(1);
   });
 });
