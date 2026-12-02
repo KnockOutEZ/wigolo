@@ -2,7 +2,7 @@ import { parseHTML } from 'linkedom';
 import type { SearchEngine, SearchEngineOptions, RawSearchResult } from '../../types.js';
 import { createLogger } from '../../logger.js';
 import { normalizeResultUrl } from '../url-unwrap.js';
-import { isCaptchaHtml } from './user-agents.js';
+import { isCaptchaHtml } from './challenge-page.js';
 import { EngineSession } from '../../fetch/tls-session.js';
 import { EngineChallengeError, engineHttpError } from '../core/engine-base.js';
 

@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DuckDuckGoEngine, _resetDuckDuckGoSessionForTests } from '../../../../src/search/engines/duckduckgo.js';
-import { isCaptchaHtml } from '../../../../src/search/engines/user-agents.js';
+import { isCaptchaHtml } from '../../../../src/search/engines/challenge-page.js';
 import { _setTlsBackendForTests } from '../../../../src/fetch/tls-tier.js';
 import { _resetEngineTransports, profileUserAgent } from '../../../../src/fetch/tls-session.js';
 import {

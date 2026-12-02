@@ -1,10 +1,28 @@
 import { parseHTML } from 'linkedom';
 import type { SearchEngine, SearchEngineOptions, RawSearchResult } from '../../types.js';
 import { createLogger } from '../../logger.js';
-import { nextUserAgent, isBlockedError, isCaptchaHtml } from './user-agents.js';
-import { engineHttpError } from '../core/engine-base.js';
+import { isCaptchaHtml } from './challenge-page.js';
+import { EngineSession } from '../../fetch/tls-session.js';
+import { EngineChallengeError, engineHttpError } from '../core/engine-base.js';
 
 const log = createLogger('search');
+
+/**
+ * One browser identity for every Mojeek request in the process, shared by all
+ * MojeekEngine instances. The profile is the one DuckDuckGo uses; no profile
+ * was measured on Mojeek, which refused the developer machine's address for
+ * plain and session requests alike. No warm-up visit: none was measured.
+ */
+const mojeekSession = new EngineSession({
+  engine: 'mojeek',
+  browser: 'chrome_142',
+  os: 'macos',
+  headers: { 'Accept-Language': 'en-US,en;q=0.9' },
+});
+
+export function _resetMojeekSessionForTests(): Promise<void> {
+  return mojeekSession.discard();
+}
 
 // Mojeek runs a real independent web index — no Bing/Google reliance. Adding
 // it to the general vertical adds an independent lexical signal that dilutes
@@ -14,15 +32,9 @@ const log = createLogger('search');
 // Request shape mirrors SearXNG's proven mojeek adapter: no `fmt` param
 // (never sent for web search), `safe=0`, and no explicit `s` offset on page 1
 // (sending `s=0` triggers rate-limiting). Mojeek 403s are IP-reputation /
-// rate-limit driven; on a block the engine rotates its browser fingerprint
-// (a shared UA pool) on retry, which clears many transient blocks.
+// rate-limit driven.
 export class MojeekEngine implements SearchEngine {
   name = 'mojeek';
-  private userAgent = nextUserAgent();
-
-  onRetry(_attempt: number, lastError: unknown): void {
-    if (isBlockedError(lastError)) this.userAgent = nextUserAgent(this.userAgent);
-  }
 
   async search(query: string, options: SearchEngineOptions = {}): Promise<RawSearchResult[]> {
     const timeoutMs = options.timeoutMs ?? 10000;
@@ -33,23 +45,18 @@ export class MojeekEngine implements SearchEngine {
 
     log.debug('scraping mojeek', { query });
 
-    const response = await fetch(url, {
-      signal: AbortSignal.timeout(timeoutMs),
-      headers: {
-        'User-Agent': this.userAgent,
-        Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-        'Accept-Language': 'en-US,en;q=0.9',
-      },
+    const response = await mojeekSession.fetch(url, {
+      timeoutMs,
+      headers: { Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8' },
     });
 
-    if (!response.ok) throw engineHttpError('Mojeek', response);
+    if (response.status < 200 || response.status >= 300) throw engineHttpError('Mojeek', response);
 
-    const html = await response.text();
-    const results = this.parseResults(html, maxResults);
+    const results = this.parseResults(response.text, maxResults);
     // A page that parsed to results is a result page, even if a title or
     // snippet mentions a captcha widget.
-    if (results.length === 0 && isCaptchaHtml(html)) {
-      throw new Error('Mojeek returned captcha challenge');
+    if (results.length === 0 && isCaptchaHtml(response.text)) {
+      throw new EngineChallengeError('Mojeek returned captcha challenge');
     }
     return results;
   }
