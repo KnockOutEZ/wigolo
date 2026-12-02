@@ -68,6 +68,11 @@ describe('MwmblEngine', () => {
     expect(urls).toEqual(['https://react.dev/reference/react/useEffect', 'https://example.org/effects']);
   });
 
+  it('drops a URL with no host', () => {
+    const bad = ['https://', 'https://exa mple.org/', 'https://:443/'].map((url) => ({ title: [{ value: 'T' }], url }));
+    expect(engine.parseResults(bad, 10)).toEqual([]);
+  });
+
   it('respects maxResults', () => {
     expect(engine.parseResults(JSON.parse(BODY), 1)).toHaveLength(1);
   });

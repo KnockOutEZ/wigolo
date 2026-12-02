@@ -34,6 +34,18 @@ function joinSegments(segments: unknown): string {
     .trim();
 }
 
+/** An absolute http(s) URL with a host: one a caller can open. */
+function isWebUrl(url: unknown): url is string {
+  if (typeof url !== 'string') return false;
+  try {
+    // The parser itself rejects an http(s) URL with no host.
+    const { protocol } = new URL(url);
+    return protocol === 'http:' || protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
 // mwmbl is a non-profit search engine with its own open, community-crawled
 // index, so it shares no upstream with the default web engines. Its public
 // JSON API needs no key: `GET /api/v1/search/?s=<q>` returns a list of
@@ -74,7 +86,7 @@ export class MwmblEngine implements SearchEngine {
       const item = items[i];
       if (!item || typeof item !== 'object') continue;
       const { url, title, extract } = item as { url?: unknown; title?: unknown; extract?: unknown };
-      if (typeof url !== 'string' || !/^https?:\/\//i.test(url)) continue;
+      if (!isWebUrl(url)) continue;
       const text = joinSegments(title);
       if (!text) continue;
       results.push({
