@@ -106,6 +106,16 @@ describe('response bodies keep flowing when the peer closes the connection', () 
   }, 60_000);
 });
 
+// Each case sets its own proxy (or none) in the child. A proxy from the parent's environment
+// would win over `ALL_PROXY`, and USE_PROXY=false keeps a persisted PROXY_URL out of it too.
+function envWithoutProxy(): NodeJS.ProcessEnv {
+  const env = { ...process.env, USE_PROXY: 'false' };
+  for (const key of Object.keys(env)) {
+    if (/^(https?|all|no)_proxy$|^proxy_url$/i.test(key)) delete env[key];
+  }
+  return env;
+}
+
 const CAP = 2 * 1024 * 1024;
 // Kernel socket buffers plus one gzip member the server had in flight. Bodies that stop at the
 // cap stay well under this; the unbounded case reads the whole 128 MB.
@@ -217,7 +227,7 @@ function runOverCap(
   return new Promise((resolve, reject) => {
     const p = spawn(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', script], {
       stdio: ['ignore', 'pipe', 'pipe'],
-      env: { ...process.env, WIGOLO_MAX_RESPONSE_BYTES: String(CAP) },
+      env: { ...envWithoutProxy(), WIGOLO_MAX_RESPONSE_BYTES: String(CAP) },
     });
     let stdout = '';
     let stderr = '';
