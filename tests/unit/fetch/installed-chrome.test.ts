@@ -137,6 +137,10 @@ describe('launchInstalledChrome: isolation from the user\'s own Chrome', () => {
     ['-user-data-dir=/tmp/x'],
     // A bare `--` ends the switch list, so every safety switch after it would be read as a URL.
     ['--'],
+    ['-- '],
+    ['--\tlang=en'],
+    // On Windows it turns the rest of the command line into one argument.
+    ['--single-argument'],
   ])('refuses a caller argument that would undo a safety flag: %s', async (bad) => {
     await expect(launchInstalledChrome({ args: [bad] }, deps())).rejects.toThrow(/not allowed/);
     expect(spawnedWith).toEqual([]);
@@ -209,6 +213,21 @@ describe('launchInstalledChrome: teardown', () => {
     expect(res).toMatchObject({ ok: false, reason: 'launch-failed' });
     expect(res.ok ? '' : res.detail).toMatch(/aborted/);
     expect(alive(starts()[0].pid)).toBe(false);
+    expect(readdirSync(tmpRoot)).toEqual([]);
+  });
+
+  it('an abort that lands while the profile is being made is not missed', async () => {
+    const ctl = new AbortController();
+    const res = await launchInstalledChrome({ signal: ctl.signal, timeoutMs: 5_000 }, {
+      ...deps(),
+      spawn: (command, args, options) => {
+        ctl.abort();
+        spawnedWith.push(command);
+        return nodeSpawn(process.execPath, [FAKE_CHROME, ...args], options);
+      },
+    });
+    expect(res).toMatchObject({ ok: false, reason: 'launch-failed' });
+    expect(res.ok ? '' : res.detail).toMatch(/aborted/);
     expect(readdirSync(tmpRoot)).toEqual([]);
   });
 

@@ -47,6 +47,8 @@ const RESERVED_SWITCHES = new Set([
   'password-store',
   'disable-component-update',
   'disable-background-networking',
+  // On Windows the rest of the command line becomes one argument, safety switches included.
+  'single-argument',
 ]);
 
 export interface LaunchOptions {
@@ -174,9 +176,10 @@ export async function locateInstalledChrome(search: ChromeSearch = defaultChrome
 function checkCallerArgs(args: string[]): void {
   for (const arg of args) {
     const name = arg.startsWith('--') ? arg.slice(2).split('=')[0].toLowerCase() : '';
-    // A bare `--` ends Chrome's switch list: every safety switch after it
-    // would be read as a URL.
-    if (!name || RESERVED_SWITCHES.has(name)) {
+    // A bare `--` ends Chrome's switch list, and Chrome trims each argument
+    // before that test, so `-- ` does too: every safety switch after it would
+    // be read as a URL. Only plain switch names pass.
+    if (!/^[a-z0-9][a-z0-9_-]*$/.test(name) || RESERVED_SWITCHES.has(name)) {
       throw new Error(`installed-chrome: argument not allowed: ${arg}`);
     }
   }
@@ -284,6 +287,11 @@ function waitForDevToolsPort(
     child.once('exit', onExit);
     child.once('error', onError);
     signal?.addEventListener('abort', onAbort, { once: true });
+    // An abort while the profile was being made has already fired.
+    if (signal?.aborted) {
+      onAbort();
+      return;
+    }
 
     const tick = async () => {
       if (done) return;
