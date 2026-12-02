@@ -372,7 +372,7 @@ export async function runSearxngSearch(
     if (includeContent && results.length > 0) {
       await emit(3, 5, `Fetching content from ${results.length} sources...`);
       const fetchStart = Date.now();
-      await fetchContentForResults(results, router, {
+      await fetchContentForResults(readPlan.exact ? results.slice(0, readPlan.limit) : results, router, {
         contentMaxChars,
         maxContentChars,
         maxTotalChars,
@@ -604,7 +604,7 @@ export async function runSearxngSearch(
   if (includeContent && results.length > 0) {
     await emit(3, 5, `Fetching content from ${results.length} sources...`);
     const fetchStart = Date.now();
-    await fetchContentForResults(results, router, {
+    await fetchContentForResults(readPlan.exact ? results.slice(0, readPlan.limit) : results, router, {
       contentMaxChars,
       maxContentChars,
       maxTotalChars,

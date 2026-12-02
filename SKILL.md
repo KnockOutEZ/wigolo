@@ -105,7 +105,7 @@ Search the web and return title, URL and snippet per result. Use when you don't 
 Parameters:
 - `query` (string OR `string[]`, required) — array runs variants in parallel and dedupes
 - `max_results`: number (default `5`, cap `20`)
-- `read`: number, `0` to `3` (default `0`; `answer`, `stream_answer`, `include_full_markdown: true` and `deep` depth read pages unless it is `0`; `fast` depth and image searches never do): read the top N result pages and return their text. `include_content` is deprecated: `true` works as `read: 3`
+- `read`: number, `0` to `3` (unset by default, so a plain search reads no pages; `answer`, `stream_answer`, `include_full_markdown: true` and `deep` depth read pages while it is unset, and an explicit `0` turns that off; `fast` depth and image searches never do): read the top N result pages and return their text. `include_content` is deprecated: `true` works as `read: 3`
 - `content_max_chars`: number (default `30000`)
 - `max_total_chars`: number (default `50000`)
 - `time_range`: `"day"` | `"week"` | `"month"` | `"year"`

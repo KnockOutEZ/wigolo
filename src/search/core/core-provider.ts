@@ -797,7 +797,7 @@ export class CoreSearchProvider implements SearchProvider {
           input.include_domains?.length && config.searchNarrowRenderMaxCandidates > 0
             ? { maxCandidates: config.searchNarrowRenderMaxCandidates }
             : undefined;
-        await fetchContentForResults(items, ctx.router, {
+        await fetchContentForResults(readPlan.exact ? items.slice(0, readPlan.limit) : items, ctx.router, {
           contentMaxChars: input.content_max_chars ?? DEFAULT_CONTENT_MAX_CHARS,
           maxContentChars: input.max_content_chars,
           maxTotalChars: input.max_total_chars ?? DEFAULT_MAX_TOTAL_CHARS,

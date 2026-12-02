@@ -373,11 +373,17 @@ export class MultiBrowserPool {
       const cfg = getConfig();
       const proxy = playwrightProxyOption(cfg.proxyUrl, cfg.useProxy);
       log.debug('launching browser', { type, proxied: proxy !== undefined });
-      typePool.browser = await launcher.launch({
+      const browser = await launcher.launch({
         headless: true,
         env: sanitizedChildEnv({ stripProxy: true }),
         ...(proxy ? { proxy } : {}),
       });
+      // A start that outlived shutdown() would otherwise never be closed.
+      if (this.shutdownCalled) {
+        await browser.close().catch(() => {});
+        throw new Error('browser pool shut down during launch');
+      }
+      typePool.browser = browser;
     }
     return typePool.browser;
   }

@@ -125,6 +125,38 @@ describe('search read: N', () => {
     expect(runV1Search).not.toHaveBeenCalled();
   });
 
+  // WHY: read: 2 means the top two pages. A page that fails stays unread and
+  // marked; a lower result is not read in its place.
+  it('read: 2 does not replace a failed page with a lower result', async () => {
+    const router = spyRouter();
+    router.fetch.mockImplementation((url: string) =>
+      url === URLS[0] ? Promise.reject(new Error('http 500')) : Promise.resolve(page(url)));
+
+    const r = await new CoreSearchProvider().search(
+      { query: 'read two first fails', read: 2, include_full_markdown: true },
+      { router } as never,
+    );
+
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(fetchedUrls(router).sort()).toEqual([URLS[0], URLS[1]]);
+    expect(withText(r.data.results)).toEqual([URLS[1]]);
+    expect(r.data.results[0].fetch_failed).toBeTruthy();
+  });
+
+  // WHY: a JSON caller can send any value; the refusal must not throw while
+  // describing it.
+  it('an object-valued read is refused, not thrown', async () => {
+    const r = await new CoreSearchProvider().search(
+      { query: 'object read', read: { toString: null } as unknown as number },
+      { router: spyRouter() } as never,
+    );
+    expect(r.ok).toBe(false);
+    if (r.ok) return;
+    expect(r.error).toBe('invalid_input');
+    expect(r.error_reason).toContain('got object');
+  });
+
   // WHY: the refusal echoes the value; a hostile megabyte string must not be
   // copied back into the reply.
   it('a huge non-numeric read is refused without echoing it whole', async () => {

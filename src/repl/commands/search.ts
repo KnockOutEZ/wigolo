@@ -51,7 +51,7 @@ export async function executeSearch(args: ParsedArgs, deps: ReplDeps): Promise<S
       input.to_date = args.flags['to-date'];
       consumed.add('to-date');
     }
-    if (args.flags['no-content'] === 'true') {
+    if (args.flags['no-content'] === 'true' && args.flags.read === undefined) {
       input.read = 0;
       consumed.add('no-content');
     }

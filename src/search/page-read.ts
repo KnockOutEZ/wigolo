@@ -16,6 +16,8 @@ export interface PageReadPlan {
   read: boolean;
   /** Most result pages to read; undefined reads every candidate. */
   limit?: number;
+  /** read: N asks for the top N pages only: a failed page is not replaced by a lower one. */
+  exact: boolean;
 }
 
 // The refusal message for a `read` value outside 0..MAX_READ, or undefined.
@@ -23,7 +25,8 @@ export function readRefusal(input: SearchInput): string | undefined {
   const n = input.read;
   if (n === undefined) return undefined;
   if (typeof n === 'number' && Number.isInteger(n) && n >= 0 && n <= MAX_READ) return undefined;
-  return `read must be a whole number from 0 to ${MAX_READ}; got ${String(n).slice(0, 40)}`;
+  const shown = typeof n === 'number' || typeof n === 'string' ? String(n).slice(0, 40) : typeof n;
+  return `read must be a whole number from 0 to ${MAX_READ}; got ${shown}`;
 }
 
 // Which result pages a search call reads. `read: N` decides; the deprecated
@@ -36,11 +39,11 @@ export function pageReadPlan(input: SearchInput): PageReadPlan {
   const n =
     input.read ??
     (input.include_content === undefined ? undefined : input.include_content ? MAX_READ : 0);
-  if (n !== undefined) return { read: n > 0, limit: n };
+  if (n !== undefined) return { read: n > 0, limit: n, exact: true };
   const implied =
     input.format === 'answer' ||
     input.format === 'stream_answer' ||
     input.include_full_markdown === true ||
     input.search_depth === 'deep';
-  return { read: implied, limit: input.max_fetches };
+  return { read: implied, limit: input.max_fetches, exact: false };
 }
