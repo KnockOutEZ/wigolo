@@ -21,7 +21,11 @@ vi.mock('../../../src/fetch/installed-chrome.js', async (importOriginal) => {
       return real.launchInstalledChrome(opts, {
         locate: async () => '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
         tmpRoot,
-        spawn: (_command, args, options) => nodeSpawn(process.execPath, [FAKE_CHROME, ...args], options),
+        // close() on Windows runs the real process-tree kill through this seam.
+        spawn: (command, args, options) =>
+          command === 'taskkill'
+            ? nodeSpawn(command, args, options)
+            : nodeSpawn(process.execPath, [FAKE_CHROME, ...args], options),
       });
     }),
   };

@@ -32,6 +32,8 @@ function deps(locate: () => Promise<string | null> = async () => '/fake/Google C
     locate,
     tmpRoot,
     spawn: (command, args, options) => {
+      // close() on Windows runs the real process-tree kill through this seam.
+      if (command === 'taskkill') return nodeSpawn(command, args, options);
       spawnedWith.push(command);
       return nodeSpawn(process.execPath, [FAKE_CHROME, ...args], options);
     },
@@ -398,6 +400,7 @@ describe('launchInstalledChrome: teardown', () => {
     const res = await launchInstalledChrome({ signal: ctl.signal, timeoutMs: 5_000 }, {
       ...deps(),
       spawn: (command, args, options) => {
+        if (command === 'taskkill') return nodeSpawn(command, args, options);
         ctl.abort();
         spawnedWith.push(command);
         return nodeSpawn(process.execPath, [FAKE_CHROME, ...args], options);
