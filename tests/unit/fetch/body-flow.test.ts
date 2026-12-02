@@ -115,9 +115,13 @@ const SENT_BOUND = CAP + 16 * 1024 * 1024;
 // slows the socket while decompression lags, so a cap that counts decoded bytes fires only after
 // the compressed bytes have queued in memory. The server counts what each connection took off
 // the wire, which is what the client had to hold.
-function runOverCap(clientCode: string): Promise<{ code: number | null; stdout: string; stderr: string }> {
+function runOverCap(
+  clientCode: string,
+  proxy: 'none' | 'http' | 'socks5' = 'none',
+): Promise<{ code: number | null; stdout: string; stderr: string }> {
   const script = `
     import { createServer } from 'node:http';
+    import { createServer as createTcpServer, connect } from 'node:net';
     import { gzipSync } from 'node:zlib';
     import { randomBytes } from 'node:crypto';
     import { pathToFileURL } from 'node:url';
@@ -140,8 +144,57 @@ function runOverCap(clientCode: string): Promise<{ code: number | null; stdout: 
       };
       pump();
     });
+    // A minimal SOCKS5 proxy (no auth, CONNECT only) that sends every tunnel to the server above,
+    // whatever host the client asked for.
+    const socks = createTcpServer((client) => {
+      client.on('error', () => {});
+      let buf = Buffer.alloc(0);
+      let stage = 'greeting';
+      const onData = (d) => {
+        buf = Buffer.concat([buf, d]);
+        if (stage === 'greeting' && buf.length >= 2 && buf.length >= 2 + buf[1]) {
+          buf = buf.subarray(2 + buf[1]);
+          client.write(Buffer.from([5, 0]));
+          stage = 'request';
+        }
+        if (stage !== 'request' || buf.length < 5) return;
+        const atyp = buf[3];
+        const len = atyp === 1 ? 10 : atyp === 4 ? 22 : 7 + buf[4];
+        if (buf.length < len) return;
+        stage = 'tunnel';
+        client.off('data', onData);
+        const upstream = connect(server.address().port, '127.0.0.1', () => {
+          client.write(Buffer.from([5, 0, 0, 1, 0, 0, 0, 0, 0, 0]));
+          upstream.pipe(client);
+          client.pipe(upstream);
+        });
+        upstream.on('error', () => client.destroy());
+        client.on('close', () => upstream.destroy());
+      };
+      client.on('data', onData);
+    });
+    await new Promise((r) => socks.listen(0, '127.0.0.1', r));
+    // A CONNECT proxy, likewise sending every tunnel to the server above.
+    const httpProxy = createServer();
+    httpProxy.on('connect', (_req, client) => {
+      client.on('error', () => {});
+      const upstream = connect(server.address().port, '127.0.0.1', () => {
+        client.write('HTTP/1.1 200 Connection Established\\r\\n\\r\\n');
+        upstream.pipe(client);
+        client.pipe(upstream);
+      });
+      upstream.on('error', () => client.destroy());
+      client.on('close', () => upstream.destroy());
+    });
+    await new Promise((r) => httpProxy.listen(0, '127.0.0.1', r));
+    const proxy = ${JSON.stringify(proxy)};
+    if (proxy === 'socks5') process.env.ALL_PROXY = 'socks5://127.0.0.1:' + socks.address().port;
+    if (proxy === 'http') process.env.ALL_PROXY = 'http://127.0.0.1:' + httpProxy.address().port;
     server.listen(0, '127.0.0.1', async () => {
       const port = server.address().port;
+      // Through the proxy the target name is never resolved locally; loopback would go direct.
+      const host = proxy !== 'none' ? 'over-cap.wigolo-test.invalid:' + port : 'localhost:' + port;
+      const ipHost = proxy !== 'none' ? host : '127.0.0.1:' + port;
       const one = async () => {
         try {
           ${clientCode}
@@ -150,10 +203,14 @@ function runOverCap(clientCode: string): Promise<{ code: number | null; stdout: 
           return err.code ?? err.message;
         }
       };
+      // What main() does at startup, before any command runs.
+      const { installProxyDispatcher } = await import(src + '/fetch/proxy-dispatcher.ts');
+      const { installBodyFlowGlobally } = await import(src + '/fetch/body-flow.ts');
+      installProxyDispatcher();
+      installBodyFlowGlobally();
       const errors = await Promise.all(Array.from({ length: 8 }, one));
       await new Promise((r) => setTimeout(r, 200));
       process.stdout.write(JSON.stringify({ errors, sent }));
-      server.close();
       process.exit(0);
     });
   `;
@@ -180,27 +237,74 @@ function expectStoppedAtCap(r: { code: number | null; stdout: string; stderr: st
   for (const n of sent) expect(n).toBeLessThan(SENT_BOUND);
 }
 
+const HTTP_FETCH = `
+  const { httpFetch } = await import(src + '/fetch/http-client.ts');
+  await httpFetch('http://' + host + '/', { allowPrivate: true });
+`;
+
+const GLOBAL_FETCH = `
+  const { readCapped } = await import(src + '/fetch/read-capped.ts');
+  const res = await fetch('http://' + ipHost + '/');
+  await readCapped(res, ${CAP});
+`;
+
 describe('the response cap bounds what a compressed body can queue', () => {
   it('through the HTTP client (pinned per-host connection)', async () => {
-    const r = await runOverCap(`
-      const { httpFetch } = await import(src + '/fetch/http-client.ts');
-      await httpFetch('http://localhost:' + port + '/', { allowPrivate: true });
-    `);
+    const r = await runOverCap(HTTP_FETCH);
     expectStoppedAtCap(r);
   }, 120_000);
 
   it('through the global fetch (IP-literal and proxy hops, search engines)', async () => {
-    const r = await runOverCap(`
-      if (!globalThis.__installed) {
-        globalThis.__installed = true;
-        const { installBodyFlowGlobally } = await import(src + '/fetch/body-flow.ts');
-        installBodyFlowGlobally();
-      }
-      const { readCapped } = await import(src + '/fetch/read-capped.ts');
-      const res = await fetch('http://127.0.0.1:' + port + '/');
-      await readCapped(res, ${CAP});
-    `);
+    const r = await runOverCap(GLOBAL_FETCH);
     expectStoppedAtCap(r);
+  }, 120_000);
+
+  it('through an HTTP proxy, with httpFetch', async () => {
+    const r = await runOverCap(HTTP_FETCH, 'http');
+    expectStoppedAtCap(r);
+  }, 120_000);
+
+  it('through an HTTP proxy, with the global fetch', async () => {
+    const r = await runOverCap(GLOBAL_FETCH, 'http');
+    expectStoppedAtCap(r);
+  }, 120_000);
+
+  it('through a SOCKS5 proxy, with httpFetch', async () => {
+    // The SOCKS proxy agent builds its own per-origin pools, which take none of the options the
+    // agent was built with. The cap has to hold there too.
+    const r = await runOverCap(HTTP_FETCH, 'socks5');
+    expectStoppedAtCap(r);
+  }, 120_000);
+
+  it('through a SOCKS5 proxy, with the global fetch', async () => {
+    const r = await runOverCap(GLOBAL_FETCH, 'socks5');
+    expectStoppedAtCap(r);
+  }, 120_000);
+
+  it('ends an over-cap body nobody is reading without taking the process down', async () => {
+    // The cap fires from the socket, whatever the consumer is doing: a response never read, a
+    // reader that took one chunk and went idle with the lock held, and a full read. The abort
+    // must reach each of them as a stream error, never as an uncaught throw, and the unread
+    // bodies must stop at the cap on the wire too.
+    const r = await runOverCap(`
+      const n = (globalThis.__n = (globalThis.__n ?? 0) + 1) % 3;
+      const res = await fetch('http://' + ipHost + '/');
+      if (n === 0) return 'unread';
+      if (n === 1) {
+        const reader = res.body.getReader();
+        await reader.read().catch(() => {});
+        await new Promise((r) => setTimeout(r, 1000));
+        return 'held';
+      }
+      await res.text().catch((err) => { throw err.cause; });
+    `, 'socks5');
+    expect(r.stderr).not.toContain('terminated');
+    expect(r.code, r.stderr.slice(-2000)).toBe(0);
+    const { errors, sent } = JSON.parse(r.stdout) as { errors: string[]; sent: number[] };
+    const fullRead = 'UND_ERR_RES_EXCEEDED_MAX_SIZE';
+    expect(errors).toEqual(['held', fullRead, 'unread', 'held', fullRead, 'unread', 'held', fullRead]);
+    expect(sent).toHaveLength(8);
+    for (const n of sent) expect(n).toBeLessThan(SENT_BOUND);
   }, 120_000);
 
   it('lets a model download inside withDownloadLimit pass the response cap', async () => {
@@ -222,23 +326,33 @@ describe('the response cap bounds what a compressed body can queue', () => {
 });
 
 describe('keepBodiesFlowing', () => {
-  it('hides pause() from the response stream but passes every chunk and abort through', () => {
+  function capture(): { fake: Dispatcher; handler: () => Dispatcher.DispatchHandler } {
     let seen: Dispatcher.DispatchHandler | undefined;
     const fake = {
       compose(interceptor: Dispatcher.DispatcherComposeInterceptor) {
         return { dispatch: interceptor((_opts, handler) => { seen = handler; return true; }) };
       },
     } as unknown as Dispatcher;
+    return { fake, handler: () => seen! };
+  }
 
-    const calls: string[] = [];
-    const controller: Dispatcher.DispatchController = {
+  function fakeController(calls: unknown[]): Dispatcher.DispatchController {
+    return {
       aborted: false,
       paused: false,
       reason: null,
-      abort: () => calls.push('abort'),
+      abort: (reason) => calls.push(reason instanceof Error ? (reason as Error & { code?: string }).code ?? reason.message : 'abort'),
       pause: () => calls.push('pause'),
       resume: () => calls.push('resume'),
     };
+  }
+
+  const req = { origin: 'http://x', path: '/', method: 'GET' } as const;
+
+  it('hides pause() from the response stream but passes every chunk and abort through', () => {
+    const { fake, handler } = capture();
+    const calls: unknown[] = [];
+    const controller = fakeController(calls);
     const chunks: string[] = [];
     // The response stream's reaction to a full buffer: ask the parser to pause.
     const inner: Dispatcher.DispatchHandler = {
@@ -248,13 +362,68 @@ describe('keepBodiesFlowing', () => {
         if (chunks.length === 2) c.abort(new Error('cap'));
       },
     };
-    keepBodiesFlowing(fake).dispatch({ origin: 'http://x', path: '/', method: 'GET' }, inner);
+    keepBodiesFlowing(fake, -1).dispatch(req, inner);
 
-    seen!.onResponseData!(controller, Buffer.from('a'));
-    seen!.onResponseData!(controller, Buffer.from('b'));
+    handler().onResponseData!(controller, Buffer.from('a'));
+    handler().onResponseData!(controller, Buffer.from('b'));
     expect(chunks).toEqual(['a', 'b']);
     // A paused parser is what the peer's close trips over; an abort (size cap, timeout) must
     // still reach the connection.
-    expect(calls).toEqual(['abort']);
+    expect(calls).toEqual(['cap']);
+  });
+
+  it('passes a response of exactly the bound and ends the next byte with the wire-cap error', () => {
+    const { fake, handler } = capture();
+    const calls: unknown[] = [];
+    const controller = fakeController(calls);
+    const chunks: string[] = [];
+    keepBodiesFlowing(fake, 4).dispatch(req, { onResponseData: (_c, chunk) => { chunks.push(String(chunk)); } });
+
+    handler().onResponseData!(controller, Buffer.from('ab'));
+    handler().onResponseData!(controller, Buffer.from('cd'));
+    expect(chunks).toEqual(['ab', 'cd']);
+    expect(calls).toEqual([]);
+
+    handler().onResponseData!(controller, Buffer.from('e'));
+    // `readCapped` maps this code to ResponseTooLargeError.
+    expect(calls).toEqual(['UND_ERR_RES_EXCEEDED_MAX_SIZE']);
+    // The over-cap chunk and anything the parser still hands over are dropped, not queued, and
+    // the connection is aborted only once.
+    handler().onResponseData!(controller, Buffer.from('fgh'));
+    expect(chunks).toEqual(['ab', 'cd']);
+    expect(calls).toHaveLength(1);
+  });
+
+  it('counts each request on its own', () => {
+    const { fake, handler } = capture();
+    const calls: unknown[] = [];
+    const flowingDispatcher = keepBodiesFlowing(fake, 3);
+    const chunks: string[] = [];
+    const inner: Dispatcher.DispatchHandler = { onResponseData: (_c, chunk) => { chunks.push(String(chunk)); } };
+
+    flowingDispatcher.dispatch(req, inner);
+    handler().onResponseData!(fakeController(calls), Buffer.from('abc'));
+    flowingDispatcher.dispatch(req, inner);
+    handler().onResponseData!(fakeController(calls), Buffer.from('def'));
+    expect(chunks).toEqual(['abc', 'def']);
+    expect(calls).toEqual([]);
+  });
+
+  it('treats only -1 as no bound: a bound of 0 ends the first byte', () => {
+    const { fake, handler } = capture();
+    const calls: unknown[] = [];
+    keepBodiesFlowing(fake, 0).dispatch(req, { onResponseData: () => { calls.push('data'); } });
+    handler().onResponseData!(fakeController(calls), Buffer.from('a'));
+    expect(calls).toEqual(['UND_ERR_RES_EXCEEDED_MAX_SIZE']);
+  });
+
+  it('applies no bound when the cap is off (-1)', () => {
+    const { fake, handler } = capture();
+    const calls: unknown[] = [];
+    let total = 0;
+    keepBodiesFlowing(fake, -1).dispatch(req, { onResponseData: (_c, chunk) => { total += chunk.length; } });
+    handler().onResponseData!(fakeController(calls), Buffer.alloc(1024 * 1024));
+    expect(total).toBe(1024 * 1024);
+    expect(calls).toEqual([]);
   });
 });

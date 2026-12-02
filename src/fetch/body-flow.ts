@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { getGlobalDispatcher, setGlobalDispatcher, type Dispatcher } from 'undici';
-import { createOutboundDispatcher, hasProxyDispatcher } from './proxy-dispatcher.js';
+import { Agent, errors, getGlobalDispatcher, setGlobalDispatcher, type Dispatcher } from 'undici';
+import { hasProxyDispatcher } from './proxy-dispatcher.js';
 import { maxWireBytes } from './read-capped.js';
 
 // undici 7's HTTP/1 client throws an uncatchable `assert(!this.paused)` from the socket 'end'
@@ -14,11 +14,11 @@ import { maxWireBytes } from './read-capped.js';
 //
 // The cost: a chunk the reader has not taken yet waits in memory, not in the socket. A gzip
 // body arrives faster than it decompresses, so `readCapped`, which counts decoded bytes, would
-// stop it only after hundreds of MB had queued. Every dispatcher this wraps therefore carries
-// `maxResponseSize` set to WIGOLO_MAX_RESPONSE_BYTES, which counts bytes on the wire, so one
-// response can hold at most the cap. The model downloads are larger than the cap; they run under
-// `withDownloadLimit` with their own bound. The embedding model streams to disk, so a disk that
-// falls behind the network now holds the backlog in memory, up to the file size.
+// stop it only after hundreds of MB had queued. The handler therefore also counts each
+// response's bytes as they come off the wire, before decompression, and ends the response once
+// they pass the bound. Counting here, not with the dispatcher's own `maxResponseSize`, keeps the
+// bound on every dispatcher this wraps: the SOCKS proxy agent builds its per-origin pools
+// without that option.
 //
 // Every dispatcher here is this package's, whose `compose` hands interceptors the
 // controller-based handler. Methods are bound to the original handler, which may keep state in
@@ -41,26 +41,46 @@ function withoutPause(controller: Dispatcher.DispatchController): Dispatcher.Dis
   return wrapped;
 }
 
-function keepReadingHandler(handler: Dispatcher.DispatchHandler): Dispatcher.DispatchHandler {
+/** `maxBytes` bounds this one response's wire bytes; -1 means no bound. */
+function keepReadingHandler(handler: Dispatcher.DispatchHandler, maxBytes: number): Dispatcher.DispatchHandler {
+  let received = 0;
+  let over = false;
   return new Proxy(handler, {
     get(target, key) {
       const value: unknown = Reflect.get(target, key, target);
       if (typeof value !== 'function') return value;
       if (key === 'onResponseData') {
-        return (controller: Dispatcher.DispatchController, chunk: Buffer) =>
+        return (controller: Dispatcher.DispatchController, chunk: Buffer) => {
+          // Chunks the parser hands over after the bound are dropped, never queued.
+          if (over) return;
+          received += chunk.length;
+          if (maxBytes >= 0 && received > maxBytes) {
+            over = true;
+            // The error the HTTP client raises for its own `maxResponseSize`, which `readCapped`
+            // reports as ResponseTooLargeError. The abort destroys the socket, so the parser
+            // stops before its next chunk.
+            controller.abort(new errors.ResponseExceededMaxSizeError());
+            return;
+          }
           value.call(target, withoutPause(controller), chunk);
+        };
       }
       return value.bind(target);
     },
   });
 }
 
-const keepReading: Dispatcher.DispatcherComposeInterceptor = (dispatch) => (opts, handler) =>
-  dispatch(opts, keepReadingHandler(handler));
+function flowing(dispatcher: Dispatcher, maxBytes: () => number): Dispatcher {
+  return dispatcher.compose((dispatch) => (opts, handler) =>
+    dispatch(opts, keepReadingHandler(handler, maxBytes())));
+}
 
-/** `dispatcher` with body backpressure turned off, so a peer close cannot crash the process. */
-export function keepBodiesFlowing(dispatcher: Dispatcher): Dispatcher {
-  return dispatcher.compose(keepReading);
+/**
+ * `dispatcher` with body backpressure turned off, so a peer close cannot crash the process, and
+ * each response bounded to `maxBytes` on the wire (-1 for no bound).
+ */
+export function keepBodiesFlowing(dispatcher: Dispatcher, maxBytes: number): Dispatcher {
+  return flowing(dispatcher, () => maxBytes);
 }
 
 /** Wire bytes one model download may take. The largest model file is about 133 MB. */
@@ -85,11 +105,9 @@ let installed = false;
  */
 export function installBodyFlowGlobally(): void {
   if (installed) return;
-  // An installed proxy dispatcher is already built with the wire cap.
-  const capped = hasProxyDispatcher() ? getGlobalDispatcher() : createOutboundDispatcher(maxWireBytes());
-  const forDownloads = keepBodiesFlowing(createOutboundDispatcher(DOWNLOAD_MAX_BYTES));
-  const routeDownloads: Dispatcher.DispatcherComposeInterceptor = (dispatch) => (opts, handler) =>
-    downloads.getStore() ? forDownloads.dispatch(opts, handler) : dispatch(opts, handler);
-  setGlobalDispatcher(keepBodiesFlowing(capped).compose(routeDownloads));
+  // Without a proxy the current global may be Node's built-in dispatcher, whose `compose` hands
+  // over a handler shape the wrapper does not take, so a new one replaces it.
+  const base = hasProxyDispatcher() ? getGlobalDispatcher() : new Agent();
+  setGlobalDispatcher(flowing(base, () => (downloads.getStore() ? DOWNLOAD_MAX_BYTES : maxWireBytes())));
   installed = true;
 }

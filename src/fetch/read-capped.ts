@@ -32,8 +32,8 @@ export function isResponseTooLarge(err: unknown): err is ResponseTooLargeError {
 }
 
 /**
- * The response cap as undici's `maxResponseSize`, which counts body bytes as they come off the
- * wire, before decompression. -1 means no cap.
+ * The response cap as a bound on body bytes off the wire, before decompression, for
+ * `keepBodiesFlowing`. -1 means no cap.
  */
 export function maxWireBytes(): number {
   const cap = getConfig().maxResponseBytes;

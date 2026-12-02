@@ -102,5 +102,5 @@ export function createPinnedAgent(hostname: string, addresses: ValidatedAddress[
   } as unknown as buildConnector.BuildOptions;
   // Bodies flow without backpressure, so the cap has to count wire bytes: `readCapped` counts
   // decoded ones, and compressed bytes would queue unread until those reached the cap.
-  return keepBodiesFlowing(new Agent({ connect, maxResponseSize: maxWireBytes() }));
+  return keepBodiesFlowing(new Agent({ connect }), maxWireBytes());
 }

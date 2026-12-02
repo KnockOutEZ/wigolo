@@ -4,7 +4,6 @@ import type { AddressInfo } from 'node:net';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { resetConfig } from '../../../src/config.js';
 import {
-  createOutboundDispatcher,
   hasProxyDispatcher,
   installProxyDispatcher,
   resetProxyDispatcher,
@@ -59,14 +58,8 @@ function stop(server: Server): Promise<void> {
 beforeEach(async () => {
   clearProxyEnv();
   seen = [];
-  origin = createServer((req, res) => {
+  origin = createServer((_req, res) => {
     res.writeHead(200, { 'content-type': 'text/plain' });
-    // 1 MB, chunked: no content-length for an early check to catch.
-    if (req.url === '/big') {
-      for (let i = 0; i < 16; i++) res.write(Buffer.alloc(64 * 1024, 'x'));
-      res.end();
-      return;
-    }
     res.end('origin-ok');
   });
   const originPort = await listen(origin);
@@ -84,7 +77,6 @@ beforeEach(async () => {
     socket.pipe(upstream);
     upstream.pipe(socket);
     upstream.on('error', () => socket.destroy());
-    socket.on('error', () => upstream.destroy());
   });
   const proxyPort = await listen(proxy);
 
@@ -120,29 +112,6 @@ describe('proxy dispatcher', () => {
 
     expect(result.html).toBe('origin-ok');
     expect(seen).toHaveLength(1);
-  });
-
-  it('bounds each proxied response on the wire by the response cap', async () => {
-    // Bodies flow without backpressure, so the cap must hold on the wire for proxy hops too.
-    process.env.WIGOLO_MAX_RESPONSE_BYTES = String(64 * 1024);
-    resetConfig();
-    try {
-      installProxyDispatcher();
-      const big = 'http://does-not-resolve.wigolo-test.invalid/big';
-
-      const capped = await fetch(big).then((r) => r.arrayBuffer()).catch((e: unknown) => e);
-      expect((capped as Error & { cause?: { code?: string } }).cause?.code).toBe('UND_ERR_RES_EXCEEDED_MAX_SIZE');
-
-      // A download's own dispatcher keeps the proxy and takes its own bound.
-      const res = await fetch(big, { dispatcher: createOutboundDispatcher(-1) } as RequestInit);
-      expect((await res.arrayBuffer()).byteLength).toBe(1024 * 1024);
-      expect(seen).toEqual([
-        'connect does-not-resolve.wigolo-test.invalid:80',
-        'connect does-not-resolve.wigolo-test.invalid:80',
-      ]);
-    } finally {
-      delete process.env.WIGOLO_MAX_RESPONSE_BYTES;
-    }
   });
 
   it('reports no proxy when neither PROXY_URL nor the environment is set', () => {
