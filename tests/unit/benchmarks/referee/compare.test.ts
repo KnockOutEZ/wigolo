@@ -5,6 +5,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { compareReports, formatTable } from '../../../../benchmarks/referee/compare.js';
+import { METRICS } from '../../../../benchmarks/referee/gates.js';
 import type { Report } from '../../../../benchmarks/referee/types.js';
 
 const report = (over: Partial<Report['summary']> = {}, set = 'toy'): Report => ({
@@ -31,10 +32,10 @@ const run = (a: string, b: string) =>
   });
 
 describe('compareReports', () => {
-  it('marks a worse gated metric as a regression so a before/after claim cannot hide it', () => {
-    const c = compareReports(report(), report({ passed: 3, failed: 1 }));
+  it('marks a gated metric worse than its tolerance as a regression so a before/after claim cannot hide it', () => {
+    const c = compareReports(report({ total: 10, passed: 10 }), report({ total: 10, passed: 6, failed: 4 }));
     const passed = c.rows.find((r) => r.metric === 'summary.passed')!;
-    expect(passed).toMatchObject({ a: 4, b: 3, delta: -1, mark: 'regression' });
+    expect(passed).toMatchObject({ a: 10, b: 6, delta: -4, mark: 'regression' });
     expect(c.failed).toBe(true);
   });
 
@@ -67,11 +68,88 @@ describe('compareReports', () => {
   });
 });
 
+const withMetric = (metric: string, value: number): Report => {
+  const r = report();
+  (r.summary as Record<string, number>)[metric.replace(/^summary\./, '')] = value;
+  return r;
+};
+const rowFor = (metric: string, a: number, b: number) => {
+  const c = compareReports(withMetric(metric, a), withMetric(metric, b));
+  return { row: c.rows.find((r) => r.metric === metric)!, failed: c.failed };
+};
+const gated = Object.entries(METRICS).filter(([, rule]) => rule.gate);
+
+describe('compare tolerances', () => {
+  it('gives every gated metric a tolerance with a written source, so no gate trips on unexplained slack', () => {
+    expect(gated.length).toBeGreaterThan(0);
+    for (const [metric, rule] of gated) {
+      if (!rule.gate) continue;
+      expect(rule.tolerance.amount, metric).toBeGreaterThanOrEqual(0);
+      expect(rule.tolerance.source.length, metric).toBeGreaterThan(20);
+    }
+  });
+
+  it('passes two installs of one version 1,157 bytes apart, the spread seen between two installs of 0.3.4', () => {
+    const { row, failed } = rowFor('summary.size.installBytes', 754755493, 754755493 + 1157);
+    expect(row).toMatchObject({ delta: 1157, mark: 'within tolerance' });
+    expect(failed).toBe(false);
+  });
+
+  it('still fails an install size change well past its tolerance, so the gate keeps its teeth', () => {
+    const { row, failed } = rowFor('summary.size.installBytes', 754755493, 754755493 + 10_000_000);
+    expect(row.mark).toBe('regression');
+    expect(failed).toBe(true);
+  });
+
+  it('passes each gated number worse by exactly its tolerance and fails it one worse than that', () => {
+    const counts = gated.filter(([, rule]) => rule.gate && rule.tolerance.amount > 0);
+    expect(counts.map(([m]) => m)).toContain('summary.searchqa.found');
+    for (const [metric, rule] of counts) {
+      if (!rule.gate) continue;
+      const t = rule.tolerance.amount;
+      const sign = rule.direction === 'higher-better' ? -1 : 1;
+      const base = 50;
+      const atEdge = rowFor(metric, base, base + sign * t);
+      expect(atEdge.row.mark, metric).toBe('within tolerance');
+      expect(atEdge.failed, metric).toBe(false);
+      const past = rowFor(metric, base, base + sign * (t + 1));
+      expect(past.row.mark, metric).toBe('regression');
+      expect(past.failed, metric).toBe(true);
+    }
+  });
+
+  it('keeps the honesty counts exact: one more off-topic set or wrong page claimed as success fails', () => {
+    for (const metric of ['summary.offtopic.offTopic', 'summary.fetch.wrongAsSuccess']) {
+      const rule = METRICS[metric];
+      expect(rule.gate && rule.tolerance, metric).toMatchObject({ amount: 0 });
+      const { row, failed } = rowFor(metric, 0, 1);
+      expect(row.mark, metric).toBe('regression');
+      expect(failed, metric).toBe(true);
+    }
+  });
+
+  it('keeps leftover processes exact, since one leftover process is a defect and not run-to-run noise', () => {
+    const { row, failed } = rowFor('summary.runtime.leftoverProcesses', 0, 1);
+    expect(row.mark).toBe('regression');
+    expect(failed).toBe(true);
+  });
+
+  it('does not apply a tolerance to a gated metric missing from one side', () => {
+    const b = report();
+    delete (b.summary as Partial<Report['summary']>).passed;
+    expect(compareReports(report(), b).failed).toBe(true);
+  });
+
+  it('marks a better value as an improvement, never as within tolerance', () => {
+    expect(rowFor('summary.searchqa.found', 10, 11).row.mark).toBe('improvement');
+  });
+});
+
 describe('referee:compare CLI', () => {
   it('prints both values and the delta, exits 1 on a gated regression', () => {
-    const r = run(write('a1', report()), write('b1', report({ passed: 3, failed: 1 })));
-    expect(r.stdout).toMatch(/summary\.passed\s+4\s+3\s+-1\s+REGRESSION \(gate\)/);
-    expect(r.stdout).toMatch(/summary\.failed\s+0\s+1\s+\+1/);
+    const r = run(write('a1', report({ total: 10, passed: 10 })), write('b1', report({ total: 10, passed: 6, failed: 4 })));
+    expect(r.stdout).toMatch(/summary\.passed\s+10\s+6\s+-4\s+REGRESSION \(gate\)/);
+    expect(r.stdout).toMatch(/summary\.failed\s+0\s+4\s+\+4\s+REGRESSION \(gate\)/);
     expect(r.status).toBe(1);
   }, 30000);
 
@@ -89,6 +167,14 @@ describe('referee:compare CLI', () => {
   it('treats valid JSON that is not a report as bad input, not a pass', () => {
     expect(run(write('a4', {}), write('b4', {})).status).toBe(2);
     expect(run(write('a5', report()), write('b5', [])).status).toBe(2);
+  }, 30000);
+
+  it('prints "within tolerance" and exits 0 for a gated change inside its tolerance', () => {
+    const a = withMetric('summary.size.installBytes', 754755493);
+    const b = withMetric('summary.size.installBytes', 754755493 + 1157);
+    const r = run(write('a7', a), write('b7', b));
+    expect(r.stdout).toMatch(/summary\.size\.installBytes\s+754755493\s+754756650\s+\+1157\s+within tolerance/);
+    expect(r.status).toBe(0);
   }, 30000);
 
   it('prints delta 0 and no mark for equal values', () => {

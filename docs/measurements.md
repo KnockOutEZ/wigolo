@@ -275,7 +275,7 @@ No search failed outright on any machine.
 
 ## Compare two reports
 
-**What it does.** Puts the numbers of two reports side by side and marks each change as a regression or an improvement. Use it to compare a new build with the 0.3.4 baseline from the same machine type.
+**What it does.** Puts the numbers of two reports side by side and marks each change as a regression, within tolerance, or an improvement. Use it to compare a new build with the 0.3.4 baseline from the same machine type.
 
 ```bash
 npm run referee:compare -- benchmarks/referee/reports/0.3.4/macos-arm64-dev/fetch-docs-news.report.json benchmarks/referee/runs/RUN_ID
@@ -285,9 +285,21 @@ Replace `RUN_ID` with the run folder name the run printed on its last line.
 
 Each argument is a `report.json` file or a run folder. It takes a second and downloads nothing. It warns when the two reports come from different sets.
 
-Some numbers are gates: if one of them gets worse, or is missing from one side, the command exits 1. The gates are tasks passed and failed, `fetch.correct`, `fetch.wrongAsSuccess`, `offtopic.offTopic`, `searchqa.found`, `runtime.leftoverProcesses` and `size.installBytes`. Every other number is shown and marked but does not change the exit code. Timings are not gated.
+Some numbers are gates: if one of them gets worse by more than its tolerance, or is missing from one side, the command exits 1. A gated number that got worse by no more than its tolerance is marked `within tolerance` and does not change the exit code. Every other number is shown and marked but does not change the exit code. Timings are not gated.
 
-**Limits.** Compare marks any change, however small, so a gated number can exit 1 with no change in wigolo. A gated count that moves by one on a live set exits 1. The size gate is byte-exact: two installs of the same 0.3.4 on the same Mac differed by 1,157 bytes, and comparing them exited 1. Look at the size of a change, not only the mark. Two runs of the same build also differ in their timings, and compare marks those changes too. Read a change against the limits of that number before calling it a regression. It does not check that the two reports come from the same machine.
+Each tolerance is the largest change seen between two runs of one build on one machine. The runs were of the published 0.3.5 on 2026-12-02: set runs, `referee:size` and `referee:runtime` on the developer Mac, twice each, and two runs each of the `search-qa` and `off-topic` sets on the manual CI workflow (runs 46784159699 and 46784177050 for `search-qa`, 46784195246 and 46784215523 for `off-topic`). The gate list in [`benchmarks/referee/gates.ts`](../benchmarks/referee/gates.ts) records each one with its source.
+
+| Gate | Tolerance | Source |
+| --- | --- | --- |
+| Tasks passed, tasks failed | 3 | CI Ubuntu `search-qa` passed 97 and 94. Every other set moved by 0 or 1. |
+| `fetch.correct` | 1 | Developer Mac: `fetch-docs-news` 15 and 14, `fetch-apps-shops` 14 and 15. |
+| `searchqa.found` | 11 | CI Ubuntu found 14 and 3, with the same search engine answering nearly every question in both runs. CI macOS 8 and 5, CI Windows 3 and 5, developer Mac 0 and 0. |
+| `size.installBytes` | 2,972 bytes | Two installs of 0.3.5 on the developer Mac: 754,806,244 and 754,809,216 bytes. Two installs of 0.3.4 differed by 1,157 bytes. |
+| `fetch.wrongAsSuccess` | 0 | Kept exact: a wrong page returned as a success is never noise. It did not move between runs. |
+| `offtopic.offTopic` | 0 | Kept exact: an off-topic set returned as results is never noise. It was 0 in every run. |
+| `runtime.leftoverProcesses` | 0 | Kept exact: a process left running is a defect. It was 0 in every run. |
+
+**Limits.** A tolerance comes from two runs, not from many, so a change just outside it can still be noise, and a real change inside it is hidden. The `searchqa.found` tolerance is wide: while search engines answer different machines differently, compare cannot tell a drop of up to 11 found questions from noise. Two runs of the same build also differ in their timings, and compare marks those changes too. Read a change against the limits of that number before calling it a regression. It does not check that the two reports come from the same machine.
 
 ## The manual CI workflow
 

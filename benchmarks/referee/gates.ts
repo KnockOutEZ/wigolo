@@ -1,30 +1,61 @@
 export type Direction = 'higher-better' | 'lower-better';
 
-export interface MetricRule {
-  direction: Direction;
-  /** A worse gated metric makes `referee:compare` exit 1. */
-  gate: boolean;
+/** How much worse a gated metric may get before compare calls it a regression, and the reruns that number came from. */
+export interface Tolerance {
+  amount: number;
+  source: string;
 }
+
+/** A gated metric worse by more than its tolerance makes `referee:compare` exit 1. */
+export type MetricRule =
+  | { direction: Direction; gate: true; tolerance: Tolerance }
+  | { direction: Direction; gate: false };
+
+// Tolerances are the largest change seen between two runs of one build (0.3.5) on one machine, recorded 2026-12-02:
+// set runs and referee:size/runtime on a developer Mac, and two runs of the manual Referee workflow per set on CI.
+const TASKS: Tolerance = {
+  amount: 3,
+  source: 'search-qa on CI Ubuntu passed 97 and 94 (runs 46784159699, 46784177050); other sets moved by 0 or 1',
+};
 
 /** Keyed by dotted path into the report. Adding a metric later is one line. */
 export const METRICS: Record<string, MetricRule> = {
-  'summary.passed': { direction: 'higher-better', gate: true },
-  'summary.failed': { direction: 'lower-better', gate: true },
+  'summary.passed': { direction: 'higher-better', gate: true, tolerance: TASKS },
+  'summary.failed': { direction: 'lower-better', gate: true, tolerance: TASKS },
   'summary.total': { direction: 'higher-better', gate: false },
   'summary.durationMs': { direction: 'lower-better', gate: false },
-  'summary.fetch.wrongAsSuccess': { direction: 'lower-better', gate: true },
-  'summary.fetch.correct': { direction: 'higher-better', gate: true },
+  'summary.fetch.wrongAsSuccess': {
+    direction: 'lower-better',
+    gate: true,
+    tolerance: { amount: 0, source: 'honesty count, kept exact; it did not move between runs' },
+  },
+  'summary.fetch.correct': {
+    direction: 'higher-better',
+    gate: true,
+    tolerance: { amount: 1, source: 'developer Mac: fetch-docs-news 15 and 14, fetch-apps-shops 14 and 15' },
+  },
   'summary.fetch.partial': { direction: 'higher-better', gate: false },
   'summary.fetch.honestFailure': { direction: 'lower-better', gate: false },
   'summary.fetch.challengeHonest': { direction: 'lower-better', gate: false },
   'summary.fetch.medianMs': { direction: 'lower-better', gate: false },
   'summary.fetch.p95Ms': { direction: 'lower-better', gate: false },
-  'summary.offtopic.offTopic': { direction: 'lower-better', gate: true },
+  'summary.offtopic.offTopic': {
+    direction: 'lower-better',
+    gate: true,
+    tolerance: { amount: 0, source: 'honesty count, kept exact; it was 0 in every run' },
+  },
   'summary.offtopic.onTopic': { direction: 'higher-better', gate: false },
   'summary.offtopic.unjudged': { direction: 'lower-better', gate: false },
   'summary.offtopic.noResults': { direction: 'lower-better', gate: false },
   'summary.offtopic.failed': { direction: 'lower-better', gate: false },
-  'summary.searchqa.found': { direction: 'higher-better', gate: true },
+  'summary.searchqa.found': {
+    direction: 'higher-better',
+    gate: true,
+    tolerance: {
+      amount: 11,
+      source: 'CI Ubuntu found 14 and 3 with the same engine answering (runs 46784159699, 46784177050); macOS 8 and 5',
+    },
+  },
   'summary.searchqa.foundUpperBound': { direction: 'higher-better', gate: false },
   'summary.searchqa.notFound': { direction: 'lower-better', gate: false },
   'summary.searchqa.failed': { direction: 'lower-better', gate: false },
@@ -32,9 +63,13 @@ export const METRICS: Record<string, MetricRule> = {
   'summary.searchqa.engineWarnings': { direction: 'lower-better', gate: false },
   'summary.searchqa.medianMs': { direction: 'lower-better', gate: false },
   'summary.searchqa.p95Ms': { direction: 'lower-better', gate: false },
-  // Runtime (referee:runtime). Compare flags any worse delta, and search memory and first-fetch time moved ~25% between
-  // runs of one build (version memory ~4%), so only the exact count is gated until compare supports thresholds.
-  'summary.runtime.leftoverProcesses': { direction: 'lower-better', gate: true },
+  // Runtime (referee:runtime). Search memory and first-fetch time moved ~25% between runs of one build (version memory
+  // ~4%), so only the exact count is gated.
+  'summary.runtime.leftoverProcesses': {
+    direction: 'lower-better',
+    gate: true,
+    tolerance: { amount: 0, source: 'exact: a leftover process is a defect; it was 0 in every run' },
+  },
   'summary.runtime.versionPeakRssBytes': { direction: 'lower-better', gate: false },
   'summary.runtime.fetchPeakRssBytes': { direction: 'lower-better', gate: false },
   'summary.runtime.fetchChildRssBytes': { direction: 'lower-better', gate: false },
@@ -44,7 +79,11 @@ export const METRICS: Record<string, MetricRule> = {
   'summary.runtime.warmFetchMs': { direction: 'lower-better', gate: false },
   'summary.runtime.exitLagMs': { direction: 'lower-better', gate: false },
   // Size (referee:size). Install size is the Phase 2 target; timings depend on the network, so only bytes are gated.
-  'summary.size.installBytes': { direction: 'lower-better', gate: true },
+  'summary.size.installBytes': {
+    direction: 'lower-better',
+    gate: true,
+    tolerance: { amount: 2972, source: 'two installs of 0.3.5 on one Mac: 754806244 and 754809216 bytes (0.3.4: 1157)' },
+  },
   'summary.size.tarballBytes': { direction: 'lower-better', gate: false },
   'summary.size.installMs': { direction: 'lower-better', gate: false },
   'summary.size.packageCount': { direction: 'lower-better', gate: false },

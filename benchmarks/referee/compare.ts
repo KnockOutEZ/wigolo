@@ -8,14 +8,14 @@ export interface Row {
   a?: number;
   b?: number;
   delta?: number;
-  mark: 'regression' | 'improvement' | '';
+  mark: 'regression' | 'within tolerance' | 'improvement' | '';
   gated: boolean;
 }
 
 export interface Comparison {
   rows: Row[];
   warnings: string[];
-  /** True when a gated metric got worse, or is missing from one side. */
+  /** True when a gated metric got worse by more than its tolerance, or is missing from one side. */
   failed: boolean;
 }
 
@@ -56,6 +56,9 @@ export function compareReports(a: Report, b: Report): Comparison {
     const delta = y - x;
     const worse = rule && (rule.direction === 'higher-better' ? delta < 0 : delta > 0);
     const better = rule && (rule.direction === 'higher-better' ? delta > 0 : delta < 0);
+    if (worse && rule.gate && Math.abs(delta) <= rule.tolerance.amount) {
+      return [{ metric, a: x, b: y, delta, mark: 'within tolerance', gated }];
+    }
     return [{ metric, a: x, b: y, delta, mark: worse ? 'regression' : better ? 'improvement' : '', gated }];
   });
   return { rows, warnings, failed: rows.some((r) => r.gated && r.mark === 'regression') };
