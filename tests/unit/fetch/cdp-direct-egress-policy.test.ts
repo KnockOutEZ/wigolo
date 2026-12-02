@@ -3,7 +3,6 @@ import { resetConfig } from '../../../src/config.js';
 import {
   cdpDirectFetch,
   _setCdpDirectFetchDepsForTests,
-  _setProcessKillForTests,
   type CdpDirectFetchDeps,
   type CdpTransport,
 } from '../../../src/fetch/cdp-direct.js';
@@ -50,14 +49,19 @@ function harness(h: Harness): CdpDirectFetchDeps {
     close: vi.fn(async () => {}),
   };
   return {
-    resolveChrome: () => '/fake/chrome',
-    spawn: (_cmd, args) => {
-      h.spawnedArgs = args;
-      return { pid: 4242, on: vi.fn(), kill: vi.fn(), exitCode: 0, signalCode: null } as never;
+    launch: async (opts) => {
+      h.spawnedArgs = opts.args ?? [];
+      return {
+        ok: true,
+        chrome: {
+          pid: 4242,
+          cdpUrl: 'http://127.0.0.1:45123',
+          wsEndpoint: 'ws://127.0.0.1:45123/devtools/browser/fake',
+          profileDir: '/tmp/wigolo-installed-chrome-fake',
+          close: async () => {},
+        },
+      };
     },
-    isReachable: async () => true,
-    mkdtemp: async (p: string) => p + 'tmp',
-    rm: async () => {},
     connectTransport: async () => transport,
   };
 }
@@ -66,13 +70,13 @@ describe('cdp-direct honours the configured egress policy (H1)', () => {
   let h: Harness;
   beforeEach(() => {
     h = { spawnedArgs: [], navigatedTo: [], locationHref: 'https://example.com/' };
-    _setProcessKillForTests(() => {});
     _setCdpDirectFetchDepsForTests(harness(h));
+    process.env.WIGOLO_BROWSER_CHANNEL = 'chrome';
     resetConfig();
   });
   afterEach(() => {
     _setCdpDirectFetchDepsForTests(undefined);
-    _setProcessKillForTests(undefined);
+    delete process.env.WIGOLO_BROWSER_CHANNEL;
     delete process.env.USE_PROXY;
     delete process.env.PROXY_URL;
     resetConfig();
@@ -113,13 +117,13 @@ describe('cdp-direct guards the POST-redirect landing url (H2)', () => {
   let h: Harness;
   beforeEach(() => {
     h = { spawnedArgs: [], navigatedTo: [], locationHref: 'https://example.com/' };
-    _setProcessKillForTests(() => {});
     _setCdpDirectFetchDepsForTests(harness(h));
+    process.env.WIGOLO_BROWSER_CHANNEL = 'chrome';
     resetConfig();
   });
   afterEach(() => {
     _setCdpDirectFetchDepsForTests(undefined);
-    _setProcessKillForTests(undefined);
+    delete process.env.WIGOLO_BROWSER_CHANNEL;
     resetConfig();
   });
 

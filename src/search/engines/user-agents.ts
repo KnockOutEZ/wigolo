@@ -1,6 +1,6 @@
 // Shared rotating browser user-agent pool for HTML-scraping search engines.
 //
-// WHY: engines that scrape HTML (bing, duckduckgo, mojeek) get blocked with a
+// WHY: engines that scrape HTML (duckduckgo, mojeek) get blocked with a
 // 403 on IP/fingerprint reputation. A single hardcoded user agent has no way
 // to recover; presenting a DIFFERENT browser fingerprint on retry clears many
 // transient blocks. This pool is shared and applied by error class (403 /

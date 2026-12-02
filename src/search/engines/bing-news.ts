@@ -2,9 +2,23 @@ import { parseHTML } from 'linkedom';
 import type { SearchEngine, SearchEngineOptions, RawSearchResult } from '../../types.js';
 import { decodeBingTrackerUrl } from './bing.js';
 import { createLogger } from '../../logger.js';
+import { EngineSession } from '../../fetch/tls-session.js';
 import { engineHttpError } from '../core/engine-base.js';
 
 const log = createLogger('search');
+
+/** Same measured identity as the Bing engine (see bing.ts), in its own session. */
+const bingNewsSession = new EngineSession({
+  engine: 'bing_news',
+  browser: 'chrome_142',
+  os: 'windows',
+  warmupUrl: 'https://www.bing.com/',
+  headers: { 'Accept-Language': 'en-US,en;q=0.9' },
+});
+
+export function _resetBingNewsSessionForTests(): Promise<void> {
+  return bingNewsSession.discard();
+}
 
 // Same relative-time fallback we use for the general engine. Bing news cards
 // usually carry an explicit timestamp in .news_dt, but the snippet preamble
@@ -66,9 +80,9 @@ export class BingNewsEngine implements SearchEngine {
       filters: 'tnews',
       form: 'YFNR', // news-specific form id surfaces the .news-card layout
     });
-    // See BingEngine: pin market + UI language to English by default so a
-    // non-US IP does not return locale-mixed results. Regional intent still
-    // arrives via `country` (→ cc) which takes precedence over the default.
+    // Pin market + UI language to English by default so a non-US IP does not
+    // return locale-mixed results. Regional intent still arrives via `country`
+    // (→ cc) which takes precedence over the default.
     if (options.country) {
       params.set('cc', options.country.toLowerCase());
     } else {
@@ -79,17 +93,14 @@ export class BingNewsEngine implements SearchEngine {
 
     log.debug('scraping bing news', { query });
 
-    const response = await fetch(url, {
-      signal: AbortSignal.timeout(timeoutMs),
-      headers: {
-        'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
-        'Accept-Language': options.language ?? 'en-US,en;q=0.9',
-      },
+    const response = await bingNewsSession.fetch(url, {
+      timeoutMs,
+      headers: { 'Accept-Language': options.language ?? 'en-US,en;q=0.9' },
     });
 
-    if (!response.ok) throw engineHttpError('Bing News', response);
+    if (response.status < 200 || response.status >= 300) throw engineHttpError('Bing News', response);
 
-    const html = await response.text();
+    const html = response.text;
     return this.parseResults(html, maxResults);
   }
 

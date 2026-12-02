@@ -172,11 +172,23 @@ export function parseRetryAfter(value: string | null, now = Date.now()): number 
   return Number.isFinite(at) ? Math.max(0, at - now) : undefined;
 }
 
+/** Response headers as a fetch `Headers`, or as the engine session's record of lower-cased names. */
+type ResponseHeaders = Pick<Headers, 'get'> | Record<string, string>;
+
+function retryAfterHeader(headers: ResponseHeaders | undefined): string | null {
+  if (!headers) return null;
+  if (typeof headers.get === 'function') return (headers as Pick<Headers, 'get'>).get('retry-after');
+  return (headers as Record<string, string>)['retry-after'] ?? null;
+}
+
 /** The error an engine throws for a non-OK response. It carries the response's
  * `Retry-After`, so the ledger rests the engine exactly as long as it asked. */
-export function engineHttpError(label: string, response: Response): Error & { retryAfterMs?: number } {
+export function engineHttpError(
+  label: string,
+  response: { status: number; headers?: ResponseHeaders },
+): Error & { retryAfterMs?: number } {
   // Test doubles and some transports hand back a response with no headers object.
-  const retryAfterMs = parseRetryAfter(response.headers?.get?.('retry-after') ?? null);
+  const retryAfterMs = parseRetryAfter(retryAfterHeader(response.headers));
   return Object.assign(new Error(`${label} returned ${response.status}`), retryAfterMs !== undefined ? { retryAfterMs } : {});
 }
 

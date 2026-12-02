@@ -292,5 +292,8 @@ describe('failure reasons recorded in the ledger', () => {
     expect(parseRetryAfter(null, now)).toBeUndefined();
     const res = new Response('', { status: 503, headers: { 'Retry-After': '45' } });
     expect(classifyEngineFailure(engineHttpError('Bing', res))).toEqual({ reason: 'error', retryAfterMs: 45_000 });
+    // The engine session (Bing) hands back headers as a record of lower-cased names.
+    const session = { status: 429, headers: { 'retry-after': '120' } };
+    expect(classifyEngineFailure(engineHttpError('Bing', session))).toEqual({ reason: 'rate-limit', retryAfterMs: 120_000 });
   });
 });

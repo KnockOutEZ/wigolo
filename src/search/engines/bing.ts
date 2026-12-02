@@ -1,10 +1,31 @@
 import { parseHTML } from 'linkedom';
 import type { SearchEngine, SearchEngineOptions, RawSearchResult } from '../../types.js';
 import { createLogger } from '../../logger.js';
-import { nextUserAgent, isBlockedError } from './user-agents.js';
+import { EngineSession } from '../../fetch/tls-session.js';
 import { engineHttpError } from '../core/engine-base.js';
 
 const log = createLogger('search');
+
+/**
+ * One browser identity for every Bing request in the process, shared by all
+ * BingEngine instances. Measured from a developer machine: the Windows Chrome
+ * profile in one session, warmed by a home-page visit and kept across queries,
+ * got on-topic results for 20 of 20 probe queries. The macOS profile got 4 of
+ * 20, and a fresh session per request got unrelated pages from the second
+ * query on. Bing never shows a challenge for this; it serves unrelated results.
+ */
+const bingSession = new EngineSession({
+  engine: 'bing',
+  browser: 'chrome_142',
+  os: 'windows',
+  warmupUrl: 'https://www.bing.com/',
+  // The warm-up visit carries it too, as in the measured shape; a query's own language overrides it.
+  headers: { 'Accept-Language': 'en-US,en;q=0.9' },
+});
+
+export function _resetBingSessionForTests(): Promise<void> {
+  return bingSession.discard();
+}
 
 export function decodeBingTrackerUrl(href: string): string {
   let u: URL;
@@ -64,45 +85,28 @@ function parseDateFromSnippet(snippet: string): string | undefined {
 
 export class BingEngine implements SearchEngine {
   name = 'bing';
-  private userAgent = nextUserAgent();
-
-  onRetry(_attempt: number, lastError: unknown): void {
-    if (isBlockedError(lastError)) this.userAgent = nextUserAgent(this.userAgent);
-  }
 
   async search(query: string, options: SearchEngineOptions = {}): Promise<RawSearchResult[]> {
     const timeoutMs = options.timeoutMs ?? 10000;
     const maxResults = options.maxResults ?? 10;
 
-    const params = new URLSearchParams({ q: query });
-    if (options.country) {
-      params.set('cc', options.country.toLowerCase());
-    } else {
-      // Bing geolocates by IP; with no explicit market a query from a non-US IP
-      // returns locale-mixed results (e.g. Chinese React docs for an English
-      // query out of a South-Asian IP). Accept-Language alone does not override
-      // Bing's market. Pin market + UI language to English to match wigolo's
-      // English-first default (see Accept-Language below). An explicit `country`
-      // opts back into regional results.
-      params.set('mkt', 'en-US');
-      params.set('setlang', 'en');
-    }
+    // The measured on-topic shape: English UI, form=QBRE, and no market or
+    // result-count parameter. A United States country is that same shape.
+    const params = new URLSearchParams({ q: query, setlang: 'en', form: 'QBRE' });
+    const country = options.country?.toLowerCase();
+    if (country && country !== 'us') params.set('cc', country);
     const url = `https://www.bing.com/search?${params}`;
 
     log.debug('scraping bing', { query });
 
-    const response = await fetch(url, {
-      signal: AbortSignal.timeout(timeoutMs),
-      headers: {
-        'User-Agent': this.userAgent,
-        'Accept-Language': options.language ?? 'en-US,en;q=0.9',
-      },
+    const response = await bingSession.fetch(url, {
+      timeoutMs,
+      headers: { 'Accept-Language': options.language ?? 'en-US,en;q=0.9' },
     });
 
-    if (!response.ok) throw engineHttpError('Bing', response);
+    if (response.status < 200 || response.status >= 300) throw engineHttpError('Bing', response);
 
-    const html = await response.text();
-    return this.parseResults(html, maxResults);
+    return this.parseResults(response.text, maxResults);
   }
 
   parseResults(html: string, maxResults: number): RawSearchResult[] {
