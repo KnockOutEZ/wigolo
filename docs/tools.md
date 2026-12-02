@@ -4,19 +4,20 @@ wigolo exposes ten tools. They're the same tools everywhere — MCP (stdio or HT
 
 **Cache first.** Every fetched, crawled, or searched page lands in the local knowledge cache. The `cache` tool answers from disk instantly and free — check it before going to the network, and expect repeat questions in a session to get cheaper as the cache warms.
 
-Common knobs shared by most tools: `max_tokens_out` (token-budget cap on total output, cl100k-base counting), `include_full_markdown` (multi-result tools return evidence excerpts by default; set `true` for full bodies), `citation_format` (`numbered` inline `[N]` markers, `json` for a `citations[]` array, or `anthropic_tags`), and `force_refresh` (skip all caches, go to the network).
+Common knobs shared by most tools: `max_tokens_out` (token-budget cap on total output, cl100k-base counting), `include_full_markdown` (`true` returns full page bodies; `fetch` and `crawl` default to `true`, `find_similar`, `research` and `agent` return evidence excerpts unless it is set, and on `search` it also reads the result pages), `citation_format` (`numbered` inline `[N]` markers, `json` for a `citations[]` array, or `anthropic_tags`), and `force_refresh` (skip all caches, go to the network).
 
 ---
 
 ## search
 
-Multi-engine web search: query variants dispatched in parallel across direct engine adapters, fused with reciprocal-rank fusion, reranked by the on-device ML reranker, and enriched with extracted page content. Returns scored evidence with citations rather than bare links.
+Multi-engine web search: query variants dispatched in parallel across direct engine adapters, fused with reciprocal-rank fusion, and reranked by the on-device ML reranker. A search returns title, URL and snippet for each result and does not open the result pages. Set `include_content: true` to read the pages as well and get scored evidence excerpts with citations.
 
 | Param | Type | Notes |
 | --- | --- | --- |
 | `query` | string \| string[] | Array form runs variants in parallel, dedupes, reranks together. |
 | `max_results` | number | Default 5, max 20. |
-| `max_fetches` | number | Cap content enrichment to the top N results. |
+| `include_content` | boolean | Default `false`. `true` reads the result pages and returns `evidence[]` and `citations[]` from their text. `format: "answer"` / `"stream_answer"`, `include_full_markdown: true` and `search_depth: "deep"` read them unless this is `false`. `search_depth: "fast"` and `category: "images"` never read pages. |
+| `max_fetches` | number | With `include_content`, read only the top N result pages. |
 | `category` | enum | `general`, `news`, `code`, `docs`, `papers`, `images`. |
 | `search_engines` | string[] | Run only these engines. The only way to run opt-in engines such as `mojeek` and `marginalia` ([list](./configuration.md#default-and-opt-in-engines)). A list with no recognized engine name runs the default engines, which never include opt-in ones. |
 | `include_domains` / `exclude_domains` | string[] | Domain allow/deny lists. |
@@ -24,7 +25,7 @@ Multi-engine web search: query variants dispatched in parallel across direct eng
 | `from_date` / `to_date` | string | Strict ISO date bounds (pair with a date-aware category). |
 | `exact_match` | boolean | Quoted-phrase semantics; non-matching results dropped. |
 | `country` / `language` | string | Advisory geographic/language hints. |
-| `search_depth` | enum | `ultra-fast` (cache-only, ≤300ms), `fast` (engines only, ≤1s), `balanced` (default, full pipeline), `deep` (max enrichment). |
+| `search_depth` | enum | `ultra-fast` (cache-only, ≤300ms; when a call asks for page text and the cached results have none, it returns them with a `notice`), `fast` (engines only, ≤1s), `balanced` (default, full ranking), `deep` (deeper ranking, reads the result pages). |
 | `mode` | enum | `cache`, `default`, `stealth` (full browser for JS-heavy result pages). |
 | `format` | enum | `answer` / `stream_answer` request LLM synthesis (falls back to evidence when no LLM). |
 | `agent_context` | object | `{ text, recent_urls, intent }` — ranks toward your task, drops already-seen URLs. |
@@ -36,7 +37,7 @@ Notable response fields:
 - `results[]` — `title`, `url`, `snippet`, `relevance_score`, and per-result:
   - `evidence_score` — explainable breakdown: `final` plus `components` (`base_rrf`, `context_cosine`, `domain_quality`, `lexical_alignment`, `recency_boost`, `engine_consensus`, `rare_terms`) and a one-line `explanation`.
   - `freshness_signal` — `published_date`, `inferred` flag, `confidence`.
-- `evidence[]` + `citations[]` — quotable excerpts with `citation_id` and `source_span` (exact character range in the source), so an agent can cite verbatim.
+- `evidence[]` + `citations[]` (with `include_content: true`) — quotable excerpts with `citation_id` and `source_span` (exact character range in the source), so an agent can cite verbatim.
 - `query_understanding` — classifier view: `intent`, `entities`, `date_hint`, `language`, `is_brand_collision_prone`, considered `rewrites`, `compound_terms`.
 - `engines_used`, `engine_telemetry[]` (`name`, `latency_ms`, `result_count`, `outcome`, `dedup_kept`), `engine_warnings`, `engine_pool` — degraded engines are reported, not hidden.
 - `total_time_ms`, `response_time_ms`, `search_time_ms`, `fetch_time_ms`.

@@ -47,6 +47,15 @@ describe('createWebSearchTool', () => {
     expect(result.results.length).toBe(1);
   });
 
+  // WHY: wigolo search no longer reads result pages by default. This tool
+  // promises evidence from the pages, so it must ask for them.
+  it('asks wigolo to read the result pages', async () => {
+    const client = makeMockClient({ results: [] });
+    const tool = createWebSearchTool(client);
+    await tool.execute!({ query: 'test' }, { toolCallId: '1', messages: [], abortSignal: new AbortController().signal });
+    expect(client.callTool).toHaveBeenCalledWith('search', expect.objectContaining({ include_content: true }));
+  });
+
   it('handles errors gracefully', async () => {
     const client = makeMockClient();
     (client.callTool as ReturnType<typeof vi.fn>).mockRejectedValue(new Error('Network down'));

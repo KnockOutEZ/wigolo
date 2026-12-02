@@ -92,7 +92,7 @@ export async function handleFindSimilar(
           if (seedQuery.length > 0) {
             try {
               await searchTool.handleSearch(
-                { query: seedQuery },
+                { query: seedQuery, include_content: true },
                 engines,
                 router,
                 backendStatus,

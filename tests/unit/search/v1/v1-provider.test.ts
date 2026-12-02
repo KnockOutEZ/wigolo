@@ -482,7 +482,7 @@ describe('CoreSearchProvider', () => {
       expect(applyEvidenceDefaultMock).not.toHaveBeenCalled();
     });
 
-    it('fetches content for items when ctx.router is present and include_content is default', async () => {
+    it('fetches content for items when ctx.router is present and include_content is true', async () => {
       runV1SearchMock.mockClear();
       fetchContentMock.mockClear();
       applyEvidenceDefaultMock.mockClear();
@@ -498,7 +498,7 @@ describe('CoreSearchProvider', () => {
       const router = { fetch: vi.fn() } as never;
       const provider = new CoreSearchProvider();
       const result = await provider.search(
-        { query: 'q', max_results: 5 },
+        { query: 'q', max_results: 5, include_content: true },
         { router, samplingServer: undefined } as never,
       );
 
@@ -543,7 +543,7 @@ describe('CoreSearchProvider', () => {
 
       const router = { fetch: vi.fn() } as never;
       const provider = new CoreSearchProvider();
-      await provider.search({ query: 'q', max_results: 5 }, { router } as never);
+      await provider.search({ query: 'q', max_results: 5, include_content: true }, { router } as never);
 
       expect(applyEvidenceDefaultMock).toHaveBeenCalledOnce();
       const [, , passedItems, passedQuery] = applyEvidenceDefaultMock.mock.calls[0];

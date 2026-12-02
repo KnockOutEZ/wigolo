@@ -383,6 +383,9 @@ describe('handleFindSimilar', () => {
         (c) => (c[0] as { query?: string }).query === 'post title example',
       );
       expect(seedCall).toBeDefined();
+      // The seed exists to put pages for this domain into the local cache, so
+      // it must read them; search no longer reads pages unless asked.
+      expect((seedCall![0] as { include_content?: boolean }).include_content).toBe(true);
       expect(out.cache_seeded).toBe(true);
     });
 

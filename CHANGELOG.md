@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### ⚠️ Breaking
+- **Search no longer reads result pages by default.** A search returns title, URL and snippet for each result and starts no browser. Before, every search opened the result pages and returned evidence excerpts from up to 50,000 characters of their text. Set `include_content: true` to read the pages and get `evidence[]` and `citations[]` as before. A `format: "answer"` or `"stream_answer"` search still reads the pages, since the answer is written from them, and so do `include_full_markdown: true` (it asks for the page bodies) and `search_depth: "deep"`; set `include_content: false` to turn any of these off. A cache-only `ultra-fast` search that asks for page text, where the cached results hold none, returns those results with a `notice` that page text was not cached. The same default applies on the legacy search backend. On the CLI, `--no-content` is now the default. (#803)
+- **A search returns five results unless `max_results` says otherwise.** The docs and tool description already said five; the default backend returned every result that passed ranking, up to ten. Set `max_results` (up to 20) for more. (#803)
+
 ## v0.3.5 — 2026-11-30
 
 Search says when it failed: responses carry `status` and `reason`, a failed search is an error on the CLI, REST, MCP and the SDKs, and `wigolo warmup` exits 1 when a component fails. Search now refuses result sets that share almost no words with the query instead of returning them as success; sets that match the query only by chance can still come back (#788).

@@ -468,7 +468,7 @@ export interface SearchInput {
    *  - 'ultra-fast': cache-only, no engine dispatch (targets ≤ 300ms)
    *  - 'fast': direct engines, no fetch / no rerank / no enrichment (≤ 1s)
    *  - 'balanced' (default): current core behaviour
-   *  - 'deep': balanced + full enrichment (slower, more accurate) */
+   *  - 'deep': balanced + deeper rerank, and reads result pages (slower) */
   search_depth?: 'ultra-fast' | 'fast' | 'balanced' | 'deep';
 }
 
