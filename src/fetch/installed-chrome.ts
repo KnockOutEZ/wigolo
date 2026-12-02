@@ -1,0 +1,366 @@
+import { spawn as nodeSpawn, type ChildProcess, type SpawnOptions } from 'node:child_process';
+import { mkdtemp, open, readdir, readFile, rm, stat } from 'node:fs/promises';
+import { homedir, tmpdir } from 'node:os';
+import { basename, join } from 'node:path';
+import { createLogger } from '../logger.js';
+import { sanitizedChildEnv } from '../util/child-env.js';
+
+const log = createLogger('fetch');
+
+/**
+ * One launcher for the Chrome already installed on this machine, shared by the
+ * page-read rung and the search lane. It only ever starts Chrome headless, on a
+ * fresh temporary profile, away from the system keychain and with background
+ * downloads off. It never downloads a browser: no Chrome means "not installed".
+ */
+
+export const CHROME_APP_ID = 'com.google.Chrome';
+
+const PROFILE_PREFIX = 'wigolo-installed-chrome-';
+const DEFAULT_TIMEOUT_MS = 15_000;
+const PORT_POLL_MS = 25;
+const KILL_GRACE_MS = 2_000;
+const MAX_PLIST_BYTES = 256 * 1024;
+
+const SAFETY_SWITCHES = [
+  '--headless=new',
+  '--remote-debugging-port=0',
+  '--remote-debugging-address=127.0.0.1',
+  '--no-first-run',
+  '--no-default-browser-check',
+  '--use-mock-keychain',
+  '--password-store=basic',
+  '--disable-component-update',
+  '--disable-background-networking',
+];
+
+const RESERVED_SWITCHES = new Set([
+  'user-data-dir',
+  'profile-directory',
+  'headless',
+  'remote-debugging-port',
+  'remote-debugging-address',
+  'remote-debugging-pipe',
+  'no-first-run',
+  'no-default-browser-check',
+  'use-mock-keychain',
+  'password-store',
+  'disable-component-update',
+  'disable-background-networking',
+]);
+
+export interface LaunchOptions {
+  /** Extra Chrome switches, each `--name` or `--name=value`. Safety switches are refused. */
+  args?: string[];
+  timeoutMs?: number;
+  signal?: AbortSignal;
+}
+
+export interface InstalledChrome {
+  pid: number;
+  /** `http://127.0.0.1:<port>`: the debugging endpoint. */
+  cdpUrl: string;
+  /** Browser-level debugging WebSocket. */
+  wsEndpoint: string;
+  profileDir: string;
+  /** Ends Chrome and removes its profile. Idempotent; never throws. */
+  close(): Promise<void>;
+}
+
+export type LaunchResult =
+  | { ok: true; chrome: InstalledChrome }
+  | { ok: false; reason: 'not-installed' | 'launch-failed'; detail: string };
+
+export interface LauncherDeps {
+  locate(): Promise<string | null>;
+  spawn(command: string, args: string[], options: SpawnOptions): ChildProcess;
+  tmpRoot: string;
+}
+
+export interface ChromeSearch {
+  fixedPaths: string[];
+  /** Folders whose `*.app` bundles are matched by app ID (macOS). */
+  appDirs: string[];
+}
+
+function defaultChromeSearch(): ChromeSearch {
+  const home = homedir();
+  if (process.platform === 'darwin') {
+    const inBundle = join('Google Chrome.app', 'Contents', 'MacOS', 'Google Chrome');
+    return {
+      fixedPaths: [join('/Applications', inBundle), join(home, 'Applications', inBundle)],
+      appDirs: ['/Applications', join(home, 'Applications')],
+    };
+  }
+  if (process.platform === 'win32') {
+    const roots = [process.env.PROGRAMFILES, process.env['PROGRAMFILES(X86)'], process.env.LOCALAPPDATA];
+    return {
+      fixedPaths: roots
+        .filter((r): r is string => Boolean(r))
+        .map((r) => join(r, 'Google', 'Chrome', 'Application', 'chrome.exe')),
+      appDirs: [],
+    };
+  }
+  return {
+    fixedPaths: ['/usr/bin/google-chrome', '/usr/bin/google-chrome-stable', '/opt/google/chrome/chrome'],
+    appDirs: [],
+  };
+}
+
+async function isFile(path: string): Promise<boolean> {
+  try {
+    return (await stat(path)).isFile();
+  } catch {
+    return false;
+  }
+}
+
+function plistString(xml: string, key: string): string | null {
+  const m = new RegExp(`<key>${key}</key>\\s*<string>([^<]*)</string>`).exec(xml);
+  return m ? m[1].trim() : null;
+}
+
+async function readSmallFile(path: string, maxBytes: number): Promise<string | null> {
+  let handle;
+  try {
+    handle = await open(path, 'r');
+    const { size } = await handle.stat();
+    if (size > maxBytes) return null;
+    return await handle.readFile('utf8');
+  } catch {
+    return null;
+  } finally {
+    await handle?.close().catch(() => {});
+  }
+}
+
+async function chromeInBundle(bundle: string): Promise<string | null> {
+  const xml = await readSmallFile(join(bundle, 'Contents', 'Info.plist'), MAX_PLIST_BYTES);
+  if (!xml || plistString(xml, 'CFBundleIdentifier') !== CHROME_APP_ID) return null;
+  const exe = plistString(xml, 'CFBundleExecutable');
+  if (!exe || exe !== basename(exe) || exe === '.' || exe === '..') return null;
+  const bin = join(bundle, 'Contents', 'MacOS', exe);
+  return (await isFile(bin)) ? bin : null;
+}
+
+async function findByAppId(dir: string): Promise<string | null> {
+  let names: string[];
+  try {
+    names = (await readdir(dir)).filter((n) => n.endsWith('.app')).sort();
+  } catch {
+    return null;
+  }
+  const found = await Promise.all(names.map((n) => chromeInBundle(join(dir, n))));
+  return found.find((p): p is string => p !== null) ?? null;
+}
+
+/**
+ * Path of the installed Google Chrome program, or null. Fixed install paths
+ * first, then (macOS) any app bundle whose ID is exactly Chrome's, so a renamed
+ * or moved Chrome is still found. Reads local files only; no Spotlight call,
+ * which costs 60-150 ms even when nothing matches.
+ */
+export async function locateInstalledChrome(search: ChromeSearch = defaultChromeSearch()): Promise<string | null> {
+  for (const path of search.fixedPaths) {
+    if (await isFile(path)) return path;
+  }
+  for (const dir of search.appDirs) {
+    const found = await findByAppId(dir);
+    if (found) return found;
+  }
+  return null;
+}
+
+function checkCallerArgs(args: string[]): void {
+  for (const arg of args) {
+    const name = arg.startsWith('--') ? arg.slice(2).split('=')[0].toLowerCase() : '';
+    // A bare `--` ends Chrome's switch list: every safety switch after it
+    // would be read as a URL.
+    if (!name || RESERVED_SWITCHES.has(name)) {
+      throw new Error(`installed-chrome: argument not allowed: ${arg}`);
+    }
+  }
+}
+
+function hasExited(child: ChildProcess): boolean {
+  return child.exitCode !== null || child.signalCode !== null;
+}
+
+function signalChrome(child: ChildProcess, sig: NodeJS.Signals): void {
+  const pid = child.pid;
+  if (pid === undefined) return;
+  // Spawned detached on POSIX, so Chrome leads its own process group and one
+  // signal reaches its renderer and GPU helpers too.
+  if (process.platform !== 'win32') {
+    try {
+      process.kill(-pid, sig);
+      return;
+    } catch {
+      // group already gone: fall through to the process itself
+    }
+  }
+  try {
+    child.kill(sig);
+  } catch {
+    // already gone
+  }
+}
+
+function waitForExit(child: ChildProcess, ms: number): Promise<boolean> {
+  if (hasExited(child)) return Promise.resolve(true);
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      child.off('exit', onExit);
+      resolve(false);
+    }, ms);
+    const onExit = () => {
+      clearTimeout(timer);
+      resolve(true);
+    };
+    child.once('exit', onExit);
+  });
+}
+
+async function stopChrome(child: ChildProcess): Promise<void> {
+  if (child.pid === undefined || hasExited(child)) return;
+  signalChrome(child, 'SIGTERM');
+  if (await waitForExit(child, KILL_GRACE_MS)) return;
+  signalChrome(child, 'SIGKILL');
+  if (!(await waitForExit(child, KILL_GRACE_MS))) {
+    log.warn('installed Chrome did not exit after SIGKILL', { pid: child.pid });
+  }
+}
+
+async function removeProfile(dir: string): Promise<void> {
+  try {
+    // Windows holds profile files briefly after Chrome exits (EBUSY / EPERM).
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  } catch (err) {
+    log.warn('could not remove a temporary Chrome profile', {
+      dir,
+      error: err instanceof Error ? err.message : String(err),
+    });
+  }
+}
+
+async function readDevToolsPort(profileDir: string): Promise<{ port: number; path: string } | null> {
+  const text = await readSmallFile(join(profileDir, 'DevToolsActivePort'), 4096);
+  if (!text) return null;
+  const [portLine, pathLine] = text.split('\n').map((l) => l.trim());
+  const port = /^\d{1,5}$/.test(portLine ?? '') ? Number(portLine) : 0;
+  if (port < 1 || port > 65535 || !pathLine?.startsWith('/devtools/browser/')) return null;
+  return { port, path: pathLine };
+}
+
+type PortWait = { ok: true; port: number; path: string } | { ok: false; detail: string };
+
+function waitForDevToolsPort(
+  child: ChildProcess,
+  profileDir: string,
+  timeoutMs: number,
+  signal: AbortSignal | undefined,
+): Promise<PortWait> {
+  return new Promise((resolve) => {
+    let done = false;
+    let poll: ReturnType<typeof setTimeout> | undefined;
+    const finish = (result: PortWait) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      clearTimeout(poll);
+      child.off('exit', onExit);
+      child.off('error', onError);
+      signal?.removeEventListener('abort', onAbort);
+      resolve(result);
+    };
+    const onExit = (code: number | null, sig: NodeJS.Signals | null) =>
+      finish({ ok: false, detail: `Chrome exited during start (code ${code}, signal ${sig})` });
+    const onError = (err: Error) => finish({ ok: false, detail: `Chrome could not be started: ${err.message}` });
+    const onAbort = () => finish({ ok: false, detail: 'aborted during start' });
+    const timer = setTimeout(
+      () => finish({ ok: false, detail: `timed out after ${timeoutMs} ms waiting for the debugging port` }),
+      timeoutMs,
+    );
+    child.once('exit', onExit);
+    child.once('error', onError);
+    signal?.addEventListener('abort', onAbort, { once: true });
+
+    const tick = async () => {
+      if (done) return;
+      const found = await readDevToolsPort(profileDir);
+      if (found) finish({ ok: true, ...found });
+      else if (!done) poll = setTimeout(tick, PORT_POLL_MS);
+    };
+    void tick();
+  });
+}
+
+/**
+ * Start the installed Chrome headless on a fresh temporary profile and wait
+ * for its debugging endpoint. Returns `not-installed` at once when there is no
+ * Chrome; any start failure is `launch-failed` with nothing left behind.
+ * Rejects only for a caller argument that would undo a safety switch.
+ */
+export async function launchInstalledChrome(
+  opts: LaunchOptions = {},
+  overrides: Partial<LauncherDeps> = {},
+): Promise<LaunchResult> {
+  const extra = opts.args ?? [];
+  checkCallerArgs(extra);
+  const deps: LauncherDeps = {
+    locate: () => locateInstalledChrome(),
+    spawn: (command, args, options) => nodeSpawn(command, args, options),
+    tmpRoot: tmpdir(),
+    ...overrides,
+  };
+
+  const chromePath = await deps.locate();
+  if (!chromePath) return { ok: false, reason: 'not-installed', detail: 'Google Chrome is not installed' };
+  if (opts.signal?.aborted) return { ok: false, reason: 'launch-failed', detail: 'aborted before start' };
+
+  let profileDir: string;
+  try {
+    profileDir = await mkdtemp(join(deps.tmpRoot, PROFILE_PREFIX));
+  } catch (err) {
+    return { ok: false, reason: 'launch-failed', detail: `no temporary profile: ${String(err)}` };
+  }
+
+  let child: ChildProcess;
+  try {
+    child = deps.spawn(chromePath, [...extra, `--user-data-dir=${profileDir}`, ...SAFETY_SWITCHES, 'about:blank'], {
+      detached: process.platform !== 'win32',
+      stdio: 'ignore',
+      windowsHide: true,
+      env: sanitizedChildEnv({ stripProxy: true }),
+    });
+  } catch (err) {
+    await removeProfile(profileDir);
+    return { ok: false, reason: 'launch-failed', detail: `Chrome could not be started: ${String(err)}` };
+  }
+  // Kept for the child's whole life: a failed kill also emits 'error', and an
+  // unhandled one would crash the server.
+  child.on('error', (err) => log.debug('installed Chrome process error', { error: err.message }));
+
+  let closing: Promise<void> | null = null;
+  const close = (): Promise<void> => {
+    closing ??= stopChrome(child).then(() => removeProfile(profileDir));
+    return closing;
+  };
+
+  const ready = await waitForDevToolsPort(child, profileDir, opts.timeoutMs ?? DEFAULT_TIMEOUT_MS, opts.signal);
+  if (!ready.ok || child.pid === undefined) {
+    await close();
+    return { ok: false, reason: 'launch-failed', detail: ready.ok ? 'Chrome has no process id' : ready.detail };
+  }
+
+  return {
+    ok: true,
+    chrome: {
+      pid: child.pid,
+      cdpUrl: `http://127.0.0.1:${ready.port}`,
+      wsEndpoint: `ws://127.0.0.1:${ready.port}${ready.path}`,
+      profileDir,
+      close,
+    },
+  };
+}
