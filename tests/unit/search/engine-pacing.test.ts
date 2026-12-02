@@ -30,6 +30,7 @@ import {
   MARGINALIA_MIN_INTERVAL_MS,
   ENGINE_PACE_MIN_GAP_MS,
   ENGINE_PACE_JITTER_MS,
+  ENGINE_PACE_SEND_MARGIN_MS,
   type EngineEntry,
 } from '../../../src/search/core/engine-base.js';
 import { readEngineRecord } from '../../../src/search/core/engine-ledger.js';
@@ -148,7 +149,9 @@ describe('engine pacing', () => {
       sentAt.push(Date.now());
       return [makeResult('slow-gap')];
     });
-    // A 2s gap and a 3.5s pool deadline: only two of four same-engine requests fit.
+    // A 2s gap and a 3.5s pool deadline: only two of four same-engine requests
+    // fit. No jitter, so the second slot (2s) lands before the send margin.
+    vi.spyOn(Math, 'random').mockReturnValue(0);
     registerEngineMinInterval('pace-deadline', 2_000);
     const engine = wrapWithRetryAndBreaker({ name: 'pace-deadline', search: spy });
     const entries: EngineEntry[] = [{ engine }, { engine }, { engine }, { engine }];
@@ -160,13 +163,75 @@ describe('engine pacing', () => {
     const settledAt = Date.now();
 
     expect(settledAt - t0).toBeLessThanOrEqual(3_500);
-    expect(sentAt.every((t) => t - t0 < 3_500)).toBe(true);
+    expect(sentAt.every((t) => t - t0 < 3_500 - ENGINE_PACE_SEND_MARGIN_MS)).toBe(true);
     expect(spy).toHaveBeenCalledTimes(2);
     expect(outcomes.filter((o) => o.ok)).toHaveLength(2);
     const skipped = outcomes.filter((o) => o.skipped);
     expect(skipped).toHaveLength(2);
     // A skip reports when the engine is next free, and is not a rest.
     expect(skipped.every((o) => (o.cooldownRemainingMs ?? 0) > 0 && o.restReason === undefined)).toBe(true);
+  });
+
+  it('no request leaves in the last part of the pool window: each has the send margin left to answer', async () => {
+    // WHY: a request sent 0.1 s before the pool deadline cannot answer in time.
+    // It is cut off as a timeout the engine did not cause, and the engine gets
+    // blamed for it. A wide array query (12 variants) queued that many.
+    vi.spyOn(Math, 'random').mockReturnValue(0);
+    const sentAt: number[] = [];
+    const engine = wrapWithRetryAndBreaker(recordingEngine('pace-margin', sentAt));
+    const entries: EngineEntry[] = Array.from({ length: 12 }, () => ({ engine }));
+    const t0 = Date.now();
+
+    const run = runEnginesParallel(entries, 'q', undefined, { softDeadlineMs: 3_500 });
+    await vi.runAllTimersAsync();
+    const outcomes = await run;
+
+    // Slots every 250 ms; only those before 3.5 s - 1 s go out: 0 ms to 2250 ms.
+    expect(sentAt.map((t) => t - t0)).toEqual([0, 250, 500, 750, 1000, 1250, 1500, 1750, 2000, 2250]);
+    const skipped = outcomes.filter((o) => o.skipped);
+    expect(skipped).toHaveLength(2);
+    expect(skipped.every((o) => o.paced === true)).toBe(true);
+    expect(outcomes.some((o) => o.timedOut)).toBe(false);
+  });
+
+  it('the send margin never takes more than half of a short budget', async () => {
+    // A chronically failing engine gets a 1.2 s budget; a full 1 s margin would
+    // leave it a 0.2 s window and pace out its second request.
+    vi.spyOn(Math, 'random').mockReturnValue(0);
+    const sentAt: number[] = [];
+    const engine = wrapWithRetryAndBreaker(recordingEngine('pace-margin-short', sentAt));
+    const entries: EngineEntry[] = Array.from({ length: 4 }, () => ({ engine }));
+    const t0 = Date.now();
+
+    const run = runEnginesParallel(entries, 'q', undefined, { softDeadlineMs: 1_200 });
+    await vi.runAllTimersAsync();
+    await run;
+
+    expect(sentAt.map((t) => t - t0)).toEqual([0, 250, 500]);
+  });
+
+  it('a paced skip is marked paced; a skip for a rest is not', async () => {
+    // WHY: a paced skip is not an engine failure. Telemetry must not report it
+    // as a rest, and the pool must not treat it as a tripped engine.
+    registerEngineMinInterval('pace-mark', 2_000);
+    const paced = wrapWithRetryAndBreaker({ name: 'pace-mark', search: async () => [makeResult('pace-mark')] });
+    const resting: SearchEngine = {
+      name: 'pace-resting',
+      search: async () => {
+        throw new BreakerOpenError('pace-resting', 30_000, 'challenge');
+      },
+    };
+
+    const run = runEnginesParallel([{ engine: paced }, { engine: paced }, { engine: resting }], 'q', undefined, {
+      softDeadlineMs: 1_000,
+    });
+    await vi.runAllTimersAsync();
+    const outcomes = await run;
+
+    expect(outcomes[0].ok).toBe(true);
+    expect(outcomes[1]).toMatchObject({ skipped: true, paced: true });
+    expect(outcomes[2]).toMatchObject({ skipped: true, restReason: 'challenge' });
+    expect(outcomes[2].paced).toBeUndefined();
   });
 
   it('a skipped request does not take a slot from later requests', async () => {

@@ -79,6 +79,9 @@ export interface EngineOutcome {
   cooldownRemainingMs?: number;
   /** Why the engine is resting, set only when skipped for a rest. */
   restReason?: EngineFailureReason;
+  /** True when skipped because the engine's next paced slot would not start
+   * in time. Not a rest and not an engine failure. */
+  paced?: boolean;
   /** True when the engine was still in flight at the pool's soft deadline
    * (or its tighter chronic budget) and was abandoned so a straggler could
    * not drag the overall response. Its underlying request keeps running and
@@ -131,6 +134,9 @@ const MAX_RETRY_BACKOFF_MS = 5_000;
  * run back to back would otherwise reach an engine as a burst. */
 export const ENGINE_PACE_MIN_GAP_MS = 250;
 export const ENGINE_PACE_JITTER_MS = 500;
+/** A paced request must leave at least this long before the pool deadline (at
+ * most half the budget), so it has time to answer instead of being cut off. */
+export const ENGINE_PACE_SEND_MARGIN_MS = 1_000;
 
 /** Marginalia's minimum gap. It rate-limits (429) aggressively under a burst.
  * Registered against the engine name, not special-cased in the dispatch logic. */
@@ -147,7 +153,10 @@ export function registerEngineMinInterval(name: string, ms: number): void {
 }
 
 /** Epoch ms before which no further request to the engine may start. One
- * schedule per engine name in this process; engine health lives in the ledger. */
+ * schedule per engine name, held in memory: pacing is per process, so two
+ * processes (two CLI calls, or a CLI call and the daemon) do not pace each
+ * other. Rests are different: they live in the on-disk ledger and every
+ * process honours them. */
 const nextSlotAt = new Map<string, number>();
 /** Epoch ms of each engine's last request actually sent. Timers can fire late
  * and together, so the gap is checked against this right before sending. */
@@ -438,8 +447,12 @@ export async function runEnginesParallel(
           ? Math.min(chronicSoftDeadlineMs, softDeadlineMs)
           : softDeadlineMs
         : undefined;
-    // A paced request that cannot start inside this engine's budget is skipped.
-    const engineOptions = budget === undefined ? options : { ...options, deadlineAt: start + budget };
+    // A paced request that cannot start early enough to answer inside this
+    // engine's budget is skipped.
+    const engineOptions =
+      budget === undefined
+        ? options
+        : { ...options, deadlineAt: start + budget - Math.min(ENGINE_PACE_SEND_MARGIN_MS, budget / 2) };
     const settled = entry.engine
       .search(query, engineOptions)
       .then(
@@ -463,6 +476,7 @@ export async function runEnginesParallel(
                   skipped: true,
                   cooldownRemainingMs: err.cooldownRemainingMs,
                   ...(err.reason ? { restReason: err.reason } : {}),
+                  ...(err instanceof ThrottledError ? { paced: true } : {}),
                 }
               : getEngineTransport(name) === 'degraded'
                 ? { transport: 'degraded' as const }
