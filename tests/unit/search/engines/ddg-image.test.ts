@@ -10,7 +10,8 @@
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { DdgImageEngine } from '../../../../src/search/engines/ddg-image.js';
-import { resetBreakers } from '../../../../src/search/core/engine-base.js';
+import { EngineChallengeError, resetBreakers, wrapWithRetryAndBreaker } from '../../../../src/search/core/engine-base.js';
+import { readEngineRecord } from '../../../../src/search/core/engine-ledger.js';
 
 const TOKEN_PAGE = "<html><body><script>vqd='3-12345abcdef';</script></body></html>";
 const IJS_BODY = JSON.stringify({
@@ -162,6 +163,21 @@ describe('DdgImageEngine', () => {
         const names = Object.keys(init!.headers as Record<string, string>).map((h) => h.toLowerCase());
         expect(names.filter((h) => h === 'user-agent' || h.startsWith('sec-ch-ua'))).toEqual([]);
       }
+    });
+
+    it('a 202 challenge from i.js is a challenge, not an empty result, and is not retried', async () => {
+      // WHY: measured from a developer machine, i.js answers a bot check with
+      // HTTP 202 and a JSON challenge body. Read as JSON it has no results, so
+      // the engine reported "ok" with nothing and the pool counted it as
+      // healthy. A challenge rests the engine instead, and asking again at
+      // once only deepens the block.
+      serve(undefined, { status: 202, body: '{"challenge":{"cc":"botnet","ct":"x"}}' });
+
+      const err = await wrapWithRetryAndBreaker(new DdgImageEngine()).search('q').catch((e: unknown) => e);
+
+      expect(err).toBeInstanceOf(EngineChallengeError);
+      expect(ijsCalls()).toHaveLength(1);
+      expect(readEngineRecord('ddg-image')?.reason).toBe('challenge');
     });
 
     it('fails on a refused token page without asking i.js', async () => {

@@ -1,6 +1,6 @@
 import type { SearchEngine, SearchEngineOptions, RawSearchResult } from '../../types.js';
 import { createLogger } from '../../logger.js';
-import { engineHttpError } from '../core/engine-base.js';
+import { EngineChallengeError, engineHttpError } from '../core/engine-base.js';
 
 const log = createLogger('search');
 
@@ -71,6 +71,9 @@ export class DdgImageEngine implements SearchEngine {
         'Referer': 'https://duckduckgo.com/',
       },
     });
+    // i.js answers a bot check with 202 and a JSON challenge body, which would
+    // otherwise parse as a page with no results.
+    if (response.status === 202) throw new EngineChallengeError('DDG image returned 202 challenge');
     if (!response.ok) throw engineHttpError('DDG image', response);
 
     const body = (await response.json()) as DdgImageBody;
