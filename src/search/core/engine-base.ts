@@ -149,37 +149,54 @@ export function registerEngineMinInterval(name: string, ms: number): void {
 /** Epoch ms before which no further request to the engine may start. One
  * schedule per engine name in this process; engine health lives in the ledger. */
 const nextSlotAt = new Map<string, number>();
-/** Epoch ms each engine's latest request was claimed to be sent at. Timers can
- * fire late and together, so the gap is checked against this before sending. */
+/** Epoch ms of each engine's last request actually sent. Timers can fire late
+ * and together, so the gap is checked against this right before sending. */
 const lastSentAt = new Map<string, number>();
 /** No real queue reaches this far ahead: pool requests past their deadline
  * reserve nothing. */
 const PACE_MAX_AHEAD_MS = 60_000;
 
-/** Take the engine's next request slot, no earlier than `notBefore`, and return
- * the wait until it; undefined when the slot would not start before
- * `deadlineAt` (nothing is reserved then). Synchronous, so concurrent callers
- * each get their own slot. */
+/** A slot taken from an engine's schedule: the wait until it, and the schedule
+ * values before and after, so an unused slot can be given back. */
+interface PaceSlot {
+  waitMs: number;
+  before: number | undefined;
+  after: number;
+}
+
+/** Take the engine's next request slot, no earlier than `notBefore`; undefined
+ * when the slot would not start before `deadlineAt` (nothing is reserved then).
+ * Synchronous, so concurrent callers each get their own slot. */
 function takePaceSlot(
   name: string,
   minGapMs: number,
   deadlineAt: number | undefined,
   now: number,
   notBefore = now,
-): number | undefined {
-  const scheduled = nextSlotAt.get(name) ?? 0;
+): PaceSlot | undefined {
+  const before = nextSlotAt.get(name);
+  const scheduled = before ?? 0;
   // A slot this far ahead was recorded before the clock stepped back.
   const slot = Math.max(notBefore, scheduled - now > PACE_MAX_AHEAD_MS ? 0 : scheduled);
   if (deadlineAt !== undefined && slot >= deadlineAt) return undefined;
-  nextSlotAt.set(name, slot + minGapMs + Math.round(Math.random() * ENGINE_PACE_JITTER_MS));
-  return slot - now;
+  const after = slot + minGapMs + Math.round(Math.random() * ENGINE_PACE_JITTER_MS);
+  nextSlotAt.set(name, after);
+  return { waitMs: slot - now, before, after };
 }
 
-/** Earliest time the engine's next request may be sent: its minimum gap after
- * the last claimed send. A claim this far ahead came from a clock step back. */
-function lastSendAfter(name: string, minGapMs: number, now: number): number {
+/** Give back a slot whose request was not sent, unless a later request has
+ * already taken the slot after it. */
+function releasePaceSlot(name: string, taken: PaceSlot): void {
+  if (nextSlotAt.get(name) !== taken.after) return;
+  if (taken.before === undefined) nextSlotAt.delete(name);
+  else nextSlotAt.set(name, taken.before);
+}
+
+/** Time left before the engine's minimum gap from its last sent request has
+ * passed. A send dated far ahead of now came from a clock step back. */
+function gapShortMs(name: string, minGapMs: number, now: number): number {
   const last = lastSentAt.get(name);
-  return last === undefined || last - now > PACE_MAX_AHEAD_MS ? now : last + minGapMs;
+  return last === undefined || last - now > PACE_MAX_AHEAD_MS ? 0 : minGapMs - (now - last);
 }
 
 function nextSlotWaitMs(name: string, now: number): number {
@@ -322,37 +339,45 @@ export function wrapWithRetryAndBreaker(
         // failure before it stands.
         const now = Date.now();
         const backoffMs = attempt === 1 ? 0 : Math.min(RETRY_BACKOFF_BASE_MS * 3 ** (attempt - 2), MAX_RETRY_BACKOFF_MS);
-        const waitMs = takePaceSlot(engine.name, minGapMs, deadlineAt, now, now + backoffMs);
-        if (waitMs === undefined) {
+        const taken = takePaceSlot(engine.name, minGapMs, deadlineAt, now, now + backoffMs);
+        if (!taken) {
           if (attempt === 1) throw new ThrottledError(engine.name, nextSlotWaitMs(engine.name, now));
           break;
         }
-        if (waitMs > 0) await sleep(waitMs);
-        // Timers fire late under load, several in one tick. Claim the send
-        // time against the last claimed send in one synchronous step, so two
-        // late waiters cannot send together; at most one more wait follows.
-        const woke = Date.now();
-        const sendAt = Math.max(woke, lastSendAfter(engine.name, minGapMs, woke));
-        if (deadlineAt !== undefined && sendAt >= deadlineAt) {
-          if (attempt === 1) throw new ThrottledError(engine.name, sendAt - woke);
-          break;
-        }
-        lastSentAt.set(engine.name, sendAt);
-        if (sendAt > woke) {
-          await sleep(sendAt - woke);
-          if (deadlineAt !== undefined && Date.now() >= deadlineAt) {
-            if (attempt === 1) throw new ThrottledError(engine.name, 0);
+        if (taken.waitMs > 0) await sleep(taken.waitMs);
+        // Timers fire late under load, several in one tick. Send only once the
+        // minimum gap from the last request actually sent has passed, checked
+        // with no await between the last check and the send.
+        let sendAt = Date.now();
+        let late = false;
+        for (;;) {
+          if (deadlineAt !== undefined && sendAt >= deadlineAt) {
+            late = true;
             break;
           }
+          const shortMs = gapShortMs(engine.name, minGapMs, sendAt);
+          if (shortMs <= 0) break;
+          await sleep(shortMs);
+          const woke = Date.now();
+          // A clock that does not move (or steps back) would wait forever.
+          if (woke <= sendAt) break;
+          sendAt = woke;
+        }
+        if (late) {
+          releasePaceSlot(engine.name, taken);
+          if (attempt === 1) throw new ThrottledError(engine.name, nextSlotWaitMs(engine.name, sendAt));
+          break;
         }
         // This or another process may have rested the engine during the wait,
         // for example on the answer to the request just before this one.
-        const restLeft = restRemainingMs(engine.name);
+        const restLeft = restRemainingMs(engine.name, sendAt);
         if (restLeft > 0) {
+          releasePaceSlot(engine.name, taken);
           if (attempt === 1) throw new BreakerOpenError(engine.name, restLeft, readEngineRecord(engine.name)?.reason);
           break;
         }
-        firstSentAt ??= Date.now();
+        lastSentAt.set(engine.name, sendAt);
+        firstSentAt ??= sendAt;
         try {
           const results = await engine.search(query, options);
           // Only a streak or a rest needs clearing; a clean engine costs no write.

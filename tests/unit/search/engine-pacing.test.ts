@@ -330,6 +330,69 @@ describe('engine pacing', () => {
       expect(sentAt[2] - sentAt[1]).toBeGreaterThanOrEqual(ENGINE_PACE_MIN_GAP_MS);
     });
 
+    it('a second stall does not let two waiting requests send together', async () => {
+      const sentAt: number[] = [];
+      const wrapped = wrapWithRetryAndBreaker(recordingEngine('pace-stall2', sentAt));
+      const t0 = Date.now();
+      const runs = ['a', 'b', 'c', 'd'].map((q) => wrapped.search(q));
+      await flush();
+      expect(sentAt).toHaveLength(1);
+
+      vi.setSystemTime(t0 + 5_000);
+      await fireDue();
+      expect(sentAt).toHaveLength(2);
+
+      // The two still waiting are delivered together again, later.
+      vi.setSystemTime(t0 + 9_000);
+      await fireDue();
+      expect(sentAt).toHaveLength(3);
+
+      vi.setSystemTime(t0 + 9_000 + ENGINE_PACE_MIN_GAP_MS);
+      await fireDue();
+      await Promise.all(runs);
+      expect(sentAt).toHaveLength(4);
+      for (let i = 1; i < sentAt.length; i++) {
+        expect(sentAt[i] - sentAt[i - 1]).toBeGreaterThanOrEqual(ENGINE_PACE_MIN_GAP_MS);
+      }
+    });
+
+    it('a request skipped for a late wake gives back its slot', async () => {
+      const spy = vi.fn(async () => [makeResult('pace-release')]);
+      const wrapped = wrapWithRetryAndBreaker({ name: 'pace-release', search: spy });
+      const t0 = Date.now();
+      await wrapped.search('a');
+      const late = wrapped.search('b', { deadlineAt: t0 + 300 }).catch((e: unknown) => e);
+      await flush();
+      vi.setSystemTime(t0 + 400);
+      await fireDue();
+      expect(await late).toBeInstanceOf(ThrottledError);
+
+      // The last request actually sent was at t0, so this one may go now.
+      const next = wrapped.search('c', { deadlineAt: t0 + 450 });
+      await flush();
+      await expect(next).resolves.toHaveLength(1);
+      expect(spy).toHaveBeenCalledTimes(2);
+    });
+
+    it('giving back a slot never takes the slot a later request holds', async () => {
+      const spy = vi.fn(async () => [makeResult('pace-keep')]);
+      const wrapped = wrapWithRetryAndBreaker({ name: 'pace-keep', search: spy });
+      const t0 = Date.now();
+      await wrapped.search('a');
+      // B holds the slot at +250 (deadline +300); C holds the one after it.
+      const late = wrapped.search('b', { deadlineAt: t0 + 300 }).catch((e: unknown) => e);
+      const held = wrapped.search('c');
+      await flush();
+      vi.setSystemTime(t0 + 400);
+      await fireDue();
+      expect(await late).toBeInstanceOf(ThrottledError);
+      await held;
+
+      // C's reservation still stands, so D (deadline +600) has no slot before it.
+      const err = await wrapped.search('d', { deadlineAt: t0 + 600 }).catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(ThrottledError);
+    });
+
     it('a wait that ends past the deadline sends nothing and records no failure', async () => {
       const spy = vi.fn(async () => [makeResult('pace-late')]);
       const wrapped = wrapWithRetryAndBreaker({ name: 'pace-late', search: spy });
