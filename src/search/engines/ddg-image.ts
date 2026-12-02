@@ -1,5 +1,6 @@
 import type { SearchEngine, SearchEngineOptions, RawSearchResult } from '../../types.js';
 import { createLogger } from '../../logger.js';
+import { engineHttpError } from '../core/engine-base.js';
 
 const log = createLogger('search');
 
@@ -52,7 +53,7 @@ export class DdgImageEngine implements SearchEngine {
       signal: AbortSignal.timeout(timeoutMs),
       headers: { 'User-Agent': ua, 'Accept': 'text/html' },
     });
-    if (!bootstrap.ok) throw new Error(`DDG image bootstrap returned ${bootstrap.status}`);
+    if (!bootstrap.ok) throw engineHttpError('DDG image bootstrap', bootstrap);
     const html = await bootstrap.text();
     const vqd = this.extractVqd(html);
     if (!vqd) throw new Error('DDG image bootstrap missing vqd token');
@@ -76,7 +77,7 @@ export class DdgImageEngine implements SearchEngine {
         'Referer': 'https://duckduckgo.com/',
       },
     });
-    if (!response.ok) throw new Error(`DDG image returned ${response.status}`);
+    if (!response.ok) throw engineHttpError('DDG image', response);
 
     const body = (await response.json()) as DdgImageBody;
     return this.parseResults(body, maxResults);

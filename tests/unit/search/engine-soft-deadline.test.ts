@@ -21,7 +21,7 @@ import type {
 import {
   runEnginesParallel,
   wrapWithRetryAndBreaker,
-  getEngineSessionTrips,
+  isEngineChronicallyUnhealthy,
   _resetBreakersForTest,
   type EngineEntry,
 } from '../../../src/search/core/engine-base.js';
@@ -132,7 +132,7 @@ describe('runEnginesParallel soft-deadline', () => {
   });
 });
 
-describe('session-scoped adaptive down-weight of chronically-tripped engines', () => {
+describe('chronic status from the ledger failure streak', () => {
   beforeEach(() => {
     vi.useFakeTimers();
     _resetBreakersForTest();
@@ -148,71 +148,48 @@ describe('session-scoped adaptive down-weight of chronically-tripped engines', (
     return p;
   }
 
-  it('accumulates session trips across repeated failed probes but resets them on a successful recovery', async () => {
-    // WHY (D5, updated): a repeatedly-failing engine's sessionTrips ACCUMULATE
-    // across failed probes so it is recognised as chronically unhealthy. But a
-    // SUCCESSFUL half-open recovery clears the chronic counter — chronic status
-    // must be ESCAPABLE (a burst that briefly over-drove an engine should not
-    // pin it to the tighter budget for the life of the process). This inverts
-    // the old "sessionTrips persist across a recovery" invariant deliberately.
+  it('marks an engine chronic once it has earned a rest, and a success ends it', async () => {
+    // WHY: an engine that keeps failing should stop costing the pool its full
+    // wait; but chronic status must be ESCAPABLE, or one bad burst would pin the
+    // engine to the tighter budget for good. The streak lives in the ledger, so
+    // the next process knows it too.
     let calls = 0;
     const spy = vi.fn(async () => {
       calls++;
-      // Trip, then fail two probes (sessionTrips climbs 1->2->3), then a probe
-      // finally succeeds (sessionTrips must reset to 0).
       if (calls <= 3) throw new Error('down');
       return [makeResult('e', 'https://ok/1')];
     });
-    const wrapped = wrapWithRetryAndBreaker({ name: 'flaky', search: spy }, {
-      failureThreshold: 1,
-      cooldownMs: 60_000,
-      retryAttempts: 1,
-    });
+    const wrapped = wrapWithRetryAndBreaker({ name: 'flaky', search: spy }, { retryAttempts: 1 });
 
-    await settle(wrapped); // fail -> trip #1
-    expect(getEngineSessionTrips('flaky')).toBe(1);
+    await settle(wrapped);
+    await settle(wrapped);
+    expect(isEngineChronicallyUnhealthy('flaky')).toBe(false);
+    await settle(wrapped); // third failure in a row: rested
+    expect(isEngineChronicallyUnhealthy('flaky')).toBe(true);
 
     vi.advanceTimersByTime(60_000);
-    await settle(wrapped); // probe fails -> reopen, sessionTrips accumulates
-    expect(getEngineSessionTrips('flaky')).toBe(2);
-
-    vi.advanceTimersByTime(120_000);
-    await settle(wrapped); // probe fails again -> sessionTrips accumulates
-    expect(getEngineSessionTrips('flaky')).toBe(3);
-
-    vi.advanceTimersByTime(180_000);
-    await settle(wrapped); // probe SUCCEEDS -> chronic status escapes
-    expect(getEngineSessionTrips('flaky')).toBe(0);
+    await settle(wrapped); // succeeds -> chronic status escapes
+    expect(isEngineChronicallyUnhealthy('flaky')).toBe(false);
   });
 
-  it('does NOT mark a transiently-slow-once engine as chronically tripped', async () => {
-    // A single trip is transient — session trips = 1 stays below the chronic
-    // threshold so the engine keeps its full budget.
-    const spy = vi.fn(async () => {
-      throw new Error('one-time blip');
-    });
-    const wrapped = wrapWithRetryAndBreaker({ name: 'blip', search: spy }, {
-      failureThreshold: 1,
-      cooldownMs: 60_000,
-      retryAttempts: 1,
-    });
-    await settle(wrapped); // single trip
-    expect(getEngineSessionTrips('blip')).toBe(1);
-  });
-
-  it('_resetBreakersForTest clears session trips', async () => {
-    const spy = vi.fn(async () => {
-      throw new Error('down');
-    });
-    const wrapped = wrapWithRetryAndBreaker({ name: 'x', search: spy }, {
-      failureThreshold: 1,
-      cooldownMs: 60_000,
-      retryAttempts: 1,
-    });
+  it('does NOT mark a once-failing engine as chronic', async () => {
+    const wrapped = wrapWithRetryAndBreaker(
+      { name: 'blip', search: async () => { throw new Error('one-time blip'); } },
+      { retryAttempts: 1 },
+    );
     await settle(wrapped);
-    expect(getEngineSessionTrips('x')).toBe(1);
+    expect(isEngineChronicallyUnhealthy('blip')).toBe(false);
+  });
+
+  it('_resetBreakersForTest clears chronic status', async () => {
+    const wrapped = wrapWithRetryAndBreaker(
+      { name: 'x', search: async () => { throw new Error('down'); } },
+      { retryAttempts: 1 },
+    );
+    for (let i = 0; i < 3; i++) await settle(wrapped);
+    expect(isEngineChronicallyUnhealthy('x')).toBe(true);
     _resetBreakersForTest();
-    expect(getEngineSessionTrips('x')).toBe(0);
+    expect(isEngineChronicallyUnhealthy('x')).toBe(false);
   });
 });
 
@@ -227,23 +204,21 @@ describe('chronically-tripped engine gets a tighter soft budget (generic, data-d
   });
 
   it('drops a chronically-tripped hung engine at its reduced budget, well before the pool deadline', async () => {
-    // Register the engine's session trips above the chronic threshold, then
+    // Give the engine a ledger failure streak at the chronic threshold, then
     // dispatch it hung alongside a fast engine. Its reduced per-engine budget
     // must fire before the (much larger) pool soft deadline.
     const chronic = 'chronic-eng';
-    // Force session trips high via a failing wrapped engine.
     const failing = wrapWithRetryAndBreaker(
       { name: chronic, search: async () => { throw new Error('down'); } },
-      { failureThreshold: 1, cooldownMs: 60_000, retryAttempts: 1 },
+      { retryAttempts: 1 },
     );
-    // Trip it 3 times (crossing the chronic threshold of 3).
     for (let i = 0; i < 3; i++) {
       const p = failing.search('q').catch(() => {});
       await vi.runAllTimersAsync();
       await p;
-      vi.advanceTimersByTime(600_000); // clear any cooldown for the next trip
     }
-    expect(getEngineSessionTrips(chronic)).toBeGreaterThanOrEqual(3);
+    vi.advanceTimersByTime(600_000); // its rest is over; it is dispatched again
+    expect(isEngineChronicallyUnhealthy(chronic)).toBe(true);
 
     const entries: EngineEntry[] = [
       fastEngine('bing', [makeResult('bing', 'https://a.com/1')]),
@@ -264,14 +239,14 @@ describe('chronically-tripped engine gets a tighter soft budget (generic, data-d
     expect(outcomes.find((o) => o.engine === 'bing')?.ok).toBe(true);
   });
 
-  it('a healthy engine (zero session trips) is NOT capped at the chronic budget', async () => {
+  it('a healthy engine (no failure streak) is NOT capped at the chronic budget', async () => {
     // NEGATIVE: a slow-but-healthy engine that is slower than the chronic
     // budget but faster than the pool deadline must still be collected.
     const entries: EngineEntry[] = [
       fastEngine('bing', [makeResult('bing', 'https://a.com/1')]),
       slowEngine('healthy', 2_000, [makeResult('healthy', 'https://b.com/1')]),
     ];
-    expect(getEngineSessionTrips('healthy')).toBe(0);
+    expect(isEngineChronicallyUnhealthy('healthy')).toBe(false);
 
     const p = runEnginesParallel(entries, 'q', {}, {
       softDeadlineMs: 30_000,

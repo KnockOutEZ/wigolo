@@ -2,6 +2,7 @@ import { parseHTML } from 'linkedom';
 import type { SearchEngine, SearchEngineOptions, RawSearchResult } from '../../types.js';
 import { createLogger } from '../../logger.js';
 import { EngineSession } from '../../fetch/tls-session.js';
+import { engineHttpError } from '../core/engine-base.js';
 
 const log = createLogger('search');
 
@@ -103,7 +104,7 @@ export class BingEngine implements SearchEngine {
       headers: { 'Accept-Language': options.language ?? 'en-US,en;q=0.9' },
     });
 
-    if (response.status < 200 || response.status >= 300) throw new Error(`Bing returned ${response.status}`);
+    if (response.status < 200 || response.status >= 300) throw engineHttpError('Bing', response);
 
     return this.parseResults(response.text, maxResults);
   }

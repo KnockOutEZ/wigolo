@@ -33,9 +33,9 @@ import { resolveCustomBackend, pickOllamaModel } from '../integrations/cloud/llm
 import { probeOllama, resolveProbeBaseUrl, maybeOllamaHint, DEFAULT_PROBE_TIMEOUT_MS } from './ollama-probe.js';
 import { resolveLocalModelTier, type LocalModelTier } from '../integrations/cloud/llm/local-tier.js';
 import { installBrowser, installEmbeddings, wipeSearxngState } from './warmup.js';
-import { resetBreakers, getBreakerSnapshot } from '../search/core/engine-base.js';
+import { resetBreakers } from '../search/core/engine-base.js';
+import { listEngineRecords, restRemainingMs } from '../search/core/engine-ledger.js';
 import { searxngConfigured } from '../searxng/enabled.js';
-import { readAdminToken } from '../daemon/admin-token.js';
 import { getVersion } from './help.js';
 
 function out(line = ''): void { process.stderr.write(`${line}\n`); }
@@ -265,13 +265,11 @@ export function formatEngineHealthLines(entries: EngineHealthEntry[]): string[] 
     const name = e.name.padEnd(15);
     const vertical = e.vertical.padEnd(10);
     const suffix: string = e.status !== 'ok' && e.hint ? `${e.status} (${e.hint})` : e.status;
-    // An open/half-open breaker means the engine will not dispatch
-    // even though its config status says "ok" — render it with the last
-    // upstream error so users see WHY the engine is dark.
-    const breakerNote =
-      e.breaker && e.breaker !== 'closed'
-        ? ` [breaker ${e.breaker}${e.lastError ? ` — ${e.lastError.slice(0, 60)}` : ''}]`
-        : '';
+    // A resting engine will not dispatch even though its config status says
+    // "ok" — render why and for how long so users see WHY the engine is dark.
+    const breakerNote = e.resting
+      ? ` [resting ${Math.ceil(e.resting.remainingMs / 1000)}s${e.resting.reason ? ` after ${e.resting.reason}` : ''}]`
+      : '';
     // An informational note about a KNOWN, non-user-fixable
     // limitation (e.g. mojeek IP-reputation 403s). Rendered even for "ok"
     // engines so doctor is honest about why an engine may go dark.
@@ -497,41 +495,13 @@ export interface DoctorReport {
   fixes: DoctorFix[];
 }
 
-/** Whether the daemon appears to be running (a live admin token + a reachable
- * /health). Used to decide whether to ALSO POST the breaker reset to the daemon
- * (its breaker Map is separate from this CLI process's). */
-async function daemonReachable(dataDir: string): Promise<boolean> {
-  const token = readAdminToken(dataDir);
-  if (!token) return false;
-  try {
-    const cfg = getConfig();
-    const resp = await fetch(`http://${cfg.daemonHost}:${cfg.daemonPort}/health`, {
-      signal: AbortSignal.timeout(2000),
-    });
-    return resp.ok || resp.status === 503;
-  } catch {
-    return false;
-  }
-}
-
-/** POST the authed breaker reset to a running daemon. Best-effort: a failure is
- * reported but never turns doctor into a hard failure (the in-process reset
- * already happened). */
-async function postDaemonBreakerReset(dataDir: string): Promise<{ ok: boolean; error?: string }> {
-  const token = readAdminToken(dataDir);
-  if (!token) return { ok: false, error: 'no admin token on disk' };
-  try {
-    const cfg = getConfig();
-    const resp = await fetch(`http://${cfg.daemonHost}:${cfg.daemonPort}/admin/reset-breakers`, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${token}` },
-      signal: AbortSignal.timeout(3000),
-    });
-    if (!resp.ok) return { ok: false, error: `daemon returned HTTP ${resp.status}` };
-    return { ok: true };
-  } catch (err) {
-    return { ok: false, error: err instanceof Error ? err.message : String(err) };
-  }
+/** Engines the ledger has resting right now, from any process. */
+function restingEngines(): string[] {
+  const now = Date.now();
+  return listEngineRecords()
+    .filter((r) => restRemainingMs(r.engine, now) > 0)
+    .map((r) => r.engine)
+    .sort();
 }
 
 /**
@@ -595,12 +565,12 @@ export async function runDoctorColdChecks(dataDir: string): Promise<DoctorCheck[
     checks.push({ name: 'searxng', status: 'ok', fixable: true, detail: state?.status ?? 'ready' });
   }
 
-  const openBreakers = getBreakerSnapshot().filter((b) => b.state !== 'closed');
+  const resting = restingEngines();
   checks.push({
     name: 'breakers',
-    status: openBreakers.length > 0 ? 'failed' : 'ok',
+    status: resting.length > 0 ? 'failed' : 'ok',
     fixable: true,
-    detail: openBreakers.length > 0 ? `${openBreakers.length} open/half-open` : 'all closed',
+    detail: resting.length > 0 ? `${resting.length} resting: ${resting.join(', ')}` : 'none resting',
   });
 
   // Data-dir writability — non-fixable (a permissions problem doctor can't
@@ -673,17 +643,18 @@ async function applyDoctorFixes(dataDir: string, checks: DoctorCheck[]): Promise
       });
       out(`[wigolo doctor] --fix: search-engine state ${after === 'ok' ? 'cleared' : 'cleared (re-bootstrap needed)'}`);
     } else if (check.name === 'breakers') {
-      out(`[wigolo doctor] --fix: resetting search-engine circuit breakers...`);
-      resetBreakers();
+      // The ledger is on disk and shared, so this one reset also clears the
+      // rests a running daemon or MCP server reads.
+      out(`[wigolo doctor] --fix: clearing search-engine rests...`);
       let error: string | undefined;
-      if (await daemonReachable(dataDir)) {
-        const daemonReset = await postDaemonBreakerReset(dataDir);
-        if (!daemonReset.ok) error = `daemon reset failed: ${daemonReset.error}`;
-        else out(`[wigolo doctor] --fix: daemon breakers reset via admin route`);
+      try {
+        resetBreakers();
+      } catch (err) {
+        error = err instanceof Error ? err.message : String(err);
       }
-      const after = getBreakerSnapshot().some((b) => b.state !== 'closed') ? 'failed' : 'ok';
+      const after = restingEngines().length > 0 ? 'failed' : 'ok';
       fixes.push({ name: 'breakers', action: 'resetBreakers()', before: 'failed', after, ok: after === 'ok', error });
-      out(`[wigolo doctor] --fix: breakers ${after === 'ok' ? 'reset' : 'still open'}`);
+      out(`[wigolo doctor] --fix: engine rests ${after === 'ok' ? 'cleared' : 'still in force'}`);
     }
   }
 
