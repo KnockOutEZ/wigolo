@@ -250,7 +250,7 @@ export class EngineSession {
       }
       if (this.live) return this.current(signal);
     }
-    const minting = this.mint(signal);
+    const minting = this.mint();
     this.live = minting;
     minting.catch(() => {
       if (this.live === minting) this.live = null;
@@ -260,7 +260,11 @@ export class EngineSession {
     return this.live === minting ? fresh : this.current(signal);
   }
 
-  private async mint(signal: AbortSignal): Promise<LiveSession> {
+  /** Shared by every caller waiting on it, so it runs under its own time bound,
+   *  not the deadline of whichever caller happened to start it. Each caller
+   *  still stops waiting at its own signal (see fetch()). */
+  private async mint(): Promise<LiveSession> {
+    const signal = AbortSignal.timeout(getConfig().fetchTimeoutMs);
     const backend = await loadBackend();
     if (!backend.createSession) {
       throw new TlsTierUnavailableError(new Error('wreq-js: no createSession export'));

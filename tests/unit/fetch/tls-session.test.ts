@@ -288,9 +288,11 @@ describe('EngineSession through the impersonation tier', () => {
     expect(sent).toEqual({ 'Accept-Language': 'en-US,en;q=0.9', Referer: HOME });
   });
 
-  it('writes no cookie to disk', async () => {
+  it('keeps cookies in the session and writes nothing to the data directory', async () => {
     // WHY: engine cookies are a tracking identity. They live for one session in
     // memory and must never land in the data directory (cache DB, config, files).
+    // The test backend is in-memory by construction, so this shows wigolo's own
+    // code writes nothing; tls-session-native-cookies.test.ts covers the native module.
     const fake = makeFakeBackend(() => ({ status: 200, body: 'ok', setCookie: 'SID=secret' }));
     _setTlsBackendForTests(fake.backend);
     const s = new EngineSession({ engine: 'eng', browser: 'chrome_142', warmupUrl: HOME });
@@ -349,6 +351,46 @@ describe('EngineSession waiting and teardown', () => {
     g.release();
     expect((await first).text).toBe('s1');
     expect(g.createSession).toHaveBeenCalledTimes(1);
+  });
+
+  it('a warm-up keeps going for the callers still waiting when the caller that started it gives up', async () => {
+    // WHY: the general and docs verticals can start Bing together with different
+    // budgets. If the warm-up died with the first caller's deadline, the others
+    // would start a second warm-up late and could run out of time inside it.
+    let release!: () => void;
+    const gate = new Promise<void>((r) => { release = r; });
+    let n = 0;
+    const warmups: number[] = [];
+    const createSession = vi.fn(async () => {
+      const no = ++n;
+      return {
+        fetch: async (url: string, init?: { signal?: AbortSignal }) => {
+          if (url === HOME) {
+            warmups.push(no);
+            await new Promise<void>((resolve, reject) => {
+              if (init?.signal?.aborted) return reject(init.signal.reason);
+              init?.signal?.addEventListener('abort', () => reject(init.signal!.reason), { once: true });
+              void gate.then(resolve);
+            });
+          }
+          return { status: 200, url, headers: { entries: () => [] as Iterable<[string, string]> }, text: async () => `s${no}` };
+        },
+        close: async () => {},
+      };
+    });
+    _setTlsBackendForTests({ fetch: vi.fn(), createSession });
+    const s = new EngineSession({ engine: 'eng', browser: 'chrome_142', warmupUrl: HOME });
+
+    const starter = s.fetch(SEARCH, { timeoutMs: 20 });
+    await new Promise((r) => setTimeout(r, 5));
+    const waiter = s.fetch(SEARCH, { timeoutMs: 5_000 });
+    await expect(starter).rejects.toBeDefined();
+    await new Promise((r) => setTimeout(r, 20));
+    release();
+
+    expect((await waiter).text).toBe('s1');
+    expect(createSession).toHaveBeenCalledTimes(1);
+    expect(warmups).toEqual([1]);
   });
 
   it('an already-aborted request leaves no unhandled rejection behind', async () => {

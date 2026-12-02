@@ -191,6 +191,10 @@ describe('BingEngine', () => {
     it('gives up at the engine timeout, warm-up included', async () => {
       // WHY: the pool budgets each engine by its timeoutMs. A session that
       // ignored it would hold a search for the page-fetch timeout instead.
+      // The shared warm-up runs on under its own (page-fetch) bound; keep that
+      // short so the teardown is not left waiting on it.
+      vi.stubEnv('FETCH_TIMEOUT_MS', '300');
+      resetConfig();
       _setTlsBackendForTests({
         fetch: vi.fn(),
         createSession: vi.fn(async () => ({
@@ -206,9 +210,11 @@ describe('BingEngine', () => {
       expect(Date.now() - started).toBeLessThan(2000);
     });
 
-    it('writes no cookie to disk', async () => {
+    it('carries the warm-up cookie through the session and writes nothing to the data directory', async () => {
       // WHY: Bing's cookies are a tracking identity. They live in memory for
-      // one session and must never land in the data directory.
+      // one session and must never land in the data directory. This uses the
+      // test backend, so it shows wigolo's side only; the native module's side
+      // is tls-session-native-cookies.test.ts.
       const dataDir = mkdtempSync(join(tmpdir(), 'wigolo-bing-'));
       vi.stubEnv('WIGOLO_DATA_DIR', dataDir);
       resetConfig();
