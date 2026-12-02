@@ -69,7 +69,7 @@ describe('MwmblEngine', () => {
   });
 
   it('drops a URL with no host', () => {
-    const bad = ['https://', 'https://exa mple.org/', 'https://:443/'].map((url) => ({ title: [{ value: 'T' }], url }));
+    const bad = ['https://', 'https://bad host.org/', 'https://:443/'].map((url) => ({ title: [{ value: 'T' }], url }));
     expect(engine.parseResults(bad, 10)).toEqual([]);
   });
 
