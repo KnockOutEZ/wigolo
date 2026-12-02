@@ -69,6 +69,13 @@ class TestWigoloSearchRetrieverConfig:
                 WigoloSearchRetriever(client=MagicMock(), read=bad)
 
 
+    def test_refuses_include_content_instead_of_ignoring_it(self):
+        # WHY: unknown fields are ignored, so include_content=False (asking for
+        # snippets) would quietly read three pages. Refusing it names read.
+        for old in (True, False):
+            with pytest.raises(ValueError, match="use read"):
+                WigoloSearchRetriever(client=MagicMock(), include_content=old)
+
 class TestWigoloSearchRetrieverRead:
     """The retriever asks wigolo to read result pages with read, not include_content."""
 

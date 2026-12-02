@@ -56,6 +56,8 @@ def run_search(
     **kwargs: Any,
 ) -> str:
     """Search the web and return results as a JSON string."""
+    if "include_content" in kwargs:
+        raise TypeError("include_content was removed; use read (0 to 3, 0 for snippets only)")
     params = _drop_none(
         {
             "query": query,

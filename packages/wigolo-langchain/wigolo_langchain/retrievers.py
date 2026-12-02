@@ -9,7 +9,7 @@ from typing import Any, Optional
 from langchain_core.callbacks import CallbackManagerForRetrieverRun
 from langchain_core.documents import Document
 from langchain_core.retrievers import BaseRetriever
-from pydantic import ConfigDict, Field
+from pydantic import ConfigDict, Field, model_validator
 
 from wigolo_langchain.client import WigoloMcpClient
 
@@ -37,6 +37,14 @@ class WigoloSearchRetriever(BaseRetriever):
     to_date: Optional[str] = Field(default=None, description="Results before this ISO date")
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _refuse_include_content(cls, data: Any) -> Any:
+        # Unknown fields are ignored, so include_content=False would read three pages.
+        if isinstance(data, dict) and "include_content" in data:
+            raise ValueError("include_content was removed; use read (0 to 3, 0 for snippets only)")
+        return data
 
     def _get_relevant_documents(
         self,

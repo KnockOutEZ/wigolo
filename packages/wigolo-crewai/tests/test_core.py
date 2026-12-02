@@ -52,6 +52,15 @@ def test_run_search_reads_three_pages_by_default_and_never_sends_include_content
     assert "include_content" not in kwargs
 
 
+@pytest.mark.parametrize("old", [True, False])
+def test_run_search_refuses_include_content_instead_of_forwarding_it(mock_client, old):
+    # WHY: extra keywords pass straight through to the SDK, so the removed option
+    # would still reach wigolo. Refusing it names read, which the caller needs.
+    with pytest.raises(TypeError, match="use read"):
+        _core.run_search(mock_client, "q", include_content=old)
+    mock_client.search.assert_not_called()
+
+
 @pytest.mark.parametrize("read", [0, 1, 2, 3])
 def test_run_search_sends_the_read_value_it_is_given(mock_client, read):
     _core.run_search(mock_client, "q", read=read)
