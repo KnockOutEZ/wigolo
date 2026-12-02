@@ -60,10 +60,10 @@ A default `core` search, including its retry rounds when engines fail, uses only
 
 | Category | Default engines | Opt-in engines |
 | --- | --- | --- |
-| `general` | `bing`, `duckduckgo`, `wikipedia`, plus `brave` when `BRAVE_API_KEY` is set | `mojeek`, `marginalia` |
+| `general` | `bing`, `duckduckgo`, `wikipedia`, plus `brave` when `BRAVE_API_KEY` is set | `mojeek`, `marginalia`, `mwmbl` |
 | `news` | `hn-algolia`, `lobsters`, `bing_news`, `duckduckgo`, plus RSS feeds from `WIGOLO_RSS_FEEDS` | `mojeek` |
 
-Mojeek usually answers keyless callers with a challenge page. Marginalia's shared `public` key is rate-limited for everyone; set `WIGOLO_MARGINALIA_API_KEY` to use your own. Example: `search_engines: ["bing", "marginalia"]` runs exactly those two.
+Mojeek usually answers keyless callers with a challenge page. Marginalia's shared `public` key is rate-limited for everyone; set `WIGOLO_MARGINALIA_API_KEY` to use your own. mwmbl runs its own open index, separate from the default engines; it often returns only one or two results for narrow technical queries, and each wigolo process spaces its requests to it at least 2 seconds apart. Example: `search_engines: ["bing", "marginalia"]` runs exactly those two.
 
 The legacy sidecar has its own knobs when you opt in: `WIGOLO_SEARXNG_URL` (use an external instance; the legacy `SEARXNG_URL` is still accepted as a fallback), `SEARXNG_MODE` (`native` or `docker`; with `docker` the container starts on demand whenever a docker-compatible CLI is on PATH, even if Python is installed — the only option on Windows), `SEARXNG_PORT` (default `8888`).
 

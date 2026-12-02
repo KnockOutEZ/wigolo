@@ -20,7 +20,7 @@ Multi-engine web search: query variants dispatched in parallel across direct eng
 | `max_fetches` | number | Without `read`, caps the pages an answer format, `include_full_markdown` or `deep` reads. |
 | `include_content` | boolean | Deprecated; removed in the next release. `true` works as `read: 3`, `false` as `read: 0`, and the response carries a `notice` saying so. |
 | `category` | enum | `general`, `news`, `code`, `docs`, `papers`, `images`. |
-| `search_engines` | string[] | Run only these engines. The only way to run opt-in engines such as `mojeek` and `marginalia` ([list](./configuration.md#default-and-opt-in-engines)). A list with no recognized engine name runs the default engines, which never include opt-in ones. |
+| `search_engines` | string[] | Run only these engines. The only way to run opt-in engines such as `mojeek`, `marginalia` and `mwmbl` ([list](./configuration.md#default-and-opt-in-engines)). A list with no recognized engine name runs the default engines, which never include opt-in ones. |
 | `include_domains` / `exclude_domains` | string[] | Domain allow/deny lists. |
 | `time_range` | enum | `day`/`week`/`month`/`year` — precision filter; undated pages pass through. |
 | `from_date` / `to_date` | string | Strict ISO date bounds (pair with a date-aware category). |

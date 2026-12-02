@@ -142,6 +142,10 @@ export const ENGINE_PACE_SEND_MARGIN_MS = 1_000;
  * Registered against the engine name, not special-cased in the dispatch logic. */
 export const MARGINALIA_MIN_INTERVAL_MS = 2_000;
 
+/** mwmbl's minimum gap: its public API is run by a non-profit, so one search's
+ * queries never reach it closer than this. */
+export const MWMBL_MIN_INTERVAL_MS = 2_000;
+
 /** Name-keyed minimum gaps for rate-limit-prone engines. NOT cleared by
  * resetBreakers — it is static config, not per-run state. */
 const engineMinIntervals = new Map<string, number>();
