@@ -4,6 +4,7 @@ import type {
   RawSearchResult,
 } from '../../types.js';
 import { createLogger } from '../../logger.js';
+import { getEngineTransport } from '../../fetch/tls-session.js';
 
 const log = createLogger('search');
 
@@ -74,6 +75,8 @@ export interface EngineOutcome {
   timedOut?: boolean;
   /** True when the engine's results were dropped by the off-query set check. */
   offQuery?: boolean;
+  /** Set when the engine's session fell back to a plain request. */
+  transport?: 'degraded';
 }
 
 /** Options for {@link runEnginesParallel} that bound how long the pool waits. */
@@ -520,6 +523,7 @@ export async function runEnginesParallel(
           ok: true,
           results,
           latencyMs: Date.now() - start,
+          ...(getEngineTransport(name) === 'degraded' ? { transport: 'degraded' as const } : {}),
         }),
         (err): EngineOutcome => {
           const message = err instanceof Error ? err.message : String(err);
@@ -531,7 +535,9 @@ export async function runEnginesParallel(
             latencyMs: Date.now() - start,
             ...(err instanceof BreakerOpenError
               ? { skipped: true, cooldownRemainingMs: err.cooldownRemainingMs }
-              : {}),
+              : getEngineTransport(name) === 'degraded'
+                ? { transport: 'degraded' as const }
+                : {}),
           };
         },
       );
@@ -574,6 +580,7 @@ export async function runEnginesParallel(
             // flight and may still be running.
             latencyMs: Date.now() - start,
             timedOut: true,
+            ...(getEngineTransport(name) === 'degraded' ? { transport: 'degraded' as const } : {}),
           }
         : (r as EngineOutcome);
     });

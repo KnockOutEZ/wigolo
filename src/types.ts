@@ -532,6 +532,9 @@ export interface EngineTelemetry {
   reason?: 'breaker_open';
   /** Remaining breaker cooldown in ms when reason === 'breaker_open'. */
   cooldown_remaining_ms?: number;
+  /** 'degraded' when the engine's browser-identity session was unavailable
+   * and its request went out as a plain request. */
+  transport?: 'degraded';
 }
 
 /**
