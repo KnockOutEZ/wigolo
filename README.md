@@ -304,6 +304,7 @@ flowchart TD
 - **Code beats model.** Deterministic work stays off the LLM: canonicalization, rank fusion, dedup, and schema matching. The model is reserved for judgment, opt-in, and capped per request. LLM-filled fields are checked against the source and nulled if absent.
 - **Signal-driven routing.** The fetch ladder escalates to a real browser on observable signals, not domain guesses: SPA markers, challenge bodies, thin content. It learns per domain, unlearns when a site stops needing it, and `wigolo tune list` shows you exactly what it learned.
 - **Reads pages the way a browser does.** Tiered fetching waits out interstitial challenges and reuses clearances per domain, politely: robots.txt respected, per-domain rate limits, research-grade volumes. When a wall stays up, the failure is labeled and reported.
+- **Searches Bing as one browser.** Bing requests go out with one fixed browser identity in one session, warmed once and kept in memory only. This uses the optional TLS-impersonation component, pinned to the exact version that was tested. Without it, Bing falls back to plain requests and the engine telemetry marks its transport `degraded`.
 
 ## Configuration
 
