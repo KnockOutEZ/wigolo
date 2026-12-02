@@ -235,14 +235,17 @@ export class CoreSearchProvider implements SearchProvider {
     // Reasons any dispatch reported its engine pool degraded (e.g. a thin
     // vertical starved and backfilled from general). Surfaced on engine_pool.
     const poolReasons = new Set<string>();
+    let pageTextNotCached = false;
 
     if (!input.force_refresh) {
       try {
         const cached = getCachedSearchResults(cacheKey);
         // The cache key ignores include_content, so a row without page text
-        // cannot answer a call that reads pages.
-        const cachedHasText = cached?.results.some(hasPageText) ?? false;
-        if (cached && !cached.stale && (!readPages || cachedHasText)) {
+        // cannot answer a call that reads pages. ultra-fast is cache-only and
+        // cannot read them, so it serves the row and says the text is missing.
+        const textMissing = readPages && !(cached?.results.some(hasPageText) ?? false);
+        if (cached && !cached.stale && (!textMissing || depth === 'ultra-fast')) {
+          if (textMissing) pageTextNotCached = true;
           // Defence-in-depth (sub-ticket 2.3): re-apply caller filters on
           // top of the cached payload before returning, so even if the
           // cache key omits a future filter, that filter still applies.
@@ -885,6 +888,8 @@ export class CoreSearchProvider implements SearchProvider {
 
     if (ultraFastMiss) {
       data.notice = 'cache miss, retry with search_depth=fast or higher';
+    } else if (pageTextNotCached) {
+      data.notice = 'page text was not cached; results carry snippets only, retry with search_depth=balanced to read pages';
     }
 
     if (input.format === 'answer' || input.format === 'stream_answer') {

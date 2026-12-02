@@ -205,6 +205,24 @@ describe('search cache respects whether page text was asked for', () => {
     expect(router.fetch).not.toHaveBeenCalled();
   });
 
+  // WHY: a cached row can hold more than five results (an older build stored
+  // every survivor, up to ten). The five-result default must bound a reply
+  // served from the cache as well as a fresh one.
+  it('a default search served from the cache returns at most five results', async () => {
+    const eight: SearchResultItem[] = Array.from({ length: 8 }, (_, i) => ({
+      title: `R${i}`, url: `https://r${i}.example/doc`, snippet: `snippet ${i}`, relevance_score: 1 - i * 0.05,
+    }));
+    cacheSearchResults(key('cached eight'), eight, ['e1']);
+
+    const r = await new CoreSearchProvider().search({ query: 'cached eight' }, {} as never);
+
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(runV1Search).not.toHaveBeenCalled();
+    expect(r.data.results).toHaveLength(5);
+    expect(r.data.results.every((x) => x.cached)).toBe(true);
+  });
+
   it('include_full_markdown: true is not answered by a row that holds no page text', async () => {
     cacheSearchResults(key('cached snippets for full markdown'), [
       { title: 'A', url: 'https://a.example/doc', snippet: 'alpha snippet', relevance_score: 1 },
@@ -241,3 +259,64 @@ describe('search cache respects whether page text was asked for', () => {
   });
 });
 
+// WHY: ultra-fast is cache-only, so it cannot read pages. When the cached row
+// for a page-text request holds snippets only, an empty "cache miss" throws
+// away results the agent could use. It serves the row and says the page text
+// was not cached, so the agent knows to retry at a depth that reads pages.
+describe('ultra-fast serves a snippet-only row to a page-text request', () => {
+  const ultraKey = (q: string) => buildSearchCacheKey(q, { search_depth: 'ultra-fast', reranker: getConfig().reranker });
+  const snippetsOnly: SearchResultItem[] = [
+    { title: 'A', url: 'https://a.example/doc', snippet: 'alpha snippet', relevance_score: 1 },
+  ];
+
+  beforeEach(() => {
+    initDatabase(':memory:');
+    runV1Search.mockReset();
+  });
+  afterEach(() => {
+    closeDatabase();
+  });
+
+  it('include_content: true gets the cached results and a notice that page text was not cached', async () => {
+    cacheSearchResults(ultraKey('ultra snippets'), snippetsOnly, ['e1']);
+    const router = spyRouter();
+
+    const r = await new CoreSearchProvider().search(
+      { query: 'ultra snippets', search_depth: 'ultra-fast', include_content: true },
+      { router } as never,
+    );
+
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(router.fetch).not.toHaveBeenCalled();
+    expect(runV1Search).not.toHaveBeenCalled();
+    expect(r.data.results.map((x) => x.url)).toEqual(['https://a.example/doc']);
+    expect(r.data.results[0].cached).toBe(true);
+    expect(r.data.notice).toMatch(/page text was not cached/);
+  });
+
+  it("format: 'answer' gets the same row and notice", async () => {
+    cacheSearchResults(ultraKey('ultra answer snippets'), snippetsOnly, ['e1']);
+
+    const r = await new CoreSearchProvider().search(
+      { query: 'ultra answer snippets', search_depth: 'ultra-fast', format: 'answer' },
+      { router: spyRouter() } as never,
+    );
+
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(r.data.results).toHaveLength(1);
+    expect(r.data.notice).toMatch(/page text was not cached/);
+  });
+
+  it('a true miss still says cache miss', async () => {
+    const r = await new CoreSearchProvider().search(
+      { query: 'ultra nothing stored', search_depth: 'ultra-fast', include_content: true },
+      { router: spyRouter() } as never,
+    );
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(r.data.results).toHaveLength(0);
+    expect(r.data.notice).toMatch(/cache miss/);
+  });
+});
