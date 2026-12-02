@@ -243,6 +243,20 @@ function giveUp(err: unknown): LockOutcome {
 
 const isStale = (st: Stats) => Math.abs(Date.now() - st.mtimeMs) > LOCK_STALE_MS;
 
+// A lock is dead once it is stale, or at once when the writer named in its token
+// is gone: waiting out the stale age would block the event loop for LOCK_WAIT_MS.
+// A lock with no token yet (its holder is writing it) counts as live.
+function isDead(lock: string, st: Stats): boolean {
+  if (isStale(st)) return true;
+  let pid: number;
+  try {
+    pid = Number(/^(\d+)-/.exec(readFileSync(lock, 'utf8'))?.[1]);
+  } catch {
+    return false;
+  }
+  return Number.isSafeInteger(pid) && !processAlive(pid);
+}
+
 // Takeovers and releases both run under the `<lock>.takeover` guard, created with
 // `wx` and held for a few microseconds. While a takeover holds it, the lock cannot
 // be released and created afresh, so the file the takeover moves is the dead lock
@@ -273,8 +287,8 @@ function dropGuard(guard: string): void {
   }
 }
 
-// A lock older than LOCK_STALE_MS, or dated that far in the future by a skewed
-// clock, was left by a process that died mid-update. Several waiters can judge
+// A dead lock (see isDead; a stale one may be dated in the future by a skewed
+// clock) was left by a process that died mid-update. Several waiters can judge
 // the same dead lock stale at once; if each removed it, a slow one would remove
 // the lock a fast one had just created, and both would update at once. So only
 // the guard holder takes a lock over, and it checks the lock again under the
@@ -283,7 +297,7 @@ function dropGuard(guard: string): void {
 // stale. Anything else is linked back, which never overwrites a newer lock.
 function takeOverIfStale(lock: string, token: string): void {
   try {
-    if (!isStale(statSync(lock))) return;
+    if (!isDead(lock, statSync(lock))) return;
   } catch {
     return; // released meanwhile: the next attempt can take it
   }
@@ -296,7 +310,7 @@ function takeOverIfStale(lock: string, token: string): void {
     } catch {
       return;
     }
-    if (!isStale(judged)) return;
+    if (!isDead(lock, judged)) return;
     const moved = `${lock}.stale-${token}`;
     try {
       renameSync(lock, moved);

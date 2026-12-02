@@ -310,6 +310,27 @@ describe('engine ledger — lock file', () => {
     expect(existsSync(lockPath())).toBe(false);
   });
 
+  it('takes over at once a fresh lock whose writer has exited, instead of blocking the event loop for a second', async () => {
+    // Updates are synchronous, so every millisecond spent waiting on a lock stalls every search in the process.
+    const deadPid = await new Promise<number>((resolve) => {
+      const p = spawn(process.execPath, ['-e', '']);
+      p.on('exit', () => resolve(p.pid!));
+    });
+    mkdirSync(ledgerDir(), { recursive: true });
+    writeFileSync(lockPath(), `${deadPid}-crashed`);
+    let started = Date.now();
+    expect(recordEngineFailure('bing', { reason: 'error' }, T0).consecutiveFailures).toBe(1);
+    expect(Date.now() - started).toBeLessThan(300);
+    expect(existsSync(lockPath())).toBe(false);
+
+    // A fresh lock whose writer is alive is still waited for: it may be mid-update.
+    writeFileSync(lockPath(), `${process.pid}-live`);
+    started = Date.now();
+    recordEngineFailure('bing', { reason: 'error' }, T0);
+    expect(Date.now() - started).toBeGreaterThanOrEqual(900);
+    expect(existsSync(lockPath())).toBe(true);
+  });
+
   it('takes over a lock dated in the future by a skewed clock instead of stalling every update', () => {
     plantLock(Date.now() + 60 * MIN);
     recordEngineFailure('bing', { reason: 'error' }, T0);
