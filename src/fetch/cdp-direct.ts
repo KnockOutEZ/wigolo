@@ -5,7 +5,7 @@ import { discoverSessions } from './cdp-client.js';
 import { launchInstalledChrome, type InstalledChrome, type LaunchOptions, type LaunchResult } from './installed-chrome.js';
 import { classifyChallenge } from './challenge-classify.js';
 import { guardFetchUrl, guardResolvedHost, type LookupAll } from '../watch/ssrf.js';
-import type { RawFetchResult } from '../types.js';
+import type { ChallengeClass, RawFetchResult } from '../types.js';
 
 const log = createLogger('fetch');
 
@@ -409,6 +409,16 @@ async function resolveTargetWs(opts: CdpDirectConnectOptions): Promise<string | 
 // cdpDirectFetch — start the installed Chrome + drive the leak-free rung
 // ---------------------------------------------------------------------------
 
+/**
+ * The rung read the page, but the page was still a bot challenge when the clear
+ * window ran out. Distinct from `null` (Chrome absent, connect or navigation
+ * failure) so the caller can retry on another browser or report a block.
+ */
+export interface CdpDirectChallenge {
+  challenged: true;
+  challengeClass: ChallengeClass;
+}
+
 /** Options accepted by the productionized content-fetch rung. */
 export interface CdpDirectFetchOptions {
   /** Abort signal — an already-aborted signal short-circuits to `null`. */
@@ -687,8 +697,10 @@ async function resolvedNavigateGuardOk(url: string, lookup?: LookupAll): Promise
 /**
  * Start the installed Chrome (headless) through the shared launcher, connect
  * over raw CDP, navigate, extract the hydrated HTML, and tear everything down. Returns a
- * `RawFetchResult` on success, or `null` on ANY failure/absence so the caller
- * falls back to the normal browser tier. NEVER throws to the caller.
+ * `RawFetchResult` on success, a {@link CdpDirectChallenge} when the page was
+ * still a challenge at the end of the clear window, or `null` on any other
+ * failure/absence so the caller falls back to the normal browser tier. NEVER
+ * throws to the caller.
  *
  * Content-fetch-only: the caller must NOT route actions/auth/downloads/screenshots
  * or a pinned cdpUrl here — those stay on the normal tier.
@@ -696,7 +708,7 @@ async function resolvedNavigateGuardOk(url: string, lookup?: LookupAll): Promise
 export async function cdpDirectFetch(
   url: string,
   opts: CdpDirectFetchOptions = {},
-): Promise<RawFetchResult | null> {
+): Promise<RawFetchResult | CdpDirectChallenge | null> {
   if (opts.signal?.aborted) {
     log.debug('cdp-direct: signal already aborted, not launching');
     return null;
@@ -825,11 +837,12 @@ export async function cdpDirectFetch(
       html = await handle.getContentHtml();
       if (html && classifyChallenge(html) === 'none') break;
       if (Date.now() >= clearDeadline) {
-        log.debug('cdp-direct: challenge/empty body did not clear, falling back', {
+        const challengeClass = html ? classifyChallenge(html) : 'none';
+        log.debug('cdp-direct: challenge/empty body did not clear', {
           url,
-          challengeClass: html ? classifyChallenge(html) : 'empty',
+          challengeClass: html ? challengeClass : 'empty',
         });
-        return null;
+        return challengeClass === 'none' ? null : { challenged: true, challengeClass };
       }
       await new Promise<void>((resolve) => {
         const t = setTimeout(resolve, CHALLENGE_POLL_INTERVAL_MS);
