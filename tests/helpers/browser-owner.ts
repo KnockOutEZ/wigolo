@@ -13,7 +13,11 @@ import { activeReaperPid, guardBrowser } from '../../src/fetch/browser-reaper.js
 
 const [mode, a, b] = process.argv.slice(2);
 
-async function launch(): Promise<{ pid: number; profileDir: string; close(): Promise<void> }> {
+async function launch(): Promise<{
+  pid: number;
+  profileDir: string;
+  close(): Promise<void>;
+}> {
   const res = await launchInstalledChrome(
     {},
     {
@@ -28,7 +32,13 @@ async function launch(): Promise<{ pid: number; profileDir: string; close(): Pro
 
 if (mode === 'launch') {
   const chrome = await launch();
-  process.stdout.write(JSON.stringify({ pid: chrome.pid, profileDir: chrome.profileDir, reaper: activeReaperPid() }) + '\n');
+  process.stdout.write(
+    JSON.stringify({
+      pid: chrome.pid,
+      profileDir: chrome.profileDir,
+      reaper: activeReaperPid(),
+    }) + '\n',
+  );
 } else if (mode === 'guard' || mode === 'guard-exit') {
   guardBrowser(Number(a), b);
   process.stdout.write(JSON.stringify({ reaper: activeReaperPid() }) + '\n');
@@ -36,6 +46,12 @@ if (mode === 'launch') {
   const chrome = await launch();
   const during = activeReaperPid();
   await chrome.close();
-  process.stdout.write(JSON.stringify({ during, after: activeReaperPid(), profileDir: chrome.profileDir }) + '\n');
+  process.stdout.write(
+    JSON.stringify({
+      during,
+      after: activeReaperPid(),
+      profileDir: chrome.profileDir,
+    }) + '\n',
+  );
 }
 if (mode !== 'guard-exit') setInterval(() => {}, 1 << 30);

@@ -78,7 +78,7 @@ interface WreqFetchInit {
 type WreqFetch = (url: string, init?: WreqFetchInit) => Promise<WreqResponse>;
 
 export interface WreqSession {
-  fetch(url: string, init?: { headers?: Record<string, string>; signal?: AbortSignal }): Promise<WreqResponse>;
+  fetch(url: string, init?: { method?: string; body?: string; headers?: Record<string, string>; signal?: AbortSignal }): Promise<WreqResponse>;
   close(): Promise<void>;
 }
 

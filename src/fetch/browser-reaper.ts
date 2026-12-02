@@ -19,16 +19,15 @@ const log = createLogger('fetch');
  * removes its profile, then exits. It runs only while a browser is registered.
  */
 
-type ProfileKind = 'installed-chrome' | 'cdp-direct';
-
 /** Temporary profile prefix that names this process as the owner. */
-export function ownedProfilePrefix(kind: ProfileKind): string {
-  return `wigolo-${kind}-${process.pid}-`;
+export function ownedProfilePrefix(): string {
+  return `wigolo-installed-chrome-${process.pid}-`;
 }
 
 // mkdtemp appends six characters from [A-Za-z0-9].
-const OWNED = /^wigolo-(?:installed-chrome|cdp-direct)-(\d{1,10})-[A-Za-z0-9]{6}$/;
-// Profiles from before owners were named, and the sign-in import path's copies.
+const OWNED = /^wigolo-installed-chrome-(\d{1,10})-[A-Za-z0-9]{6}$/;
+// Profiles from releases that did not name their owner (both browser rungs),
+// and the sign-in import path's copies, which nothing removes.
 const OWNERLESS = /^wigolo-(?:installed-chrome|cdp-direct|chrome)-[A-Za-z0-9]{6}$/;
 const OWNERLESS_STALE_MS = 60 * 60 * 1000;
 
@@ -39,7 +38,7 @@ const REAPER_SOURCE = String.raw`
 const { execFileSync } = require('child_process');
 const { readdirSync, readFileSync, rmSync } = require('fs');
 const { basename, isAbsolute } = require('path');
-const PROFILE = /^wigolo-(?:installed-chrome|cdp-direct)-\d{1,10}-[A-Za-z0-9]{6}$/;
+const PROFILE = /^wigolo-installed-chrome-\d{1,10}-[A-Za-z0-9]{6}$/;
 const live = new Map();
 let buf = '';
 let reaping = false;
@@ -55,12 +54,12 @@ function take(line) {
   }
 }
 
-// True when cmd holds the switch with exactly this folder, not a longer path.
-function runsOn(cmd, dir) {
-  const flag = '--user-data-dir=' + dir;
-  for (let i = cmd.indexOf(flag); i >= 0; i = cmd.indexOf(flag, i + 1)) {
-    const next = cmd[i + flag.length];
-    if (next === undefined || next === ' ' || next === '"' || next === '\0') return true;
+// True when cmd names exactly this folder, not a longer path: as the profile
+// switch, or as a path a helper process was handed.
+function mentions(cmd, dir) {
+  for (let i = cmd.indexOf(dir); i >= 0; i = cmd.indexOf(dir, i + 1)) {
+    const next = cmd[i + dir.length];
+    if (next === undefined || next === ' ' || next === '"' || next === '\0' || next === '/' || next === '\\') return true;
   }
   return false;
 }
@@ -112,16 +111,17 @@ function reap() {
     try { procs = processes(); } catch {}
   }
   for (const { pid, dir } of entries) {
-    const ours = procs.filter((p) => runsOn(p.cmd, dir));
+    const ours = procs.filter((p) => mentions(p.cmd, dir));
     if (process.platform === 'win32') {
       for (const p of ours) {
         try { execFileSync('taskkill', ['/pid', String(p.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true, timeout: 10000 }); } catch {}
       }
     } else {
-      // Chrome leads its own process group; a group id is not reused while
-      // any member is alive, and a member runs on this profile, so the whole
-      // group is this browser's, helpers included.
-      
+      // The launcher starts Chrome as leader of its own process group. A group
+      // id is not reused while any member is alive, so a group led by the
+      // guarded pid with a member on this profile is this browser's, helpers
+      // that never name the profile included.
+      if (Number.isInteger(pid) && pid > 1 && ours.some((p) => p.pgid === pid)) kill(-pid);
       for (const p of ours) kill(p.pid);
     }
     // A killed process writes nothing more; Windows may hold its files a

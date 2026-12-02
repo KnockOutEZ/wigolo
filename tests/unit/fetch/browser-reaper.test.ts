@@ -72,7 +72,11 @@ async function owner<T>(
 
 function fakeStarts(): Array<{ pid: number; helperPid: number | null }> {
   if (!existsSync(logFile)) return [];
-  return readFileSync(logFile, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l));
+  return readFileSync(logFile, 'utf8')
+    .trim()
+    .split('\n')
+    .filter(Boolean)
+    .map((l) => JSON.parse(l));
 }
 
 /** A stand-in browser process whose command line names `dir` as its profile. */
@@ -122,34 +126,42 @@ afterEach(() => {
 describe('browser reaper: a hard kill of wigolo leaves no browser behind', () => {
   // The guard exists for this case: SIGKILL runs no exit handler in wigolo,
   // so only a process outside it can end the browser and remove the profile.
-  it('ends the browser and its helper processes, and removes the profile, within 5 s', async () => {
-    process.env.FAKE_CHROME_MODE = 'helper';
-    try {
-      const { proc, out } = await owner<{ pid: number; profileDir: string; reaper: number }>([
-        'launch',
-        tmpRoot,
-        FAKE_CHROME,
-      ]);
-      const helper = fakeStarts()[0].helperPid as number;
-      expect(alive(out.pid)).toBe(true);
-      expect(alive(helper)).toBe(true);
-      expect(existsSync(out.profileDir)).toBe(true);
+  it.each(['helper', 'anon-helper'])(
+    'ends the browser and its helper processes, and removes the profile, within 5 s (%s)',
+    async (mode) => {
+      process.env.FAKE_CHROME_MODE = mode;
+      try {
+        const { proc, out } = await owner<{
+          pid: number;
+          profileDir: string;
+          reaper: number;
+        }>(['launch', tmpRoot, FAKE_CHROME]);
+        const helper = fakeStarts()[0].helperPid as number;
+        expect(alive(out.pid)).toBe(true);
+        expect(alive(helper)).toBe(true);
+        expect(existsSync(out.profileDir)).toBe(true);
 
-      proc.kill('SIGKILL');
+        proc.kill('SIGKILL');
 
-      const clean = await waitFor(() => !alive(out.pid) && !alive(helper) && !existsSync(out.profileDir), 5_000);
-      expect({ browser: alive(out.pid), helper: alive(helper), profile: existsSync(out.profileDir) }).toEqual({
-        browser: false,
-        helper: false,
-        profile: false,
-      });
-      expect(clean).toBe(true);
-      // The reaper does its work and goes; it does not linger either.
-      expect(await waitFor(() => !alive(out.reaper), 5_000)).toBe(true);
-    } finally {
-      delete process.env.FAKE_CHROME_MODE;
-    }
-  }, 30_000);
+        const clean = await waitFor(() => !alive(out.pid) && !alive(helper) && !existsSync(out.profileDir), 5_000);
+        expect({
+          browser: alive(out.pid),
+          helper: alive(helper),
+          profile: existsSync(out.profileDir),
+        }).toEqual({
+          browser: false,
+          helper: false,
+          profile: false,
+        });
+        expect(clean).toBe(true);
+        // The reaper does its work and goes; it does not linger either.
+        expect(await waitFor(() => !alive(out.reaper), 5_000)).toBe(true);
+      } finally {
+        delete process.env.FAKE_CHROME_MODE;
+      }
+    },
+    30_000,
+  );
 
   // A process id is reused once its process is gone. The reaper must only
   // ever end a process that runs on the profile it was given.
@@ -183,11 +195,10 @@ describe('browser reaper: a hard kill of wigolo leaves no browser behind', () =>
   }, 30_000);
 
   it('stops the reaper once no browser is left to guard, so none lingers', async () => {
-    const { out } = await owner<{ during: number | null; after: number | null }>([
-      'launch-close',
-      tmpRoot,
-      FAKE_CHROME,
-    ]);
+    const { out } = await owner<{
+      during: number | null;
+      after: number | null;
+    }>(['launch-close', tmpRoot, FAKE_CHROME]);
     expect(out.during).toBeGreaterThan(0);
     expect(out.after).toBeNull();
     expect(await waitFor(() => !alive(out.during as number), 5_000)).toBe(true);
@@ -196,7 +207,7 @@ describe('browser reaper: a hard kill of wigolo leaves no browser behind', () =>
   // A one-shot CLI call must still exit on its own; the guard holds no
   // reference that keeps it running, and a plain exit ends the browser too.
   it('does not keep wigolo running, and a normal exit also ends the browser', async () => {
-    const dir = makeDir(`wigolo-cdp-direct-${process.pid}-Ab12Cd`);
+    const dir = makeDir(`wigolo-installed-chrome-${process.pid}-Ab12Cd`);
     const browser = fakeBrowser(dir);
     const { proc, out } = await owner<{ reaper: number }>(['guard-exit', String(browser), dir]);
 
@@ -208,9 +219,9 @@ describe('browser reaper: a hard kill of wigolo leaves no browser behind', () =>
   // Ctrl-C or a closed terminal signals wigolo's whole process group. The
   // reaper sits outside it, so it is still there to do its work.
   it.runIf(process.platform !== 'win32')(
-    'a kill of wigolo\'s whole process group still ends the browser',
+    "a kill of wigolo's whole process group still ends the browser",
     async () => {
-      const dir = makeDir(`wigolo-cdp-direct-${process.pid}-Zz12Yy`);
+      const dir = makeDir(`wigolo-installed-chrome-${process.pid}-Zz12Yy`);
       const browser = fakeBrowser(dir);
       const { proc, out } = await owner<{ reaper: number }>(['guard', String(browser), dir], { detached: true });
       expect(alive(out.reaper)).toBe(true);
@@ -222,19 +233,23 @@ describe('browser reaper: a hard kill of wigolo leaves no browser behind', () =>
     30_000,
   );
 
-  it.runIf(process.platform !== 'win32')('does not hand wigolo\'s API token to the reaper', async () => {
-    const dir = makeDir(`wigolo-cdp-direct-${process.pid}-Tt12Kk`);
-    const browser = fakeBrowser(dir);
-    const { out } = await owner<{ reaper: number }>(['guard', String(browser), dir], {
-      env: { WIGOLO_API_TOKEN: 'cq836-secret-token' },
-    });
-    const env =
-      process.platform === 'linux'
-        ? readFileSync(`/proc/${out.reaper}/environ`, 'utf8')
-        : execFileSync('ps', ['eww', '-o', 'command=', '-p', String(out.reaper)], { encoding: 'utf8' });
-    expect(env).toContain('PATH=');
-    expect(env).not.toContain('cq836-secret-token');
-  }, 30_000);
+  it.runIf(process.platform !== 'win32')(
+    "does not hand wigolo's API token to the reaper",
+    async () => {
+      const dir = makeDir(`wigolo-installed-chrome-${process.pid}-Tt12Kk`);
+      const browser = fakeBrowser(dir);
+      const { out } = await owner<{ reaper: number }>(['guard', String(browser), dir], {
+        env: { WIGOLO_API_TOKEN: 'cq836-secret-token' },
+      });
+      const env =
+        process.platform === 'linux'
+          ? readFileSync(`/proc/${out.reaper}/environ`, 'utf8')
+          : execFileSync('ps', ['eww', '-o', 'command=', '-p', String(out.reaper)], { encoding: 'utf8' });
+      expect(env).toContain('PATH=');
+      expect(env).not.toContain('cq836-secret-token');
+    },
+    30_000,
+  );
 });
 
 describe('stale profile sweep: folders left by a crash are removed on the next start', () => {
@@ -266,7 +281,7 @@ describe('stale profile sweep: folders left by a crash are removed on the next s
   });
 
   it('keeps a profile whose wigolo process is still running, however old', async () => {
-    const live = makeDir(`wigolo-cdp-direct-${process.pid}-Ab12Cd`, 48 * HOUR);
+    const live = makeDir(`wigolo-installed-chrome-${process.pid}-Ab12Cd`, 48 * HOUR);
     expect(await sweepStaleProfiles(tmpRoot)).toEqual([]);
     expect(existsSync(live)).toBe(true);
   });
@@ -279,11 +294,11 @@ describe('stale profile sweep: folders left by a crash are removed on the next s
     expect(existsSync(other)).toBe(true);
   });
 
-  it('removes a dead process\'s profile of either browser kind', async () => {
+  it('removes every profile of a dead process, and one with no live owner', async () => {
     const pid = await deadPid();
     const a = makeDir(`wigolo-installed-chrome-${pid}-aaaaaa`);
-    const b = makeDir(`wigolo-cdp-direct-${pid}-bbbbbb`);
-    const noOwner = makeDir('wigolo-cdp-direct-0-cccccc');
+    const b = makeDir(`wigolo-installed-chrome-${pid}-bbbbbb`);
+    const noOwner = makeDir('wigolo-installed-chrome-0-cccccc');
     expect((await sweepStaleProfiles(tmpRoot)).sort()).toEqual([b, noOwner, a].sort());
   });
 
