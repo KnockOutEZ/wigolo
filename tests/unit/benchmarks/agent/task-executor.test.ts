@@ -12,7 +12,7 @@ describe('buildSearchInput', () => {
     const input = buildSearchInput(task);
     expect(input.query).toBe('typescript generics');
     expect(input.max_results).toBeGreaterThan(0);
-    expect(input.include_content).toBe(true);
+    expect(input.read).toBe(3);
   });
 
   it('uses expectedDomains as include_domains', () => {

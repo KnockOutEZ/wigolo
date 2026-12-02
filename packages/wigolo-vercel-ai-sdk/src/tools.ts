@@ -12,8 +12,8 @@ import type { WigoloMcpClient } from './client.js';
 export function createWebSearchTool(client: WigoloMcpClient) {
   return tool({
     description:
-      'Search the web for information on any topic. Returns titles, URLs, relevance scores, ' +
-      'and full extracted markdown content. Supports domain filtering, date ranges, and categories.',
+      'Search the web for information on any topic. Reads the result pages and returns titles, URLs, ' +
+      'relevance scores, and evidence excerpts with citations. Supports domain filtering, date ranges, and categories.',
     parameters: z.object({
       query: z.string().describe('Search query — use keywords, not natural language questions'),
       max_results: z.number().int().min(1).max(20).optional().describe('Max results (default 5)'),
@@ -27,7 +27,9 @@ export function createWebSearchTool(client: WigoloMcpClient) {
     }),
     execute: async (args) => {
       try {
-        const params: Record<string, unknown> = { query: args.query };
+        // wigolo search reads no result pages unless asked; this tool returns
+        // evidence from the pages, so it asks.
+        const params: Record<string, unknown> = { query: args.query, include_content: true };
         if (args.max_results !== undefined) params.max_results = args.max_results;
         if (args.include_domains) params.include_domains = args.include_domains;
         if (args.exclude_domains) params.exclude_domains = args.exclude_domains;

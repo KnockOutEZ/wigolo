@@ -28,7 +28,7 @@
         },
         "sendBody": true,
         "specifyBody": "json",
-        "jsonBody": "{\n  \"query\": \"typescript satisfies operator\",\n  \"max_results\": 3,\n  \"include_content\": false\n}",
+        "jsonBody": "{\n  \"query\": \"typescript satisfies operator\",\n  \"max_results\": 3\n}",
         "options": {}
       },
       "id": "5b1b0a7e-0000-4000-8000-000000000002",

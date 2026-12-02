@@ -41,7 +41,9 @@ export type DiffNew = { url: string } | { markdown: string };
 export interface SearchRequest {
   query: string | string[];
   max_results?: number;
+  read?: number;
   max_fetches?: number;
+  /** @deprecated Use `read`. */
   include_content?: boolean;
   content_max_chars?: number;
   max_content_chars?: number;
