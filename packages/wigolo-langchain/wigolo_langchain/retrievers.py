@@ -25,7 +25,10 @@ class WigoloSearchRetriever(BaseRetriever):
 
     client: Any = Field(description="WigoloMcpClient instance")
     max_results: int = Field(default=5, description="Maximum search results")
-    include_content: bool = Field(default=True, description="Fetch full content")
+    read: int = Field(
+        default=3, ge=0, le=3, strict=True,
+        description="Read the top N result pages for full content, 0-3 (0 returns snippets only)",
+    )
     include_domains: Optional[list[str]] = Field(default=None, description="Domain whitelist")
     exclude_domains: Optional[list[str]] = Field(default=None, description="Domain blacklist")
     category: Optional[str] = Field(default=None, description="Search category")
@@ -65,7 +68,7 @@ class WigoloSearchRetriever(BaseRetriever):
         search_params: dict[str, Any] = {
             "query": query,
             "max_results": self.max_results,
-            "include_content": self.include_content,
+            "read": self.read,
         }
 
         if self.include_domains:

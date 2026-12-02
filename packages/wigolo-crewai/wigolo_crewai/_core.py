@@ -48,7 +48,7 @@ def run_search(
     query: str,
     *,
     max_results: int = 5,
-    include_content: bool = True,
+    read: int = 3,
     time_range: Optional[str] = None,
     include_domains: Optional[list[str]] = None,
     exclude_domains: Optional[list[str]] = None,
@@ -60,7 +60,7 @@ def run_search(
         {
             "query": query,
             "max_results": max_results,
-            "include_content": include_content,
+            "read": read,
             "time_range": time_range,
             "include_domains": include_domains,
             "exclude_domains": exclude_domains,
