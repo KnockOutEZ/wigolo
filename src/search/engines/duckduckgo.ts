@@ -2,10 +2,33 @@ import { parseHTML } from 'linkedom';
 import type { SearchEngine, SearchEngineOptions, RawSearchResult } from '../../types.js';
 import { createLogger } from '../../logger.js';
 import { normalizeResultUrl } from '../url-unwrap.js';
-import { nextUserAgent, isBlockedError, isCaptchaHtml } from './user-agents.js';
-import { engineHttpError } from '../core/engine-base.js';
+import { isCaptchaHtml } from './user-agents.js';
+import { EngineSession } from '../../fetch/tls-session.js';
+import { EngineChallengeError, engineHttpError } from '../core/engine-base.js';
 
 const log = createLogger('search');
+
+const FORM_URL = 'https://lite.duckduckgo.com/lite/';
+
+/**
+ * One browser identity for every DuckDuckGo request in the process, shared by
+ * all DuckDuckGoEngine instances. Measured from a developer machine: plain
+ * Node requests were challenged (HTTP 202) at once; a Chrome connection
+ * profile got the no-script endpoint to answer 20 of 20 probe queries sent as
+ * a POST form, and 0 of 2 sent as a GET. The macOS profile is the one
+ * measured. The warm-up is the visit to the form page a person would make.
+ */
+const ddgSession = new EngineSession({
+  engine: 'duckduckgo',
+  browser: 'chrome_142',
+  os: 'macos',
+  warmupUrl: FORM_URL,
+  headers: { 'Accept-Language': 'en-US,en;q=0.9' },
+});
+
+export function _resetDuckDuckGoSessionForTests(): Promise<void> {
+  return ddgSession.discard();
+}
 
 // DDG Lite sometimes prefixes snippets with dates like "Jan 15, 2025 -" or "2025-01-15 ·"
 const DATE_SNIPPET_PATTERN = /^(\w{3}\s+\d{1,2},\s+\d{4}|\d{4}-\d{2}-\d{2})\s*[·—–-]/;
@@ -19,45 +42,46 @@ function parseDateFromSnippet(snippet: string): string | undefined {
 
 export class DuckDuckGoEngine implements SearchEngine {
   name = 'duckduckgo';
-  private userAgent = nextUserAgent();
-
-  onRetry(_attempt: number, lastError: unknown): void {
-    if (isBlockedError(lastError)) this.userAgent = nextUserAgent(this.userAgent);
-  }
 
   async search(query: string, options: SearchEngineOptions = {}): Promise<RawSearchResult[]> {
     const timeoutMs = options.timeoutMs ?? 10000;
     const maxResults = options.maxResults ?? 10;
 
-    const params = new URLSearchParams({ q: query });
+    // The fields the no-script search form submits. Only the first page is
+    // read: a further page needs the token this page carries.
+    let kl = '';
     if (options.country) {
       const lang = (options.language ?? 'en').slice(0, 2).toLowerCase();
-      params.set('kl', `${options.country.toLowerCase()}-${lang}`);
+      kl = `${options.country.toLowerCase()}-${lang}`;
     }
-    const url = `https://lite.duckduckgo.com/lite/?${params}`;
+    const body = new URLSearchParams({ q: query, kl, df: '' }).toString();
 
     log.debug('scraping duckduckgo', { query });
 
-    const response = await fetch(url, {
-      signal: AbortSignal.timeout(timeoutMs),
-      headers: { 'User-Agent': this.userAgent },
+    const response = await ddgSession.fetch(FORM_URL, {
+      method: 'POST',
+      body,
+      timeoutMs,
+      headers: {
+        'Accept-Language': options.language ?? 'en-US,en;q=0.9',
+        'Content-Type': 'application/x-www-form-urlencoded',
+        Origin: 'https://lite.duckduckgo.com',
+        Referer: FORM_URL,
+        'Sec-Fetch-Site': 'same-origin',
+        'Sec-Fetch-User': '?1',
+      },
     });
 
-    if (!response.ok) throw engineHttpError('DDG', response);
-    // 202 is technically "ok" (2xx) but DDG Lite uses it for the duck captcha.
-    // Treat it as a block so the breaker/UA-rotation path runs instead of
-    // recording outcome=ok with 0 results.
-    if (response.status === 202) {
-      throw new Error('DDG returned 202 captcha challenge');
-    }
+    // 202 is DuckDuckGo's challenge page, not a result page.
+    if (response.status === 202) throw new EngineChallengeError('DDG returned 202 challenge');
 
-    const html = await response.text();
-    const results = this.parseResults(html, maxResults);
-    // A page that parsed to results is a result page, even if a title or
-    // snippet mentions a captcha widget.
-    if (results.length === 0 && isCaptchaHtml(html)) {
-      throw new Error('DDG returned captcha challenge');
+    const results = this.parseResults(response.text, maxResults);
+    // A page that parsed to results is a result page, even if it carries a
+    // captcha widget. A challenge page is a challenge whatever its status.
+    if (results.length === 0 && isCaptchaHtml(response.text)) {
+      throw new EngineChallengeError('DDG returned a challenge page');
     }
+    if (response.status < 200 || response.status >= 300) throw engineHttpError('DDG', response);
     return results;
   }
 

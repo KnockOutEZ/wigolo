@@ -270,6 +270,27 @@ describe('EngineSession through the impersonation tier', () => {
     expect(headers['User-Agent']).toContain('Chrome/142.0.0.0');
   });
 
+  it('sends a form POST on the session, after a GET warm-up', async () => {
+    // WHY: some engines answer a search only as a submitted form. Measured on
+    // a developer machine, DuckDuckGo's no-script endpoint challenged a GET of
+    // the query 2 of 2 times and answered the same query as a POST 20 of 20.
+    const fake = makeFakeBackend((_url, init) =>
+      init.method === 'GET' ? { status: 200, body: 'home', setCookie: 'SID=abc' } : { status: 200, body: 'results' },
+    );
+    _setTlsBackendForTests(fake.backend);
+    const s = new EngineSession({ engine: 'eng', browser: 'chrome_142', os: 'macos', warmupUrl: HOME });
+
+    const r = await s.fetch(HOME, { method: 'POST', body: 'q=x', headers: { 'Content-Type': 'application/x-www-form-urlencoded' } });
+
+    expect(r.text).toBe('results');
+    expect(fake.calls.map((c) => [c.method, c.body])).toEqual([
+      ['GET', undefined],
+      ['POST', 'q=x'],
+    ]);
+    expect(fake.calls[1].cookieSent).toBe('SID=abc');
+    expect(fake.calls[1].headers['Content-Type']).toBe('application/x-www-form-urlencoded');
+  });
+
   it('drops browser-naming headers the engine tries to set', async () => {
     // WHY: a hand-set User-Agent that disagrees with the connection's profile
     // is exactly the mismatch that drew off-topic pages. The profile supplies
@@ -465,6 +486,23 @@ describe('EngineSession with the impersonation tier unavailable', () => {
       'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36',
     });
     expect(getEngineTransport('eng')).toBe('degraded');
+  });
+
+  it('the plain fallback sends the same form POST', async () => {
+    // WHY: without the native module the request must keep its shape; a
+    // fallback that turned the form into a GET would be the shape that is
+    // challenged at once.
+    _setTlsBackendForTests({ fetch: vi.fn() });
+    const plainFetch = vi.fn(async (_url: string, _init?: RequestInit) => new Response('plain results', { status: 200 }));
+    vi.stubGlobal('fetch', plainFetch);
+
+    await new EngineSession({ engine: 'eng', browser: 'chrome_142', os: 'macos', warmupUrl: HOME }).fetch(HOME, {
+      method: 'POST',
+      body: 'q=x',
+    });
+
+    expect(plainFetch).toHaveBeenCalledTimes(1);
+    expect(plainFetch.mock.calls[0][1]).toMatchObject({ method: 'POST', body: 'q=x' });
   });
 
   it('the fallback User-Agent is the one the native profile sends', () => {
