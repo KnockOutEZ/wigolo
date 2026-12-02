@@ -36,6 +36,25 @@ describe('BingNewsEngine transport', () => {
     expect(new URL(fake.calls[1].url).searchParams.get('filters')).toBe('tnews');
   });
 
+  it('keeps the news request parameters it had before the transport change', async () => {
+    // WHY: this change moved the news engine onto a session and nothing else.
+    // filters=tnews with form=YFNR is what renders the news-card layout the
+    // parser reads; the English market default and the cc override for an
+    // explicit country are the existing regional rules. Changing any of them
+    // is a relevance change that needs its own measurement.
+    const fake = makeFakeBackend(() => ({ status: 200, body: '<html></html>' }));
+    _setTlsBackendForTests(fake.backend);
+
+    await new BingNewsEngine().search('election results');
+    await new BingNewsEngine().search('election results', { country: 'BD' });
+
+    const [plain, regional] = fake.calls
+      .filter((c) => c.url.includes('/search?'))
+      .map((c) => Object.fromEntries(new URL(c.url).searchParams));
+    expect(plain).toEqual({ q: 'election results', filters: 'tnews', form: 'YFNR', mkt: 'en-US', setlang: 'en' });
+    expect(regional).toEqual({ q: 'election results', filters: 'tnews', form: 'YFNR', cc: 'bd' });
+  });
+
   it('throws on a non-2xx answer so the retry and breaker see a failure', async () => {
     const fake = makeFakeBackend((url) =>
       url === 'https://www.bing.com/' ? { status: 200, body: '' } : { status: 429, body: 'slow down' },
