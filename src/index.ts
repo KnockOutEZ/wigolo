@@ -22,6 +22,7 @@ import { printHelp, printVersion, printUnknownCommand } from './cli/help.js';
 import { runTool } from './cli/tool-run.js';
 import { getConfig } from './config.js';
 import { installProxyDispatcher } from './fetch/proxy-dispatcher.js';
+import { installBodyFlowGlobally } from './fetch/body-flow.js';
 import { shutdownCli } from './cli/shutdown.js';
 
 async function exitCli(code: number): Promise<void> {
@@ -53,6 +54,7 @@ export async function main(): Promise<void> {
   // Route the global `fetch` (search engines, HTTP client) through the configured
   // proxy before any command runs; the browser tier reads its own proxy options.
   installProxyDispatcher();
+  installBodyFlowGlobally();
   const rawArgs = process.argv.slice(2);
   if (rawArgs.includes('--wait-for-index')) {
     process.env.WIGOLO_WAIT_FOR_INDEX = '1';
