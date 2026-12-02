@@ -1,13 +1,8 @@
-import { spawn as nodeSpawn, type ChildProcess } from 'node:child_process';
-import { existsSync } from 'node:fs';
-import { mkdtemp as fsMkdtemp, rm as fsRm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { createLogger } from '../logger.js';
 import { getConfig } from '../config.js';
-import { sanitizedChildEnv } from '../util/child-env.js';
 import { stealthLaunchArgs } from './stealth.js';
-import { discoverSessions, isCDPReachable } from './cdp-client.js';
+import { discoverSessions } from './cdp-client.js';
+import { launchInstalledChrome, type InstalledChrome, type LaunchOptions, type LaunchResult } from './installed-chrome.js';
 import { classifyChallenge } from './challenge-classify.js';
 import { guardFetchUrl, guardResolvedHost, type LookupAll } from '../watch/ssrf.js';
 import type { RawFetchResult } from '../types.js';
@@ -30,11 +25,12 @@ const log = createLogger('fetch');
  *
  * `cdpDirectConnect` is the leak-free connect primitive (transport-agnostic,
  * unit-tested standalone). `cdpDirectFetch` productionizes it into a real
- * content-fetch rung: it launches a THROWAWAY real Chrome as a raw child process
- * (never `playwright.launch`, which would re-introduce the automation
- * control-plane handshake this rung exists to avoid) with a `--remote-debugging-port`,
- * connects raw, navigates, extracts HTML, and tears the child + temp profile down
- * ALWAYS. The rung is OFF by default (`config.cdpDirect === 'off'`) and wired into
+ * content-fetch rung: it starts the installed Chrome through the shared launcher
+ * (`installed-chrome.ts`: headless, throwaway profile, keychain and background
+ * downloads off; never `playwright.launch`, which would re-introduce the
+ * automation control-plane handshake this rung exists to avoid), connects raw,
+ * navigates, extracts HTML, and closes Chrome + its profile ALWAYS. It never
+ * opens a window. The rung is OFF by default (`config.cdpDirect === 'off'`) and wired into
  * the browser pool as an opt-in first-try on the anti-bot escalation path; on ANY
  * failure or absence it returns `null` so the caller falls back to the normal
  * browser tier — a fetch is NEVER hard-failed. This is an escalation rung for live
@@ -167,10 +163,6 @@ export interface CdpDirectHandle {
    *  it cannot be read. Never throws. */
   getLocationHref?(): Promise<string>;
   close(): Promise<void>;
-  /** Best-effort: send the browser window to the background (minimized) so a
-   *  HEADFUL render never steals the user's screen. Resolves even when the
-   *  browser refuses — backgrounding is cosmetic, never load-bearing. */
-  minimizeWindow?(): Promise<void>;
   /** The user agent the launched binary reports for itself, or null. */
   browserUserAgent?(): Promise<string | null>;
   /** Present a coherent headless identity (UA + client hints + dpr) so the HTTP
@@ -233,28 +225,6 @@ export async function cdpDirectConnect(
   };
 
   const handle: CdpDirectHandle = {
-    // Background the HEADFUL window. Headful is REQUIRED to clear real bot walls
-    // (headless is itself the tell — measured: same IP, headless blocked, headful
-    // passed), but a window popping onto the user's screen is unacceptable for a
-    // background fetch. Minimizing keeps the real-browser signals while getting
-    // out of the way; `document.visibilityState` becomes 'hidden', which walls do
-    // NOT appear to score (verified passing while minimized). Paired with the
-    // anti-throttle launch flags so the hidden window's timers/rAF still run at
-    // full speed — otherwise a challenge's own polling JS gets throttled and
-    // stalls. Entirely best-effort: any failure is swallowed.
-    async minimizeWindow(): Promise<void> {
-      if (closed) return;
-      try {
-        const win = (await transport.send('Browser.getWindowForTarget', {})) as { windowId?: number };
-        if (typeof win?.windowId !== 'number') return;
-        await transport.send('Browser.setWindowBounds', {
-          windowId: win.windowId,
-          bounds: { windowState: 'minimized' },
-        });
-      } catch {
-        /* cosmetic only — never fail a fetch because the window stayed visible */
-      }
-    },
     async browserUserAgent(): Promise<string | null> {
       try {
         const v = (await transport.send('Browser.getVersion', {})) as { userAgent?: string };
@@ -436,7 +406,7 @@ async function resolveTargetWs(opts: CdpDirectConnectOptions): Promise<string | 
 }
 
 // ---------------------------------------------------------------------------
-// cdpDirectFetch — spawn a throwaway real Chrome + drive the leak-free rung
+// cdpDirectFetch — start the installed Chrome + drive the leak-free rung
 // ---------------------------------------------------------------------------
 
 /** Options accepted by the productionized content-fetch rung. */
@@ -452,51 +422,30 @@ export interface CdpDirectFetchOptions {
 }
 
 /**
- * Injectable dependency seam for {@link cdpDirectFetch}. Every side effect the
- * rung performs (resolve Chrome, spawn a child, probe the debug endpoint,
- * mkdtemp / rm the throwaway profile, open the CDP transport) is behind this so
- * a unit test drives the whole orchestration with NO real Chrome or network.
- * Left `undefined` in production → the real implementations are used.
+ * Injectable dependency seam for {@link cdpDirectFetch}: starting Chrome and
+ * opening the CDP transport, so a unit test drives the whole orchestration with
+ * NO real Chrome or network. Unset entries use the real implementations.
  */
 export interface CdpDirectFetchDeps {
-  /** Resolve a real installed Chrome executable path, or `null` when none. */
-  resolveChrome: () => string | null;
-  /** Spawn the browser child process (raw — never playwright.launch). Spawned
-   *  `detached` so the whole process group can be killed on teardown, not just
-   *  the Chrome parent (renderer / GPU children can otherwise orphan). */
-  spawn: (command: string, args: string[], options: { env: NodeJS.ProcessEnv; stdio: 'ignore'; detached: boolean }) => ChildProcess;
-  /** Probe whether the CDP debug endpoint is reachable. */
-  isReachable: (cdpUrl: string, timeoutMs?: number) => Promise<boolean>;
-  /** Create a throwaway user-data dir from a prefix; returns the created path. */
-  mkdtemp: (prefix: string) => Promise<string>;
-  /** Remove the throwaway user-data dir (recursive, force). */
-  rm: (dir: string) => Promise<void>;
+  /** Start the installed Chrome. Always the shared launcher in production. */
+  launch: (opts: LaunchOptions) => Promise<LaunchResult>;
   /** Open a CDP transport against the launched browser's debug endpoint, or
    *  `null` when the optional dep is absent / no page target is discoverable. */
   connectTransport: (cdpUrl: string, signal?: AbortSignal) => Promise<CdpTransport | null>;
 }
 
-let _testFetchDeps: CdpDirectFetchDeps | undefined;
+let _testFetchDeps: Partial<CdpDirectFetchDeps> | undefined;
 /** Test-only override for the fetch dependency seam. `undefined` → real deps. */
-export function _setCdpDirectFetchDepsForTests(deps: CdpDirectFetchDeps | undefined): void {
+export function _setCdpDirectFetchDepsForTests(deps: Partial<CdpDirectFetchDeps> | undefined): void {
   _testFetchDeps = deps;
-}
-
-/** Process-group signaller. Real `process.kill`, overridable in tests so the
- *  group-kill path can be asserted without signalling a real process group. */
-type GroupKill = (pid: number, signal: NodeJS.Signals | number) => void;
-let _testProcessKill: GroupKill | undefined;
-export function _setProcessKillForTests(fn: GroupKill | undefined): void {
-  _testProcessKill = fn;
 }
 
 // Total-budget default when the caller passes none. Bounded so a stuck launch /
 // challenge never holds the escalation slot; the caller's own signal is the
 // harder ceiling when present.
 const DEFAULT_FETCH_BUDGET_MS = 30_000;
-// How long to wait for the debug endpoint to come up after spawn.
-const REACHABLE_TIMEOUT_MS = 8_000;
-const REACHABLE_POLL_MS = 150;
+// How long to wait for Chrome's debugging endpoint after start.
+const LAUNCH_TIMEOUT_MS = 8_000;
 // Settle after navigation before reading HTML. Short — the rung is a content
 // fetch, not an interaction session; a slow SPA simply reads less and the
 // caller falls back on an empty/near-empty body.
@@ -508,12 +457,12 @@ const CHALLENGE_CLEAR_TIMEOUT_MS = 12_000;
 const CHALLENGE_POLL_INTERVAL_MS = 500;
 
 /**
- * Keep a BACKGROUNDED (minimized/occluded) window's timers running at full
- * speed. Chromium throttles background renderers — `requestAnimationFrame`
- * callbacks get skipped and timers slowed — which stalls a challenge page's own
- * polling JS and makes it look like the challenge never clears. Every browser
- * automation framework ships these for the same reason. Note Chromium labels the
- * first one a testing switch internally, so treat it as best-effort, not API.
+ * Keep background renderers' timers running at full speed. Chromium throttles
+ * renderers it considers backgrounded — `requestAnimationFrame` callbacks get
+ * skipped and timers slowed — which stalls a challenge page's own polling JS
+ * and makes it look like the challenge never clears. Every browser automation
+ * framework ships these for the same reason. Note Chromium labels the first one
+ * a testing switch internally, so treat it as best-effort, not API.
  */
 const ANTI_THROTTLE_ARGS = [
   '--disable-backgrounding-occluded-windows',
@@ -521,13 +470,6 @@ const ANTI_THROTTLE_ARGS = [
   '--disable-renderer-backgrounding',
 ];
 
-/**
- * Whether a window server / display is reachable, i.e. whether a HEADFUL Chrome
- * can actually launch. Headful is required to clear real bot walls (headless is
- * the tell), so we prefer it whenever a display exists and only fall back to
- * headless — with the honest ceiling that implies — when there is none (a bare
- * Linux server with no X/Wayland session and no virtual display).
- */
 /** The identity override a headless browser must present so its HTTP + JS
  *  surface matches what the SAME binary sends when headful. */
 export interface CoherentIdentity {
@@ -603,75 +545,6 @@ export function coherentIdentity(rawUserAgent: string, platform: NodeJS.Platform
   };
 }
 
-function hasDisplaySession(): boolean {
-  if (process.platform === 'darwin' || process.platform === 'win32') return true;
-  return Boolean(process.env.DISPLAY || process.env.WAYLAND_DISPLAY);
-}
-// Grace after SIGTERM before escalating to SIGKILL on teardown.
-const KILL_GRACE_MS = 2_000;
-
-/**
- * Real Chrome executable resolver. Prefers an explicit env override, else probes
- * the well-known per-platform install locations for an AUTHENTIC Chrome (never
- * the bundled "Chrome for Testing", whose fingerprint is exactly what this rung
- * exists to avoid). Returns `null` when no installed Chrome is found OR when the
- * user pinned `browserChannel: 'chromium'` (an explicit opt-out of authentic
- * Chrome) — either way the caller degrades to the normal browser tier.
- */
-function defaultResolveChrome(): string | null {
-  const cfg = getConfig();
-  // Respect an explicit chromium pin: the whole rung is about real Chrome.
-  if (cfg.browserChannel === 'chromium') return null;
-
-  const override = process.env.WIGOLO_CHROME_PATH || process.env.CHROME_PATH;
-  if (override && existsSync(override)) return override;
-
-  const candidates: string[] =
-    process.platform === 'darwin'
-      ? [
-          '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-          '/Applications/Google Chrome Beta.app/Contents/MacOS/Google Chrome Beta',
-          '/Applications/Chromium.app/Contents/MacOS/Chromium',
-        ]
-      : process.platform === 'win32'
-        ? [
-            join(process.env.PROGRAMFILES ?? 'C:\\Program Files', 'Google\\Chrome\\Application\\chrome.exe'),
-            join(process.env['PROGRAMFILES(X86)'] ?? 'C:\\Program Files (x86)', 'Google\\Chrome\\Application\\chrome.exe'),
-            join(process.env.LOCALAPPDATA ?? '', 'Google\\Chrome\\Application\\chrome.exe'),
-          ]
-        : [
-            '/usr/bin/google-chrome',
-            '/usr/bin/google-chrome-stable',
-            '/opt/google/chrome/chrome',
-            '/usr/bin/chromium',
-            '/usr/bin/chromium-browser',
-            '/snap/bin/chromium',
-          ];
-
-  for (const path of candidates) {
-    try {
-      if (path && existsSync(path)) return path;
-    } catch { /* keep probing */ }
-  }
-  return null;
-}
-
-/** Reserve a free localhost TCP port, then release it. Best-effort: a returned
- *  port could in theory be reclaimed before Chrome binds it, but for a throwaway
- *  child this is acceptable and far simpler than DevToolsActivePort parsing. */
-async function reserveFreePort(): Promise<number> {
-  const net = await import('node:net');
-  return new Promise<number>((resolve, reject) => {
-    const srv = net.createServer();
-    srv.on('error', reject);
-    srv.listen(0, '127.0.0.1', () => {
-      const addr = srv.address();
-      const port = addr && typeof addr === 'object' ? addr.port : 0;
-      srv.close(() => (port > 0 ? resolve(port) : reject(new Error('no free port'))));
-    });
-  });
-}
-
 /** Open a real CDP transport against a launched browser's HTTP debug endpoint by
  *  discovering a page target and connecting via the optional CRI factory. This is
  *  the production `connectTransport` — tests inject their own. */
@@ -707,60 +580,12 @@ async function defaultConnectTransport(
   }
 }
 
-function realFetchDeps(): CdpDirectFetchDeps {
+function fetchDeps(): CdpDirectFetchDeps {
   return {
-    resolveChrome: defaultResolveChrome,
-    spawn: (command, args, options) => nodeSpawn(command, args, options),
-    // detached: true so killChild can signal the whole process group (-pid),
-    // reaping reparented renderer/GPU children Chrome forks.
-    isReachable: isCDPReachable,
-    mkdtemp: (prefix) => fsMkdtemp(prefix),
-    rm: async (dir) => { await fsRm(dir, { recursive: true, force: true }); },
+    launch: (opts) => launchInstalledChrome(opts),
     connectTransport: defaultConnectTransport,
+    ..._testFetchDeps,
   };
-}
-
-/**
- * Signal a spawned child's whole PROCESS GROUP (child spawned `detached`, so its
- * group id is its own pid). Killing the group reaps reparented renderer / GPU
- * children Chrome forks — killing the parent pid alone can orphan them. Falls
- * back to a plain `child.kill(signal)` when the group kill throws (e.g. the group
- * is already dead, or `process.kill` is unavailable in a fake). Never throws.
- */
-function signalGroup(child: ChildProcess, signal: NodeJS.Signals): void {
-  const pid = child.pid;
-  const killFn: GroupKill = _testProcessKill ?? ((p, s) => process.kill(p, s));
-  if (typeof pid === 'number' && pid > 0) {
-    try {
-      killFn(-pid, signal);
-      return;
-    } catch {
-      // Group kill failed (already dead / no group) — fall through to the parent.
-    }
-  }
-  try { child.kill(signal); } catch { /* already gone */ }
-}
-
-/** Kill a spawned child's process group and wait (bounded) for it to exit;
- *  escalate SIGTERM → SIGKILL after a short grace. Never throws. */
-async function killChild(child: ChildProcess): Promise<void> {
-  // Already exited? (a number exit code or a real signal). `null`/`undefined`
-  // both mean "still running" — undefined arises for injected fakes.
-  if (typeof child.exitCode === 'number' || (child.signalCode != null)) return;
-  const exited = new Promise<void>((resolve) => {
-    child.once('exit', () => resolve());
-  });
-  signalGroup(child, 'SIGTERM');
-  let graceTimer: ReturnType<typeof setTimeout> | undefined;
-  const grace = new Promise<void>((resolve) => {
-    graceTimer = setTimeout(resolve, KILL_GRACE_MS);
-    (graceTimer as { unref?: () => void }).unref?.();
-  });
-  const winner = await Promise.race([exited.then(() => 'exited' as const), grace.then(() => 'grace' as const)]);
-  if (graceTimer !== undefined) clearTimeout(graceTimer);
-  if (winner === 'grace') {
-    signalGroup(child, 'SIGKILL');
-  }
 }
 
 /** True when `host` is an IP literal — already covered by the upstream literal
@@ -859,27 +684,9 @@ async function resolvedNavigateGuardOk(url: string, lookup?: LookupAll): Promise
   return resolved.ok;
 }
 
-/** Wait until the CDP debug endpoint is reachable, bounded by `deadline` and the
- *  abort signal. Returns true when reachable, false on timeout/abort. */
-async function waitForReachable(
-  isReachable: CdpDirectFetchDeps['isReachable'],
-  cdpUrl: string,
-  deadlineMs: number,
-  signal: AbortSignal | undefined,
-): Promise<boolean> {
-  while (Date.now() < deadlineMs) {
-    if (signal?.aborted) return false;
-    const remaining = deadlineMs - Date.now();
-    if (await isReachable(cdpUrl, Math.min(1000, remaining)).catch(() => false)) return true;
-    if (signal?.aborted) return false;
-    await new Promise((r) => setTimeout(r, REACHABLE_POLL_MS));
-  }
-  return false;
-}
-
 /**
- * Launch a throwaway real Chrome as a RAW child process, connect over raw CDP,
- * navigate, extract the hydrated HTML, and tear everything down. Returns a
+ * Start the installed Chrome (headless) through the shared launcher, connect
+ * over raw CDP, navigate, extract the hydrated HTML, and tear everything down. Returns a
  * `RawFetchResult` on success, or `null` on ANY failure/absence so the caller
  * falls back to the normal browser tier. NEVER throws to the caller.
  *
@@ -895,103 +702,63 @@ export async function cdpDirectFetch(
     return null;
   }
 
-  const deps = _testFetchDeps ?? realFetchDeps();
+  const deps = fetchDeps();
+  const cfg = getConfig();
+  // The rung runs only when the user chose the installed Chrome (channel
+  // `chrome` or `auto`); the default `chromium` means the bundled engine.
+  if (cfg.browserChannel === 'chromium') {
+    log.debug('cdp-direct: browser channel is chromium, falling back');
+    return null;
+  }
 
-  const chromePath = deps.resolveChrome();
-  if (!chromePath) {
-    log.debug('cdp-direct: no authentic Chrome resolvable, falling back');
+  // Egress policy FIRST: this rung owns its own browser process, so it only
+  // honours the operator's proxy if we hand it one explicitly.
+  const proxyDecision = proxyArgFor(cfg);
+  if (proxyDecision.refuse) {
+    log.info(
+      'cdp-direct declined: the configured proxy cannot be applied to this rung, and egressing direct would bypass it',
+      { url },
+    );
     return null;
   }
 
   const budgetMs = opts.timeoutMs ?? DEFAULT_FETCH_BUDGET_MS;
   const startedAt = Date.now();
 
-  let userDataDir: string | null = null;
-  let child: ChildProcess | null = null;
+  let chrome: InstalledChrome | null = null;
   let handle: CdpDirectHandle | null = null;
 
   try {
-    userDataDir = await deps.mkdtemp(join(tmpdir(), 'wigolo-cdp-direct-'));
-
-    const port = await reserveFreePort();
-    const cfg = getConfig();
-
-    // Egress policy FIRST: this rung owns its own browser process, so it only
-    // honours the operator's proxy if we hand it one explicitly.
-    const proxyDecision = proxyArgFor(cfg);
-    if (proxyDecision.refuse) {
-      log.info(
-        'cdp-direct declined: the configured proxy cannot be applied to this rung, and egressing direct would bypass it',
-        { url },
-      );
-      return null;
-    }
-    // Prefer HEADFUL whenever a display exists — headless is itself the strongest
-    // automation tell on real bot walls (measured on one residential IP: the same
-    // Chrome passed zillow/indeed headful and was blocked with --headless=new).
-    // When the operator has not asked for a visible window we still launch
-    // headful and MINIMIZE it after connect (see minimizeWindow), so the wall
-    // sees a real browser while the user's screen stays untouched. Only a
-    // display-less host falls back to headless, with the honest ceiling that
-    // implies (a virtual display, e.g. Xvfb, restores the headful path there).
-    // `browserWindowless` forces the headless path even where a display exists,
-    // for callers that must guarantee no browser window is ever created (the
-    // coherent-identity override below is what makes that viable).
-    const displayAvailable = hasDisplaySession() && !cfg.browserWindowless;
-    const headless = !displayAvailable;
-    const backgroundWindow = displayAvailable && !cfg.browserHeadful;
-    const args = [
-      ...ANTI_THROTTLE_ARGS,
-      // Headless Chrome omits Accept-Language ENTIRELY where headful sends
-      // `en-US,en;q=0.9`. Set it at launch (not via CDP) so the header keeps its
-      // natural last position — supplying it through the UA override relocates it
-      // and creates a fresh ordering anomaly.
-      '--accept-lang=en-US,en;q=0.9',
-      ...stealthLaunchArgs('chromium'),
-      `--remote-debugging-port=${port}`,
-      '--remote-debugging-address=127.0.0.1',
-      `--user-data-dir=${userDataDir}`,
-      '--no-first-run',
-      '--no-default-browser-check',
-      // NB: do NOT pass --no-startup-window. On Chrome 129+ it suppresses the
-      // initial `page` target entirely (only extension background_page/
-      // service_worker targets remain), so the page-target discovery finds
-      // nothing and the rung silently falls back on every spawn (root-caused
-      // live 2026-07-27). The initial `about:blank` page is what we navigate.
-      ...(headless ? ['--headless=new'] : []),
-      // Route through the operator's proxy when one is configured, so this rung
-      // egresses the same way every other tier does.
-      ...(proxyDecision.arg ? [proxyDecision.arg] : []),
-      'about:blank',
-    ];
-
-    child = deps.spawn(chromePath, args, {
-      env: sanitizedChildEnv({ stripProxy: true }),
-      stdio: 'ignore',
-      // Own process group so teardown can kill the whole group (renderer/GPU
-      // children reparent under Chrome and would otherwise orphan).
-      detached: true,
+    // The launcher always starts Chrome headless: core never opens a window,
+    // not even a minimised one.
+    const launched = await deps.launch({
+      args: [
+        ...ANTI_THROTTLE_ARGS,
+        // Headless Chrome omits Accept-Language ENTIRELY where headful sends
+        // `en-US,en;q=0.9`. Set it at launch (not via CDP) so the header keeps its
+        // natural last position — supplying it through the UA override relocates it
+        // and creates a fresh ordering anomaly.
+        '--accept-lang=en-US,en;q=0.9',
+        ...stealthLaunchArgs('chromium'),
+        // Route through the operator's proxy when one is configured, so this rung
+        // egresses the same way every other tier does.
+        ...(proxyDecision.arg ? [proxyDecision.arg] : []),
+      ],
+      timeoutMs: Math.max(1, Math.min(budgetMs, LAUNCH_TIMEOUT_MS)),
+      signal: opts.signal,
     });
-    // A child that dies immediately (bad binary) must not leave a dangling
-    // error listener; swallow so it never becomes an unhandled 'error'.
-    child.on('error', (err) => {
-      log.debug('cdp-direct: child process error', {
-        error: err instanceof Error ? err.message : String(err),
+    if (!launched.ok) {
+      log.debug('cdp-direct: installed Chrome did not start, falling back', {
+        url,
+        reason: launched.reason,
+        detail: launched.detail,
       });
-    });
-
-    if (opts.signal?.aborted) return null;
-
-    const cdpUrl = `http://127.0.0.1:${port}`;
-    const reachDeadline = Math.min(startedAt + budgetMs, Date.now() + REACHABLE_TIMEOUT_MS);
-    const reachable = await waitForReachable(deps.isReachable, cdpUrl, reachDeadline, opts.signal);
-    if (!reachable) {
-      log.debug('cdp-direct: debug endpoint never became reachable, falling back', { url });
       return null;
     }
+    chrome = launched.chrome;
     if (opts.signal?.aborted) return null;
 
-    const transport = await deps.connectTransport(cdpUrl, opts.signal);
+    const transport = await deps.connectTransport(chrome.cdpUrl, opts.signal);
     if (!transport) {
       log.debug('cdp-direct: no CDP transport (optional dep / no target), falling back', { url });
       return null;
@@ -1000,26 +767,18 @@ export async function cdpDirectFetch(
     handle = await cdpDirectConnect({ transport, signal: opts.signal });
     if (!handle) return null;
 
-    // Send the headful window to the background BEFORE navigating, so the user
-    // never sees it flash up mid-fetch. Best-effort by contract.
-    if (backgroundWindow) await handle.minimizeWindow?.();
-
     // Headless leaks a `HeadlessChrome` UA token, a HeadlessChrome sec-ch-ua
     // brand, the full build version, and dpr 1 on a HiDPI host. Present the
     // coherent identity of the same binary running headful instead — derived
-    // from the binary's OWN reported UA so nothing drifts. Headful needs none of
-    // this: its identity is already correct, and overriding it could only
-    // introduce a contradiction.
-    if (headless) {
-      const rawUa = await handle.browserUserAgent?.();
-      const identity = rawUa ? coherentIdentity(rawUa, process.platform) : null;
-      if (identity) {
-        await handle.applyIdentity?.(identity, { width: 1200, height: 900 });
-        log.debug('cdp-direct: applied coherent headless identity', {
-          chromeMajor: identity.userAgentMetadata.brands.find((b) => b.brand === 'Chromium')?.version,
-          dpr: identity.deviceScaleFactor,
-        });
-      }
+    // from the binary's OWN reported UA so nothing drifts.
+    const rawUa = await handle.browserUserAgent?.();
+    const identity = rawUa ? coherentIdentity(rawUa, process.platform) : null;
+    if (identity) {
+      await handle.applyIdentity?.(identity, { width: 1200, height: 900 });
+      log.debug('cdp-direct: applied coherent headless identity', {
+        chromeMajor: identity.userAgentMetadata.brands.find((b) => b.brand === 'Chromium')?.version,
+        dpr: identity.deviceScaleFactor,
+      });
     }
 
     // SSRF: re-check the RESOLVED host before we navigate. The upstream literal
@@ -1124,20 +883,12 @@ export async function cdpDirectFetch(
     });
     return null;
   } finally {
-    // Teardown ALWAYS: close the CDP session, kill the child, remove the temp dir.
+    // Teardown ALWAYS: close the CDP session, then Chrome and its profile.
     if (handle) {
       await handle.close().catch(() => {});
     }
-    if (child) {
-      await killChild(child).catch(() => {});
-    }
-    if (userDataDir) {
-      await deps.rm(userDataDir).catch((err) => {
-        log.debug('cdp-direct: temp dir cleanup failed (ignored)', {
-          dir: userDataDir,
-          error: err instanceof Error ? err.message : String(err),
-        });
-      });
+    if (chrome) {
+      await chrome.close();
     }
   }
 }

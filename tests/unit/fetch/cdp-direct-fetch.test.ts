@@ -1,27 +1,15 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { EventEmitter } from 'node:events';
 import {
   cdpDirectFetch,
   _setCriForTests,
   _setCdpDirectFetchDepsForTests,
-  _setProcessKillForTests,
   type CdpDirectFetchDeps,
   type CdpTransport,
   type CdpSend,
 } from '../../../src/fetch/cdp-direct.js';
+import type { LaunchOptions, LaunchResult } from '../../../src/fetch/installed-chrome.js';
 import { resetConfig } from '../../../src/config.js';
 import type { LookupAll } from '../../../src/watch/ssrf.js';
-
-// Records group-kill signals so the process-group teardown path is assertable
-// without ever signalling a REAL process group. Routes the fallback (child.kill)
-// through by throwing on the group send when asked (see makeGroupKill).
-const groupKills: Array<{ pid: number; signal: NodeJS.Signals | number }> = [];
-function makeGroupKill(opts: { throwOnGroup?: boolean } = {}) {
-  return (pid: number, signal: NodeJS.Signals | number): void => {
-    groupKills.push({ pid, signal });
-    if (opts.throwOnGroup) throw new Error('ESRCH');
-  };
-}
 
 // A lookup that resolves the host to a fixed set of addresses (drives the
 // pre-navigation resolved-host SSRF re-check deterministically).
@@ -34,21 +22,6 @@ function lookupTo(addresses: Array<{ address: string; family: number }>): Lookup
 // Resolves any host to a public IP — keeps the pre-navigation SSRF guard happy
 // (and off the real network) for the non-SSRF tests.
 const PUBLIC_LOOKUP: LookupAll = lookupTo([{ address: '93.184.216.34', family: 4 }]);
-
-// A fake spawned child: an EventEmitter with the .kill()/.pid surface the
-// orchestrator drives. Records kill signals so a test can assert teardown.
-class FakeChild extends EventEmitter {
-  pid = 4242;
-  killSignals: Array<string | number> = [];
-  killed = false;
-  kill(signal?: NodeJS.Signals | number): boolean {
-    this.killSignals.push(signal ?? 'SIGTERM');
-    this.killed = true;
-    // Emit exit on the next tick so an awaiter of the exit event resolves.
-    setImmediate(() => this.emit('exit', 0, signal ?? null));
-    return true;
-  }
-}
 
 // A recording CDP transport: captures every send so the leak-free invariant is
 // asserted end-to-end through cdpDirectFetch (not just cdpDirectConnect).
@@ -76,6 +49,8 @@ function makeRecordingTransport(
         return { result: { type: 'string', value: html } };
       case 'Page.navigate':
         return { frameId: 'frame-x' };
+      case 'Browser.getVersion':
+        return { userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/158.0.8127.91 Safari/537.36' };
       default:
         return {};
     }
@@ -88,51 +63,53 @@ function makeRecordingTransport(
 }
 
 interface Harness {
-  child: FakeChild;
-  spawn: ReturnType<typeof vi.fn>;
-  rmCalls: string[];
-  mkdtempDirs: string[];
-  reachable: ReturnType<typeof vi.fn>;
+  launch: ReturnType<typeof vi.fn>;
+  launchedWith: LaunchOptions[];
+  closeChrome: ReturnType<typeof vi.fn>;
   transport: CdpTransport;
   calls: string[];
   transportClosed: () => boolean;
   deps: CdpDirectFetchDeps;
 }
 
+// Stands in for the shared launcher: records what the rung asked for and hands
+// back a Chrome whose close() is observable. The launcher's own behaviour
+// (headless, profile, teardown) is covered in installed-chrome.test.ts.
 function makeHarness(overrides?: {
-  chromePath?: string | null;
-  reachable?: boolean;
+  launchResult?: LaunchResult;
   transport?: CdpTransport | null;
 }): Harness {
-  const child = new FakeChild();
-  const spawn = vi.fn(() => child);
-  const rmCalls: string[] = [];
-  const mkdtempDirs: string[] = [];
-  const reachable = vi.fn(async () => overrides?.reachable ?? true);
+  const launchedWith: LaunchOptions[] = [];
+  const closeChrome = vi.fn(async () => {});
+  const launch = vi.fn(async (opts: LaunchOptions): Promise<LaunchResult> => {
+    launchedWith.push(opts);
+    return (
+      overrides?.launchResult ?? {
+        ok: true,
+        chrome: {
+          pid: 4242,
+          cdpUrl: 'http://127.0.0.1:45123',
+          wsEndpoint: 'ws://127.0.0.1:45123/devtools/browser/fake',
+          profileDir: '/tmp/wigolo-installed-chrome-fake',
+          close: closeChrome,
+        },
+      }
+    );
+  });
   const rec = makeRecordingTransport();
   const transport = overrides?.transport === undefined ? rec.transport : overrides.transport;
 
   const deps: CdpDirectFetchDeps = {
-    resolveChrome: () => (overrides?.chromePath === undefined ? '/usr/bin/google-chrome' : overrides.chromePath),
-    spawn: spawn as unknown as CdpDirectFetchDeps['spawn'],
-    isReachable: reachable as unknown as CdpDirectFetchDeps['isReachable'],
-    mkdtemp: async (prefix: string) => {
-      const dir = `${prefix}fake-XYZ`;
-      mkdtempDirs.push(dir);
-      return dir;
-    },
-    rm: async (dir: string) => { rmCalls.push(dir); },
+    launch,
     // The transport seam: when non-null, cdpDirectConnect uses it directly and
     // never touches CRI or a real WS.
     connectTransport: transport ? async () => transport : async () => null,
   };
 
   return {
-    child,
-    spawn,
-    rmCalls,
-    mkdtempDirs,
-    reachable,
+    launch,
+    launchedWith,
+    closeChrome,
     transport: transport as CdpTransport,
     calls: rec.calls,
     transportClosed: rec.closed,
@@ -140,46 +117,57 @@ function makeHarness(overrides?: {
   };
 }
 
-describe('cdpDirectFetch — spawn + orchestrate the raw-CDP content rung', () => {
+describe('cdpDirectFetch — start the installed Chrome + orchestrate the raw-CDP content rung', () => {
   beforeEach(() => {
+    process.env.WIGOLO_BROWSER_CHANNEL = 'chrome';
     resetConfig();
     _setCriForTests(undefined);
     _setCdpDirectFetchDepsForTests(undefined);
-    groupKills.length = 0;
-    // Default: group kill throws (like a real ESRCH on a fake pid) so teardown
-    // falls back to child.kill — keeps existing kill-signal assertions valid AND
-    // never signals a real process group.
-    _setProcessKillForTests(makeGroupKill({ throwOnGroup: true }));
   });
   afterEach(() => {
+    delete process.env.WIGOLO_BROWSER_CHANNEL;
     resetConfig();
     _setCriForTests(undefined);
     _setCdpDirectFetchDepsForTests(undefined);
-    _setProcessKillForTests(undefined);
     vi.restoreAllMocks();
   });
 
-  it('returns null when no real Chrome executable is resolvable (→ caller falls back)', async () => {
-    const h = makeHarness({ chromePath: null });
+  it('returns null when Chrome is not installed (→ caller falls back)', async () => {
+    const h = makeHarness({ launchResult: { ok: false, reason: 'not-installed', detail: 'none' } });
     _setCdpDirectFetchDepsForTests(h.deps);
     const result = await cdpDirectFetch('https://example.com', {});
     expect(result).toBeNull();
-    // No Chrome → never spawned.
-    expect(h.spawn).not.toHaveBeenCalled();
+    expect(h.launch).toHaveBeenCalledTimes(1);
   });
 
-  it('returns null when the optional CDP dep / transport is absent (→ fallback)', async () => {
+  it('returns null when Chrome fails to start (→ caller falls back)', async () => {
+    const h = makeHarness({ launchResult: { ok: false, reason: 'launch-failed', detail: 'timed out' } });
+    _setCdpDirectFetchDepsForTests(h.deps);
+    await expect(cdpDirectFetch('https://example.com', {})).resolves.toBeNull();
+  });
+
+  // The default channel means the bundled engine: the installed Chrome is
+  // only started when the user chose it.
+  it('never starts the installed Chrome when the browser channel is chromium', async () => {
+    process.env.WIGOLO_BROWSER_CHANNEL = 'chromium';
+    resetConfig();
+    const h = makeHarness();
+    _setCdpDirectFetchDepsForTests(h.deps);
+    const result = await cdpDirectFetch('https://example.com', { lookup: PUBLIC_LOOKUP });
+    expect(result).toBeNull();
+    expect(h.launch).not.toHaveBeenCalled();
+  });
+
+  it('returns null when the optional CDP dep / transport is absent, and still closes Chrome', async () => {
     const h = makeHarness({ transport: null });
     _setCdpDirectFetchDepsForTests(h.deps);
     const result = await cdpDirectFetch('https://example.com', {});
     expect(result).toBeNull();
-    // Chrome was spawned then torn down; the temp dir was removed.
-    expect(h.spawn).toHaveBeenCalledTimes(1);
-    expect(h.child.killed).toBe(true);
-    expect(h.rmCalls.length).toBe(1);
+    expect(h.launch).toHaveBeenCalledTimes(1);
+    expect(h.closeChrome).toHaveBeenCalledTimes(1);
   });
 
-  it('happy path: spawns raw Chrome, navigates, extracts HTML, returns a browser RawFetchResult', async () => {
+  it('happy path: starts Chrome, navigates, extracts HTML, returns a browser RawFetchResult', async () => {
     const h = makeHarness();
     _setCdpDirectFetchDepsForTests(h.deps);
     const result = await cdpDirectFetch('https://example.com', { lookup: PUBLIC_LOOKUP });
@@ -188,15 +176,32 @@ describe('cdpDirectFetch — spawn + orchestrate the raw-CDP content rung', () =
     expect(result!.html).toContain('hardcore');
     expect(result!.url).toBe('https://example.com');
     expect(result!.statusCode).toBe(200);
+    expect(h.launch).toHaveBeenCalledTimes(1);
+  });
 
-    // Raw child process, NOT playwright.launch: the resolved chrome path is the
-    // spawned executable, with a --remote-debugging-port and a throwaway profile.
-    expect(h.spawn).toHaveBeenCalledTimes(1);
-    const [exe, args] = h.spawn.mock.calls[0];
-    expect(exe).toBe('/usr/bin/google-chrome');
-    const argStr = (args as string[]).join(' ');
-    expect(argStr).toMatch(/--remote-debugging-port=/);
-    expect(argStr).toMatch(/--user-data-dir=/);
+  // The launcher owns the profile, the debugging port and the safety switches,
+  // and refuses a caller switch that would undo one; the rung only adds its
+  // fingerprint switches.
+  it('asks the launcher only for its own fingerprint switches, never profile, port or headless ones', async () => {
+    const h = makeHarness();
+    _setCdpDirectFetchDepsForTests(h.deps);
+    await cdpDirectFetch('https://example.com', { lookup: PUBLIC_LOOKUP });
+    const args = h.launchedWith[0].args ?? [];
+    expect(args).toContain('--accept-lang=en-US,en;q=0.9');
+    expect(args).toContain('--disable-blink-features=AutomationControlled');
+    for (const a of args) {
+      expect(a).not.toMatch(/^--(user-data-dir|remote-debugging-port|headless|start-minimized|window-position)/);
+    }
+    expect(args).not.toContain('about:blank');
+  });
+
+  it('bounds the launch by the rung budget and passes the abort signal', async () => {
+    const h = makeHarness();
+    _setCdpDirectFetchDepsForTests(h.deps);
+    const controller = new AbortController();
+    await cdpDirectFetch('https://example.com', { lookup: PUBLIC_LOOKUP, timeoutMs: 500, signal: controller.signal });
+    expect(h.launchedWith[0].timeoutMs).toBe(500);
+    expect(h.launchedWith[0].signal).toBe(controller.signal);
   });
 
   it('preserves the leak-free invariant end-to-end (NO Runtime.enable / Target.setAutoAttach)', async () => {
@@ -208,56 +213,66 @@ describe('cdpDirectFetch — spawn + orchestrate the raw-CDP content rung', () =
     expect(h.calls).toContain('Page.createIsolatedWorld');
   });
 
-  it('teardown ALWAYS on success: kills the child and removes the temp dir', async () => {
+  // Headless Chrome says "HeadlessChrome" in its user agent; the rung presents
+  // the same binary's headful identity on every launch now that it is always
+  // headless.
+  it('always presents the headful identity of the launched binary', async () => {
     const h = makeHarness();
     _setCdpDirectFetchDepsForTests(h.deps);
     await cdpDirectFetch('https://example.com', { lookup: PUBLIC_LOOKUP });
-    expect(h.child.killed).toBe(true);
-    expect(h.child.killSignals).toContain('SIGTERM');
-    expect(h.rmCalls.length).toBe(1);
-    expect(h.rmCalls[0]).toBe(h.mkdtempDirs[0]);
-    // The CDP transport was closed too.
+    expect(h.calls).toContain('Browser.getVersion');
+    expect(h.calls).toContain('Network.setUserAgentOverride');
+  });
+
+  it('never moves or resizes a browser window', async () => {
+    const h = makeHarness();
+    _setCdpDirectFetchDepsForTests(h.deps);
+    await cdpDirectFetch('https://example.com', { lookup: PUBLIC_LOOKUP });
+    expect(h.calls).not.toContain('Browser.setWindowBounds');
+    expect(h.calls).not.toContain('Browser.getWindowForTarget');
+  });
+
+  it('teardown ALWAYS on success: closes the transport and Chrome', async () => {
+    const h = makeHarness();
+    _setCdpDirectFetchDepsForTests(h.deps);
+    await cdpDirectFetch('https://example.com', { lookup: PUBLIC_LOOKUP });
+    expect(h.closeChrome).toHaveBeenCalledTimes(1);
     expect(h.transportClosed()).toBe(true);
   });
 
-  it('teardown ALWAYS on failure: debug endpoint never becomes reachable → null + child killed + dir removed', async () => {
-    const h = makeHarness({ reachable: false });
-    _setCdpDirectFetchDepsForTests(h.deps);
-    // Small budget so the unreachable-poll deadline lands quickly.
-    const result = await cdpDirectFetch('https://example.com', { timeoutMs: 300 });
-    expect(result).toBeNull();
-    expect(h.child.killed).toBe(true);
-    expect(h.rmCalls.length).toBe(1);
-  });
-
-  it('honors an already-aborted signal: returns null without spawning', async () => {
+  it('honors an already-aborted signal: returns null without starting Chrome', async () => {
     const h = makeHarness();
     _setCdpDirectFetchDepsForTests(h.deps);
     const controller = new AbortController();
     controller.abort();
     const result = await cdpDirectFetch('https://example.com', { signal: controller.signal });
     expect(result).toBeNull();
-    expect(h.spawn).not.toHaveBeenCalled();
+    expect(h.launch).not.toHaveBeenCalled();
   });
 
-  it('honors abort raised mid-wait: returns null + tears down', async () => {
+  it('honors an abort raised while Chrome starts: returns null + closes Chrome', async () => {
     const controller = new AbortController();
     const h = makeHarness();
-    // Make reachability abort during the wait, then report not-reachable.
-    h.deps.isReachable = (async () => {
+    const inner = h.deps.launch;
+    h.deps.launch = async (opts) => {
+      const res = await inner(opts);
       controller.abort();
-      return false;
-    }) as unknown as CdpDirectFetchDeps['isReachable'];
+      return res;
+    };
+    const connect = vi.fn(h.deps.connectTransport);
+    h.deps.connectTransport = connect;
     _setCdpDirectFetchDepsForTests(h.deps);
     const result = await cdpDirectFetch('https://example.com', { signal: controller.signal });
     expect(result).toBeNull();
-    expect(h.child.killed).toBe(true);
-    expect(h.rmCalls.length).toBe(1);
+    // A cancelled fetch stops before it opens a debugging connection.
+    expect(connect).not.toHaveBeenCalled();
+    expect(h.closeChrome).toHaveBeenCalledTimes(1);
+    expect(h.calls).not.toContain('Page.navigate');
   });
 
-  it('never throws to the caller — a spawn error resolves to null', async () => {
+  it('never throws to the caller — a launcher that throws resolves to null', async () => {
     const h = makeHarness();
-    h.deps.spawn = (() => { throw new Error('spawn EACCES'); }) as unknown as CdpDirectFetchDeps['spawn'];
+    h.deps.launch = async () => { throw new Error('installed-chrome: argument not allowed'); };
     _setCdpDirectFetchDepsForTests(h.deps);
     await expect(cdpDirectFetch('https://example.com', {})).resolves.toBeNull();
   });
@@ -272,11 +287,8 @@ describe('cdpDirectFetch — spawn + orchestrate the raw-CDP content rung', () =
     expect(result).toBeNull();
     // The core invariant: NO egress. Page.navigate is never sent.
     expect(h.calls).not.toContain('Page.navigate');
-    // Teardown still fires: child killed, transport closed, temp dir removed.
-    expect(h.child.killed).toBe(true);
     expect(h.transportClosed()).toBe(true);
-    expect(h.rmCalls.length).toBe(1);
-    expect(h.rmCalls[0]).toBe(h.mkdtempDirs[0]);
+    expect(h.closeChrome).toHaveBeenCalledTimes(1);
   });
 
   it('SSRF: a DNS-rebind to an RFC-1918 IP is also refused (no egress)', async () => {
@@ -286,12 +298,10 @@ describe('cdpDirectFetch — spawn + orchestrate the raw-CDP content rung', () =
     const result = await cdpDirectFetch('https://looks-public.example', { lookup: rebind });
     expect(result).toBeNull();
     expect(h.calls).not.toContain('Page.navigate');
-    expect(h.rmCalls.length).toBe(1);
+    expect(h.closeChrome).toHaveBeenCalledTimes(1);
   });
 
   it('empty-content null path: a transport yielding "" returns null AND tears down', async () => {
-    const h = makeHarness();
-    // Override the transport so Runtime.evaluate yields an empty string.
     const calls: string[] = [];
     let closedFlag = false;
     const emptyTransport: CdpTransport = {
@@ -310,15 +320,13 @@ describe('cdpDirectFetch — spawn + orchestrate the raw-CDP content rung', () =
       }) as CdpSend,
       close: async () => { closedFlag = true; },
     };
-    h.deps.connectTransport = async () => emptyTransport;
+    const h = makeHarness({ transport: emptyTransport });
     _setCdpDirectFetchDepsForTests(h.deps);
     const result = await cdpDirectFetch('https://example.com', { lookup: PUBLIC_LOOKUP, timeoutMs: 1500 });
     expect(result).toBeNull();
     expect(calls).toContain('Page.navigate');
-    // Shared finally: child killed, transport closed, temp dir removed.
-    expect(h.child.killed).toBe(true);
     expect(closedFlag).toBe(true);
-    expect(h.rmCalls.length).toBe(1);
+    expect(h.closeChrome).toHaveBeenCalledTimes(1);
   });
 
   it('block-detection: a challenge/block body (served at 200) returns null + tears down (honest fallback)', async () => {
@@ -337,12 +345,10 @@ describe('cdpDirectFetch — spawn + orchestrate the raw-CDP content rung', () =
     const result = await cdpDirectFetch('https://example.com', { lookup: PUBLIC_LOOKUP, timeoutMs: 1500 });
     expect(result).toBeNull(); // block detected → fall back, do NOT serve the wall
     expect(rec.calls).toContain('Page.navigate'); // it did fetch, then rejected the body
-    expect(h.child.killed).toBe(true);
-    expect(h.rmCalls.length).toBe(1);
+    expect(h.closeChrome).toHaveBeenCalledTimes(1);
   });
 
   it('empty-content null path: a non-string Runtime.evaluate result also returns null + tears down', async () => {
-    const h = makeHarness();
     const nonStringTransport: CdpTransport = {
       send: (async (method: string) => {
         switch (method) {
@@ -358,35 +364,10 @@ describe('cdpDirectFetch — spawn + orchestrate the raw-CDP content rung', () =
       }) as CdpSend,
       close: async () => {},
     };
-    h.deps.connectTransport = async () => nonStringTransport;
+    const h = makeHarness({ transport: nonStringTransport });
     _setCdpDirectFetchDepsForTests(h.deps);
     const result = await cdpDirectFetch('https://example.com', { lookup: PUBLIC_LOOKUP, timeoutMs: 1500 });
     expect(result).toBeNull();
-    expect(h.child.killed).toBe(true);
-    expect(h.rmCalls.length).toBe(1);
-  });
-
-  it('process-group kill: teardown signals the process group (kill(-pid)), or falls back on throw', async () => {
-    const h = makeHarness();
-    // Group kill SUCCEEDS this time (does not throw) so the group path is taken
-    // and the child.kill fallback is NOT needed.
-    _setProcessKillForTests(makeGroupKill({ throwOnGroup: false }));
-    _setCdpDirectFetchDepsForTests(h.deps);
-    await cdpDirectFetch('https://example.com', { lookup: PUBLIC_LOOKUP });
-    // The group was signalled with a NEGATIVE pid (the process-group id).
-    expect(groupKills.length).toBeGreaterThanOrEqual(1);
-    expect(groupKills[0].pid).toBe(-h.child.pid);
-    expect(groupKills[0].signal).toBe('SIGTERM');
-    // Group kill succeeded → the parent-only child.kill fallback was NOT used.
-    expect(h.child.killSignals).not.toContain('SIGTERM');
-  });
-
-  it('process-group kill: spawns the child detached so a group kill is possible', async () => {
-    const h = makeHarness();
-    _setCdpDirectFetchDepsForTests(h.deps);
-    await cdpDirectFetch('https://example.com', { lookup: PUBLIC_LOOKUP });
-    expect(h.spawn).toHaveBeenCalledTimes(1);
-    const opts = h.spawn.mock.calls[0][2] as { detached?: boolean };
-    expect(opts.detached).toBe(true);
+    expect(h.closeChrome).toHaveBeenCalledTimes(1);
   });
 });
