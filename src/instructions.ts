@@ -44,7 +44,7 @@ Wigolo returns structured evidence — YOU write the final answer from it.
 - Cache before search. Run \`cache\` first; hits return instantly.
 - Keyword queries, not questions. Pass an array of 3-5 variants for broader recall.
 - Scope library/framework queries with \`include_domains\` (e.g. \`["react.dev"]\`). Skip for error strings + broad exploration.
-- \`format: 'answer'\` for direct answers; default evidence shape for citation work.
+- \`format: 'answer'\` for direct answers; \`include_content: true\` for citable evidence.
 - \`search_depth\`: 'ultra-fast' (cache-only) | 'fast' | 'balanced' (default) | 'deep'.
 - \`exact_match\` for quoted phrases; \`time_range\`/\`from_date\`/\`to_date\` for recency.
 - \`force_refresh: true\` for news/prices/status/release notes.
@@ -75,7 +75,7 @@ Wigolo has no internal LLM. It returns *structured evidence* so YOU (the host LL
 
 - \`search\` → results (title/url/snippet/score) by default. \`include_content: true\` reads the pages and adds evidence (section_heading/excerpt/score/citation_id/source_span) + citations. Quote [N] or {citation_id}.
 - \`format: 'answer'|'stream_answer'\` → LLM synthesis when sampling supported; else evidence fallback.
-- \`max_tokens_out\` caps total output (cl100k-base, ~5-15% drift on non-OpenAI). \`include_full_markdown: true\` restores full body. \`citation_format\`: \`'numbered'\`|\`'json'\`|\`'anthropic_tags'\`.
+- \`max_tokens_out\` caps total output (cl100k-base, ~5-15% drift on non-OpenAI). \`include_full_markdown: true\` returns full bodies (search reads the pages). \`citation_format\`: \`'numbered'\`|\`'json'\`|\`'anthropic_tags'\`.
 - \`research\` → \`brief\` with \`topics\`, \`highlights\`, \`key_findings\`, \`sections\` when sampling unavailable. Use \`sections.overview.cross_references\` for corroborated findings, \`sections.gaps\` for coverage limits, \`sections.comparison\` for entity-vs-entity analysis. \`query_type\` indicates decomposition strategy used.
 - \`find_similar\` → \`cold_start\` string when local signals are weak. Pass to user verbatim.
 - \`extract\` \`mode: "structured"\` → tables + definitions + jsonld + chart_hints + key_value_pairs in one call.
@@ -151,9 +151,9 @@ The \`WIGOLO_SEARCH\` env selects the search path. Defaults to \`core\`.
 Use \`search_depth\` to trade latency for thoroughness:
 
 - \`ultra-fast\` -- cache-only, no engine dispatch (target ≤300ms). On miss, response carries \`notice\` telling callers to retry at a higher tier.
-- \`fast\` -- direct engines, no rerank, no fetch enrichment (≤1s).
-- \`balanced\` (default) -- standard ranking + enrichment.
-- \`deep\` -- full enrichment, slower, highest accuracy.
+- \`fast\` -- direct engines, no rerank, no page reads (≤1s).
+- \`balanced\` (default) -- standard ranking; reads result pages only on request.
+- \`deep\` -- deeper ranking and reads result pages; slower, highest accuracy.
 
 ## Phrase-exact, time-bounded, country-scoped search
 
@@ -201,7 +201,7 @@ Key parameters:
 - section: extract content under a specific heading (e.g. "API Reference") — cheaper than the whole page.
 - max_content_chars: smart-truncate at a paragraph/heading boundary with \`[... content truncated]\`.
 - max_tokens_out: token-budget cap (cl100k-base); wins over max_chars.
-- include_full_markdown: false (default) returns evidence excerpts only; true adds the full body.
+- include_full_markdown: true (default) returns the full body; false an evidence excerpt only.
 - use_auth: reuse a stored browser session for logged-in pages.
 - render_js: "auto" (default) | "always" | "never".
 - force_refresh: bypass cache and re-fetch.

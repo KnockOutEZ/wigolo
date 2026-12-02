@@ -136,7 +136,7 @@ export async function runSearxngSearch(
       return {
         ok: false,
         error: 'invalid_format',
-        error_reason: `format renamed; pass 'evidence' (default — omit) or 'answer'/'stream_answer' for synthesis`,
+        error_reason: `format renamed; omit it (evidence needs include_content: true) or pass 'answer'/'stream_answer' for synthesis`,
         stage: 'search',
       };
     }
@@ -144,7 +144,7 @@ export async function runSearxngSearch(
       return {
         ok: false,
         error: 'invalid_format',
-        error_reason: `unknown format='${fmt}'. Valid: omit (evidence), 'answer', 'stream_answer'`,
+        error_reason: `unknown format='${fmt}'. Valid: omit (result list), 'answer', 'stream_answer'`,
         stage: 'search',
       };
     }

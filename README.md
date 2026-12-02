@@ -80,7 +80,7 @@ Any provider works (`anthropic` · `openai` · `groq`), or stay fully local and 
 
 ## What your agent gets back
 
-Every search result is evidence the agent can act on. It carries a verbatim excerpt pinned to its exact position in the source, a citation ID the agent can quote, and a score it can inspect (abridged real shape):
+Every search result carries a title, URL, snippet and a score the agent can inspect. With `include_content: true`, wigolo also reads the pages and returns evidence: a verbatim excerpt pinned to its exact position in the source, and a citation ID the agent can quote (abridged real shape):
 
 ```jsonc
 {

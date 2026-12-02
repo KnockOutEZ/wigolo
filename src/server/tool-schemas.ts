@@ -54,7 +54,7 @@ export const FETCH_TOOL_SCHEMA = {
     },
     include_full_markdown: {
       type: 'boolean',
-      description: 'Include full markdown body in the response. Default false on multi-result tools (returns evidence excerpts only); set true to restore.',
+      description: 'Include the full markdown body. Default true; false returns an evidence excerpt only.',
     },
     citation_format: {
       type: 'string',
@@ -128,7 +128,7 @@ export const SEARCH_TOOL_SCHEMA = {
     },
     max_results: { type: 'number', description: 'Max results to return (default 5, max 20)' },
     max_fetches: { type: 'number', description: 'With include_content, read only the top N result pages (default max_results)' },
-    include_content: { type: 'boolean', description: 'Read result pages. Default false, except answer formats read them unless this is false' },
+    include_content: { type: 'boolean', description: 'Read result pages. Default false; answer formats, include_full_markdown and deep read them unless this is false' },
     content_max_chars: { type: 'number', description: 'Max chars per result content at extraction (default 30000)' },
     max_content_chars: { type: 'number', description: 'Smart-truncate each result markdown at paragraph boundary with marker (e.g. 3000 for compact context)' },
     max_total_chars: { type: 'number', description: 'Max total chars across all results (default 50000)' },
@@ -174,7 +174,7 @@ export const SEARCH_TOOL_SCHEMA = {
       type: 'string',
       enum: ['answer', 'stream_answer'],
       description:
-        "LLM-synthesis modes only. Omit for default evidence shape. 'answer'/'stream_answer' request sampling synthesis (falls back to evidence). Retired values 'full'/'context'/'highlights' reject with a migration error.",
+        "LLM-synthesis modes only. Omit for the result list. 'answer'/'stream_answer' request sampling synthesis (falls back to evidence). Retired values 'full'/'context'/'highlights' reject with a migration error.",
     },
     max_highlights: {
       type: 'number',
@@ -198,7 +198,7 @@ export const SEARCH_TOOL_SCHEMA = {
     },
     include_full_markdown: {
       type: 'boolean',
-      description: 'Include full markdown body in the response. Default false on multi-result tools (returns evidence excerpts only); set true to restore.',
+      description: 'Return each result\'s full page text; reads the pages unless include_content is false. Default false.',
     },
     citation_format: {
       type: 'string',
@@ -213,7 +213,7 @@ export const SEARCH_TOOL_SCHEMA = {
     search_depth: {
       type: 'string',
       enum: ['ultra-fast', 'fast', 'balanced', 'deep'],
-      description: 'Depth tier. ultra-fast=cache-only (≤300ms); on miss emits notice and empty results. fast=engines only, no content fetch / rerank (≤1s). balanced (default)=full pipeline. deep=balanced + full enrichment.',
+      description: 'Depth tier. ultra-fast=cache-only (≤300ms); on miss emits notice and empty results. fast=engines only, no page reads / rerank (≤1s). balanced (default)=full ranking. deep=balanced + reads result pages.',
     },
     agent_context: {
       type: 'object',
@@ -260,7 +260,7 @@ export const CRAWL_TOOL_SCHEMA = {
     },
     include_full_markdown: {
       type: 'boolean',
-      description: 'Include full markdown body in the response. Default false on multi-result tools (returns evidence excerpts only); set true to restore.',
+      description: 'Include each page\'s full markdown. Default true; false returns evidence excerpts only.',
     },
     citation_format: {
       type: 'string',
@@ -397,7 +397,7 @@ export const FIND_SIMILAR_TOOL_SCHEMA = {
     },
     include_full_markdown: {
       type: 'boolean',
-      description: 'Include full markdown body in the response. Default false on multi-result tools (returns evidence excerpts only); set true to restore.',
+      description: 'Include each result\'s full markdown. Default false: evidence excerpts only.',
     },
     citation_format: {
       type: 'string',
@@ -452,7 +452,7 @@ export const RESEARCH_TOOL_SCHEMA = {
     },
     include_full_markdown: {
       type: 'boolean',
-      description: 'Include full markdown body in the response. Default false on multi-result tools (returns evidence excerpts only); set true to restore.',
+      description: 'Include each source\'s full markdown. Default false: evidence excerpts only.',
     },
     citation_format: {
       type: 'string',
@@ -497,7 +497,7 @@ export const AGENT_TOOL_SCHEMA = {
     },
     include_full_markdown: {
       type: 'boolean',
-      description: 'Include full markdown body in the response. Default false on multi-result tools (returns evidence excerpts only); set true to restore.',
+      description: 'Include each source\'s full markdown. Default false: evidence excerpts only.',
     },
     citation_format: {
       type: 'string',
