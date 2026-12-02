@@ -13,6 +13,7 @@ vi.mock('node:fs', async () => {
     writeFileSync: vi.fn(),
     unlinkSync: vi.fn(),
     mkdirSync: vi.fn(),
+    lstatSync: vi.fn(),
   };
 });
 // doctor now probes browser health via a real headless launch (shared with
@@ -59,7 +60,7 @@ vi.mock('../../../src/security/key-store.js', async () => {
 });
 
 import { spawnSync } from 'node:child_process';
-import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, lstatSync, type Stats } from 'node:fs';
 import { runDoctor, errorLine, browserStatusLabel } from '../../../src/cli/doctor.js';
 import { initDatabase } from '../../../src/cache/db.js';
 import { explainNativeLoadError } from '../../../src/util/native-abi.js';
@@ -338,6 +339,7 @@ describe('runDoctor', () => {
       vi.mocked(spawnSync).mockImplementation(() => okProc('Python 3.12.4'));
       vi.mocked(existsSync).mockReturnValue(true);
       vi.mocked(readdirSync).mockReturnValue(['model'] as never);
+      vi.mocked(lstatSync).mockReturnValue(undefined);
       vi.mocked(readFileSync).mockImplementation((p) => {
         const s = String(p);
         if (s.endsWith('state.json')) return JSON.stringify({ status: 'ready', searxngPath: '/tmp/sx' });
@@ -359,10 +361,38 @@ describe('runDoctor', () => {
       // Fastembed cache dir missing ⇒ lazy (downloads on first use), NOT a
       // failure. The old contract reported "not ready (<error>)" only after an
       // active load attempt; the passive probe never triggers that download.
-      vi.mocked(existsSync).mockImplementation((p) => !String(p).endsWith('fastembed'));
+      vi.mocked(readdirSync).mockImplementation(() => {
+        throw { code: 'ENOENT' }
+      });
       await runDoctor('/tmp/.wigolo');
       expect(outBuffer).toMatch(/provider:\s+not installed \(lazy — downloads on first use\)/);
       expect(outBuffer).toMatch(/Overall: OK/);
+    });
+
+    it('reports the embedding model lazy when the cache dir is empty', async () => {
+      vi.mocked(readdirSync).mockReturnValue([]);
+      await runDoctor('/tmp/.wigolo');
+      expect(outBuffer).toMatch(/provider:\s+not installed \(lazy — downloads on first use\)/);
+      expect(outBuffer).toMatch(/Overall: OK/);
+    });
+
+    it('degrades when the embedding cache dir is inaccessible', async () => {
+      vi.mocked(readdirSync).mockImplementation(() => {
+        throw Object.assign(new Error('Uncaught Error: EACCES: permission denied'), { code: 'EACCES' });
+      });
+      await runDoctor('/tmp/.wigolo');
+      expect(outBuffer).toMatch(/Embeddings model:\s+not installed \(Uncaught Error: EACCES: permission denied\)/);
+      expect(outBuffer).toMatch(/Overall: DEGRADED/);
+    });
+
+    it('reports a dangling fastembed symlink as inaccessible', async () => {
+      vi.mocked(readdirSync).mockImplementation(() => {
+        throw { code: 'ENOENT' };
+      });
+      vi.mocked(lstatSync).mockReturnValue({ isSymbolicLink: () => true } as Stats);
+      await runDoctor('/tmp/.wigolo');
+      expect(outBuffer).toMatch(/Embeddings model:\s+not installed \(cache dir is a dangling symlink\)/);
+      expect(outBuffer).toMatch(/Overall: DEGRADED/);
     });
 
     it('reports sqlite-vec extension loaded with version', async () => {

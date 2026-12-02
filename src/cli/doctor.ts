@@ -1,5 +1,5 @@
 import { spawnSync, spawn } from 'node:child_process';
-import { existsSync, readFileSync, readdirSync, writeFileSync, unlinkSync, mkdirSync, mkdtempSync, rmdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, writeFileSync, unlinkSync, mkdirSync, mkdtempSync, rmdirSync, lstatSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -170,21 +170,28 @@ function checkReranker(
   }
 }
 
-function checkFastembedCache(dataDir: string): { installed: boolean; reason?: string } {
+function checkFastembedCache(dataDir: string): { installed: boolean; inaccessible?: boolean; reason?: string } {
   const cacheDir = join(dataDir, 'fastembed');
-  if (!existsSync(cacheDir)) {
-    return { installed: false, reason: 'lazy — downloads on first use' };
-  }
   try {
     // First-run downloads create a model subdir with ONNX assets. Empty cache
     // dir means the model has not been fetched yet.
     const entries = readdirSync(cacheDir);
     if (entries.length === 0) {
-      return { installed: false, reason: 'lazy — downloads on first use' };
+      return { installed: false, inaccessible: false, reason: 'lazy — downloads on first use' };
     }
     return { installed: true };
   } catch (err) {
-    return { installed: false, reason: err instanceof Error ? err.message : 'unknown error' };
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
+      try {
+        const stat = lstatSync(cacheDir, { throwIfNoEntry: false })
+        const isSymlink = stat?.isSymbolicLink();
+        return { installed: false, inaccessible: isSymlink, reason: isSymlink ? 'cache dir is a dangling symlink' : 'lazy — downloads on first use' };
+      } catch (err) {
+        return { installed: false, inaccessible: true, reason: err instanceof Error ? err.message : 'unknown error' };
+      }
+    }
+
+    return { installed: false, inaccessible: true, reason: err instanceof Error ? err.message : 'unknown error' };
   }
 }
 
@@ -459,7 +466,7 @@ export interface DoctorOptions {
  * `--fix` knows how to repair. */
 export interface DoctorCheck {
   name: string;
-  status: 'ok' | 'failed' | 'skipped';
+  status: 'ok' | 'warning' | 'failed' | 'skipped';
   fixable: boolean;
   detail?: string;
 }
@@ -468,8 +475,8 @@ export interface DoctorCheck {
 export interface DoctorFix {
   name: string;
   action: string;
-  before: 'ok' | 'failed' | 'skipped';
-  after: 'ok' | 'failed' | 'skipped';
+  before: DoctorCheck['status'];
+  after: DoctorCheck['status'];
   ok: boolean;
   error?: string;
 }
@@ -479,13 +486,13 @@ export interface DoctorReport {
   /**
    * `ok` = every check passed.
    *
-   * `ok_with_warnings` = the run is not degraded, but at least one check reports
-   * `failed`. A fresh install hits this: the browser and the embeddings model
-   * install on first use, so doctor reports them `failed` yet exits 0 (the D5
-   * lazy contract). Naming the state stops a `failed` check from sitting next
-   * to a bare `ok`.
+   * `ok_with_warnings` = at least one check reports `warning`, with no reports `failed`
+   * A fresh install hits this: the browser and the embeddings model
+   * install on first use, so doctor reports them as `warning` yet exits 0
+   * (the D5 lazy contract).
    *
-   * `degraded` = doctor found a fault it cannot ignore. Exit code 1.
+   * `degraded` = at least one check reports `failed` (or doctor found another
+   * fault it cannot ignore). Exit code 1.
    */
   status: 'ok' | 'ok_with_warnings' | 'degraded';
   exitCode: number;
@@ -551,7 +558,7 @@ export async function runDoctorColdChecks(dataDir: string): Promise<DoctorCheck[
   const pw = await checkPlaywright();
   checks.push({
     name: 'browser',
-    status: pw.browsers.chromium ? 'ok' : 'failed',
+    status: pw.browsers.chromium ? 'ok' : pw.chromiumOnDisk ? 'failed' : 'warning',
     fixable: true,
     detail: pw.browsers.chromium
       ? 'chromium launchable'
@@ -574,7 +581,7 @@ export async function runDoctorColdChecks(dataDir: string): Promise<DoctorCheck[
   } else {
     checks.push({
       name: 'embeddings',
-      status: emb.installed ? 'ok' : 'failed',
+      status: emb.installed ? 'ok' : emb.inaccessible ? 'failed' : 'warning',
       fixable: true,
       detail: emb.installed ? 'model cached' : (emb.reason ?? 'model missing'),
     });
@@ -589,8 +596,10 @@ export async function runDoctorColdChecks(dataDir: string): Promise<DoctorCheck[
   const staleLock = detectStaleSearxngLock(dataDir);
   if (!configured) {
     checks.push({ name: 'searxng', status: 'skipped', fixable: false, detail: 'sidecar not configured (core backend)' });
-  } else if (bootstrapFailed || staleLock) {
-    checks.push({ name: 'searxng', status: 'failed', fixable: true, detail: bootstrapFailed ? 'bootstrap failed' : 'stale lock/port files' });
+  } else if (bootstrapFailed) {
+    checks.push({ name: 'searxng', status: 'failed', fixable: true, detail: 'bootstrap failed' });
+  } else if (staleLock) {
+    checks.push({ name: 'searxng', status: 'warning', fixable: true, detail: 'stale lock/port files' });
   } else {
     checks.push({ name: 'searxng', status: 'ok', fixable: true, detail: state?.status ?? 'ready' });
   }
@@ -629,28 +638,28 @@ function detectStaleSearxngLock(dataDir: string): boolean {
 }
 
 /**
- * Run repairs for every failed, fixable check and return the before/after
- * records. Re-checks after each repair so the report reflects the real
- * post-repair state.
+ * Run repairs for every failed or warning check that is fixable and return the
+ * before/after records. Re-checks after each repair so the report reflects the
+ * real post-repair state.
  */
 async function applyDoctorFixes(dataDir: string, checks: DoctorCheck[]): Promise<DoctorFix[]> {
   const fixes: DoctorFix[] = [];
   const configured = searxngConfigured(getConfig());
 
   for (const check of checks) {
-    if (check.status !== 'failed' || !check.fixable) continue;
+    if ((check.status !== 'failed' && check.status !== 'warning') || !check.fixable) continue;
 
     if (check.name === 'browser') {
       out(`[wigolo doctor] --fix: installing browser engine (chromium)...`);
       const r = await installBrowser('chromium');
       const after = (await checkPlaywright()).browsers.chromium ? 'ok' : 'failed';
-      fixes.push({ name: 'browser', action: 'installBrowser(chromium)', before: 'failed', after, ok: r.ok && after === 'ok', error: r.error });
+      fixes.push({ name: 'browser', action: 'installBrowser(chromium)', before: check.status, after, ok: r.ok && after === 'ok', error: r.error });
       out(`[wigolo doctor] --fix: browser ${after}`);
     } else if (check.name === 'embeddings') {
       out(`[wigolo doctor] --fix: downloading embeddings model...`);
       const r = await installEmbeddings();
-      const after = checkFastembedCache(dataDir).installed ? 'ok' : 'failed';
-      fixes.push({ name: 'embeddings', action: 'installEmbeddings()', before: 'failed', after, ok: r.embeddings === 'ok' && after === 'ok', error: r.embeddingsError });
+      const after = r.embeddings === 'ok' && checkFastembedCache(dataDir).installed ? 'ok' : 'failed';
+      fixes.push({ name: 'embeddings', action: 'installEmbeddings()', before: check.status, after, ok: after === 'ok', error: r.embeddingsError });
       out(`[wigolo doctor] --fix: embeddings ${after}`);
     } else if (check.name === 'searxng') {
       // Hard gate: only wipe when the sidecar is opted into. On core this branch
@@ -666,7 +675,7 @@ async function applyDoctorFixes(dataDir: string, checks: DoctorCheck[]): Promise
       fixes.push({
         name: 'searxng',
         action: 'wipeSearxngState()',
-        before: 'failed',
+        before: check.status,
         after,
         ok: after === 'ok',
         error: after === 'failed' ? 'locks cleared; run `wigolo warmup --searxng` to re-bootstrap' : undefined,
@@ -682,7 +691,7 @@ async function applyDoctorFixes(dataDir: string, checks: DoctorCheck[]): Promise
         else out(`[wigolo doctor] --fix: daemon breakers reset via admin route`);
       }
       const after = getBreakerSnapshot().some((b) => b.state !== 'closed') ? 'failed' : 'ok';
-      fixes.push({ name: 'breakers', action: 'resetBreakers()', before: 'failed', after, ok: after === 'ok', error });
+      fixes.push({ name: 'breakers', action: 'resetBreakers()', before: check.status, after, ok: after === 'ok', error });
       out(`[wigolo doctor] --fix: breakers ${after === 'ok' ? 'reset' : 'still open'}`);
     }
   }
@@ -1049,25 +1058,27 @@ async function runDoctorInner(dataDir: string, opts?: DoctorOptions): Promise<nu
     // Re-collect so the report + status reflect the repaired state.
     fixableChecks = await runDoctorColdChecks(dataDir);
     const anyFixableStillFailed = fixableChecks.some((c) => c.status === 'failed');
-    degraded = nonFixableDegraded || anyFixableStillFailed;
+    const anyRepairFailed = fixes.some((f) => f.after === 'failed');
+    degraded = nonFixableDegraded || anyFixableStillFailed || anyRepairFailed;
   }
 
-  // A check can report `failed` while the run stays non-degraded: the browser
-  // and the embeddings model install on first use, and the D5 lazy contract
-  // keeps a fresh install at exit 0. A bare `ok` next to `failed` checks
-  // contradicts itself for anyone parsing this report, so name the state.
+  // A `warning` check does not degrade the run: the browser and the embeddings model
+  // install on first use, and the D5 lazy contract keeps a fresh install at exit 0
+  // but any `failed` checks must make the status and exitCode to be degraded/non-zero
   const reportChecks = sqliteCheck ? [...fixableChecks, sqliteCheck] : fixableChecks;
   const failedChecks = reportChecks.filter((c) => c.status === 'failed');
-  const status: DoctorReport['status'] = degraded
+  const warningChecks = reportChecks.filter((c) => c.status === 'warning');
+  const isBadState = degraded || failedChecks.length > 0;
+  const status: DoctorReport['status'] = isBadState
     ? 'degraded'
-    : failedChecks.length > 0
+    : warningChecks.length > 0
       ? 'ok_with_warnings'
       : 'ok';
-  const exitCode = degraded ? 1 : 0;
+  const exitCode = isBadState ? 1 : 0;
 
   out('');
-  const warningSuffix = status === 'ok_with_warnings' ? ` (warnings: ${failedChecks.map((c) => c.name).join(', ')})` : '';
-  out(`[wigolo doctor] Overall: ${degraded ? 'DEGRADED' : `OK${warningSuffix}`}`);
+  const warningSuffix = status === 'ok_with_warnings' ? ` (warnings: ${warningChecks.map((c) => c.name).join(', ')})` : '';
+  out(`[wigolo doctor] Overall: ${isBadState ? 'DEGRADED' : `OK${warningSuffix}`}`);
 
   if (opts?.json) {
     const report: DoctorReport = {
