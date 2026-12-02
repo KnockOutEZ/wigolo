@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { spawn as nodeSpawn } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -17,6 +17,7 @@ interface FakeStart {
   args: string[];
   profile: string | null;
   entriesAtStart: number;
+  helperPid: number | null;
 }
 
 let work: string;
@@ -39,6 +40,14 @@ function deps(locate: () => Promise<string | null> = async () => '/fake/Google C
 function starts(): FakeStart[] {
   if (!existsSync(logFile)) return [];
   return readFileSync(logFile, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l) as FakeStart);
+}
+
+// A process is no longer counted in its process group once it starts to exit,
+// and its pid lingers a few ms more until it is reaped. It runs no
+// code in that window, so this waits it out.
+async function gone(pid: number): Promise<boolean> {
+  for (let i = 0; i < 50 && alive(pid); i++) await new Promise((r) => setTimeout(r, 10));
+  return !alive(pid);
 }
 
 function alive(pid: number): boolean {
@@ -70,6 +79,12 @@ beforeEach(() => {
 
 afterEach(async () => {
   await Promise.all(opened.map((c) => c.close()));
+  // Whatever a test did, no stand-in process may outlive it.
+  for (const s of starts()) {
+    for (const pid of [s.pid, s.helperPid]) {
+      if (pid && alive(pid)) process.kill(pid, 'SIGKILL');
+    }
+  }
   delete process.env.FAKE_CHROME_LOG;
   delete process.env.FAKE_CHROME_MODE;
   rmSync(work, { recursive: true, force: true, maxRetries: 5 });
@@ -111,7 +126,22 @@ describe('launchInstalledChrome: isolation from the user\'s own Chrome', () => {
       expect(s.args).toContain('--password-store=basic');
       expect(s.args).toContain('--disable-component-update');
       expect(s.args).toContain('--disable-background-networking');
+    }
+  });
+
+  // Port 0 lets Chrome pick a free port and write it to DevToolsActivePort,
+  // which is how the launcher finds it; the address keeps the debugging port
+  // off the network. Without the first-run switches a fresh profile opens the
+  // welcome and default-browser prompts.
+  it('passes the debugging and first-run switches on every launch', async () => {
+    await launchOk();
+    await launchOk(['--lang=en-US']);
+
+    for (const s of starts()) {
+      expect(s.args).toContain('--remote-debugging-port=0');
       expect(s.args).toContain('--remote-debugging-address=127.0.0.1');
+      expect(s.args).toContain('--no-first-run');
+      expect(s.args).toContain('--no-default-browser-check');
     }
   });
 
@@ -132,6 +162,16 @@ describe('launchInstalledChrome: isolation from the user\'s own Chrome', () => {
     ['--headless=old'],
     ['--password-store=keychain'],
     ['--remote-debugging-address=0.0.0.0'],
+    ['--remote-debugging-port=9222'],
+    // A pipe replaces the port, so DevToolsActivePort is never written.
+    ['--remote-debugging-pipe'],
+    // Would let any web origin drive the browser over the debugging port.
+    ['--remote-allow-origins=*'],
+    ['--use-mock-keychain'],
+    ['--disable-background-networking'],
+    ['--no-first-run'],
+    ['--no-default-browser-check'],
+    ['--disable-component-update'],
     ['--Disable-Component-Update=0'],
     ['https://example.com/'],
     ['-user-data-dir=/tmp/x'],
@@ -195,7 +235,68 @@ describe('launchInstalledChrome: teardown', () => {
     await Promise.all([chrome.close(), chrome.close()]);
     await chrome.close();
 
-    expect(alive(chrome.pid)).toBe(false);
+    expect(await gone(chrome.pid)).toBe(true);
+    expect(existsSync(chrome.profileDir)).toBe(false);
+  });
+
+  // Chrome's renderer, GPU and network processes keep running for tens of ms
+  // after the main process exits, and write into the profile as they shut
+  // down. Removing the profile before they are gone leaves it behind, empty.
+  it('close waits for Chrome\'s helper processes before it removes the profile', async () => {
+    process.env.FAKE_CHROME_MODE = 'helper';
+    const chrome = await launchOk();
+    const helper = starts()[0].helperPid as number;
+    expect(alive(helper)).toBe(true);
+
+    await chrome.close();
+
+    expect(await gone(chrome.pid)).toBe(true);
+    expect(await gone(helper)).toBe(true);
+    if (process.platform !== 'win32') {
+      // The helper is asked to stop like Chrome asks it, not shot after a timeout.
+      expect(readFileSync(`${logFile}.term`, 'utf8').trim()).toBe(String(helper));
+    }
+    expect(existsSync(chrome.profileDir)).toBe(false);
+    await new Promise((r) => setTimeout(r, 500));
+    expect(existsSync(chrome.profileDir)).toBe(false);
+  });
+
+  it('close kills a helper process that ignores SIGTERM, then removes the profile', async () => {
+    process.env.FAKE_CHROME_MODE = 'stubborn-helper';
+    const chrome = await launchOk();
+    const helper = starts()[0].helperPid as number;
+
+    await chrome.close();
+
+    expect(await gone(helper)).toBe(true);
+    await new Promise((r) => setTimeout(r, 300));
+    expect(existsSync(chrome.profileDir)).toBe(false);
+  });
+
+  it('close kills a Chrome that ignores SIGTERM', async () => {
+    process.env.FAKE_CHROME_MODE = 'stubborn';
+    const chrome = await launchOk();
+
+    await chrome.close();
+
+    expect(await gone(chrome.pid)).toBe(true);
+    expect(existsSync(chrome.profileDir)).toBe(false);
+  });
+
+  // Once Chrome and its group are gone, the group's id can be handed to some
+  // other process. A late close() must not signal it.
+  it('close after Chrome ended on its own signals no process, and removes the profile', async () => {
+    const chrome = await launchOk();
+    process.kill(chrome.pid, 'SIGKILL');
+    expect(await gone(chrome.pid)).toBe(true);
+
+    const kill = vi.spyOn(process, 'kill');
+    try {
+      await chrome.close();
+      expect(kill.mock.calls.filter(([, sig]) => sig !== 0)).toEqual([]);
+    } finally {
+      kill.mockRestore();
+    }
     expect(existsSync(chrome.profileDir)).toBe(false);
   });
 
@@ -215,7 +316,7 @@ describe('launchInstalledChrome: teardown', () => {
     expect(res).toMatchObject({ ok: false, reason: 'launch-failed' });
     expect(res.ok ? '' : res.detail).toMatch(/timed out/);
     const pid = starts()[0].pid;
-    expect(alive(pid)).toBe(false);
+    expect(await gone(pid)).toBe(true);
     expect(readdirSync(tmpRoot)).toEqual([]);
   });
 
@@ -227,7 +328,7 @@ describe('launchInstalledChrome: teardown', () => {
     const res = await pending;
     expect(res).toMatchObject({ ok: false, reason: 'launch-failed' });
     expect(res.ok ? '' : res.detail).toMatch(/aborted/);
-    expect(alive(starts()[0].pid)).toBe(false);
+    expect(await gone(starts()[0].pid)).toBe(true);
     expect(readdirSync(tmpRoot)).toEqual([]);
   });
 
@@ -243,6 +344,23 @@ describe('launchInstalledChrome: teardown', () => {
     });
     expect(res).toMatchObject({ ok: false, reason: 'launch-failed' });
     expect(res.ok ? '' : res.detail).toMatch(/aborted/);
+    expect(readdirSync(tmpRoot)).toEqual([]);
+  });
+
+  it('an abort while the profile folder is being made starts nothing and leaves no profile', async () => {
+    const ctl = new AbortController();
+    const res = await launchInstalledChrome({ signal: ctl.signal }, {
+      ...deps(),
+      locate: async () => {
+        // Fires after the pre-profile check, while the folder is being made.
+        setImmediate(() => ctl.abort());
+        return '/fake/Google Chrome';
+      },
+    });
+    expect(res).toMatchObject({ ok: false, reason: 'launch-failed' });
+    expect(res.ok ? '' : res.detail).toMatch(/aborted/);
+    expect(spawnedWith).toEqual([]);
+    expect(starts()).toEqual([]);
     expect(readdirSync(tmpRoot)).toEqual([]);
   });
 

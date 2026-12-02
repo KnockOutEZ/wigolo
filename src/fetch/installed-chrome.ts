@@ -14,11 +14,12 @@ const log = createLogger('fetch');
  * downloads off. It never downloads a browser: no Chrome means "not installed".
  */
 
-export const CHROME_APP_ID = 'com.google.Chrome';
+const CHROME_APP_ID = 'com.google.Chrome';
 
 const PROFILE_PREFIX = 'wigolo-installed-chrome-';
 const DEFAULT_TIMEOUT_MS = 15_000;
 const PORT_POLL_MS = 25;
+const GROUP_POLL_MS = 25;
 const KILL_GRACE_MS = 2_000;
 const MAX_PLIST_BYTES = 256 * 1024;
 
@@ -47,6 +48,8 @@ const RESERVED_SWITCHES = new Set([
   'password-store',
   'disable-component-update',
   'disable-background-networking',
+  // Lets the named web origins drive the browser over the debugging port.
+  'remote-allow-origins',
   // On Windows the rest of the command line becomes one argument, safety switches included.
   'single-argument',
 ]);
@@ -175,7 +178,7 @@ export async function locateInstalledChrome(search: ChromeSearch = defaultChrome
 
 function checkCallerArgs(args: string[]): void {
   for (const arg of args) {
-    const name = arg.startsWith('--') ? arg.slice(2).split('=')[0].toLowerCase() : '';
+    const name = arg.startsWith('--') ? arg.slice(2).split('=')[0] : '';
     // A bare `--` ends Chrome's switch list, and Chrome trims each argument
     // before that test, so `-- ` does too: every safety switch after it would
     // be read as a URL. Only plain switch names pass.
@@ -189,24 +192,40 @@ function hasExited(child: ChildProcess): boolean {
   return child.exitCode !== null || child.signalCode !== null;
 }
 
+function signalGroup(pid: number, sig: NodeJS.Signals | 0): boolean {
+  try {
+    process.kill(-pid, sig);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function signalChrome(child: ChildProcess, sig: NodeJS.Signals): void {
   const pid = child.pid;
-  if (pid === undefined) return;
   // Spawned detached on POSIX, so Chrome leads its own process group and one
-  // signal reaches its renderer and GPU helpers too.
-  if (process.platform !== 'win32') {
-    try {
-      process.kill(-pid, sig);
-      return;
-    } catch {
-      // group already gone: fall through to the process itself
-    }
-  }
+  // signal reaches its renderer, GPU and network helpers too.
+  if (pid === undefined || signalGroup(pid, sig)) return;
   try {
     child.kill(sig);
   } catch {
     // already gone
   }
+}
+
+/** Windows has no process groups: end Chrome and every process it started. */
+function killTree(pid: number): Promise<void> {
+  return new Promise((resolve) => {
+    let tk: ChildProcess;
+    try {
+      tk = nodeSpawn('taskkill', ['/pid', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
+    } catch {
+      resolve();
+      return;
+    }
+    tk.once('error', () => resolve());
+    tk.once('exit', () => resolve());
+  });
 }
 
 function waitForExit(child: ChildProcess, ms: number): Promise<boolean> {
@@ -224,13 +243,43 @@ function waitForExit(child: ChildProcess, ms: number): Promise<boolean> {
   });
 }
 
+/** Until no process is left in Chrome's group, the main process included. */
+async function waitForGroupGone(pid: number, ms: number): Promise<boolean> {
+  const deadline = Date.now() + ms;
+  while (signalGroup(pid, 0)) {
+    if (Date.now() >= deadline) return false;
+    await new Promise((r) => setTimeout(r, GROUP_POLL_MS));
+  }
+  return true;
+}
+
+/**
+ * Ends Chrome and all its helper processes. The helpers outlive the main
+ * process by tens of ms and write into the profile as they shut down, so the
+ * profile may only be removed once every one of them is gone.
+ */
 async function stopChrome(child: ChildProcess): Promise<void> {
-  if (child.pid === undefined || hasExited(child)) return;
+  const pid = child.pid;
+  if (pid === undefined) return;
+  if (process.platform === 'win32') {
+    if (!hasExited(child)) await killTree(pid);
+    if (!(await waitForExit(child, KILL_GRACE_MS))) {
+      child.kill('SIGKILL');
+      if (!(await waitForExit(child, KILL_GRACE_MS))) log.warn('installed Chrome did not exit', { pid });
+    }
+    return;
+  }
+  if (hasExited(child)) {
+    // Chrome ended on its own. Once its group is empty the id can be reused,
+    // so wait for helpers still shutting down, but signal nothing.
+    await waitForGroupGone(pid, KILL_GRACE_MS);
+    return;
+  }
   signalChrome(child, 'SIGTERM');
-  if (await waitForExit(child, KILL_GRACE_MS)) return;
+  if (await waitForGroupGone(pid, KILL_GRACE_MS)) return;
   signalChrome(child, 'SIGKILL');
-  if (!(await waitForExit(child, KILL_GRACE_MS))) {
-    log.warn('installed Chrome did not exit after SIGKILL', { pid: child.pid });
+  if (!(await waitForGroupGone(pid, KILL_GRACE_MS))) {
+    log.warn('installed Chrome or its helper processes did not exit after SIGKILL', { pid });
   }
 }
 
@@ -325,7 +374,6 @@ export async function launchInstalledChrome(
 
   const chromePath = await deps.locate();
   if (!chromePath) return { ok: false, reason: 'not-installed', detail: 'Google Chrome is not installed' };
-  if (opts.signal?.aborted) return { ok: false, reason: 'launch-failed', detail: 'aborted before start' };
 
   let profileDir: string;
   try {
