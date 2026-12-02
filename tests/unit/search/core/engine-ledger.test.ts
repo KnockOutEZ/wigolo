@@ -559,8 +559,10 @@ describe('engine ledger — listing and leftovers', () => {
     const young = join(ledgerDir(), `bing.json.tmp-${deadPid}-young`);
     // A live writer that stalled past the stale age between its write and its rename.
     const stalled = join(ledgerDir(), `bing.json.tmp-${process.pid}-stalled`);
-    // A writer we may not signal (another user's process; pid 1 here) may still be live.
-    const foreign = join(ledgerDir(), 'bing.json.tmp-1-foreign');
+    // A writer we may not signal (another user's process) may still be live:
+    // init (pid 1) on POSIX, the System process (pid 4) on Windows.
+    const foreignPid = process.platform === 'win32' ? 4 : 1;
+    const foreign = join(ledgerDir(), `bing.json.tmp-${foreignPid}-foreign`);
     for (const f of [orphan, young, stalled, foreign]) writeFileSync(f, '{');
     for (const f of [orphan, stalled, foreign]) utimesSync(f, old, old);
     vi.resetModules();
