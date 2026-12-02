@@ -94,3 +94,24 @@ describe('the lexical score reads the URL', () => {
     expect(out.results[0].evidence_score?.components.lexical_alignment).toBe(1);
   });
 });
+
+describe('the per-site cap runs before the orchestrator cuts its list', () => {
+  it('a site that fills the first N slots does not push every other site past the cut', async () => {
+    const page = (url: string): RawSearchResult => ({ title: 'cap page', url, snippet: 'cap page', relevance_score: 1, engine: 'bing' });
+    const urls = [...Array.from({ length: 8 }, (_, i) => `https://big.example/${i}`), 'https://small.example/a', 'https://other.example/b'];
+    verticalState.general = [{ engine: { name: 'bing', search: vi.fn(async () => urls.map(page)) } }];
+    const out = await runV1Search({ query: 'cap page', maxResults: 5 });
+    const got = out.results.map((r) => r.url);
+    expect(got).toHaveLength(5);
+    expect(got).toContain('https://small.example/a');
+    expect(got).toContain('https://other.example/b');
+    expect(got.filter((u) => u.startsWith('https://big.example/'))).toHaveLength(3);
+  });
+
+  it('MUST-NOT-FIRE: a single-site answer still fills the cut', async () => {
+    const page = (url: string): RawSearchResult => ({ title: 'cap page', url, snippet: 'cap page', relevance_score: 1, engine: 'bing' });
+    verticalState.general = [{ engine: { name: 'bing', search: vi.fn(async () => Array.from({ length: 8 }, (_, i) => page(`https://big.example/${i}`))) } }];
+    const out = await runV1Search({ query: 'cap page', maxResults: 5 });
+    expect(out.results.map((r) => r.url)).toEqual([0, 1, 2, 3, 4].map((i) => `https://big.example/${i}`));
+  });
+});

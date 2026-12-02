@@ -57,7 +57,7 @@ beforeEach(() => {
 
 describe('default search ranks without a model', () => {
   it('a default search (no depth given) never loads the reranker or embedding model', async () => {
-    const out = await new CoreSearchProvider().search({ query: 'reciprocal rank fusion nomodelq' }, ctx);
+    const out = await new CoreSearchProvider().search({ query: 'reciprocal rank fusion nomodelq', force_refresh: true }, ctx);
     expect(out.ok).toBe(true);
     if (!out.ok) return;
     expect(out.data.results.length).toBeGreaterThan(0);
@@ -70,7 +70,7 @@ describe('default search ranks without a model', () => {
 
   it('an explicit balanced search never loads a model either', async () => {
     const out = await new CoreSearchProvider().search(
-      { query: 'reciprocal rank fusion nomodelq balanced', search_depth: 'balanced' },
+      { query: 'reciprocal rank fusion nomodelq balanced', search_depth: 'balanced', force_refresh: true },
       ctx,
     );
     expect(out.ok).toBe(true);
@@ -80,7 +80,7 @@ describe('default search ranks without a model', () => {
 
   it('deep still reranks with the model (the model path stays reachable until it is made opt-in)', async () => {
     const out = await new CoreSearchProvider().search(
-      { query: 'reciprocal rank fusion nomodelq deep', search_depth: 'deep', include_content: false },
+      { query: 'reciprocal rank fusion nomodelq deep', search_depth: 'deep', include_content: false, force_refresh: true },
       ctx,
     );
     expect(out.ok).toBe(true);

@@ -77,6 +77,7 @@ import { getDocsEngines, _resetDocsEnginesForTest } from './verticals/docs.js';
 import { getPapersEngines, _resetPapersEnginesForTest } from './verticals/papers.js';
 import { getImageEngines, _resetImageEnginesForTest } from './verticals/images.js';
 import { engineFamily } from './engine-family.js';
+import { capPerSite, MAX_RESULTS_PER_SITE } from './site-cap.js';
 
 const log = createLogger('search');
 
@@ -817,7 +818,8 @@ export async function runV1Search(
   }
 
   const maxResults = requestedMax;
-  let results = merged.slice(0, maxResults);
+  // Cap per site before the cut so other sites' results are still in the list.
+  let results = capPerSite(merged, MAX_RESULTS_PER_SITE).slice(0, maxResults);
 
   // Pool COLLAPSE signal (distinct from a benign starvation backfill):
   // the primary wave left fewer than half the dispatched engines healthy — the
