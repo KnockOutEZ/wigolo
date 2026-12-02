@@ -265,10 +265,10 @@ export class CoreSearchProvider implements SearchProvider {
         // The cache key ignores include_content, so a row without page text
         // cannot answer a call that reads pages. ultra-fast is cache-only and
         // cannot read them, so it serves the row and says the text is missing.
-        // With a read count, each of the top N must hold text or a failed read.
+        // With read: N, each of the top N must hold text or a failed read.
         const textMissing =
           readPages &&
-          (readPlan.limit !== undefined
+          (readPlan.exact
             ? (cached?.results ?? []).slice(0, readPlan.limit).some((r) => !hasPageText(r) && !r.fetch_failed)
             : !(cached?.results.some(hasPageText) ?? false));
         if (cached && !cached.stale && (!textMissing || depth === 'ultra-fast')) {
@@ -287,8 +287,8 @@ export class CoreSearchProvider implements SearchProvider {
           if (maxResults >= 0) {
             filtered = filtered.slice(0, maxResults);
           }
-          // A row can hold text for more pages than this call reads.
-          const textLimit = readPages ? (readPlan.limit ?? filtered.length) : 0;
+          // A row can hold text for more pages than a read: N call reads.
+          const textLimit = readPages ? (readPlan.exact ? (readPlan.limit ?? 0) : filtered.length) : 0;
           items = filtered.map((r, i) => {
             const item = { ...r, cached: true, cached_at: cached.searched_at };
             return i < textLimit ? item : withoutPageText(item);

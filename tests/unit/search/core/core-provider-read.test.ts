@@ -339,6 +339,30 @@ describe('read on a cached row', () => {
     expect(r.data.results[1].fetch_failed).toBe('stage_timeout');
   });
 
+  // WHY: implied reads with max_fetches keep backup pages. A row where result 1
+  // failed and results 2 and 3 were read must return both bodies from the cache.
+  it('an implied read served from the cache keeps its backup bodies', async () => {
+    cacheSearchResults(
+      key('cached backup bodies'),
+      URLS.map((url, i) => ({
+        title: `R${i}`, url, snippet: `s${i}`, relevance_score: 1 - i * 0.05,
+        ...(i === 0 ? { fetch_failed: 'http 500' } : i < 3 ? { markdown_content: PAGE_TEXT } : {}),
+      })),
+      ['e1'],
+    );
+    const router = spyRouter();
+
+    const r = await new CoreSearchProvider().search(
+      { query: 'cached backup bodies', include_full_markdown: true, max_fetches: 2 },
+      { router } as never,
+    );
+
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(router.fetch).not.toHaveBeenCalled();
+    expect(withText(r.data.results)).toEqual([URLS[1], URLS[2]]);
+  });
+
   it('returns page text for no more than read pages', async () => {
     cacheSearchResults(
       key('cached five texts'),
