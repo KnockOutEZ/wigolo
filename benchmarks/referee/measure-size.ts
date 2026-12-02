@@ -3,6 +3,7 @@ import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSyn
 import { arch, cpus, platform, release, tmpdir } from 'node:os';
 import { createRequire } from 'node:module';
 import { basename, dirname, join, posix, win32 } from 'node:path';
+import { parseFlags } from './args.js';
 import { killGroup, renderMarkdown } from './runner.js';
 import type { Report } from './types.js';
 
@@ -53,15 +54,7 @@ export function dirBytes(path: string): number {
 }
 
 export function parseSizeArgs(argv: string[]): SizeArgs {
-  const value = (name: string): string | undefined => {
-    const i = argv.indexOf(`--${name}`);
-    if (i === -1) return undefined;
-    const v = argv[i + 1];
-    if (v === undefined || v.startsWith('--')) throw new Error(`--${name} needs a value`);
-    return v;
-  };
-  const version = value('published');
-  const runId = value('run');
+  const { published: version, run: runId } = parseFlags(argv, ['published', 'run']);
   if (version !== undefined && !/^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/.test(version)) throw new Error(`--published needs a version like 0.3.4, got "${version}"`);
   return { ...(version ? { mode: 'published' as const, version } : { mode: 'source' as const }), ...(runId ? { runId } : {}) };
 }
