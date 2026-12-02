@@ -120,17 +120,6 @@ export interface BreakerConfig {
   minIntervalMs?: number;
 }
 
-/**
- * An engine that opts into the retry loop's rotation hook. The base
- * `SearchEngine` contract is unchanged — this optional method lets an
- * HTML-scraping adapter react to a retryable error (e.g. rotate its browser
- * fingerprint on a 403) before the next attempt. The retry loop calls it
- * only between attempts, never after the final one.
- */
-export interface RetryableEngine extends SearchEngine {
-  onRetry?(attempt: number, lastError: unknown): void;
-}
-
 /** Failures in a row at/above which an engine counts as chronically unhealthy:
  * the count at which the ledger starts resting it. Once its rest ends, the pool
  * gives it the tighter `chronicSoftDeadlineMs` budget until it succeeds again. */
@@ -278,7 +267,6 @@ export function wrapWithRetryAndBreaker(
 ): SearchEngine {
   const retryAttempts = Math.max(1, cfg?.retryAttempts ?? DEFAULT_RETRY_ATTEMPTS);
   const minIntervalMs = cfg?.minIntervalMs ?? engineMinIntervals.get(engine.name) ?? 0;
-  const onRetry = (engine as RetryableEngine).onRetry?.bind(engine);
 
   return {
     name: engine.name,
@@ -313,9 +301,6 @@ export function wrapWithRetryAndBreaker(
         } catch (err) {
           lastErr = err;
           if (attempt >= retryAttempts || err instanceof EngineChallengeError || restRemainingMs(engine.name) > 0) break;
-          // Let the engine react to the retryable error before the next
-          // attempt (e.g. rotate its browser fingerprint on a 403).
-          onRetry?.(attempt, err);
           const backoffMs = Math.min(
             RETRY_BACKOFF_BASE_MS * 3 ** (attempt - 1),
             MAX_RETRY_BACKOFF_MS,

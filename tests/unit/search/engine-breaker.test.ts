@@ -20,10 +20,6 @@ import {
   _resetBreakersForTest,
 } from '../../../src/search/core/engine-base.js';
 import { readEngineRecord, restRemainingMs } from '../../../src/search/core/engine-ledger.js';
-import {
-  nextUserAgent,
-  USER_AGENT_POOL,
-} from '../../../src/search/engines/user-agents.js';
 
 function makeResult(title: string): RawSearchResult {
   return {
@@ -139,50 +135,10 @@ describe('engine rest state machine', () => {
   });
 });
 
-// Shared rotating user-agent pool.
+// In-call retry backoff.
 //
-// WHY: HTML-scraping engines (bing, duckduckgo, mojeek) 403 on IP/UA
-// reputation. A single hardcoded UA can't recover; a fresh fingerprint on
-// retry often clears the block. The pool is SHARED and applied by error
-// class (403/blocked) across every HTML-scraping engine — not a per-engine
-// special case — so the capability is pattern-level.
-describe('shared user-agent pool', () => {
-  it('exposes more than one browser-like user agent so retries can rotate', () => {
-    expect(USER_AGENT_POOL.length).toBeGreaterThan(1);
-    for (const ua of USER_AGENT_POOL) {
-      expect(ua).toMatch(/Mozilla\/5\.0/);
-    }
-  });
-
-  it('never returns the previous user agent so a retry gets a fresh fingerprint', () => {
-    // WHY: the whole point of rotating on a 403 is a DIFFERENT fingerprint;
-    // handing back the same UA would make the retry pointless.
-    let prev: string | undefined;
-    const seen = new Set<string>();
-    for (let i = 0; i < USER_AGENT_POOL.length * 3; i++) {
-      const ua = nextUserAgent(prev);
-      expect(ua).not.toBe(prev);
-      seen.add(ua);
-      prev = ua;
-    }
-    // Rotation cycles the whole pool, not just two entries.
-    expect(seen.size).toBe(USER_AGENT_POOL.length);
-  });
-
-  it('returns a valid pool member even with no previous UA', () => {
-    const ua = nextUserAgent(undefined);
-    expect(USER_AGENT_POOL).toContain(ua);
-  });
-});
-
-// In-call retry backoff + UA rotation on blocked errors.
-//
-// WHY: item 6 — the engine pool silently shrinks under load. The two gaps
-// the audit flagged: (1) the in-call retry backoff was a FLAT 100ms, (2) a
-// 403/blocked engine retried with the SAME fingerprint and stayed dark. The
-// fix keeps the already-correct adaptive cooldown + half-open probe (proven
-// above) and adds exponential in-call backoff + a UA-rotation hook driven by
-// the engine-agnostic retry loop.
+// WHY: the engine pool silently shrinks under load. A FLAT 100ms in-call
+// retry backoff hammers a rate-limited engine; the backoff grows instead.
 describe('adaptive in-call retry', () => {
   beforeEach(() => {
     vi.useFakeTimers();
@@ -252,66 +208,6 @@ describe('adaptive in-call retry', () => {
 
     expect(spy).toHaveBeenCalledTimes(2);
     expect(waits).toEqual([100]);
-  });
-
-  it('rotates to a different user agent on a 403/blocked retry via the engine onRetry hook', async () => {
-    // WHY: IP/UA-reputation 403s often clear on a fresh fingerprint. The
-    // retry loop is engine-agnostic, so it drives an optional onRetry hook;
-    // an HTML-scraping engine rotates its UA there. Assert > 1 distinct UA
-    // was observed across the attempts and that the SECOND attempt did not
-    // reuse the FIRST attempt's UA.
-    const observedUas: string[] = [];
-    let currentUa = USER_AGENT_POOL[0];
-    const engine = {
-      name: 'rb3',
-      async search(): Promise<RawSearchResult[]> {
-        observedUas.push(currentUa);
-        throw new Error('rb3 returned 403');
-      },
-      onRetry(_attempt: number, lastErr: unknown): void {
-        // Rotate only for the blocked error class.
-        if (lastErr instanceof Error && /\b403\b/.test(lastErr.message)) {
-          currentUa = nextUserAgent(currentUa);
-        }
-      },
-    };
-    const wrapped = wrapWithRetryAndBreaker(engine, {
-      retryAttempts: 3,
-    });
-
-    const p = wrapped.search('q').catch(() => undefined);
-    await vi.runAllTimersAsync();
-    await p;
-
-    expect(observedUas.length).toBe(3);
-    const distinct = new Set(observedUas);
-    expect(distinct.size).toBeGreaterThan(1);
-    expect(observedUas[1]).not.toBe(observedUas[0]);
-  });
-
-  it('does not invoke onRetry after the final attempt', async () => {
-    // WHY: onRetry prepares the NEXT attempt; firing it after the last
-    // attempt would rotate state with no call to use it.
-    const onRetry = vi.fn();
-    const engine = {
-      name: 'rb4',
-      search: vi.fn(async (): Promise<RawSearchResult[]> => {
-        throw new Error('rb4 returned 403');
-      }),
-      onRetry,
-    };
-    const wrapped = wrapWithRetryAndBreaker(engine, {
-      retryAttempts: 2,
-    });
-
-    const p = wrapped.search('q').catch(() => undefined);
-    await vi.runAllTimersAsync();
-    await p;
-
-    // 2 attempts => onRetry fires exactly once (between attempt 1 and 2).
-    expect(engine.search).toHaveBeenCalledTimes(2);
-    expect(onRetry).toHaveBeenCalledTimes(1);
-    expect(onRetry).toHaveBeenCalledWith(1, expect.any(Error));
   });
 });
 
