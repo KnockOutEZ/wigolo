@@ -1,5 +1,5 @@
-import type { SearchResultItem } from '../types.js';
-import { type SmartRouter, isAntiBotTlsFirstUrl } from '../fetch/router.js';
+import type { SearchResultItem, RawFetchResult, StageError } from '../types.js';
+import { type SmartRouter, isAntiBotTlsFirstUrl, isStageError } from '../fetch/router.js';
 import { getConfig } from '../config.js';
 import { getExtractProvider } from '../providers/extract-provider.js';
 import { cacheContent } from '../cache/store.js';
@@ -153,12 +153,15 @@ async function doFetchAndExtract(
   router: SmartRouter,
   ctx: FetchContentContext,
   signal: AbortSignal,
-): Promise<string> {
-  const raw = await router.fetch(url, {
+): Promise<SingleFetch> {
+  const raw: RawFetchResult | StageError = await router.fetch(url, {
     renderJs: renderModeFor(ctx),
     signal,
     ...(ctx.forceRefresh && { force_refresh: true }),
   });
+  // The router reports a block (e.g. a bot check) as an error result, not a
+  // page. Extracting it would record the block as an empty page that was read.
+  if (isStageError(raw)) return { error: raw.error };
   const extractor = await getExtractProvider();
   const extraction = await extractor.extract(raw.html, raw.finalUrl, {
     maxChars: ctx.contentMaxChars,
@@ -180,9 +183,11 @@ async function doFetchAndExtract(
     log.debug('embedding hook skipped for search result', { error: String(err) });
   }
 
-  return ctx.maxContentChars !== undefined
-    ? truncateSmartly(extraction.markdown, ctx.maxContentChars)
-    : extraction.markdown;
+  return {
+    content: ctx.maxContentChars !== undefined
+      ? truncateSmartly(extraction.markdown, ctx.maxContentChars)
+      : extraction.markdown,
+  };
 }
 
 async function fetchOne(
@@ -207,8 +212,7 @@ async function fetchOne(
   work.catch(() => {});
 
   try {
-    const content = await Promise.race([work, abortRejection(signal)]);
-    return { content };
+    return await Promise.race([work, abortRejection(signal)]);
   } catch (err) {
     const msg = reasonToFlag(err);
     log.debug('content fetch failed', { url, error: msg });

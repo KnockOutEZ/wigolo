@@ -847,3 +847,80 @@ describe('fetchContentForResults — narrow-set browser-render escalation', () =
     expect(results[0].content_from_snippet).toBe(true);
   });
 });
+
+describe('fetchContentForResults — router error result', () => {
+  const ctx = () => ({
+    contentMaxChars: 1000,
+    maxTotalChars: 10000,
+    fetchTimeoutMs: 5000,
+    totalDeadline: Date.now() + 60000,
+    forceRefresh: false,
+    snippetFallback: true,
+  });
+
+  it('marks a page blocked by a bot check as fetch_failed instead of an empty read', async () => {
+    // WHY: an empty-text page counts as read and is served from the search
+    // cache for its full lifetime. A blocked page handed to the extractor came
+    // back as empty text with no failure marker, so the caller could not tell
+    // the page was blocked and the block was cached as the page's content.
+    const router = {
+      fetch: vi.fn(async () => ({
+        error: 'blocked_by_challenge',
+        error_reason: 'bot check',
+        stage: 'fetch',
+        solve_method: null,
+      })),
+    } as unknown as SmartRouter;
+    extractMock.mockImplementation(async () => ({
+      title: '', markdown: '', metadata: {}, links: [], images: [], extractor: 'defuddle' as const,
+    }));
+    const { cacheContent } = await import('../../../src/cache/store.js');
+    const results = [makeResult('https://blocked.example.com/page')];
+
+    await fetchContentForResults(results, router, ctx());
+
+    expect(results[0].fetch_failed).toBe('blocked_by_challenge');
+    expect(results[0].markdown_content).toBeUndefined();
+    expect(results[0].content_from_snippet).toBeUndefined();
+    expect(extractMock).not.toHaveBeenCalled();
+    expect(cacheContent).not.toHaveBeenCalled();
+  });
+
+  it('lets a lower result fill the slot of a blocked page when backups are on', async () => {
+    // WHY: a blocked page was never read, so it must not use up one of the
+    // max_fetches page reads. Counted as an empty read, it left the caller with
+    // one page of text fewer than asked for.
+    const router = {
+      fetch: vi.fn(async (url: string) =>
+        url.endsWith('/1')
+          ? { error: 'blocked_by_challenge', error_reason: 'bot check', stage: 'fetch', solve_method: null }
+          : makeRaw(url),
+      ),
+    } as unknown as SmartRouter;
+    const results = [makeResult('https://a.com/1'), makeResult('https://a.com/2'), makeResult('https://a.com/3')];
+
+    await fetchContentForResults(results, router, { ...ctx(), maxFetches: 2 });
+
+    expect(results[0].fetch_failed).toBe('blocked_by_challenge');
+    expect(results[1].markdown_content).toContain('Body for https://a.com/2');
+    expect(results[2].markdown_content).toContain('Body for https://a.com/3');
+  });
+
+  it('still records a page that loaded with nothing to extract as read with empty text', async () => {
+    // WHY: a page that really loaded but holds no text the extractor keeps was
+    // read; reading it again gives the same empty text, so it must stay a read.
+    const router = {
+      fetch: vi.fn(async (url: string) => makeRaw(url, '<html><body></body></html>')),
+    } as unknown as SmartRouter;
+    extractMock.mockImplementation(async () => ({
+      title: '', markdown: '', metadata: {}, links: [], images: [], extractor: 'defuddle' as const,
+    }));
+    const results = [makeResult('https://empty.example.com/page')];
+
+    await fetchContentForResults(results, router, ctx());
+
+    expect(results[0].fetch_failed).toBeUndefined();
+    expect(results[0].markdown_content).toBe('');
+    expect(extractMock).toHaveBeenCalledTimes(1);
+  });
+});

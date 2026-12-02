@@ -89,8 +89,9 @@ function hasPageText(item: SearchResultItem): boolean {
 
 // Whether a cached row records a finished read of this page: its text (empty
 // when the page loaded and the extractor found none), a body dropped by the
-// char budget, or a failure of the page itself. A timeout belongs to the call
-// that hit it, not the page, so the page counts as unread.
+// char budget, or a failure of the page itself. A page the fetch router reports
+// as blocked carries that error in fetch_failed, never empty text. A timeout
+// belongs to the call that hit it, not the page, so the page counts as unread.
 function pageReadSettled(item: SearchResultItem): boolean {
   if (item.fetch_failed) return !TIMEOUT_FLAGS.has(item.fetch_failed);
   return typeof item.markdown_content === 'string' || item.content_truncated === true;
