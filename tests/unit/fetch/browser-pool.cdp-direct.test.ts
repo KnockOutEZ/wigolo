@@ -14,6 +14,7 @@ interface State {
   cdpDirectChallenged: boolean;
   // Whether the bundled browser engine is on disk.
   bundledPresent: boolean;
+  bundledEngines: string[] | null;
   launchOpts: Array<Record<string, unknown>>;
 }
 
@@ -23,6 +24,7 @@ const state: State = {
   cdpDirectReturnsNull: false,
   cdpDirectChallenged: false,
   bundledPresent: true,
+  bundledEngines: null,
   launchOpts: [],
 };
 
@@ -67,14 +69,15 @@ function makeBrowser() {
 }
 
 vi.mock('playwright', () => {
-  const launch = vi.fn().mockImplementation((opts: Record<string, unknown> = {}) => {
-    state.launchCalls += 1;
-    state.launchOpts.push(opts);
-    return Promise.resolve(makeBrowser());
+  const engine = (name: string) => ({
+    launch: vi.fn().mockImplementation((opts: Record<string, unknown> = {}) => {
+      state.launchCalls += 1;
+      state.launchOpts.push({ ...opts, engine: name });
+      return Promise.resolve(makeBrowser());
+    }),
+    connectOverCDP: vi.fn().mockImplementation(() => Promise.resolve(makeBrowser())),
   });
-  const connectOverCDP = vi.fn().mockImplementation(() => Promise.resolve(makeBrowser()));
-  const stub = { launch, connectOverCDP };
-  return { chromium: stub, firefox: stub, webkit: stub };
+  return { chromium: engine('chromium'), firefox: engine('firefox'), webkit: engine('webkit') };
 });
 
 vi.mock('../../../src/fetch/cdp-direct.js', () => ({
@@ -96,7 +99,10 @@ vi.mock('../../../src/fetch/cdp-direct.js', () => ({
 
 vi.mock('../../../src/fetch/browser-acquire.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../../src/fetch/browser-acquire.js')>()),
-  browserInstalledOnDisk: vi.fn(() => state.bundledPresent),
+  // `bundledPresent` answers for every engine unless `bundledEngines` names the
+  // engines actually on disk.
+  browserInstalledOnDisk: vi.fn((types: string[] = ['chromium']) =>
+    state.bundledEngines ? types.every((t) => state.bundledEngines!.includes(t)) : state.bundledPresent),
 }));
 
 import { MultiBrowserPool, ChallengeBlockedError } from '../../../src/fetch/browser-pool.js';
@@ -107,6 +113,7 @@ function resetState() {
   state.cdpDirectReturnsNull = false;
   state.cdpDirectChallenged = false;
   state.bundledPresent = true;
+  state.bundledEngines = null;
   state.launchOpts = [];
 }
 
@@ -279,6 +286,49 @@ describe('cdp-direct challenge: retry once on the bundled browser', () => {
     expect(state.cdpDirectCalls.length).toBe(1);
     expect(state.launchCalls).toBe(0);
     await pool.shutdown();
+  });
+
+  // The probe must ask about the engine the retry will launch, not always
+  // Chromium: a Firefox-only pool with Firefox on disk can still retry, and a
+  // Chromium install must not admit a retry on a missing Firefox.
+  it('probes the engine the retry will run on: Firefox pool with only Firefox on disk retries', async () => {
+    state.cdpDirectChallenged = true;
+    state.bundledEngines = ['firefox'];
+    const pool = new MultiBrowserPool({ browserTypes: ['firefox'] });
+    try {
+      const result = await pool.fetchWithBrowser('https://challenged.example', { stealth: true });
+      expect(result.html).toContain('local-tier');
+      expect(state.launchCalls).toBe(1);
+    } finally {
+      await pool.shutdown();
+    }
+  });
+
+  it('probes the engine the retry will run on: Firefox pool with only Chromium on disk reports blocked', async () => {
+    state.cdpDirectChallenged = true;
+    state.bundledEngines = ['chromium'];
+    const pool = new MultiBrowserPool({ browserTypes: ['firefox'] });
+    try {
+      const err = await pool.fetchWithBrowser('https://challenged.example', { stealth: true }).catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(ChallengeBlockedError);
+      expect(state.launchCalls).toBe(0);
+    } finally {
+      await pool.shutdown();
+    }
+  });
+
+  it('the retry launches on the same engine the presence probe checked', async () => {
+    state.cdpDirectChallenged = true;
+    state.bundledEngines = ['firefox'];
+    // Round-robin: resolving the engine twice would probe one engine and
+    // launch the other.
+    const pool = new MultiBrowserPool({ browserTypes: ['firefox', 'chromium'] });
+    try {
+      await pool.fetchWithBrowser('https://challenged.example', { stealth: true });
+      expect(state.launchOpts.map((o) => o.engine)).toEqual(['firefox']);
+    } finally {
+      await pool.shutdown();
+    }
   });
 
   it('bundled absent: a rung failure that is not a challenge still falls back as before', async () => {

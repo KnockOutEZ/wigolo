@@ -691,6 +691,9 @@ export class MultiBrowserPool {
     // claim to beat the existing stealth/patchright tier — it is a live-evaluation
     // escalation only, and never hard-fails a fetch.
     let forceBundled = false;
+    // The engine a bundled retry runs on, resolved once so the presence probe
+    // and the launch agree.
+    let retryType: BrowserType | undefined;
     if (config.cdpDirect !== 'off') {
       const contentOnly =
         !options.actions?.length &&
@@ -715,7 +718,8 @@ export class MultiBrowserPool {
           // Some sites challenge the installed Chrome on every try and still
           // serve the bundled browser. Retry once there when it is on disk;
           // never run the installed Chrome a second time for this read.
-          if (!browserInstalledOnDisk()) {
+          retryType = this.resolveType(options.browserType, url);
+          if (!browserInstalledOnDisk([retryType])) {
             log.info('installed Chrome was challenged and no bundled browser is present, reporting blocked', { url });
             throw new ChallengeBlockedError(url, undefined, undefined, undefined, {
               challengeClass: direct.challengeClass,
@@ -821,7 +825,7 @@ export class MultiBrowserPool {
         ctx = await localContext(resolvedType);
       }
     } else if (useStealth) {
-      resolvedType = this.resolveType(options.browserType, url);
+      resolvedType = retryType ?? this.resolveType(options.browserType, url);
       // Bound concurrency BEFORE launching so a burst cannot exceed the cap.
       await this.acquireStealthSlot(options.signal);
       stealthSlotHeld = true;
@@ -894,7 +898,7 @@ export class MultiBrowserPool {
       // in the finally like a dedicated stealth context (the browser stays up).
       ctx = await localContext(resolvedType);
     } else {
-      resolvedType = this.resolveType(options.browserType, url);
+      resolvedType = retryType ?? this.resolveType(options.browserType, url);
       log.debug('fetching with browser', { url, type: resolvedType });
       ctx = await this.acquireForType(resolvedType);
     }
