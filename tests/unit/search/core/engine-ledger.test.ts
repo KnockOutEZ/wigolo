@@ -21,6 +21,7 @@ const fsHooks = vi.hoisted(() => ({
   onOpen: undefined as ((path: unknown) => void) | undefined,
   afterStat: undefined as ((path: unknown) => void) | undefined,
   afterRename: undefined as ((from: unknown) => void) | undefined,
+  onWrite: undefined as ((target: unknown) => void) | undefined,
 }));
 vi.mock('node:fs', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs')>();
@@ -30,6 +31,10 @@ vi.mock('node:fs', async (importOriginal) => {
       fsHooks.onRead?.(args[0]);
       return actual.readFileSync(...args);
     }) as typeof actual.readFileSync,
+    writeFileSync: ((...args: Parameters<typeof actual.writeFileSync>) => {
+      fsHooks.onWrite?.(args[0]);
+      return actual.writeFileSync(...args);
+    }) as typeof actual.writeFileSync,
     rmSync: ((...args: Parameters<typeof actual.rmSync>) => {
       fsHooks.onRm?.(args[0]);
       return actual.rmSync(...args);
@@ -73,6 +78,7 @@ afterEach(() => {
   fsHooks.onOpen = undefined;
   fsHooks.afterStat = undefined;
   fsHooks.afterRename = undefined;
+  fsHooks.onWrite = undefined;
   if (savedDataDir === undefined) delete process.env.WIGOLO_DATA_DIR;
   else process.env.WIGOLO_DATA_DIR = savedDataDir;
   resetConfig();
@@ -326,8 +332,9 @@ describe('engine ledger — lock file', () => {
         logged = stderr.mock.calls.map(([line]) => String(line));
         stderr.mockRestore();
       }
-      expect(Date.now() - started).toBeLessThan(1_000);
-      expect(attempts).toBe(1);
+      expect(Date.now() - started).toBeLessThan(500);
+      // EPERM is also Windows' "still being deleted", so it gets 20 short retries; EACCES none.
+      expect(attempts).toBe(code === 'EPERM' ? 21 : 1);
       // The caller still learns the rest it would have recorded; nothing reaches the disk.
       expect(rec).toMatchObject({ consecutiveFailures: 1, restingUntil: T0 + 10 * MIN });
       expect(readEngineRecord('bing')).toBeUndefined();
@@ -344,6 +351,28 @@ describe('engine ledger — lock file', () => {
       writeFileSync(lockPath(), 'third-waiter', { flag: 'wx' });
     };
   };
+
+  it('a lock file still being deleted (EPERM for a moment, as on Windows) is waited for, not skipped', () => {
+    // Under plain contention on Windows, opening a lock its holder is deleting fails with EPERM.
+    // Skipping the update there loses it: the two-process test lost 1 of 300 on Windows CI.
+    let attempts = 0;
+    fsHooks.onOpen = (p) => {
+      if (String(p) === lockPath() && ++attempts <= 3) throw Object.assign(new Error('EPERM: delete pending'), { code: 'EPERM' });
+    };
+    recordEngineFailure('bing', { reason: 'error' }, T0);
+    expect(readEngineRecord('bing')?.consecutiveFailures).toBe(1);
+    expect(attempts).toBe(4);
+  });
+
+  it('a release whose guard file is still being deleted waits for it, then releases', () => {
+    let attempts = 0;
+    fsHooks.onOpen = (p) => {
+      if (String(p).endsWith('.takeover') && ++attempts <= 2) throw Object.assign(new Error('EPERM: delete pending'), { code: 'EPERM' });
+    };
+    recordEngineFailure('bing', { reason: 'error' }, T0);
+    expect(existsSync(lockPath())).toBe(false);
+    expect(attempts).toBe(3);
+  });
 
   it('two waiters that judge the same dead lock stale never both hold it', () => {
     plantLock(Date.now() - 10_000);
@@ -404,6 +433,35 @@ describe('engine ledger — lock file', () => {
     expect(lockSeenWhileGuardHeld.slice(0, 2)).toEqual([true, true]);
     expect(lockSeenWhileGuardHeld.length).toBeGreaterThanOrEqual(3);
     expect(readdirSync(ledgerDir())).toEqual(['bing.json']);
+  });
+
+  it('a holder that cannot take the guard leaves its lock to go stale instead of removing it unguarded', () => {
+    // An unguarded removal could land inside a takeover's check-then-move and let it move a live lock.
+    fsHooks.onOpen = (p) => {
+      if (String(p).endsWith('.takeover')) throw Object.assign(new Error('EMFILE: too many open files'), { code: 'EMFILE' });
+    };
+    expect(recordEngineFailure('bing', { reason: 'error' }, T0).consecutiveFailures).toBe(1);
+    expect(readEngineRecord('bing')?.consecutiveFailures).toBe(1);
+    expect(existsSync(lockPath())).toBe(true);
+  });
+
+  it('a lock whose token could not be written is never removed by path', () => {
+    // Without a token nothing proves the lock is still this process's: if it stalled
+    // past 2 s the lock may already belong to a successor. It is left to go stale.
+    mkdirSync(ledgerDir(), { recursive: true });
+    fsHooks.onWrite = (target) => {
+      if (typeof target === 'number') throw Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' });
+    };
+    const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    let rec;
+    try {
+      rec = recordEngineFailure('bing', { reason: 'error' }, T0);
+    } finally {
+      stderr.mockRestore();
+    }
+    expect(rec?.consecutiveFailures).toBe(1);
+    expect(readEngineRecord('bing')).toBeUndefined();
+    expect(existsSync(lockPath())).toBe(true);
   });
 
   it('a lock that turns live during the takeover is put back, not deleted', () => {

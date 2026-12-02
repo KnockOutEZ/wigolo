@@ -57,6 +57,8 @@ const RETRY_AFTER_MAX_MS = 24 * 60 * 60_000;
 /** A lock older than this (or dated this far ahead) was left by a process that died mid-update. */
 const LOCK_STALE_MS = 2_000;
 const LOCK_WAIT_MS = 1_000;
+/** Windows reports a file its holder is still deleting as EPERM; that clears within moments. */
+const EPERM_RETRIES = 20;
 
 function ledgerDir(): string {
   return join(getConfig().dataDir, 'engine-health');
@@ -149,15 +151,22 @@ function updateRecord(engine: string, compute: (prev: EngineRecord | undefined) 
 
 function acquireLock(lock: string, token: string): LockOutcome {
   const deadline = Date.now() + LOCK_WAIT_MS;
+  let epermRetries = 0;
   for (;;) {
     let fd: number;
     try {
       mkdirSync(ledgerDir(), { recursive: true });
       fd = openSync(lock, 'wx');
     } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      // EPERM may be a lock still being deleted (Windows): a few short retries.
+      if (code === 'EPERM' && ++epermRetries <= EPERM_RETRIES) {
+        sleepSync(1);
+        continue;
+      }
       // Only an existing lock is contention. Anything else (a read-only or
       // immutable folder, access denied, a bad name) will not clear by waiting.
-      if ((err as NodeJS.ErrnoException).code !== 'EEXIST') return giveUp(err);
+      if (code !== 'EEXIST') return giveUp(err);
       takeOverIfStale(lock, token);
       if (Date.now() > deadline) return 'timed-out';
       sleepSync(1);
@@ -173,11 +182,7 @@ function acquireLock(lock: string, token: string): LockOutcome {
       } catch {
         /* already closed */
       }
-      try {
-        rmSync(lock, { force: true });
-      } catch {
-        /* the stale check clears it later */
-      }
+      // No token proves the lock is still ours, so it is left to go stale and be taken over.
       return giveUp(err);
     }
   }
@@ -203,7 +208,9 @@ function tryGuard(guard: string): 'held' | 'busy' | 'refused' {
     closeSync(openSync(guard, 'wx'));
     return 'held';
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code !== 'EEXIST') return 'refused';
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === 'EPERM') return 'busy'; // a guard still being deleted (Windows)
+    if (code !== 'EEXIST') return 'refused';
     try {
       if (isStale(statSync(guard))) rmSync(guard, { force: true });
     } catch {
@@ -274,24 +281,21 @@ function takeOverIfStale(lock: string, token: string): void {
 
 // Removes the lock only if it still holds this holder's token: a holder that
 // stalled past LOCK_STALE_MS may have lost it to a successor. Waits for a takeover
-// in progress (microseconds). If the guard cannot be had within LOCK_WAIT_MS the
-// lock is left to go stale and be taken over. Never throws, so it cannot hide an
-// update error.
+// in progress (microseconds). Without the guard within LOCK_WAIT_MS the lock is
+// left to go stale and be taken over. Never throws, so it cannot hide an update error.
 function releaseLock(lock: string, token: string): void {
   const guard = `${lock}.takeover`;
   const deadline = Date.now() + LOCK_WAIT_MS;
-  let state = tryGuard(guard);
-  while (state === 'busy') {
-    if (Date.now() > deadline) return;
+  for (let state = tryGuard(guard); state !== 'held'; state = tryGuard(guard)) {
+    if (state === 'refused' || Date.now() > deadline) return;
     sleepSync(1);
-    state = tryGuard(guard);
   }
   try {
     if (readFileSync(lock, 'utf8') === token) rmSync(lock, { force: true });
   } catch {
     /* already gone, or unreadable: leave it to the stale check */
   } finally {
-    if (state === 'held') dropGuard(guard);
+    dropGuard(guard);
   }
 }
 
