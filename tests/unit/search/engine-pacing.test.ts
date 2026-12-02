@@ -1,0 +1,301 @@
+// Pacing: requests to one engine are spaced by a small random gap.
+//
+// WHY: the queries of one search (the user query plus its variants) and
+// searches run back to back used to reach the same engine with no gap at all.
+// A burst like that is an easy signal for an engine to rate-limit or challenge
+// on. Each engine now keeps a per-process schedule: a request starts no sooner
+// than a minimum gap plus random jitter after the previous one to that engine.
+// Two limits keep the wait honest:
+//   - a wait never pushes a search past its deadline: a request that cannot
+//     start before the pool deadline is skipped instead of sent late;
+//   - different engines never wait on each other.
+// This replaced the old skip-only throttle: a rate-limit-prone engine (one
+// registered with a longer gap) now waits for its slot when it fits the
+// deadline, and is skipped only when it does not.
+
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import type {
+  SearchEngine,
+  SearchEngineOptions,
+  RawSearchResult,
+} from '../../../src/types.js';
+import {
+  wrapWithRetryAndBreaker,
+  runEnginesParallel,
+  resetBreakers,
+  BreakerOpenError,
+  EngineChallengeError,
+  ThrottledError,
+  registerEngineMinInterval,
+  MARGINALIA_MIN_INTERVAL_MS,
+  ENGINE_PACE_MIN_GAP_MS,
+  ENGINE_PACE_JITTER_MS,
+  type EngineEntry,
+} from '../../../src/search/core/engine-base.js';
+import { readEngineRecord } from '../../../src/search/core/engine-ledger.js';
+
+function makeResult(engine: string): RawSearchResult {
+  return { title: 'T', url: `https://x/${engine}`, snippet: '', relevance_score: 1, engine };
+}
+
+/** An engine that records the (fake) clock at every request it receives. */
+function recordingEngine(name: string, sentAt: number[], behavior?: () => Promise<RawSearchResult[]>): SearchEngine {
+  return {
+    name,
+    search: async (_q: string, _o?: SearchEngineOptions) => {
+      sentAt.push(Date.now());
+      return behavior ? behavior() : [makeResult(name)];
+    },
+  };
+}
+
+describe('engine pacing', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    resetBreakers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    resetBreakers();
+  });
+
+  it('the default gap is small: a fraction of the pool deadline', () => {
+    expect(ENGINE_PACE_MIN_GAP_MS).toBeGreaterThan(0);
+    expect(ENGINE_PACE_MIN_GAP_MS + ENGINE_PACE_JITTER_MS).toBeLessThanOrEqual(1_000);
+    expect(MARGINALIA_MIN_INTERVAL_MS).toBe(2_000);
+  });
+
+  it('two requests to one engine are spaced by at least the minimum gap', async () => {
+    const sentAt: number[] = [];
+    const wrapped = wrapWithRetryAndBreaker(recordingEngine('pace1', sentAt));
+    const t0 = Date.now();
+
+    // Two queries of one search dispatched to the same engine at the same instant.
+    const both = Promise.all([wrapped.search('a'), wrapped.search('b')]);
+    await vi.runAllTimersAsync();
+    await both;
+
+    expect(sentAt).toHaveLength(2);
+    expect(sentAt[0]).toBe(t0);
+    expect(sentAt[1] - sentAt[0]).toBeGreaterThanOrEqual(ENGINE_PACE_MIN_GAP_MS);
+    expect(sentAt[1] - sentAt[0]).toBeLessThanOrEqual(ENGINE_PACE_MIN_GAP_MS + ENGINE_PACE_JITTER_MS);
+  });
+
+  it('the gap is random: jitter on top of the minimum', async () => {
+    const gaps: number[] = [];
+    for (const r of [0, 0.5, 0.99]) {
+      resetBreakers();
+      vi.spyOn(Math, 'random').mockReturnValue(r);
+      const sentAt: number[] = [];
+      const wrapped = wrapWithRetryAndBreaker(recordingEngine('pace-jitter', sentAt));
+      const both = Promise.all([wrapped.search('a'), wrapped.search('b')]);
+      await vi.runAllTimersAsync();
+      await both;
+      gaps.push(sentAt[1] - sentAt[0]);
+    }
+    expect(gaps[0]).toBe(ENGINE_PACE_MIN_GAP_MS);
+    expect(gaps[1]).toBe(ENGINE_PACE_MIN_GAP_MS + Math.round(0.5 * ENGINE_PACE_JITTER_MS));
+    expect(gaps[2]).toBeGreaterThan(gaps[1]);
+  });
+
+  it('back-to-back searches are paced too, and a request after the gap is not delayed', async () => {
+    const sentAt: number[] = [];
+    const wrapped = wrapWithRetryAndBreaker(recordingEngine('pace2', sentAt));
+
+    await wrapped.search('a');
+    const second = wrapped.search('b');
+    await vi.runAllTimersAsync();
+    await second;
+    expect(sentAt[1] - sentAt[0]).toBeGreaterThanOrEqual(ENGINE_PACE_MIN_GAP_MS);
+
+    // Well after the gap: sent at once, no timer needed.
+    vi.advanceTimersByTime(5_000);
+    const before = Date.now();
+    await wrapped.search('c');
+    expect(sentAt[2]).toBe(before);
+  });
+
+  it('requests to different engines are not delayed', async () => {
+    const sentA: number[] = [];
+    const sentB: number[] = [];
+    const t0 = Date.now();
+    const entries: EngineEntry[] = [
+      { engine: wrapWithRetryAndBreaker(recordingEngine('pace-a', sentA)) },
+      { engine: wrapWithRetryAndBreaker(recordingEngine('pace-b', sentB)) },
+    ];
+
+    // No timer is advanced: a paced (waiting) request would never settle.
+    const outcomes = await runEnginesParallel(entries, 'q', undefined, { softDeadlineMs: 3_500 });
+    expect(outcomes.every((o) => o.ok)).toBe(true);
+    expect(sentA).toEqual([t0]);
+    expect(sentB).toEqual([t0]);
+  });
+
+  it('one engine shared by several verticals keeps one schedule (keyed by name)', async () => {
+    const sentAt: number[] = [];
+    const generalCopy = wrapWithRetryAndBreaker(recordingEngine('pace-shared', sentAt));
+    const newsCopy = wrapWithRetryAndBreaker(recordingEngine('pace-shared', sentAt));
+    const both = Promise.all([generalCopy.search('a'), newsCopy.search('a')]);
+    await vi.runAllTimersAsync();
+    await both;
+    expect(sentAt[1] - sentAt[0]).toBeGreaterThanOrEqual(ENGINE_PACE_MIN_GAP_MS);
+  });
+
+  it('the delay never pushes a search past its deadline: a request that cannot start in time is skipped', async () => {
+    const sentAt: number[] = [];
+    const spy = vi.fn(async () => {
+      sentAt.push(Date.now());
+      return [makeResult('slow-gap')];
+    });
+    // A 2s gap and a 3.5s pool deadline: only two of four same-engine requests fit.
+    registerEngineMinInterval('pace-deadline', 2_000);
+    const engine = wrapWithRetryAndBreaker({ name: 'pace-deadline', search: spy });
+    const entries: EngineEntry[] = [{ engine }, { engine }, { engine }, { engine }];
+    const t0 = Date.now();
+
+    const run = runEnginesParallel(entries, 'q', undefined, { softDeadlineMs: 3_500 });
+    await vi.runAllTimersAsync();
+    const outcomes = await run;
+    const settledAt = Date.now();
+
+    expect(settledAt - t0).toBeLessThanOrEqual(3_500);
+    expect(sentAt.every((t) => t - t0 < 3_500)).toBe(true);
+    expect(spy).toHaveBeenCalledTimes(2);
+    expect(outcomes.filter((o) => o.ok)).toHaveLength(2);
+    const skipped = outcomes.filter((o) => o.skipped);
+    expect(skipped).toHaveLength(2);
+    // A skip reports when the engine is next free, and is not a rest.
+    expect(skipped.every((o) => (o.cooldownRemainingMs ?? 0) > 0 && o.restReason === undefined)).toBe(true);
+  });
+
+  it('a skipped request does not take a slot from later requests', async () => {
+    registerEngineMinInterval('pace-noreserve', 2_000);
+    const spy = vi.fn(async () => [makeResult('pace-noreserve')]);
+    const engine = wrapWithRetryAndBreaker({ name: 'pace-noreserve', search: spy });
+
+    await engine.search('a');
+    // Inside a 500ms deadline the next slot (2s out) does not fit: skipped.
+    const err = await engine.search('b', { deadlineAt: Date.now() + 500 }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ThrottledError);
+    expect(err).toBeInstanceOf(BreakerOpenError);
+
+    // After the gap a request goes straight out: the skip reserved nothing.
+    vi.advanceTimersByTime(2_000 + ENGINE_PACE_JITTER_MS);
+    await engine.search('c');
+    expect(spy).toHaveBeenCalledTimes(2);
+  });
+
+  it('a request that waited is not sent when the engine was rested during the wait', async () => {
+    // WHY: pacing gives the first response time to land. If it was a challenge,
+    // the queued request must not ask again at once; that deepens the block.
+    let calls = 0;
+    const spy = vi.fn(async () => {
+      calls++;
+      if (calls === 1) throw new EngineChallengeError('challenge page');
+      return [makeResult('pace-rest')];
+    });
+    const wrapped = wrapWithRetryAndBreaker({ name: 'pace-rest', search: spy });
+
+    const first = wrapped.search('a').catch((e: unknown) => e);
+    const second = wrapped.search('b').catch((e: unknown) => e);
+    await vi.runAllTimersAsync();
+
+    expect(await first).toBeInstanceOf(EngineChallengeError);
+    const err = await second;
+    expect(err).toBeInstanceOf(BreakerOpenError);
+    expect((err as BreakerOpenError).reason).toBe('challenge');
+    expect(spy).toHaveBeenCalledTimes(1);
+  });
+
+  it('a retry is paced like any other request', async () => {
+    const sentAt: number[] = [];
+    let calls = 0;
+    const wrapped = wrapWithRetryAndBreaker(
+      recordingEngine('pace-retry', sentAt, async () => {
+        calls++;
+        if (calls === 1) throw new Error('boom');
+        return [makeResult('pace-retry')];
+      }),
+    );
+    const run = wrapped.search('a');
+    await vi.runAllTimersAsync();
+    await expect(run).resolves.toHaveLength(1);
+    expect(sentAt).toHaveLength(2);
+    expect(sentAt[1] - sentAt[0]).toBeGreaterThanOrEqual(ENGINE_PACE_MIN_GAP_MS);
+  });
+
+  it('a retry that cannot start before the deadline is not sent; the first failure is reported', async () => {
+    const spy = vi.fn(async () => {
+      throw new Error('boom');
+    });
+    const wrapped = wrapWithRetryAndBreaker({ name: 'pace-retry-deadline', search: spy });
+    const run = wrapped.search('a', { deadlineAt: Date.now() + 50 }).catch((e: unknown) => e);
+    await vi.runAllTimersAsync();
+    const err = await run;
+    expect(err).toBeInstanceOf(Error);
+    expect((err as Error).message).toBe('boom');
+    expect(spy).toHaveBeenCalledTimes(1);
+  });
+
+  it('a failure is dated from when its request was sent, not from when it queued', async () => {
+    // WHY: the ledger ignores a failure that started before the current rest
+    // (one network drop must not count many times). A request that queued
+    // before a short rest but was sent after it ended is a new failure.
+    registerEngineMinInterval('pace-dated', 2_000);
+    let calls = 0;
+    const wrapped = wrapWithRetryAndBreaker(
+      {
+        name: 'pace-dated',
+        search: async () => {
+          calls++;
+          if (calls === 1) throw Object.assign(new Error('pace-dated returned 429'), { retryAfterMs: 1_000 });
+          throw new Error('boom');
+        },
+      },
+      { retryAttempts: 1 },
+    );
+    const first = wrapped.search('a').catch((e: unknown) => e);
+    const second = wrapped.search('b').catch((e: unknown) => e);
+    await vi.runAllTimersAsync();
+    await first;
+    await second;
+    expect(calls).toBe(2);
+    expect(readEngineRecord('pace-dated')?.consecutiveFailures).toBe(2);
+  });
+
+  it('registerEngineMinInterval sets a longer gap for one engine by name', async () => {
+    registerEngineMinInterval('pace-reg', 2_000);
+    const sentAt: number[] = [];
+    const wrapped = wrapWithRetryAndBreaker(recordingEngine('pace-reg', sentAt));
+    const both = Promise.all([wrapped.search('a'), wrapped.search('b')]);
+    await vi.runAllTimersAsync();
+    await both;
+    expect(sentAt[1] - sentAt[0]).toBeGreaterThanOrEqual(2_000);
+  });
+
+  it('a clock stepped backwards does not leave the engine without a slot', async () => {
+    // WHY: the schedule is wall-clock time. After the clock steps back (a sync
+    // after sleep), a slot recorded before the step lies far in the future;
+    // honouring it would skip every request to the engine until the clock
+    // caught up.
+    const sentAt: number[] = [];
+    const wrapped = wrapWithRetryAndBreaker(recordingEngine('pace-clock', sentAt));
+    await wrapped.search('a');
+    vi.setSystemTime(Date.now() - 60 * 60_000);
+    const t = Date.now();
+    await wrapped.search('b', { deadlineAt: t + 3_500 });
+    expect(sentAt[1]).toBe(t);
+  });
+
+  it('resetBreakers clears the schedule', async () => {
+    registerEngineMinInterval('pace-reset', 2_000);
+    const sentAt: number[] = [];
+    const wrapped = wrapWithRetryAndBreaker(recordingEngine('pace-reset', sentAt));
+    await wrapped.search('a');
+    resetBreakers();
+    const t = Date.now();
+    await wrapped.search('b');
+    expect(sentAt[1]).toBe(t);
+  });
+});

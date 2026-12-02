@@ -18,6 +18,7 @@ import {
   BreakerOpenError,
   resetBreakers,
   _resetBreakersForTest,
+  ENGINE_PACE_MIN_GAP_MS,
 } from '../../../src/search/core/engine-base.js';
 import { readEngineRecord, restRemainingMs } from '../../../src/search/core/engine-ledger.js';
 
@@ -155,7 +156,7 @@ describe('adaptive in-call retry', () => {
     // clears a transient block. Backoff must GROW (100ms then ~300ms).
     const waits: number[] = [];
     const realSetTimeout = globalThis.setTimeout;
-    const timeoutSpy = vi
+    vi
       .spyOn(globalThis, 'setTimeout')
       .mockImplementation(((fn: (...a: unknown[]) => void, ms?: number, ...rest: unknown[]) => {
         if (typeof ms === 'number' && ms > 0) waits.push(ms);
@@ -165,15 +166,18 @@ describe('adaptive in-call retry', () => {
     const spy = vi.fn(async () => {
       throw new Error('boom');
     });
+    // No pacing gap and no jitter, so each wait is the backoff alone.
+    vi.spyOn(Math, 'random').mockReturnValue(0);
     const wrapped = wrapWithRetryAndBreaker(makeEngine('rb1', spy), {
       retryAttempts: 3,
+      minIntervalMs: 0,
     });
 
     const p = wrapped.search('q').catch(() => undefined);
     await vi.runAllTimersAsync();
     await p;
 
-    timeoutSpy.mockRestore();
+    vi.restoreAllMocks();
 
     // 3 attempts => 2 inter-attempt backoffs, strictly increasing.
     expect(waits.length).toBeGreaterThanOrEqual(2);
@@ -184,12 +188,14 @@ describe('adaptive in-call retry', () => {
     expect(spy).toHaveBeenCalledTimes(3);
   });
 
-  it('defaults to two attempts with a 100ms backoff (legacy behaviour preserved)', async () => {
+  it('defaults to two attempts; the one retry waits out the 100ms backoff and the pacing gap', async () => {
     // WHY: existing callers pass no retry config — the default retry loop
-    // must stay a 2-attempt / 100ms shape so the breaker trip tests hold.
+    // must stay a 2-attempt shape so the breaker trip tests hold. The retry is
+    // a request like any other, so it also waits for the engine's pacing gap,
+    // which is longer than the backoff: one wait, the longer of the two.
     const waits: number[] = [];
     const realSetTimeout = globalThis.setTimeout;
-    const timeoutSpy = vi
+    vi
       .spyOn(globalThis, 'setTimeout')
       .mockImplementation(((fn: (...a: unknown[]) => void, ms?: number, ...rest: unknown[]) => {
         if (typeof ms === 'number' && ms > 0) waits.push(ms);
@@ -199,15 +205,16 @@ describe('adaptive in-call retry', () => {
     const spy = vi.fn(async () => {
       throw new Error('boom');
     });
+    vi.spyOn(Math, 'random').mockReturnValue(0);
     const wrapped = wrapWithRetryAndBreaker(makeEngine('rb2', spy));
 
     const p = wrapped.search('q').catch(() => undefined);
     await vi.runAllTimersAsync();
     await p;
-    timeoutSpy.mockRestore();
+    vi.restoreAllMocks();
 
     expect(spy).toHaveBeenCalledTimes(2);
-    expect(waits).toEqual([100]);
+    expect(waits).toEqual([Math.max(100, ENGINE_PACE_MIN_GAP_MS)]);
   });
 });
 

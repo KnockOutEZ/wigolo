@@ -1021,6 +1021,9 @@ export interface SearchEngineOptions {
   /** ISO 3166-1 alpha-2 country code. Passed to engines that support a
    * geographic boost (Bing `cc=`, DDG `kl=`, Brave `country=`). Lower-case. */
   country?: string;
+  /** Epoch ms by which a request must start. Set by the engine pool from its
+   * soft deadline; a paced request whose slot falls later is skipped. */
+  deadlineAt?: number;
 }
 
 export interface SearchEngine {

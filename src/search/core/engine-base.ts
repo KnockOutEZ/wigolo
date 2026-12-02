@@ -110,13 +110,9 @@ export interface BreakerConfig {
    * (one retry). The inter-attempt backoff grows exponentially from the base
    * so a rate-limited engine is not hammered. */
   retryAttempts?: number;
-  /** Minimum inter-request interval (ms) for a rate-limit-prone engine. A call
-   * arriving within this window of the previous dispatch is SKIPPED (throws
-   * {@link ThrottledError}) rather than waiting — waiting would poison the
-   * pool's soft deadlines and serialize multi-query fan-out. When omitted (and
-   * no name-registered default exists) the engine is never throttled.
-   * A per-engine default can be pre-registered via
-   * {@link registerEngineMinInterval}; the explicit option wins over it. */
+  /** Minimum gap (ms) between requests to this engine, before jitter. Defaults
+   * to a name-registered gap ({@link registerEngineMinInterval}), else
+   * {@link ENGINE_PACE_MIN_GAP_MS}. */
   minIntervalMs?: number;
 }
 
@@ -130,27 +126,55 @@ const RETRY_BACKOFF_BASE_MS = 100;
 const DEFAULT_RETRY_ATTEMPTS = 2;
 const MAX_RETRY_BACKOFF_MS = 5_000;
 
-/** Marginalia's minimum inter-request interval. It rate-limits (429) aggressively
- * under a burst; spacing calls at least this far apart keeps it in the pool
- * instead of earning it a rest. Generic mechanism — the value is registered
- * against the engine name, not special-cased in the dispatch logic. */
+/** Requests to one engine start at least this far apart, plus random jitter of
+ * up to {@link ENGINE_PACE_JITTER_MS}. The queries of one search and searches
+ * run back to back would otherwise reach an engine as a burst. */
+export const ENGINE_PACE_MIN_GAP_MS = 250;
+export const ENGINE_PACE_JITTER_MS = 500;
+
+/** Marginalia's minimum gap. It rate-limits (429) aggressively under a burst.
+ * Registered against the engine name, not special-cased in the dispatch logic. */
 export const MARGINALIA_MIN_INTERVAL_MS = 2_000;
 
-/** Name-keyed default minimum inter-request intervals. A vertical registers a
- * rate-limit-prone engine here so every wrapped instance picks it up without
- * each call site threading `minIntervalMs`. NOT cleared by resetBreakers —
- * it is static config, not per-run state. */
+/** Name-keyed minimum gaps for rate-limit-prone engines. NOT cleared by
+ * resetBreakers — it is static config, not per-run state. */
 const engineMinIntervals = new Map<string, number>();
 
-/** Register a default minimum inter-request interval for an engine by name.
- * Idempotent. An explicit `minIntervalMs` on wrapWithRetryAndBreaker wins. */
+/** Register a longer minimum gap for an engine by name. Idempotent. An explicit
+ * `minIntervalMs` on wrapWithRetryAndBreaker wins. */
 export function registerEngineMinInterval(name: string, ms: number): void {
   engineMinIntervals.set(name, ms);
 }
 
-/** Epoch ms of each engine's last dispatch admitted past the throttle gate.
- * Pacing only: engine health lives in the on-disk ledger. */
-const lastDispatchAt = new Map<string, number>();
+/** Epoch ms before which no further request to the engine may start. One
+ * schedule per engine name in this process; engine health lives in the ledger. */
+const nextSlotAt = new Map<string, number>();
+/** No real queue reaches this far ahead: pool requests past their deadline
+ * reserve nothing. */
+const PACE_MAX_AHEAD_MS = 60_000;
+
+/** Take the engine's next request slot, no earlier than `notBefore`, and return
+ * the wait until it; undefined when the slot would not start before
+ * `deadlineAt` (nothing is reserved then). Synchronous, so concurrent callers
+ * each get their own slot. */
+function takePaceSlot(
+  name: string,
+  minGapMs: number,
+  deadlineAt: number | undefined,
+  now: number,
+  notBefore = now,
+): number | undefined {
+  const scheduled = nextSlotAt.get(name) ?? 0;
+  // A slot this far ahead was recorded before the clock stepped back.
+  const slot = Math.max(notBefore, scheduled - now > PACE_MAX_AHEAD_MS ? 0 : scheduled);
+  if (deadlineAt !== undefined && slot >= deadlineAt) return undefined;
+  nextSlotAt.set(name, slot + minGapMs + Math.round(Math.random() * ENGINE_PACE_JITTER_MS));
+  return slot - now;
+}
+
+function nextSlotWaitMs(name: string, now: number): number {
+  return Math.max(0, (nextSlotAt.get(name) ?? 0) - now);
+}
 
 /** Parse a `Retry-After` header (delay in seconds, or an HTTP date) to ms. */
 export function parseRetryAfter(value: string | null, now = Date.now()): number | undefined {
@@ -219,7 +243,7 @@ function recordSafely(engine: string, record: () => void): void {
  * an engine pool. Also the reset used by tests. */
 export function resetBreakers(): void {
   resetEngineLedger();
-  lastDispatchAt.clear();
+  nextSlotAt.clear();
 }
 
 /** Delegating alias kept for the many test files that import it. Renaming
@@ -247,49 +271,60 @@ export class BreakerOpenError extends Error {
 }
 
 /**
- * Thrown when a call arrives inside an engine's minimum inter-request interval.
- * The engine is SKIPPED (not waited on) to avoid poisoning pool deadlines and
- * serializing multi-query fan-out. Subclasses BreakerOpenError so the existing
- * pool catch maps it to a `skipped: true` outcome with no forwarding change;
- * `cooldownRemainingMs` carries the time until the engine is dispatchable again.
+ * Thrown when the engine's next paced slot would not start before the caller's
+ * deadline: the request is skipped rather than sent late. Subclasses
+ * BreakerOpenError so the pool maps it to a `skipped: true` outcome;
+ * `cooldownRemainingMs` carries the time until the engine's next slot.
  */
 export class ThrottledError extends BreakerOpenError {
   constructor(name: string, cooldownRemainingMs: number) {
     super(name, cooldownRemainingMs);
     this.name = 'ThrottledError';
-    this.message = `throttled: engine ${name} called within its minimum interval`;
+    this.message = `throttled: engine ${name} has no request slot before the deadline`;
   }
 }
+
+const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
 export function wrapWithRetryAndBreaker(
   engine: SearchEngine,
   cfg?: BreakerConfig,
 ): SearchEngine {
   const retryAttempts = Math.max(1, cfg?.retryAttempts ?? DEFAULT_RETRY_ATTEMPTS);
-  const minIntervalMs = cfg?.minIntervalMs ?? engineMinIntervals.get(engine.name) ?? 0;
+  const minGapMs = cfg?.minIntervalMs ?? engineMinIntervals.get(engine.name) ?? ENGINE_PACE_MIN_GAP_MS;
 
   return {
     name: engine.name,
     async search(query: string, options?: SearchEngineOptions): Promise<RawSearchResult[]> {
       // A resting engine is skipped before any request or wait. The rest may
       // have been recorded by another process (an earlier CLI call, the daemon).
-      const now = Date.now();
-      const restMs = restRemainingMs(engine.name, now);
+      const restMs = restRemainingMs(engine.name);
       if (restMs > 0) throw new BreakerOpenError(engine.name, restMs, readEngineRecord(engine.name)?.reason);
 
-      // Throttle gate: a call arriving within the engine's minimum interval is
-      // SKIPPED, not delayed. The last-dispatch clock advances only for
-      // admitted calls, so a run of throttled calls can't starve the engine.
-      const last = lastDispatchAt.get(engine.name) ?? 0;
-      if (minIntervalMs > 0 && last > 0 && now - last < minIntervalMs) {
-        throw new ThrottledError(engine.name, minIntervalMs - (now - last));
-      }
-      lastDispatchAt.set(engine.name, now);
-
+      const deadlineAt = options?.deadlineAt;
+      let firstSentAt: number | undefined;
       let lastErr: unknown;
       for (let attempt = 1; attempt <= retryAttempts; attempt++) {
-        // Another process may have rested the engine during the last attempt or the wait.
-        if (attempt > 1 && restRemainingMs(engine.name) > 0) break;
+        // Every attempt, a retry included, waits for the engine's next slot; a
+        // retry's slot also sits past its backoff. A slot past the deadline is
+        // not taken: the first attempt is skipped, a retry is dropped and the
+        // failure before it stands.
+        const now = Date.now();
+        const backoffMs = attempt === 1 ? 0 : Math.min(RETRY_BACKOFF_BASE_MS * 3 ** (attempt - 2), MAX_RETRY_BACKOFF_MS);
+        const waitMs = takePaceSlot(engine.name, minGapMs, deadlineAt, now, now + backoffMs);
+        if (waitMs === undefined) {
+          if (attempt === 1) throw new ThrottledError(engine.name, nextSlotWaitMs(engine.name, now));
+          break;
+        }
+        if (waitMs > 0) await sleep(waitMs);
+        // This or another process may have rested the engine during the wait,
+        // for example on the answer to the request just before this one.
+        const restLeft = restRemainingMs(engine.name);
+        if (restLeft > 0) {
+          if (attempt === 1) throw new BreakerOpenError(engine.name, restLeft, readEngineRecord(engine.name)?.reason);
+          break;
+        }
+        firstSentAt ??= Date.now();
         try {
           const results = await engine.search(query, options);
           // Only a streak or a rest needs clearing; a clean engine costs no write.
@@ -301,15 +336,10 @@ export function wrapWithRetryAndBreaker(
         } catch (err) {
           lastErr = err;
           if (attempt >= retryAttempts || err instanceof EngineChallengeError || restRemainingMs(engine.name) > 0) break;
-          const backoffMs = Math.min(
-            RETRY_BACKOFF_BASE_MS * 3 ** (attempt - 1),
-            MAX_RETRY_BACKOFF_MS,
-          );
-          await new Promise((r) => setTimeout(r, backoffMs));
         }
       }
 
-      const failure = { ...classifyEngineFailure(lastErr), startedAt: now };
+      const failure = { ...classifyEngineFailure(lastErr), startedAt: firstSentAt };
       recordSafely(engine.name, () => {
         const rec = recordEngineFailure(engine.name, failure);
         if (rec.restingUntil > Date.now()) {
@@ -342,8 +372,18 @@ export async function runEnginesParallel(
   const promises = entries.map((entry): Promise<EngineOutcome> => {
     const name = entry.engine.name;
     const start = Date.now();
+    // A chronically-unhealthy engine gets the tighter budget; everyone else
+    // gets the full pool deadline. Data-driven — no engine name is inspected.
+    const budget =
+      softDeadlineMs && softDeadlineMs > 0
+        ? chronicSoftDeadlineMs !== undefined && isEngineChronicallyUnhealthy(name)
+          ? Math.min(chronicSoftDeadlineMs, softDeadlineMs)
+          : softDeadlineMs
+        : undefined;
+    // A paced request that cannot start inside this engine's budget is skipped.
+    const engineOptions = budget === undefined ? options : { ...options, deadlineAt: start + budget };
     const settled = entry.engine
-      .search(query, options)
+      .search(query, engineOptions)
       .then(
         (results): EngineOutcome => ({
           engine: name,
@@ -375,14 +415,7 @@ export async function runEnginesParallel(
 
     // No soft deadline (or a zero/negative one): legacy behaviour — await the
     // engine directly so we wait for the slowest.
-    if (!softDeadlineMs || softDeadlineMs <= 0) return settled;
-
-    // A chronically-unhealthy engine gets the tighter budget; everyone else
-    // gets the full pool deadline. Data-driven — no engine name is inspected.
-    const budget =
-      chronicSoftDeadlineMs !== undefined && isEngineChronicallyUnhealthy(name)
-        ? Math.min(chronicSoftDeadlineMs, softDeadlineMs)
-        : softDeadlineMs;
+    if (budget === undefined) return settled;
 
     // Prevent the abandoned engine promise from becoming an unhandled
     // rejection: its late error is swallowed here (the outcome is already
