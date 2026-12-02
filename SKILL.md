@@ -100,12 +100,12 @@ Tip: `section` is much cheaper than reading the full page. Repeat fetches of the
 
 ### search
 
-Search the web and return title, URL and snippet per result. Use when you don't have a URL yet. Set `include_content: true` to read the result pages too.
+Search the web and return title, URL and snippet per result. Use when you don't have a URL yet. Set `read: N` (up to 3) to read the top N result pages too.
 
 Parameters:
 - `query` (string OR `string[]`, required) — array runs variants in parallel and dedupes
 - `max_results`: number (default `5`, cap `20`)
-- `include_content`: boolean (default `false`; `answer`, `stream_answer`, `include_full_markdown: true` and `deep` depth read pages unless it is `false`; `fast` depth and image searches never do): read the result pages and return their text
+- `read`: number, `0` to `3` (unset by default, so a plain search reads no pages; `answer`, `stream_answer`, `include_full_markdown: true` and `deep` depth read pages while it is unset, and an explicit `0` turns that off; `fast` depth and image searches never do): read the top N result pages and return their text. `include_content` is deprecated: `true` works as `read: 3`
 - `content_max_chars`: number (default `30000`)
 - `max_total_chars`: number (default `50000`)
 - `time_range`: `"day"` | `"week"` | `"month"` | `"year"`

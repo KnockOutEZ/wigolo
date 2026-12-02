@@ -10,14 +10,15 @@ Common knobs shared by most tools: `max_tokens_out` (token-budget cap on total o
 
 ## search
 
-Multi-engine web search: query variants dispatched in parallel across direct engine adapters, fused with reciprocal-rank fusion, and reranked by the on-device ML reranker. A search returns title, URL and snippet for each result and does not open the result pages. Set `include_content: true` to read the pages as well and get scored evidence excerpts with citations.
+Multi-engine web search: query variants dispatched in parallel across direct engine adapters, fused with reciprocal-rank fusion, and reranked by the on-device ML reranker. A search returns title, URL and snippet for each result and does not open the result pages. Set `read: N` to read the top N pages (at most 3) as well and get scored evidence excerpts with citations.
 
 | Param | Type | Notes |
 | --- | --- | --- |
 | `query` | string \| string[] | Array form runs variants in parallel, dedupes, reranks together. |
 | `max_results` | number | Default 5, max 20. |
-| `include_content` | boolean | Default `false`. `true` reads the result pages and returns `evidence[]` and `citations[]` from their text. `format: "answer"` / `"stream_answer"`, `include_full_markdown: true` and `search_depth: "deep"` read them unless this is `false`. `search_depth: "fast"` and `category: "images"` never read pages. |
-| `max_fetches` | number | With `include_content`, read only the top N result pages. |
+| `read` | number | `0` to `3`; a larger value is refused. Reads the top N result pages and returns `evidence[]` and `citations[]` from their text; a page that fails is not replaced by a lower result. Reading stops at the search deadline; a page among the top N that was not read by then, or failed, carries `fetch_failed`. Results below the top N are not read and carry no marker. `format: "answer"` / `"stream_answer"`, `include_full_markdown: true` and `search_depth: "deep"` read pages unless `read` is `0`, and `read` caps how many. `search_depth: "fast"` and `category: "images"` never read pages. |
+| `max_fetches` | number | Without `read`, caps the pages an answer format, `include_full_markdown` or `deep` reads. |
+| `include_content` | boolean | Deprecated; removed in the next release. `true` works as `read: 3`, `false` as `read: 0`, and the response carries a `notice` saying so. |
 | `category` | enum | `general`, `news`, `code`, `docs`, `papers`, `images`. |
 | `search_engines` | string[] | Run only these engines. The only way to run opt-in engines such as `mojeek` and `marginalia` ([list](./configuration.md#default-and-opt-in-engines)). A list with no recognized engine name runs the default engines, which never include opt-in ones. |
 | `include_domains` / `exclude_domains` | string[] | Domain allow/deny lists. |
@@ -37,7 +38,7 @@ Notable response fields:
 - `results[]` — `title`, `url`, `snippet`, `relevance_score`, and per-result:
   - `evidence_score` — explainable breakdown: `final` plus `components` (`base_rrf`, `context_cosine`, `domain_quality`, `lexical_alignment`, `recency_boost`, `engine_consensus`, `rare_terms`) and a one-line `explanation`.
   - `freshness_signal` — `published_date`, `inferred` flag, `confidence`.
-- `evidence[]` + `citations[]` (with `include_content: true`) — quotable excerpts with `citation_id` and `source_span` (exact character range in the source), so an agent can cite verbatim.
+- `evidence[]` + `citations[]` (with `read: N`) — quotable excerpts with `citation_id` and `source_span` (exact character range in the source), so an agent can cite verbatim.
 - `query_understanding` — classifier view: `intent`, `entities`, `date_hint`, `language`, `is_brand_collision_prone`, considered `rewrites`, `compound_terms`.
 - `engines_used`, `engine_telemetry[]` (`name`, `latency_ms`, `result_count`, `outcome`, `dedup_kept`), `engine_warnings`, `engine_pool` — degraded engines are reported, not hidden.
 - `total_time_ms`, `response_time_ms`, `search_time_ms`, `fetch_time_ms`.

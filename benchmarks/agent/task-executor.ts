@@ -21,7 +21,7 @@ export function buildSearchInput(task: AgentTask): SearchInput {
     const input: SearchInput = {
       query: task.query,
       max_results: DEFAULT_MAX_RESULTS,
-      include_content: true,
+      read: 3,
       content_max_chars: DEFAULT_MAX_CHARS,
     };
 

@@ -38,6 +38,17 @@ describe('executeSearch', () => {
     expect(result).toEqual(baseOutput);
   });
 
+  // WHY: --no-content must not hide an explicit --read; an out-of-range value
+  // has to reach the search so it is refused, and a valid one must be kept.
+  it('--no-content does not override an explicit --read', async () => {
+    vi.mocked(handleSearch).mockResolvedValue({ ok: true, data: baseOutput });
+    await executeSearch({ command: 'search', positional: ['q'], flags: { 'no-content': 'true', read: '4' } }, deps);
+    expect(handleSearch).toHaveBeenLastCalledWith(expect.objectContaining({ read: 4 }), mockEngines, mockRouter, mockStatus);
+
+    await executeSearch({ command: 'search', positional: ['q'], flags: { 'no-content': 'true' } }, deps);
+    expect(handleSearch).toHaveBeenLastCalledWith(expect.objectContaining({ read: 0 }), mockEngines, mockRouter, mockStatus);
+  });
+
   it('maps --limit flag to max_results', async () => {
     vi.mocked(handleSearch).mockResolvedValue({ ok: true, data: baseOutput });
     await executeSearch({ command: 'search', positional: ['q'], flags: { limit: '10' } }, deps);

@@ -21,7 +21,7 @@ import { filterByLanguageWithFallback } from '../language-filter.js';
 import { hasRecencyIntent } from '../reranker/recency.js';
 import { buildSearchCacheKey, cacheSearchResults, getCachedSearchResults } from '../../cache/store.js';
 import { fetchContentForResults } from '../content-fetch.js';
-import { pageTextRequested } from '../page-read.js';
+import { pageReadPlan } from '../page-read.js';
 import { getConfig } from '../../config.js';
 import { resolveMode } from '../../util/mode.js';
 import { createLogger } from '../../logger.js';
@@ -136,7 +136,7 @@ export async function runSearxngSearch(
       return {
         ok: false,
         error: 'invalid_format',
-        error_reason: `format renamed; omit it (evidence needs include_content: true) or pass 'answer'/'stream_answer' for synthesis`,
+        error_reason: `format renamed; omit it (evidence needs read: 1-3) or pass 'answer'/'stream_answer' for synthesis`,
         stage: 'search',
       };
     }
@@ -152,7 +152,8 @@ export async function runSearxngSearch(
 
   const maxResults = Math.min(input.max_results ?? DEFAULT_MAX_RESULTS, MAX_RESULTS_CAP);
   // An image result's url is its source page, not the asset; never read it.
-  const includeContent = pageTextRequested(input) && input.category !== 'images';
+  const readPlan = pageReadPlan(input);
+  const includeContent = readPlan.read && input.category !== 'images';
   const contentMaxChars = input.content_max_chars ?? DEFAULT_CONTENT_MAX_CHARS;
   const maxContentChars = input.max_content_chars;
   const maxTotalChars = input.max_total_chars ?? DEFAULT_MAX_TOTAL_CHARS;
@@ -371,14 +372,14 @@ export async function runSearxngSearch(
     if (includeContent && results.length > 0) {
       await emit(3, 5, `Fetching content from ${results.length} sources...`);
       const fetchStart = Date.now();
-      await fetchContentForResults(results, router, {
+      await fetchContentForResults(readPlan.exact ? results.slice(0, readPlan.limit) : results, router, {
         contentMaxChars,
         maxContentChars,
         maxTotalChars,
         fetchTimeoutMs,
         totalDeadline: start + totalTimeoutMs,
         forceRefresh: input.force_refresh ?? false,
-        maxFetches: input.max_fetches,
+        maxFetches: readPlan.limit,
       });
       fetchElapsed = Date.now() - fetchStart;
     }
@@ -603,14 +604,14 @@ export async function runSearxngSearch(
   if (includeContent && results.length > 0) {
     await emit(3, 5, `Fetching content from ${results.length} sources...`);
     const fetchStart = Date.now();
-    await fetchContentForResults(results, router, {
+    await fetchContentForResults(readPlan.exact ? results.slice(0, readPlan.limit) : results, router, {
       contentMaxChars,
       maxContentChars,
       maxTotalChars,
       fetchTimeoutMs,
       totalDeadline: start + totalTimeoutMs,
       forceRefresh: input.force_refresh ?? false,
-      maxFetches: input.max_fetches,
+      maxFetches: readPlan.limit,
     });
     fetchElapsed = Date.now() - fetchStart;
   }
