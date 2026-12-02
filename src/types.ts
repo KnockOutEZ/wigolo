@@ -426,6 +426,9 @@ export interface AgentContext {
 export interface SearchInput {
   query: string | string[];
   max_results?: number;
+  /** Read the top N result pages (0-3). */
+  read?: number;
+  /** @deprecated Use `read`. true reads as read: 3, false as read: 0. */
   include_content?: boolean;
   content_max_chars?: number;
   max_content_chars?: number;
@@ -678,8 +681,8 @@ export interface SearchOutput {
    * `"include_domains_over_filter+top1_high_score_low_overlap"`); the
    * result merges core + searxng via RRF. Absent on `core`/`searxng` paths. */
   fallback_signal?: string | null;
-  /** Set by search_depth=ultra-fast on a cache miss; tells the caller to
-   * retry with a higher depth. */
+  /** Advice for the caller: an ultra-fast cache miss, page text missing
+   * from the cache, or a deprecated parameter. */
   notice?: string;
   /** Emitted only when the query collides with a brand domain in the
    * top-3 results. Carries reason + disambiguation suggestions so callers

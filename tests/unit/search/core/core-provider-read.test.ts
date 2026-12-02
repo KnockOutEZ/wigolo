@@ -1,0 +1,329 @@
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import type { RawSearchResult, SearchResultItem } from '../../../../src/types.js';
+import { initDatabase, closeDatabase } from '../../../../src/cache/db.js';
+import { buildSearchCacheKey, cacheSearchResults } from '../../../../src/cache/store.js';
+import { getConfig, resetConfig } from '../../../../src/config.js';
+
+const runV1Search = vi.fn();
+vi.mock('../../../../src/search/core/orchestrator.js', () => ({ runV1Search }));
+
+const { CoreSearchProvider } = await import('../../../../src/search/core/core-provider.js');
+
+// WHY: page reading is off by default, and the old switch read every result
+// page (up to 20) or none. An agent that needs the text of the top two results
+// must be able to ask for exactly two page loads, and the cost of reading must
+// stay inside the search deadline.
+
+const URLS = Array.from({ length: 5 }, (_, i) => `https://r${i}.example/doc`);
+
+function dispatch(): { results: RawSearchResult[]; enginesUsed: string[]; outcomes: []; degraded: boolean } {
+  return {
+    results: URLS.map((url, i) => ({
+      title: `Result ${i}`,
+      url,
+      snippet: `snippet for result ${i}`,
+      relevance_score: 1 - i * 0.05,
+      engine: 'e1',
+    })),
+    enginesUsed: ['e1'],
+    outcomes: [],
+    degraded: false,
+  };
+}
+
+const PAGE_TEXT = 'Full page body text that only a page read can produce.';
+const PAGE_BODY = Array.from({ length: 12 }, (_, i) => `<p>${PAGE_TEXT} Paragraph ${i} adds enough prose for the content extractor to keep it.</p>`).join('');
+
+function page(url: string) {
+  return {
+    url,
+    finalUrl: url,
+    html: `<html><head><title>T</title></head><body><article><h1>T</h1>${PAGE_BODY}</article></body></html>`,
+    contentType: 'text/html',
+    statusCode: 200,
+    method: 'http' as const,
+    headers: {},
+  };
+}
+
+function spyRouter(hang: (url: string) => boolean = () => false) {
+  const fetch = vi.fn((url: string, opts?: { signal?: AbortSignal }) => {
+    if (!hang(url)) return Promise.resolve(page(url));
+    return new Promise<never>((_resolve, reject) => {
+      opts?.signal?.addEventListener('abort', () => reject(opts.signal?.reason));
+    });
+  });
+  const prewarmBrowser = vi.fn(async () => {});
+  return { fetch, prewarmBrowser };
+}
+
+const fetchedUrls = (router: ReturnType<typeof spyRouter>) => router.fetch.mock.calls.map((c) => c[0]);
+const withText = (items: SearchResultItem[]) =>
+  items.filter((r) => typeof r.markdown_content === 'string' && r.markdown_content.includes(PAGE_TEXT)).map((r) => r.url);
+
+describe('search read: N', () => {
+  beforeEach(() => {
+    runV1Search.mockReset();
+    runV1Search.mockResolvedValue(dispatch());
+  });
+
+  it('read: 2 loads the top two pages and returns page text for those two only', async () => {
+    const router = spyRouter();
+    const r = await new CoreSearchProvider().search(
+      { query: 'read two pages', read: 2, include_full_markdown: true },
+      { router } as never,
+    );
+
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(r.data.results).toHaveLength(5);
+    expect(fetchedUrls(router).sort()).toEqual([URLS[0], URLS[1]]);
+    expect(withText(r.data.results)).toEqual([URLS[0], URLS[1]]);
+  });
+
+  // Evidence for an unread result can still come from its engine snippet; only
+  // page text is bounded by read.
+  it('read: 2 takes page-text evidence only from the two pages it read', async () => {
+    const router = spyRouter();
+    const r = await new CoreSearchProvider().search({ query: 'read two evidence', read: 2 }, { router } as never);
+
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(router.fetch).toHaveBeenCalledTimes(2);
+    const fromPages = (r.data.evidence ?? []).filter((e) => e.excerpt.includes(PAGE_TEXT));
+    expect(fromPages.length).toBeGreaterThan(0);
+    for (const e of fromPages) expect([URLS[0], URLS[1]]).toContain(e.url);
+    expect(r.data.notice).toBeUndefined();
+  });
+
+  // WHY: read also bounds the reads that an answer format or deep depth would
+  // otherwise make across every result.
+  it('read bounds the page reads of deep depth, and read: 0 turns them off', async () => {
+    const deep = spyRouter();
+    await new CoreSearchProvider().search({ query: 'deep read one', search_depth: 'deep', read: 1 }, { router: deep } as never);
+    expect(fetchedUrls(deep)).toEqual([URLS[0]]);
+
+    const off = spyRouter();
+    await new CoreSearchProvider().search(
+      { query: 'full markdown deep read zero', search_depth: 'deep', include_full_markdown: true, read: 0 },
+      { router: off } as never,
+    );
+    expect(off.fetch).not.toHaveBeenCalled();
+    expect(off.prewarmBrowser).not.toHaveBeenCalled();
+  });
+
+  it.each([4, 20, -1, 1.5])('read: %s is refused with a clear message and reads nothing', async (n) => {
+    const router = spyRouter();
+    const r = await new CoreSearchProvider().search({ query: 'bad read', read: n }, { router } as never);
+
+    expect(r.ok).toBe(false);
+    if (r.ok) return;
+    expect(r.error).toBe('invalid_input');
+    expect(r.error_reason).toMatch(/read must be a whole number from 0 to 3/);
+    expect(r.error_reason).toContain(String(n));
+    expect(router.fetch).not.toHaveBeenCalled();
+    expect(runV1Search).not.toHaveBeenCalled();
+  });
+
+  // WHY: the refusal echoes the value; a hostile megabyte string must not be
+  // copied back into the reply.
+  it('a huge non-numeric read is refused without echoing it whole', async () => {
+    const r = await new CoreSearchProvider().search(
+      { query: 'hostile read', read: 'x'.repeat(1_000_000) as unknown as number },
+      { router: spyRouter() } as never,
+    );
+    expect(r.ok).toBe(false);
+    if (r.ok) return;
+    expect(r.error_reason.length).toBeLessThan(200);
+  });
+
+  // WHY: include_content stays for one release so existing callers keep working,
+  // but it must stop reading every result and must tell the caller to move.
+  it('include_content: true reads three pages and says it is deprecated', async () => {
+    const router = spyRouter();
+    const r = await new CoreSearchProvider().search(
+      { query: 'legacy include content', include_content: true },
+      { router } as never,
+    );
+
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(fetchedUrls(router).sort()).toEqual([URLS[0], URLS[1], URLS[2]]);
+    expect(r.data.notice).toMatch(/include_content is deprecated.*read/);
+  });
+
+  it('include_content: false reads nothing and says it is deprecated', async () => {
+    const router = spyRouter();
+    const r = await new CoreSearchProvider().search(
+      { query: 'legacy include content off', include_full_markdown: true, include_content: false },
+      { router } as never,
+    );
+
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(router.fetch).not.toHaveBeenCalled();
+    expect(r.data.notice).toMatch(/include_content is deprecated/);
+  });
+});
+
+// WHY: a page read must never hold the search past its deadline. When the
+// deadline arrives the caller gets what was read, and every page that was not
+// read says so instead of silently looking like a snippet-only result.
+describe('read stops at the search deadline', () => {
+  const saved = { ...process.env };
+  afterEach(() => {
+    process.env = { ...saved };
+    resetConfig();
+  });
+  beforeEach(() => {
+    runV1Search.mockReset();
+    runV1Search.mockResolvedValue(dispatch());
+  });
+
+  it('a page still loading at the deadline is marked not read; the read page keeps its text', async () => {
+    process.env.SEARCH_STAGE_BUDGET_BALANCED_MS = '300';
+    resetConfig();
+    const router = spyRouter((url) => url === URLS[1]);
+
+    const t0 = Date.now();
+    const r = await new CoreSearchProvider().search(
+      { query: 'deadline one hangs', read: 2, include_full_markdown: true },
+      { router } as never,
+    );
+    const elapsed = Date.now() - t0;
+
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(elapsed).toBeLessThan(3000);
+    const [first, second] = r.data.results;
+    expect(first.markdown_content).toContain(PAGE_TEXT);
+    expect(first.fetch_failed).toBeUndefined();
+    expect(second.fetch_failed).toMatch(/timeout/);
+    expect(second.markdown_content ?? '').not.toContain(PAGE_TEXT);
+  });
+
+  it('a browser start that outlasts the search deadline does not hold the search', async () => {
+    process.env.SEARCH_TOTAL_TIMEOUT_MS = '400';
+    process.env.SEARCH_STAGE_BUDGET_BALANCED_MS = '60000';
+    resetConfig();
+    const router = spyRouter();
+    router.prewarmBrowser.mockImplementation(() => new Promise<void>(() => {}));
+
+    const t0 = Date.now();
+    const r = await new CoreSearchProvider().search({ query: 'deadline prewarm hangs', read: 2 }, { router } as never);
+    const elapsed = Date.now() - t0;
+
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(elapsed).toBeLessThan(2000);
+    expect(router.fetch).not.toHaveBeenCalled();
+    expect(r.data.results[0].fetch_failed).toBe('total_timeout');
+    expect(r.data.results[1].fetch_failed).toBe('total_timeout');
+    expect(r.data.results[2].fetch_failed).toBeUndefined();
+  });
+});
+
+describe('read when the engines used up the deadline', () => {
+  const saved = { ...process.env };
+  afterEach(() => {
+    process.env = { ...saved };
+    resetConfig();
+  });
+
+  // WHY: a browser started with no time left to use it only keeps the process
+  // busy after the reply.
+  it('starts no browser and marks the pages not read', async () => {
+    process.env.SEARCH_TOTAL_TIMEOUT_MS = '50';
+    resetConfig();
+    runV1Search.mockReset();
+    runV1Search.mockImplementation(() => new Promise((resolve) => setTimeout(() => resolve(dispatch()), 120)));
+    const router = spyRouter();
+
+    const r = await new CoreSearchProvider().search({ query: 'deadline spent by engines', read: 2 }, { router } as never);
+
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(router.prewarmBrowser).not.toHaveBeenCalled();
+    expect(router.fetch).not.toHaveBeenCalled();
+    expect(r.data.results[0].fetch_failed).toBe('total_timeout');
+  });
+});
+
+// WHY: one cache row serves calls with different read counts. A read: 1 call
+// served from a row that holds text for five pages must still return one.
+describe('read on a cached row', () => {
+  const key = (q: string) => buildSearchCacheKey(q, { search_depth: 'balanced', reranker: getConfig().reranker });
+
+  beforeEach(() => {
+    initDatabase(':memory:');
+    runV1Search.mockReset();
+    runV1Search.mockResolvedValue(dispatch());
+  });
+  afterEach(() => {
+    closeDatabase();
+  });
+
+  // WHY: a row written by a read: 2 call holds text for two pages. A read: 3
+  // call served from it would silently return two pages and leave the third
+  // neither read nor marked.
+  it('a row with text for fewer than read pages is not served; the pages are read', async () => {
+    cacheSearchResults(
+      key('cached two texts'),
+      URLS.map((url, i) => ({ title: `R${i}`, url, snippet: `s${i}`, relevance_score: 1 - i * 0.05, ...(i < 2 ? { markdown_content: PAGE_TEXT } : {}) })),
+      ['e1'],
+    );
+    const router = spyRouter();
+
+    const r = await new CoreSearchProvider().search(
+      { query: 'cached two texts', read: 3, include_full_markdown: true },
+      { router } as never,
+    );
+
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(router.fetch).toHaveBeenCalledTimes(3);
+    expect(withText(r.data.results)).toEqual([URLS[0], URLS[1], URLS[2]]);
+  });
+
+  it('a row whose top pages hold text or a failed read is served without reading', async () => {
+    cacheSearchResults(
+      key('cached text and failure'),
+      URLS.map((url, i) => ({
+        title: `R${i}`, url, snippet: `s${i}`, relevance_score: 1 - i * 0.05,
+        ...(i === 0 ? { markdown_content: PAGE_TEXT } : i === 1 ? { fetch_failed: 'stage_timeout' } : {}),
+      })),
+      ['e1'],
+    );
+    const router = spyRouter();
+
+    const r = await new CoreSearchProvider().search(
+      { query: 'cached text and failure', read: 2, include_full_markdown: true },
+      { router } as never,
+    );
+
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(router.fetch).not.toHaveBeenCalled();
+    expect(r.data.results[1].fetch_failed).toBe('stage_timeout');
+  });
+
+  it('returns page text for no more than read pages', async () => {
+    cacheSearchResults(
+      key('cached five texts'),
+      URLS.map((url, i) => ({ title: `R${i}`, url, snippet: `s${i}`, relevance_score: 1 - i * 0.05, markdown_content: PAGE_TEXT })),
+      ['e1'],
+    );
+    const router = spyRouter();
+
+    const r = await new CoreSearchProvider().search(
+      { query: 'cached five texts', read: 1, include_full_markdown: true },
+      { router } as never,
+    );
+
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(r.data.results.every((x) => x.cached)).toBe(true);
+    expect(router.fetch).not.toHaveBeenCalled();
+    expect(withText(r.data.results)).toEqual([URLS[0]]);
+  });
+});

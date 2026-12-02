@@ -52,7 +52,7 @@ export async function executeSearch(args: ParsedArgs, deps: ReplDeps): Promise<S
       consumed.add('to-date');
     }
     if (args.flags['no-content'] === 'true') {
-      input.include_content = false;
+      input.read = 0;
       consumed.add('no-content');
     }
 

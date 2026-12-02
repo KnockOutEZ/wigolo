@@ -385,7 +385,7 @@ describe('handleFindSimilar', () => {
       expect(seedCall).toBeDefined();
       // The seed exists to put pages for this domain into the local cache, so
       // it must read them; search no longer reads pages unless asked.
-      expect((seedCall![0] as { include_content?: boolean }).include_content).toBe(true);
+      expect((seedCall![0] as { read?: number }).read).toBe(3);
       expect(out.cache_seeded).toBe(true);
     });
 

@@ -127,8 +127,9 @@ export const SEARCH_TOOL_SCHEMA = {
       description: 'Search query — a single string or array of query variants for parallel multi-query search',
     },
     max_results: { type: 'number', description: 'Max results to return (default 5, max 20)' },
-    max_fetches: { type: 'number', description: 'With include_content, read only the top N result pages (default max_results)' },
-    include_content: { type: 'boolean', description: 'Read result pages. Default false; answer formats, include_full_markdown and deep read them unless this is false' },
+    read: { type: 'number', description: 'Read the top N result pages (0-3) for evidence. Answer formats, include_full_markdown and deep read pages unless 0' },
+    max_fetches: { type: 'number', description: 'Page cap when read is unset' },
+    include_content: { type: 'boolean', description: 'Deprecated: use read' },
     content_max_chars: { type: 'number', description: 'Max chars per result content at extraction (default 30000)' },
     max_content_chars: { type: 'number', description: 'Smart-truncate each result markdown at paragraph boundary with marker (e.g. 3000 for compact context)' },
     max_total_chars: { type: 'number', description: 'Max total chars across all results (default 50000)' },
@@ -198,7 +199,7 @@ export const SEARCH_TOOL_SCHEMA = {
     },
     include_full_markdown: {
       type: 'boolean',
-      description: 'Return each result\'s full page text; reads the pages unless include_content is false. Default false.',
+      description: 'Return each result\'s full page text; reads the pages unless read is 0. Default false.',
     },
     citation_format: {
       type: 'string',

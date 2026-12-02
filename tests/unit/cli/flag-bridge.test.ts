@@ -60,6 +60,14 @@ describe('coerceFlags — coercion matrix', () => {
     expect(explicitFalse.input.include_content).toBe(false);
   });
 
+  // WHY: the CLI reaches every search argument through the schema; --read must
+  // arrive as a number so the search can bound its page loads.
+  it('number: --read 2 sets read to 2', () => {
+    const r = coerceFlags('search', { read: '2' });
+    expect(r.errors).toEqual([]);
+    expect(r.input.read).toBe(2);
+  });
+
   it('boolean: --no-<x> sets the schema boolean false', () => {
     const negated = coerceFlags('search', { 'no-include-content': 'true' });
     expect(negated.input.include_content).toBe(false);
