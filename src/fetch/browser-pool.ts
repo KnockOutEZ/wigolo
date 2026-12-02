@@ -272,6 +272,9 @@ function getLauncher(type: BrowserType) {
 
 interface TypePool {
   browser: Browser | null;
+  // The browser start in progress, shared by every caller that arrives while
+  // it runs so overlapping starts launch one browser, not one each.
+  launching: Promise<Browser> | null;
   pool: BrowserContext[];
   activeCount: number;
   waitQueue: Array<(ctx: BrowserContext) => void>;
@@ -315,6 +318,7 @@ export class MultiBrowserPool {
     for (const type of types) {
       this.pools.set(type, {
         browser: null,
+        launching: null,
         pool: [],
         activeCount: 0,
         waitQueue: [],
@@ -366,26 +370,28 @@ export class MultiBrowserPool {
     return this.selector.select();
   }
 
-  private async launchBrowser(type: BrowserType): Promise<Browser> {
+  private launchBrowser(type: BrowserType): Promise<Browser> {
     const typePool = this.pools.get(type)!;
-    if (!typePool.browser) {
-      const launcher = getLauncher(type);
-      const cfg = getConfig();
-      const proxy = playwrightProxyOption(cfg.proxyUrl, cfg.useProxy);
-      log.debug('launching browser', { type, proxied: proxy !== undefined });
-      const browser = await launcher.launch({
-        headless: true,
-        env: sanitizedChildEnv({ stripProxy: true }),
-        ...(proxy ? { proxy } : {}),
-      });
-      // A start that outlived shutdown() would otherwise never be closed.
-      if (this.shutdownCalled) {
-        await browser.close().catch(() => {});
-        throw new Error('browser pool shut down during launch');
-      }
-      typePool.browser = browser;
-    }
-    return typePool.browser;
+    if (typePool.browser) return Promise.resolve(typePool.browser);
+    if (this.shutdownCalled) return Promise.reject(new Error('browser pool is shut down'));
+    typePool.launching ??= this.startBrowser(type, typePool).finally(() => {
+      typePool.launching = null;
+    });
+    return typePool.launching;
+  }
+
+  private async startBrowser(type: BrowserType, typePool: TypePool): Promise<Browser> {
+    const launcher = getLauncher(type);
+    const cfg = getConfig();
+    const proxy = playwrightProxyOption(cfg.proxyUrl, cfg.useProxy);
+    log.debug('launching browser', { type, proxied: proxy !== undefined });
+    const browser = await launcher.launch({
+      headless: true,
+      env: sanitizedChildEnv({ stripProxy: true }),
+      ...(proxy ? { proxy } : {}),
+    });
+    typePool.browser = browser;
+    return browser;
   }
 
   /**
@@ -1716,6 +1722,12 @@ export class MultiBrowserPool {
       const closePromises = typePool.pool.map(ctx => ctx.close().catch(() => {}));
       typePool.pool = [];
       await Promise.all(closePromises);
+
+      // Wait for a start still in flight so its browser is closed below, not
+      // left running after shutdown returns.
+      if (typePool.launching) {
+        await typePool.launching.catch(() => {});
+      }
 
       if (typePool.browser) {
         await typePool.browser.close().catch(() => {});
