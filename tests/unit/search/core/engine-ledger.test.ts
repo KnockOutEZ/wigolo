@@ -388,13 +388,32 @@ describe('engine ledger — lock file', () => {
     expect(readdirSync(ledgerDir())).toEqual(['bing.json']);
   });
 
+  it('a holder releases its lock only when no takeover is in progress', () => {
+    // A takeover checks the dead lock, then moves it. A release plus a fresh lock in
+    // between would make it move a live lock; so a release waits for the takeover guard.
+    mkdirSync(ledgerDir(), { recursive: true });
+    const guard = `${lockPath()}.takeover`;
+    writeFileSync(guard, '');
+    const lockSeenWhileGuardHeld: boolean[] = [];
+    fsHooks.onOpen = (p) => {
+      if (String(p) !== guard) return;
+      lockSeenWhileGuardHeld.push(existsSync(lockPath()));
+      if (lockSeenWhileGuardHeld.length === 3) rmSync(guard); // the takeover ends
+    };
+    recordEngineFailure('bing', { reason: 'error' }, T0);
+    expect(lockSeenWhileGuardHeld.slice(0, 2)).toEqual([true, true]);
+    expect(lockSeenWhileGuardHeld.length).toBeGreaterThanOrEqual(3);
+    expect(readdirSync(ledgerDir())).toEqual(['bing.json']);
+  });
+
   it('a lock that turns live during the takeover is put back, not deleted', () => {
     plantLock(Date.now() - 10_000);
     let stats = 0;
     fsHooks.afterStat = (p) => {
       if (String(p) !== lockPath() || ++stats !== 2) return;
       fsHooks.afterStat = undefined;
-      // Between the guarded re-check and the move, the stalled holder woke and was replaced.
+      // Between the guarded re-check and the move the lock changed anyway: this waiter
+      // stalled inside the guard past 2 s, the guard was cleared as dead, and the lock turned over.
       rmSync(lockPath());
       writeFileSync(lockPath(), 'new-holder');
     };

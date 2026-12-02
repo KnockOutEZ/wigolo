@@ -193,16 +193,42 @@ function giveUp(err: unknown): LockOutcome {
 
 const isStale = (st: Stats) => Math.abs(Date.now() - st.mtimeMs) > LOCK_STALE_MS;
 
+// Takeovers and releases both run under the `<lock>.takeover` guard, created with
+// `wx` and held for a few microseconds. While a takeover holds it, the lock cannot
+// be released and created afresh, so the file the takeover moves is the dead lock
+// it checked. A guard as old as a dead lock was left by a process that died
+// holding it, and is cleared.
+function tryGuard(guard: string): 'held' | 'busy' | 'refused' {
+  try {
+    closeSync(openSync(guard, 'wx'));
+    return 'held';
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'EEXIST') return 'refused';
+    try {
+      if (isStale(statSync(guard))) rmSync(guard, { force: true });
+    } catch {
+      /* gone already */
+    }
+    return 'busy';
+  }
+}
+
+function dropGuard(guard: string): void {
+  try {
+    rmSync(guard, { force: true });
+  } catch {
+    /* the stale check in tryGuard clears it */
+  }
+}
+
 // A lock older than LOCK_STALE_MS, or dated that far in the future by a skewed
 // clock, was left by a process that died mid-update. Several waiters can judge
 // the same dead lock stale at once; if each removed it, a slow one would remove
 // the lock a fast one had just created, and both would update at once. So only
-// the waiter that creates the `.takeover` guard may take a lock over, and it
-// checks the lock again once it holds the guard: a lock created after an earlier
-// takeover is fresh by then and stays. The lock is moved to a unique name and
-// confirmed to be the file judged stale before it is deleted; a live lock moved
-// by mistake (its holder woke and was replaced in between) is linked back, which
-// never overwrites a newer lock.
+// the guard holder takes a lock over, and it checks the lock again under the
+// guard: a lock created after an earlier takeover is fresh by then and stays.
+// The lock is moved to a unique name and deleted only if it is the file judged
+// stale. Anything else is linked back, which never overwrites a newer lock.
 function takeOverIfStale(lock: string, token: string): void {
   try {
     if (!isStale(statSync(lock))) return;
@@ -210,18 +236,7 @@ function takeOverIfStale(lock: string, token: string): void {
     return; // released meanwhile: the next attempt can take it
   }
   const guard = `${lock}.takeover`;
-  try {
-    closeSync(openSync(guard, 'wx'));
-  } catch {
-    // Another waiter is taking over. A guard as old as a dead lock was left by a
-    // process that died in the few microseconds it holds one.
-    try {
-      if (isStale(statSync(guard))) rmSync(guard, { force: true });
-    } catch {
-      /* gone already */
-    }
-    return;
-  }
+  if (tryGuard(guard) !== 'held') return;
   try {
     let judged: Stats;
     try {
@@ -253,21 +268,30 @@ function takeOverIfStale(lock: string, token: string): void {
   } catch {
     /* best effort: the next attempt retries */
   } finally {
-    try {
-      rmSync(guard, { force: true });
-    } catch {
-      /* the stale check above clears it */
-    }
+    dropGuard(guard);
   }
 }
 
-// A holder that stalled past LOCK_STALE_MS may have lost its lock to a successor;
-// it must not delete the successor's. Never throws, so it cannot hide an update error.
+// Removes the lock only if it still holds this holder's token: a holder that
+// stalled past LOCK_STALE_MS may have lost it to a successor. Waits for a takeover
+// in progress (microseconds). If the guard cannot be had within LOCK_WAIT_MS the
+// lock is left to go stale and be taken over. Never throws, so it cannot hide an
+// update error.
 function releaseLock(lock: string, token: string): void {
+  const guard = `${lock}.takeover`;
+  const deadline = Date.now() + LOCK_WAIT_MS;
+  let state = tryGuard(guard);
+  while (state === 'busy') {
+    if (Date.now() > deadline) return;
+    sleepSync(1);
+    state = tryGuard(guard);
+  }
   try {
     if (readFileSync(lock, 'utf8') === token) rmSync(lock, { force: true });
   } catch {
     /* already gone, or unreadable: leave it to the stale check */
+  } finally {
+    if (state === 'held') dropGuard(guard);
   }
 }
 
