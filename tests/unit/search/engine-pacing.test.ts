@@ -388,9 +388,30 @@ describe('engine pacing', () => {
       expect(await late).toBeInstanceOf(ThrottledError);
       await held;
 
-      // C's reservation still stands, so D (deadline +600) has no slot before it.
-      const err = await wrapped.search('d', { deadlineAt: t0 + 600 }).catch((e: unknown) => e);
+      // C's reservation (next slot +750) still stands, so D has no slot before
+      // its deadline at +700, though the gap from C's send (+650) would fit.
+      const err = await wrapped.search('d', { deadlineAt: t0 + 700 }).catch((e: unknown) => e);
       expect(err).toBeInstanceOf(ThrottledError);
+    });
+
+    it('a gap wait that cannot end before the deadline is skipped at once, with no timer left', async () => {
+      // WHY: a timer kept for a request that can no longer be sent outlives the
+      // pool and can hold a short-lived CLI process open.
+      registerEngineMinInterval('pace-nofit', 2_000);
+      const spy = vi.fn(async () => [makeResult('pace-nofit')]);
+      const wrapped = wrapWithRetryAndBreaker({ name: 'pace-nofit', search: spy });
+      const t0 = Date.now();
+      await wrapped.search('a');
+      const b = wrapped.search('b');
+      const c = wrapped.search('c', { deadlineAt: t0 + 4_500 }).catch((e: unknown) => e);
+      await flush();
+      // Both timers fire together at +3500: B sends; C would need until +5500.
+      vi.setSystemTime(t0 + 3_500);
+      await fireDue();
+      await b;
+      expect(await c).toBeInstanceOf(ThrottledError);
+      expect(pending).toHaveLength(0);
+      expect(spy).toHaveBeenCalledTimes(2);
     });
 
     it('a wait that ends past the deadline sends nothing and records no failure', async () => {

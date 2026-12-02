@@ -357,6 +357,11 @@ export function wrapWithRetryAndBreaker(
           }
           const shortMs = gapShortMs(engine.name, minGapMs, sendAt);
           if (shortMs <= 0) break;
+          // A wait that cannot end before the deadline would only hold a timer.
+          if (deadlineAt !== undefined && sendAt + shortMs >= deadlineAt) {
+            late = true;
+            break;
+          }
           await sleep(shortMs);
           const woke = Date.now();
           // A clock that does not move (or steps back) would wait forever.
