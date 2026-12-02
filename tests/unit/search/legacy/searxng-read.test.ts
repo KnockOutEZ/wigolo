@@ -81,6 +81,16 @@ describe('legacy search read: N', () => {
     expect(router.fetch).toHaveBeenCalledTimes(2);
   });
 
+  it('read: 2 does not read a lower result in place of a failed page on the single-query path', async () => {
+    const router = { fetch: vi.fn(async () => { throw new Error('http 500'); }) };
+    const r = await new LegacySearxngProvider().search(
+      { query: 'rust ownership read two failing cache mode', read: 2, mode: 'cache' },
+      { engines: engines(), router: router as unknown as SmartRouter },
+    );
+    expect(r.ok).toBe(true);
+    expect(router.fetch).toHaveBeenCalledTimes(2);
+  });
+
   it('read: 4 is refused before any engine runs', async () => {
     const router = routerSpy();
     const c = ctx(router);
