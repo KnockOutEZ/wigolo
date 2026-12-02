@@ -5,6 +5,7 @@ import {
   TOOL_DESCRIPTIONS,
 } from '../../src/instructions.js';
 import type { ToolName } from '../../src/instructions.js';
+import { SEARCH_TOOL_SCHEMA } from '../../src/server/tool-schemas.js';
 
 describe('WIGOLO_INSTRUCTIONS v3 routing patterns (per-session)', () => {
   it('mentions all v3 tools by name', () => {
@@ -282,6 +283,29 @@ describe('TOOL_DESCRIPTIONS v3 entries', () => {
     expect(desc).toMatch(/click/i);
     expect(desc).not.toMatch(/browser[- ]automation MCP/i);
     expect(desc).not.toMatch(/defer to a browser/i);
+  });
+});
+
+// WHY: search no longer reads result pages by default, so a default search
+// returns no evidence. Text that tells agents evidence is the default sends
+// them to cite excerpts that are not there.
+describe('search text matches the no-page-read default', () => {
+  const searchSchemaText = JSON.stringify(SEARCH_TOOL_SCHEMA);
+  const texts = {
+    WIGOLO_INSTRUCTIONS,
+    WIGOLO_INSTRUCTIONS_FULL,
+    'TOOL_DESCRIPTIONS.search': TOOL_DESCRIPTIONS.search,
+    SEARCH_TOOL_SCHEMA: searchSchemaText,
+  };
+
+  it.each(Object.entries(texts))('%s does not call evidence the default', (_name, text) => {
+    expect(text).not.toMatch(/default evidence|evidence (shape|context) as the default|returns evidence excerpts only/i);
+  });
+
+  it('the search schema says include_full_markdown and deep read pages', () => {
+    const props = SEARCH_TOOL_SCHEMA.properties as Record<string, { description: string }>;
+    expect(props.include_full_markdown.description).toMatch(/reads the pages/);
+    expect(props.search_depth.description).toMatch(/deep=[^.]*reads result pages/);
   });
 });
 

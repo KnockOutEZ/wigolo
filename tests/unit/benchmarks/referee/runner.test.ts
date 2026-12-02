@@ -188,6 +188,21 @@ describe('referee args', () => {
     expect(() => parseArgs(['--set', '--run', 'x'])).toThrow(/--set needs a value/);
     expect(parseArgs(['--set', 'toy', '--run', 'r1'])).toEqual({ set: 'toy', run: 'r1' });
   });
+
+  it('refuses an unknown flag, a stray argument or a repeated flag, so a typo cannot start a run on defaults', () => {
+    expect(() => parseArgs(['--set', 'toy', '--bulid', 'dist'])).toThrow(/unknown flag "--bulid"/);
+    expect(() => parseArgs(['--set=toy'])).toThrow(/unknown flag "--set=toy"/);
+    expect(() => parseArgs(['--set', 'toy', 'dist'])).toThrow(/unexpected argument "dist"/);
+    // Rich-text editors turn "--" into a dash character; that token is not the flag, even though its tail is a name.
+    expect(() => parseArgs(['–-set', 'toy'])).toThrow(/unexpected argument "–-set"/);
+    expect(() => parseArgs(['--set', 'toy', '--set', 'off-topic'])).toThrow(/--set given twice/);
+    expect(parseArgs(['--run', 'r1', '--build', 'b', '--set', 'toy'])).toEqual({ set: 'toy', build: 'b', run: 'r1' });
+  });
+
+  it('refuses a flag the command does not take, even one another referee command takes', () => {
+    expect(() => parseArgs(['--set', 'toy'], ['build', 'run'])).toThrow(/unknown flag "--set"/);
+    expect(parseArgs(['--build', 'b', '--run', 'r1'], ['build', 'run'])).toEqual({ build: 'b', run: 'r1' });
+  });
 });
 
 describe('referee run discovery and cache path', () => {

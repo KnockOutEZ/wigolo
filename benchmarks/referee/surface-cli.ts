@@ -8,7 +8,7 @@ import { buildSurfaceReport, cleanup, loadQueries, measureSurface, setRoot, TOKE
 const here = dirname(fileURLToPath(import.meta.url));
 
 let args: ReturnType<typeof parseArgs> = {};
-try { args = parseArgs(process.argv.slice(2)); } catch (e) {
+try { args = parseArgs(process.argv.slice(2), ['build', 'run']); } catch (e) {
   process.stderr.write(`${(e as Error).message}\nusage: npm run referee:surface -- [--build <dir with index.js>] [--run <id>]\n`);
   process.exit(2);
 }

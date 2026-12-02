@@ -137,7 +137,7 @@ function renderModeFor(ctx: FetchContentContext): 'auto' | 'always' {
 // Timeout-class fetch_failed reasons that qualify for snippet fallback. A slow
 // page that timed out still has usable snippet evidence; a hard failure (403,
 // 404, DNS) does not, so the fallback is deliberately scoped to timeouts.
-const TIMEOUT_FLAGS = new Set(['timeout', 'stage_timeout', 'total_timeout']);
+export const TIMEOUT_FLAGS: ReadonlySet<string> = new Set(['timeout', 'stage_timeout', 'total_timeout']);
 
 /** Map an abort/error reason to the fetch_failed flag value. */
 function reasonToFlag(reason: unknown): string {

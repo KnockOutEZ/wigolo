@@ -65,7 +65,7 @@ describe('off-topic scorer', () => {
   });
 
   it('gates the off-topic count lower-better and leaves the others ungated', () => {
-    expect(METRICS['summary.offtopic.offTopic']).toEqual({ direction: 'lower-better', gate: true });
+    expect(METRICS['summary.offtopic.offTopic']).toMatchObject({ direction: 'lower-better', gate: true, tolerance: { amount: 0 } });
     for (const k of ['onTopic', 'unjudged', 'noResults', 'failed']) expect(METRICS[`summary.offtopic.${k}`]?.gate).toBe(false);
   });
 });
