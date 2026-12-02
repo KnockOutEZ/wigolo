@@ -527,10 +527,11 @@ export interface EngineTelemetry {
    * landed in the final fused list. */
   dedup_kept: number;
   error?: string;
-  /** Why the engine was skipped. Only emitted when the circuit breaker
-   * rejected dispatch. */
-  reason?: 'breaker_open';
-  /** Remaining breaker cooldown in ms when reason === 'breaker_open'. */
+  /** Why the engine was skipped: the engine health ledger's reason for its
+   * rest ('challenge' | 'rate-limit' | 'timeout' | 'error'), or 'breaker_open'
+   * for a call inside the engine's minimum interval. Only set when skipped. */
+  reason?: 'breaker_open' | 'challenge' | 'rate-limit' | 'timeout' | 'error';
+  /** Rest (or interval) time left in ms. Only set when skipped. */
   cooldown_remaining_ms?: number;
   /** 'degraded' when the engine's browser-identity session was unavailable
    * and its request went out as a plain request. */

@@ -11,7 +11,8 @@
 // whether each engine is ready".
 
 import { getConfig } from '../../config.js';
-import { getBreakerSnapshot, type BreakerSnapshotState, type EngineEntry } from './engine-base.js';
+import type { EngineEntry } from './engine-base.js';
+import { listEngineRecords, restRemainingMs, type EngineFailureReason } from './engine-ledger.js';
 import { getGeneralEngines } from './verticals/general.js';
 import { getNewsEngines } from './verticals/news.js';
 import { getCodeEngines } from './verticals/code.js';
@@ -36,11 +37,10 @@ export interface EngineHealthEntry {
   note?: string;
   /** Optional engine weight (for visibility — informational only). */
   weight?: number;
-  /** Circuit-breaker state, joined from getBreakerSnapshot(). Omitted for
-   * engines that never dispatched in this process. */
-  breaker?: BreakerSnapshotState;
-  /** Last upstream error the breaker recorded for this engine. */
-  lastError?: string;
+  /** Set while the engine health ledger has the engine resting: no search
+   * calls it until the rest ends. Read from disk, so it covers rests recorded
+   * by any process (earlier CLI calls, the daemon). */
+  resting?: { reason?: EngineFailureReason; remainingMs: number };
 }
 
 interface KeyRequirement {
@@ -121,9 +121,15 @@ export function getRegisteredEngineEntries(): EngineEntry[] {
  */
 export function getEngineHealthSummary(): EngineHealthEntry[] {
   const verticals = verticalPools();
-  // Join live breaker state by engine name so doctor can show
+  // Join the ledger's rests by engine name so doctor can show
   // which engines are dark right now and why.
-  const breakerByEngine = new Map(getBreakerSnapshot().map((s) => [s.engine, s]));
+  const now = Date.now();
+  const restByEngine = new Map(
+    listEngineRecords()
+      .map((r) => ({ r, remainingMs: restRemainingMs(r.engine, now) }))
+      .filter(({ remainingMs }) => remainingMs > 0)
+      .map(({ r, remainingMs }) => [r.engine, { ...(r.reason ? { reason: r.reason } : {}), remainingMs }]),
+  );
 
   const out: EngineHealthEntry[] = [];
   // Track which key-required engines we observed in any pool so we can
@@ -144,7 +150,7 @@ export function getEngineHealthSummary(): EngineHealthEntry[] {
         status = 'needs-key';
         hint = hintFor(name);
       }
-      const breaker = breakerByEngine.get(name);
+      const resting = restByEngine.get(name);
       const note = noteFor(name);
       out.push({
         name,
@@ -153,8 +159,7 @@ export function getEngineHealthSummary(): EngineHealthEntry[] {
         ...(hint ? { hint } : {}),
         ...(note ? { note } : {}),
         ...(entry.weight !== undefined ? { weight: entry.weight } : {}),
-        ...(breaker ? { breaker: breaker.state } : {}),
-        ...(breaker?.lastError ? { lastError: breaker.lastError } : {}),
+        ...(resting ? { resting } : {}),
       });
     }
   }

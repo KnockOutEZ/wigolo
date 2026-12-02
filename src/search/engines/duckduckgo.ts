@@ -3,6 +3,7 @@ import type { SearchEngine, SearchEngineOptions, RawSearchResult } from '../../t
 import { createLogger } from '../../logger.js';
 import { normalizeResultUrl } from '../url-unwrap.js';
 import { nextUserAgent, isBlockedError, isCaptchaHtml } from './user-agents.js';
+import { engineHttpError } from '../core/engine-base.js';
 
 const log = createLogger('search');
 
@@ -42,7 +43,7 @@ export class DuckDuckGoEngine implements SearchEngine {
       headers: { 'User-Agent': this.userAgent },
     });
 
-    if (!response.ok) throw new Error(`DDG returned ${response.status}`);
+    if (!response.ok) throw engineHttpError('DDG', response);
     // 202 is technically "ok" (2xx) but DDG Lite uses it for the duck captcha.
     // Treat it as a block so the breaker/UA-rotation path runs instead of
     // recording outcome=ok with 0 results.

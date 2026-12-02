@@ -10,8 +10,11 @@
 //             it notes the SIGTERM in <FAKE_CHROME_LOG>.term
 //   stubborn-helper  like helper, but the helper ignores SIGTERM and keeps
 //             writing into the profile until it is killed
+//   orphan-helper  like stubborn-helper, but the main process exits on its own
+//             250 ms after the port file appears, leaving the helper behind in
+//             its process group (as Chrome's renderers outlive a crashed main)
 import { spawn } from 'node:child_process';
-import { appendFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 const args = process.argv.slice(2);
@@ -50,11 +53,21 @@ setInterval(() => {}, 1 << 30);
 `;
 
 let helperPid = null;
-if ((mode === 'helper' || mode === 'stubborn-helper') && profile) {
-  const helper = spawn(process.execPath, ['-e', HELPER, profile, mode === 'stubborn-helper' ? '1' : '0'], {
+const stubbornHelper = mode === 'stubborn-helper' || mode === 'orphan-helper';
+if ((mode === 'helper' || stubbornHelper) && profile) {
+  const helper = spawn(process.execPath, ['-e', HELPER, profile, stubbornHelper ? '1' : '0'], {
     stdio: 'ignore',
   });
   helperPid = helper.pid ?? null;
+  if (mode === 'orphan-helper') {
+    helper.unref();
+    const portFile = join(profile, 'DevToolsActivePort');
+    const waitForPort = setInterval(() => {
+      if (!existsSync(portFile)) return;
+      clearInterval(waitForPort);
+      setTimeout(() => process.exit(0), 250);
+    }, 10);
+  }
 }
 
 if (process.env.FAKE_CHROME_LOG) {

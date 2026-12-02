@@ -163,6 +163,32 @@ describe('engine_telemetry (sub-ticket 3.13)', () => {
     expect(rows[0].result_count).toBe(1); // q1 results still counted
   });
 
+  it('reports a resting engine as skipped with the ledger reason and the time left, single and merged', async () => {
+    // WHY: a caller should see WHY an engine sat out (a challenge, a timeout
+    // streak) and when it will be called again, not just that it was skipped.
+    const { BreakerOpenError } = await import('../../../src/search/core/engine-base.js');
+    const resting: SearchEngine = {
+      name: 'mojeek',
+      search: vi.fn(async (q: string) => {
+        if (q === 'q1') return [makeResult('mojeek', 'https://m.com/x')];
+        throw new BreakerOpenError('mojeek', 540_000, 'challenge');
+      }),
+    };
+    verticalState.general = [
+      makeEntry('bing', [makeResult('bing', 'https://a.com/x')]),
+      { engine: resting },
+    ];
+    const provider = new CoreSearchProvider();
+    const ctx = { router: undefined as never, samplingServer: undefined as never, engines: [], backendStatus: undefined as never };
+    for (const query of ['q2', ['q1', 'q2']] as const) {
+      const out = await provider.search({ query: query as string | string[], include_content: false }, ctx);
+      expect(out.ok).toBe(true);
+      if (!out.ok) return;
+      const ent = out.data.engine_telemetry!.find((e) => e.name === 'mojeek');
+      expect(ent).toMatchObject({ outcome: 'skipped', reason: 'challenge', cooldown_remaining_ms: 540_000 });
+    }
+  });
+
   it('keeps the first-seen reason and cooldown when both dispatches are breaker-skipped', async () => {
     // First-seen-wins, mirroring how `error` merges: the earliest dispatch's
     // cooldown is the one callers saw first and the one closest to reality.

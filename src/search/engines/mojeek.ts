@@ -2,6 +2,7 @@ import { parseHTML } from 'linkedom';
 import type { SearchEngine, SearchEngineOptions, RawSearchResult } from '../../types.js';
 import { createLogger } from '../../logger.js';
 import { nextUserAgent, isBlockedError, isCaptchaHtml } from './user-agents.js';
+import { engineHttpError } from '../core/engine-base.js';
 
 const log = createLogger('search');
 
@@ -41,7 +42,7 @@ export class MojeekEngine implements SearchEngine {
       },
     });
 
-    if (!response.ok) throw new Error(`Mojeek returned ${response.status}`);
+    if (!response.ok) throw engineHttpError('Mojeek', response);
 
     const html = await response.text();
     const results = this.parseResults(html, maxResults);

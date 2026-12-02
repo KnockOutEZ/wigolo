@@ -493,6 +493,37 @@ describe('read on a cached row', () => {
     expect(withText(second.data.results)).toEqual([URLS[1]]);
   });
 
+  // WHY: a page behind a bot check was never read. Stored as empty text it
+  // passed as a read page and the cache served it for the row's lifetime with
+  // nothing to tell the caller it was blocked. Both calls must say so.
+  it('a page blocked by a bot check carries fetch_failed, also when served from the cache', async () => {
+    const router = {
+      fetch: vi.fn((url: string) =>
+        Promise.resolve(
+          url === URLS[0]
+            ? { error: 'blocked_by_challenge', error_reason: 'bot check', stage: 'fetch', solve_method: null }
+            : page(url),
+        ),
+      ),
+      prewarmBrowser: vi.fn(async () => {}),
+    };
+    const input = { query: 'repeat blocked page', read: 2, include_full_markdown: true };
+
+    const first = await new CoreSearchProvider().search(input, { router } as never);
+    expect(first.ok).toBe(true);
+    if (!first.ok) return;
+    expect(first.data.results[0].fetch_failed).toBe('blocked_by_challenge');
+    expect(first.data.results[0].markdown_content).toBeUndefined();
+    expect(withText(first.data.results)).toEqual([URLS[1]]);
+
+    const second = await new CoreSearchProvider().search(input, { router } as never);
+    expect(second.ok).toBe(true);
+    if (!second.ok) return;
+    expect(second.data.results[0].cached).toBe(true);
+    expect(second.data.results[0].fetch_failed).toBe('blocked_by_challenge');
+    expect(second.data.results[0].markdown_content).toBeUndefined();
+  });
+
   // WHY: a cache hit must answer the same as the call that filled the row. When
   // every page read had no text, the repeat still has to build the evidence
   // shape (citations) instead of dropping it because no body is non-empty.

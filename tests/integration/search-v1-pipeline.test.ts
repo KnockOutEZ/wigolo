@@ -1,4 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { _setTlsBackendForTests } from '../../src/fetch/tls-tier.js';
+import { _resetEngineTransports } from '../../src/fetch/tls-session.js';
 import {
   getSearchProvider,
   _resetSearchProviderForTest,
@@ -102,6 +104,7 @@ function installFetchRoutes(routes: RouteSpec[]): {
     return {
       ok: route.ok ?? true,
       status: route.status ?? 200,
+      headers: new Headers(),
       json: async () => route.body ?? {},
       text: async () => route.text ?? JSON.stringify(route.body ?? {}),
     } as Response;
@@ -110,6 +113,11 @@ function installFetchRoutes(routes: RouteSpec[]): {
 }
 
 function fullReset(): void {
+  // Engines with a browser session (Bing) would otherwise reach the network
+  // through the native impersonation module, around the stubbed fetch below.
+  // With the tier unavailable they send plain requests through that stub.
+  _setTlsBackendForTests({ fetch: vi.fn() });
+  _resetEngineTransports();
   _resetSearchProviderForTest();
   _resetOrchestratorVerticalsForTest();
   _resetBreakersForTest();
