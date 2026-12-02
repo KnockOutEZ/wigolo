@@ -89,11 +89,14 @@ jobs:
           echo "step pid $$ pgid $(ps -o pgid= -p $$) sid $(ps -o sid= -p $$)"
           ps -eo pid,pgid,sid,ppid,user,args | grep -i runner | grep -v grep | cut -c1-200 || true
           cat /etc/needrestart/needrestart.conf 2>/dev/null | grep -v '^#' | grep -v '^$' | head -20 || true
+          sudo apt-get install -y -qq bpftrace >/dev/null 2>&1 || echo "no bpftrace"
+          sudo bpftrace -e 'tracepoint:signal:signal_generate /args->sig == 9 || args->sig == 15 || args->sig == 2 || args->sig == 1/ { printf("SIG %d -> pid %d (%s) from pid %d (%s) ppid-of-sender %d\n", args->sig, args->pid, args->comm, pid, comm, curtask->real_parent->tgid); } tracepoint:syscalls:sys_enter_kill /args->pid <= 0/ { printf("KILLGRP target=%d sig=%d from pid %d (%s)\n", args->pid, args->sig, pid, comm); }' &
+          sleep 5
           ( while true; do echo "=== MON $(date +%T)"; free -m | sed -n 2p; df -h / | tail -1;
               ps -eo pid,pgid,sid,ppid,user,rss,etime,args --sort=-rss | head -30 | cut -c1-240;
               ps -eo pid,pgid,user,args | grep -E 'apt|dpkg|needrestart|sudo|install' | grep -v grep | cut -c1-240;
               sudo dmesg 2>/dev/null | tail -5;
-              ls benchmarks/referee/runs/*/traces 2>/dev/null;
+              ls benchmarks/referee/runs/*/traces 2>/dev/null || true;
               sleep 4; done ) &
           if [ "$SET" = "surface" ]; then
             npm run referee:surface -- ${BUILD_DIR:+--build "$BUILD_DIR"}
