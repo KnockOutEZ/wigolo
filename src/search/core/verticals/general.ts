@@ -4,19 +4,22 @@ import { WikipediaEngine } from '../../engines/wikipedia.js';
 import { BraveEngine } from '../../engines/brave.js';
 import { MojeekEngine } from '../../engines/mojeek.js';
 import { MarginaliaEngine } from '../../engines/marginalia.js';
+import { MwmblEngine } from '../../engines/mwmbl.js';
 import {
   wrapWithRetryAndBreaker,
   registerEngineMinInterval,
   MARGINALIA_MIN_INTERVAL_MS,
+  MWMBL_MIN_INTERVAL_MS,
   type EngineEntry,
 } from '../engine-base.js';
 import { getConfig } from '../../../config.js';
 import { getPluginEngineEntries } from '../plugin-engines.js';
 
-// Marginalia rate-limits (429) aggressively under a burst. Spacing its calls
-// at least this far apart keeps it in the pool instead of tripping its breaker;
-// a call inside the interval is skipped, never queued (no pool-deadline cost).
+// Marginalia rate-limits (429) aggressively under a burst, so its requests get
+// a longer gap than the default pacing. A request whose slot would not start
+// before the pool deadline is skipped.
 registerEngineMinInterval('marginalia', MARGINALIA_MIN_INTERVAL_MS);
+registerEngineMinInterval('mwmbl', MWMBL_MIN_INTERVAL_MS);
 
 // Pool diversity matters more than weight precision: every additional
 // independent lexical signal dilutes single-engine brand collisions (Bing's
@@ -51,6 +54,11 @@ function getBuiltInGeneralEngines(): EngineEntry[] {
     // signal without dominating consensus. Opt-in: the shared public key is
     // rate-limited for everyone; WIGOLO_MARGINALIA_API_KEY sends your own.
     { engine: wrapWithRetryAndBreaker(new MarginaliaEngine()), weight: 0.6, supportsDateFilter: false, secondary: true, quality: 'low', optIn: true },
+    // mwmbl runs its own open index, a second index family beside the
+    // default engines. Opt-in: it returned on-topic sets for 16 of 20 probe
+    // queries, short of the bar for a default engine; its misses are thin
+    // sets of one or two results. Same `secondary` rule as Marginalia.
+    { engine: wrapWithRetryAndBreaker(new MwmblEngine()), weight: 0.6, supportsDateFilter: false, secondary: true, quality: 'low', optIn: true },
     // Wiby was removed here: it errored / opened its circuit breaker on every
     // run — a pure latency tax that contributed no results.
   ];

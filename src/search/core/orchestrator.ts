@@ -706,8 +706,10 @@ export async function runV1Search(
   // recovery wave itself does not recurse). Skipped for empty verticals, which
   // the query-wide degraded fallback handles.
   const primaryHealthy = outcomes.filter((o) => o.ok && o.results.length > 0).length;
+  // A paced skip is not a breaker trip: asking that engine again would only
+  // send the request later than this search's time budget allows.
   const skippedPrimary = new Set(
-    outcomes.filter((o) => o.skipped).map((o) => o.engine),
+    outcomes.filter((o) => o.skipped && !o.paced).map((o) => o.engine),
   );
   const recoveryEntries = entries.filter((e) => skippedPrimary.has(e.engine.name));
   if (

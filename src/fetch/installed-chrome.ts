@@ -3,6 +3,7 @@ import { mkdtemp, open, readdir, readFile, rm, stat } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { createLogger } from '../logger.js';
+import { guardBrowser, ownedProfilePrefix, sweepStaleProfilesOnce } from './browser-reaper.js';
 import { sanitizedChildEnv } from '../util/child-env.js';
 
 const log = createLogger('fetch');
@@ -16,7 +17,6 @@ const log = createLogger('fetch');
 
 const CHROME_APP_ID = 'com.google.Chrome';
 
-const PROFILE_PREFIX = 'wigolo-installed-chrome-';
 const DEFAULT_TIMEOUT_MS = 15_000;
 const PORT_POLL_MS = 25;
 const GROUP_POLL_MS = 25;
@@ -213,18 +213,35 @@ function signalChrome(child: ChildProcess, sig: NodeJS.Signals): void {
   }
 }
 
-/** Windows has no process groups: end Chrome and every process it started. */
-function killTree(pid: number): Promise<void> {
+/**
+ * Windows has no process groups: end Chrome and every process it started.
+ * Bounded, so a hung `taskkill` cannot hang close().
+ */
+function killTree(pid: number, spawn: LauncherDeps['spawn']): Promise<void> {
   return new Promise((resolve) => {
     let tk: ChildProcess;
     try {
-      tk = nodeSpawn('taskkill', ['/pid', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
+      tk = spawn('taskkill', ['/pid', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
     } catch {
       resolve();
       return;
     }
-    tk.once('error', () => resolve());
-    tk.once('exit', () => resolve());
+    const timer = setTimeout(() => {
+      log.warn('process-tree kill did not finish in time', { pid });
+      try {
+        tk.kill();
+      } catch {
+        // already gone
+      }
+      resolve();
+    }, KILL_GRACE_MS);
+    const done = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    // Kept on: a failed kill after the timeout emits 'error' again.
+    tk.on('error', done);
+    tk.once('exit', done);
   });
 }
 
@@ -258,11 +275,11 @@ async function waitForGroupGone(pid: number, ms: number): Promise<boolean> {
  * process by tens of ms and write into the profile as they shut down, so the
  * profile may only be removed once every one of them is gone.
  */
-async function stopChrome(child: ChildProcess): Promise<void> {
+async function stopChrome(child: ChildProcess, spawn: LauncherDeps['spawn']): Promise<void> {
   const pid = child.pid;
   if (pid === undefined) return;
   if (process.platform === 'win32') {
-    if (!hasExited(child)) await killTree(pid);
+    if (!hasExited(child)) await killTree(pid, spawn);
     if (!(await waitForExit(child, KILL_GRACE_MS))) {
       child.kill('SIGKILL');
       if (!(await waitForExit(child, KILL_GRACE_MS))) log.warn('installed Chrome did not exit', { pid });
@@ -270,28 +287,32 @@ async function stopChrome(child: ChildProcess): Promise<void> {
     return;
   }
   if (hasExited(child)) {
-    // Chrome ended on its own. Once its group is empty the id can be reused,
-    // so wait for helpers still shutting down, but signal nothing.
-    await waitForGroupGone(pid, KILL_GRACE_MS);
-    return;
+    // Chrome ended on its own. Give its helpers time to shut down. Once the
+    // group is empty its id can be reused, so only a group that still has
+    // members, and so cannot have been reused, is killed.
+    if (await waitForGroupGone(pid, KILL_GRACE_MS)) return;
+    signalGroup(pid, 'SIGKILL');
+  } else {
+    signalChrome(child, 'SIGTERM');
+    if (await waitForGroupGone(pid, KILL_GRACE_MS)) return;
+    signalChrome(child, 'SIGKILL');
   }
-  signalChrome(child, 'SIGTERM');
-  if (await waitForGroupGone(pid, KILL_GRACE_MS)) return;
-  signalChrome(child, 'SIGKILL');
   if (!(await waitForGroupGone(pid, KILL_GRACE_MS))) {
     log.warn('installed Chrome or its helper processes did not exit after SIGKILL', { pid });
   }
 }
 
-async function removeProfile(dir: string): Promise<void> {
+async function removeProfile(dir: string): Promise<boolean> {
   try {
     // Windows holds profile files briefly after Chrome exits (EBUSY / EPERM).
     await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    return true;
   } catch (err) {
     log.warn('could not remove a temporary Chrome profile', {
       dir,
       error: err instanceof Error ? err.message : String(err),
     });
+    return false;
   }
 }
 
@@ -375,9 +396,10 @@ export async function launchInstalledChrome(
   const chromePath = await deps.locate();
   if (!chromePath) return { ok: false, reason: 'not-installed', detail: 'Google Chrome is not installed' };
 
+  void sweepStaleProfilesOnce(deps.tmpRoot);
   let profileDir: string;
   try {
-    profileDir = await mkdtemp(join(deps.tmpRoot, PROFILE_PREFIX));
+    profileDir = await mkdtemp(join(deps.tmpRoot, ownedProfilePrefix()));
   } catch (err) {
     return { ok: false, reason: 'launch-failed', detail: `no temporary profile: ${String(err)}` };
   }
@@ -401,10 +423,17 @@ export async function launchInstalledChrome(
   // Kept for the child's whole life: a failed kill also emits 'error', and an
   // unhandled one would crash the server.
   child.on('error', (err) => log.debug('installed Chrome process error', { error: err.message }));
+  const release = child.pid === undefined ? () => {} : guardBrowser(child.pid, profileDir);
 
   let closing: Promise<void> | null = null;
   const close = (): Promise<void> => {
-    closing ??= stopChrome(child).then(() => removeProfile(profileDir));
+    // A profile that could not be removed stays guarded, so the guard tries
+    // again when wigolo exits.
+    closing ??= stopChrome(child, deps.spawn)
+      .then(() => removeProfile(profileDir))
+      .then((removed) => {
+        if (removed) release();
+      });
     return closing;
   };
 

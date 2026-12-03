@@ -7,19 +7,37 @@
  * a challenge and ignores the page-fetch profile setting. The profile supplies
  * every browser-naming header; any the engine passes are dropped.
  *
- * When the tier is unavailable the request goes out as a plain fetch, still
- * naming the engine's profile in its User-Agent, and the engine's transport is
+ * When the tier is unavailable, or a configured proxy applies to the URL (the
+ * tier connects directly), the request goes out as a plain fetch, still naming
+ * the engine's profile in its User-Agent, and the engine's transport is
  * recorded as degraded for engine telemetry.
  */
 
 import { getConfig } from '../config.js';
 import { createLogger } from '../logger.js';
 import { anySignal } from '../util/abort.js';
+import { shouldProxyHop } from './proxy-dispatcher.js';
+import { readCapped, type CappableResponse } from './read-capped.js';
 import { TlsTierUnavailableError, headersToRecord, loadBackend, type WreqSession } from './tls-tier.js';
 
 const log = createLogger('fetch');
 
 const DEFAULT_LIFETIME_MS = 30 * 60_000;
+
+/** Largest engine response body read, in decoded bytes. A results page is well under 1 MB. */
+export const ENGINE_MAX_RESPONSE_BYTES = 5 * 1024 * 1024;
+
+// Decodes as `Response.text()` does: UTF-8, byte-order mark dropped.
+const UTF8 = new TextDecoder();
+
+/**
+ * An engine response body as text, for session and plain requests alike.
+ * Throws ResponseTooLargeError past ENGINE_MAX_RESPONSE_BYTES decoded bytes.
+ */
+export async function readEngineBody(resp: CappableResponse, contentLength?: string | null): Promise<string> {
+  const body = await readCapped(resp, ENGINE_MAX_RESPONSE_BYTES, { contentLength });
+  return UTF8.decode(body);
+}
 
 /** wreq-js 2.3.1 keeps session cookie jars in a cache with a 300 s idle
  *  timeout (`SessionManager::new`, `time_to_idle(Duration::from_secs(300))` in
@@ -58,6 +76,10 @@ export interface EngineSessionOptions {
 }
 
 export interface EngineSessionRequest {
+  /** Default GET. The warm-up visit is always a GET. */
+  method?: 'GET' | 'POST';
+  /** Request body, e.g. a urlencoded form for a POST. */
+  body?: string;
   headers?: Record<string, string>;
   signal?: AbortSignal;
   timeoutMs?: number;
@@ -190,21 +212,24 @@ export class EngineSession {
     const timeout = AbortSignal.timeout(req.timeoutMs ?? getConfig().fetchTimeoutMs);
     const combined = req.signal ? anySignal([req.signal, timeout]) : { signal: timeout, cleanup: () => {} };
     try {
+      const init = { method: req.method ?? 'GET', body: req.body, headers, signal: combined.signal };
+      if (shouldProxyHop(url)) return await this.plainFetch(url, init);
       let live: LiveSession;
       try {
         live = await raceAbort(this.current(combined.signal), combined.signal);
       } catch (err) {
         if (!(err instanceof TlsTierUnavailableError)) throw err;
-        return await this.plainFetch(url, headers, combined.signal);
+        return await this.plainFetch(url, init);
       }
       live.lastUsedAt = Date.now();
-      const resp = await live.session.fetch(url, { headers, signal: combined.signal });
+      const resp = await live.session.fetch(url, init);
       engineTransports.set(this.opts.engine, 'session');
+      const respHeaders = headersToRecord(resp.headers);
       return {
         status: resp.status,
         url: resp.url ?? url,
-        headers: headersToRecord(resp.headers),
-        text: await raceAbort(resp.text(), combined.signal),
+        headers: respHeaders,
+        text: await raceAbort(readEngineBody(resp, respHeaders['content-length']), combined.signal),
         transport: 'session',
       };
     } finally {
@@ -247,7 +272,7 @@ export class EngineSession {
       }
       if (this.live) return this.current(signal);
     }
-    const minting = this.mint(signal);
+    const minting = this.mint();
     this.live = minting;
     minting.catch(() => {
       if (this.live === minting) this.live = null;
@@ -257,7 +282,11 @@ export class EngineSession {
     return this.live === minting ? fresh : this.current(signal);
   }
 
-  private async mint(signal: AbortSignal): Promise<LiveSession> {
+  /** Shared by every caller waiting on it, so it runs under its own time bound,
+   *  not the deadline of whichever caller happened to start it. Each caller
+   *  still stops waiting at its own signal (see fetch()). */
+  private async mint(): Promise<LiveSession> {
+    const signal = AbortSignal.timeout(getConfig().fetchTimeoutMs);
     const backend = await loadBackend();
     if (!backend.createSession) {
       throw new TlsTierUnavailableError(new Error('wreq-js: no createSession export'));
@@ -268,7 +297,7 @@ export class EngineSession {
     if (this.opts.warmupUrl) {
       try {
         const warm = await session.fetch(this.opts.warmupUrl, { headers: neutralHeaders(this.opts.headers), signal });
-        await raceAbort(warm.text(), signal);
+        await raceAbort(readEngineBody(warm, headersToRecord(warm.headers)['content-length']), signal);
         // A refused warm-up set no usable cookies: fail this mint so the next request retries.
         if (warm.status < 200 || warm.status >= 400) {
           throw new Error(`engine session warm-up returned HTTP ${warm.status}`);
@@ -281,16 +310,19 @@ export class EngineSession {
     return live;
   }
 
-  private async plainFetch(url: string, headers: Record<string, string>, signal: AbortSignal): Promise<EngineSessionResponse> {
+  private async plainFetch(
+    url: string,
+    { headers, ...init }: { method: string; body?: string; headers: Record<string, string>; signal: AbortSignal },
+  ): Promise<EngineSessionResponse> {
     if (getEngineTransport(this.opts.engine) !== 'degraded') {
-      log.warn('engine session tier unavailable; using a plain request', { engine: this.opts.engine });
+      log.warn('engine session tier unavailable or proxied; using a plain request', { engine: this.opts.engine });
     }
     engineTransports.set(this.opts.engine, 'degraded');
-    const resp = await fetch(url, { headers: { ...headers, 'User-Agent': this.fallbackUserAgent }, signal });
+    const resp = await fetch(url, { ...init, headers: { ...headers, 'User-Agent': this.fallbackUserAgent } });
     const out: Record<string, string> = {};
     resp.headers.forEach((v, k) => {
       out[k] = v;
     });
-    return { status: resp.status, url: resp.url || url, headers: out, text: await resp.text(), transport: 'plain' };
+    return { status: resp.status, url: resp.url || url, headers: out, text: await readEngineBody(resp, out['content-length']), transport: 'plain' };
   }
 }
