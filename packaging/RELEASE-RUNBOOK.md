@@ -28,6 +28,18 @@ and the Docker build both point at the published artifact).
   (`scripts/verify-channel-binary.sh`) must include a skills-touching smoke
   (`wigolo skills list`) to catch a silently empty snapshot.
 
+## 0.7. Search time limits (pre-publish)
+
+- On the release commit, run the `search-qa` set on a developer machine and check
+  its report: `npm run build && npm run referee -- --set search-qa`, then
+  `npm run referee:limits -- benchmarks/referee/runs/RUN_ID`.
+- Start the manual Referee workflow on the release branch with `set=search-qa`,
+  `version=` (empty) and `os=all`. Its "Check limits" step prints each machine's
+  median and p95 search time beside the limit, and fails that machine's job when
+  one is over.
+- Exit 1 means a search time is over its limit. Find the cause before publishing;
+  never raise a limit to pass it (limits live in `benchmarks/referee/gates.ts`).
+
 ## 1. npm publish (source of truth)
 
 - Handled by existing CI on the release tag (`make release-tag`). No manual

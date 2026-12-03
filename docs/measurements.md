@@ -309,11 +309,25 @@ The tolerances were measured on two kinds of machine only: an Apple silicon Mac 
 
 **Limits.** A tolerance comes from two runs, not from many, so a change just outside it can still be noise, and a real change inside it is hidden. The committed 0.3.5 reports, recorded two days earlier, differ from the 2026-12-02 runs by more than the tolerance in places: CI Ubuntu `search-qa` passed 99 against 94 and found 15 against 3, CI Windows `off-topic` passed 29 against 26, and the developer Mac `runtime` passed 3 against 4 (its search step got no results). A compare against those reports can exit 1 with no change in wigolo, so read such a change before calling it a regression. The `searchqa.found` tolerance is wide: while search engines answer different machines differently, compare cannot tell a drop of up to 11 found questions from noise, so a compare that exits 0 does not show that found did not drop; read the `searchqa.found` delta. Two runs of the same build also differ in their timings, and compare marks those changes too. Read a change against the limits of that number before calling it a regression. It does not check that the two reports come from the same machine.
 
+## Search time limits
+
+**What it does.** Checks one report against fixed ceilings, with no second report. Today only the `search-qa` set has limits: its median search time (`searchqa.medianMs`) must be 3,000 ms or less, and its p95 (`searchqa.p95Ms`) 8,000 ms or less.
+
+```bash
+npm run referee:limits -- benchmarks/referee/runs/RUN_ID
+```
+
+It prints each number beside its limit and exits 1 when one is over, or missing. A report where every search failed has no search time, so it fails. A set with no limits exits 0 and says so. A missing or unreadable report exits 2. The manual CI workflow runs it after every set, on every machine, and prints the result in the log and the job summary. The release runbook runs it before each release.
+
+**Why fixed limits, not a tolerance.** Two runs of one build on one machine differ more in their search times than in their counts. On CI Ubuntu, 33 `search-qa` runs of `main` between 2026-12-02 and 2026-12-04 had medians of 1,174 to 1,957 ms, except one, and p95s of 1,424 to 3,855 ms. Two runs of the same build were up to 745 ms apart on the median and 2,147 ms apart on p95. A compare against the previous release would fail on that spread alone. The limits sit above it: the slowest normal median is 1,043 ms under 3,000, and the slowest p95 is 4,145 ms under 8,000.
+
+**Limits.** One of those 33 runs failed the median limit: 3,802 ms, p95 3,855 ms. In that run one search engine answered no search, and every search waited until that engine's deadline. So the check failed 1 run in 33 on `main`. Those searches really were slower; the check cannot tell a slow engine on the day from a slower wigolo, so read which engines timed out (each trace carries `engine_warnings`) before calling a failure a regression. CI macOS runs closer to the limit than Ubuntu: three runs of `main` had medians of 2,061 to 2,353 ms.
+
 ## The manual CI workflow
 
 The repository has a manual CI workflow named Referee ([`.github/workflows/search-benchmark.yml`](../.github/workflows/search-benchmark.yml)). It runs one referee set against one published version on the CI machines. It runs only when started by hand, not on push or on a schedule.
 
-Inputs: `set` (any set name above, or `surface`), `version` (a published version such as `0.3.4`; empty runs the checked-out source) and `os` (`all`, `ubuntu`, `macos` or `windows`). Each machine's job has a 120-minute limit.
+Inputs: `set` (any set name above, or `surface`), `version` (a published version such as `0.3.4`; empty runs the checked-out source) and `os` (`all`, `ubuntu`, `macos` or `windows`). Each machine's job has a 120-minute limit. After the set, each job checks the report against the [search time limits](#search-time-limits) and fails when a number is over.
 
 ```bash
 gh workflow run search-benchmark.yml -f set=toy -f version=0.3.4 -f os=ubuntu

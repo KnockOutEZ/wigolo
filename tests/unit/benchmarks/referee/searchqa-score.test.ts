@@ -310,6 +310,13 @@ describe('search-qa scorer', () => {
     });
   });
 
+  it('reports no search time when every search failed, rather than a median of 0 ms that the time limit would pass', () => {
+    const s = searchQaScorer.summarize([{ outcome: 'failed', durationMs: 99999, trace: trace(null, 1) }]);
+    expect(s['searchqa.failed']).toBe(1);
+    expect(s).not.toHaveProperty(['searchqa.medianMs']);
+    expect(s).not.toHaveProperty(['searchqa.p95Ms']);
+  });
+
   it('gates the snippet count higher-better and leaves the page upper bound and the rest ungated', () => {
     expect(METRICS['summary.searchqa.found']).toMatchObject({ direction: 'higher-better', gate: true, tolerance: { amount: 11 } });
     for (const k of ['foundUpperBound', 'notFound', 'failed', 'noResults', 'engineWarnings', 'medianMs', 'p95Ms']) {

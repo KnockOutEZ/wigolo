@@ -42,6 +42,26 @@ const TASKS: SetTolerance = {
   },
 };
 
+/** A ceiling one report must stay under on its own, unlike a tolerance, which compares two reports. */
+export interface Limit {
+  max: number;
+  source: string;
+}
+
+/** Ceilings per set, keyed like METRICS. A number above its limit, or missing, makes `referee:limits` exit 1. */
+export const LIMITS: Record<string, Record<string, Limit>> = {
+  'search-qa': {
+    'summary.searchqa.medianMs': {
+      max: 3000,
+      source: 'Phase 1 target. main on CI Ubuntu, 32 of 33 runs: 1,174-1,957 ms, same-build runs up to 745 ms apart',
+    },
+    'summary.searchqa.p95Ms': {
+      max: 8000,
+      source: 'Phase 1 target. main on CI Ubuntu, 33 runs: 1,424-3,855 ms, same-build runs up to 2,147 ms apart',
+    },
+  },
+};
+
 /** Keyed by dotted path into the report. Adding a metric later is one line. */
 export const METRICS: Record<string, MetricRule> = {
   'summary.passed': { direction: 'higher-better', gate: true, tolerance: TASKS },
