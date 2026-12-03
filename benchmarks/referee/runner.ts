@@ -32,6 +32,8 @@ export interface TaskProcess { pgid: number; started: string }
  * A task is its own group plus every descendant, because a browser engine starts in a group of its own.
  * `known` carries the previous sample, so a descendant orphaned since then is still counted; it is kept only while
  * its pid has the same group and start time, so a reused pid of an unrelated process is not.
+ * The task's group id cannot be reused while any member of the group lives, so the group is still the task's as long
+ * as a member already seen is present. Once it has emptied, a new group with that id belongs to someone else.
  */
 export function taskProcesses(psOutput: string, rootPid: number, known: ReadonlyMap<number, TaskProcess> = new Map()): { pids: Map<number, TaskProcess>; rssKb: number } {
   const rows: Array<{ pid: number; ppid: number; rss: number } & TaskProcess> = [];
@@ -39,12 +41,14 @@ export function taskProcesses(psOutput: string, rootPid: number, known: Readonly
     const m = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\S.*?)\s*$/.exec(line);
     if (m) rows.push({ pid: Number(m[1]), ppid: Number(m[2]), pgid: Number(m[3]), rss: Number(m[4]), started: m[5] });
   }
+  const same = (r: (typeof rows)[number]): boolean => {
+    const was = known.get(r.pid);
+    return was?.pgid === r.pgid && was.started === r.started;
+  };
+  const ownGroup = known.size === 0 || rows.some((r) => r.pgid === rootPid && same(r));
   const pids = new Map<number, TaskProcess>();
   const add = (r: (typeof rows)[number]): void => { pids.set(r.pid, { pgid: r.pgid, started: r.started }); };
-  for (const r of rows) {
-    const was = known.get(r.pid);
-    if (r.pid === rootPid || r.pgid === rootPid || (was?.pgid === r.pgid && was.started === r.started)) add(r);
-  }
+  for (const r of rows) if (same(r) || (ownGroup && r.pgid === rootPid)) add(r);
   for (let grew = true; grew; ) {
     grew = false;
     for (const r of rows) if (!pids.has(r.pid) && pids.has(r.ppid)) { add(r); grew = true; }
@@ -198,10 +202,15 @@ function runTask(buildDir: string, runDir: string, taskId: string, args: string[
       // Look again just before signalling, so the kill reaches descendants started since the last sample and skips any
       // pid that has since been reused.
       let now = tree;
+      let looked = false;
       if (tracked) {
-        try { now = taskProcesses(execFileSync('ps', PS_ARGS, { encoding: 'utf8', maxBuffer: 16 << 20 }), root, tree).pids; } catch { /* keep the last sample */ }
+        try {
+          now = taskProcesses(execFileSync('ps', PS_ARGS, { encoding: 'utf8', maxBuffer: 16 << 20 }), root, tree).pids;
+          looked = true;
+        } catch { /* keep the last sample */ }
       }
-      killGroup(child);
+      // Without a fresh look (Windows, or no `ps`) the group is signalled as before; with one, only while it is still ours.
+      if (!looked || [...now.values()].some((p) => p.pgid === root)) killGroup(child);
       for (const [pid, p] of now) {
         if (p.pgid === root) continue;
         try { process.kill(pid === p.pgid ? -pid : pid, 'SIGKILL'); } catch { /* already gone */ }
