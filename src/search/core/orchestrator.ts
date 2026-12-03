@@ -95,6 +95,8 @@ const ENGINE_POOL_SOFT_DEADLINE_MS = 3_500;
 // perma-failing engine's straggler cost on every call while a healthy or
 // transiently-slow engine keeps the full pool deadline. Generic + data-driven.
 const ENGINE_POOL_CHRONIC_SOFT_DEADLINE_MS = 1_200;
+// A last-resort engine starts a browser, so it gets its own, longer wait.
+const LAST_RESORT_SOFT_DEADLINE_MS = 16_000;
 // A non-general vertical returning fewer than this after fusion is starved:
 // its engine pool is too thin for the query. We backfill from the general
 // pool rather than shipping a near-empty set.
@@ -453,6 +455,10 @@ export async function runV1Search(
     }
   }
 
+  // Last-resort engines wait until the rest of the search has failed.
+  const lastResortEntries = entries.filter((e) => e.lastResort === true);
+  entries = entries.filter((e) => e.lastResort !== true);
+
   const options: SearchEngineOptions = {
     maxResults: input.maxResults ?? DEFAULT_MAX_RESULTS,
     timeoutMs: input.timeoutMs ?? DEFAULT_TIMEOUT_MS,
@@ -769,10 +775,11 @@ export async function runV1Search(
     vertical !== 'images' &&
     !opts._isFallback
   ) {
-    const generalEntries =
+    const generalEntries = (
       engineAllowlist && engineAllowlist.length > 0
         ? applyEngineAllowlist(getGeneralEngines(), engineAllowlist)
-        : withoutOptIn(getGeneralEngines());
+        : withoutOptIn(getGeneralEngines())
+    ).filter((e) => e.lastResort !== true);
     if (generalEntries.length > 0) {
       log.info('vertical starved below floor, backfilling from general', {
         from: vertical,
@@ -806,6 +813,35 @@ export async function runV1Search(
         degraded: true,
         reasons: [...reasons, 'starvation_redispatch'],
       };
+    }
+  }
+
+  // No engine in any wave gave a usable set: each failed, rested, timed out,
+  // came back empty or was dropped as off-topic. Ask the last-resort engines,
+  // under the same off-topic check.
+  const usedLastResort =
+    lastResortEntries.length > 0 && !allOutcomes.some((o) => o.ok && o.results.length > 0);
+  if (usedLastResort) {
+    log.info('no engine gave a usable set, running the last-resort lane', {
+      vertical,
+      engines: lastResortEntries.map((e) => e.engine.name),
+    });
+    allOutcomes.push(
+      ...(await runGuarded(lastResortEntries, primaryDispatchQuery, options, {
+        softDeadlineMs: LAST_RESORT_SOFT_DEADLINE_MS,
+      })),
+    );
+    wavedEntries.push(...lastResortEntries);
+    merged = scoreOutcomes(allOutcomes, wavedEntries);
+    merged = applyDomainFilters(merged, input.includeDomains, input.excludeDomains);
+    merged = applyFreshnessWindow(merged, effectiveFromDate, effectiveToDate);
+    if (exactPhrase) {
+      merged = merged.filter((r) => {
+        const key = canonKey(r.url);
+        if (urlExactMatchHit.has(key)) return true;
+        const hay = `${r.title} ${r.snippet}`.toLowerCase();
+        return hay.includes(exactPhrase);
+      });
     }
   }
 
@@ -859,6 +895,14 @@ export async function runV1Search(
       reasons: reasons.includes('thin_pool') ? reasons : [...reasons, 'thin_pool'],
     };
   }
+  if (usedLastResort) {
+    poolDegraded = {
+      healthy: allOutcomes.filter((o) => o.ok && o.results.length > 0).length,
+      total: allOutcomes.length,
+      degraded: true,
+      reasons: [...(poolDegraded?.reasons ?? []), 'last_resort'],
+    };
+  }
   if (results.length > 0) {
     const maxFinal = Math.max(...results.map((r) => r.relevance_score));
     // Skip the stretch-to-1.0 only on a COLLAPSED pool whose top pre-normalised
@@ -867,7 +911,9 @@ export async function runV1Search(
     // A benign starvation-redispatch degrade still normalises — it recovered
     // real recall and its results must not be starved below the score floor. A
     // healthy pool, or a confident-collapsed top, also still normalises.
-    const skipStretch = poolCollapsed && maxFinal < RANK_DEGRADED_CONFIDENCE_FLOOR;
+    // A last-resort set is not a burst survivor: it passed the off-topic check
+    // as a whole engine answer, so it normalises like a healthy pool.
+    const skipStretch = poolCollapsed && !usedLastResort && maxFinal < RANK_DEGRADED_CONFIDENCE_FLOOR;
     if (maxFinal > 0 && !skipStretch) {
       results = results.map((r) => ({ ...r, relevance_score: r.relevance_score / maxFinal }));
     }

@@ -83,19 +83,22 @@ function parseDateFromSnippet(snippet: string): string | undefined {
   return undefined;
 }
 
+/** The measured on-topic shape: English UI, form=QBRE, and no market or
+ * result-count parameter. A United States country is that same shape. */
+export function bingSearchUrl(query: string, country?: string): string {
+  const params = new URLSearchParams({ q: query, setlang: 'en', form: 'QBRE' });
+  const cc = country?.toLowerCase();
+  if (cc && cc !== 'us') params.set('cc', cc);
+  return `https://www.bing.com/search?${params}`;
+}
+
 export class BingEngine implements SearchEngine {
   name = 'bing';
 
   async search(query: string, options: SearchEngineOptions = {}): Promise<RawSearchResult[]> {
     const timeoutMs = options.timeoutMs ?? 10000;
     const maxResults = options.maxResults ?? 10;
-
-    // The measured on-topic shape: English UI, form=QBRE, and no market or
-    // result-count parameter. A United States country is that same shape.
-    const params = new URLSearchParams({ q: query, setlang: 'en', form: 'QBRE' });
-    const country = options.country?.toLowerCase();
-    if (country && country !== 'us') params.set('cc', country);
-    const url = `https://www.bing.com/search?${params}`;
+    const url = bingSearchUrl(query, options.country);
 
     log.debug('scraping bing', { query });
 

@@ -66,6 +66,9 @@ export interface EngineEntry {
    * default dispatch only adds latency. Generic — the dispatch logic never
    * inspects an engine name; the roster decides via this flag. */
   optIn?: boolean;
+  /** When true, the engine is dispatched only after every other engine in the
+   * search failed, rested or gave no usable set. Never part of a first wave. */
+  lastResort?: boolean;
 }
 
 export interface EngineOutcome {

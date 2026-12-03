@@ -1,0 +1,182 @@
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import type { RawSearchResult, SearchEngine } from '../../../../src/types.js';
+import { BreakerOpenError, type EngineEntry } from '../../../../src/search/core/engine-base.js';
+
+const roster: { general: EngineEntry[]; code: EngineEntry[] } = { general: [], code: [] };
+
+vi.mock('../../../../src/search/core/verticals/general.js', () => ({
+  getGeneralEngines: () => roster.general,
+  _resetGeneralEnginesForTest: () => {},
+}));
+vi.mock('../../../../src/search/core/verticals/code.js', () => ({
+  getCodeEngines: () => roster.code,
+  _resetCodeEnginesForTest: () => {},
+}));
+
+const { runV1Search } = await import('../../../../src/search/core/orchestrator.js');
+
+const QUERY = 'rust borrow checker lifetimes';
+
+function onTopic(engine: string): RawSearchResult[] {
+  return [1, 2, 3, 4].map((i) => ({
+    title: `Rust borrow checker lifetimes guide ${i}`,
+    url: `https://${engine}.example/rust-${i}`,
+    snippet: 'How the Rust borrow checker reasons about lifetimes.',
+    relevance_score: 1,
+    engine,
+  }));
+}
+
+function offTopic(engine: string): RawSearchResult[] {
+  return ['Best Buy deals', 'Weather today', 'Celebrity news', 'Cheap flights'].map((t, i) => ({
+    title: t,
+    url: `https://${engine}.example/other-${i}`,
+    snippet: `${t} and more.`,
+    relevance_score: 1,
+    engine,
+  }));
+}
+
+type Behaviour = 'ok' | 'fail' | 'rest' | 'off' | 'empty';
+
+function engine(name: string, behaviour: Behaviour): { entry: EngineEntry; spy: ReturnType<typeof vi.fn> } {
+  const spy = vi.fn(async (): Promise<RawSearchResult[]> => {
+    if (behaviour === 'fail') throw new Error(`${name} returned 403`);
+    if (behaviour === 'rest') throw new BreakerOpenError(name, 60_000, 'challenge');
+    if (behaviour === 'off') return offTopic(name);
+    if (behaviour === 'empty') return [];
+    return onTopic(name);
+  });
+  const e: SearchEngine = { name, search: spy };
+  return { entry: { engine: e, weight: 1, quality: 'medium' }, spy };
+}
+
+function lane(behaviour: Behaviour = 'ok'): { entry: EngineEntry; spy: ReturnType<typeof vi.fn> } {
+  const l = engine('bing_browser', behaviour);
+  return { entry: { ...l.entry, lastResort: true }, spy: l.spy };
+}
+
+beforeEach(() => {
+  roster.general = [];
+  roster.code = [];
+});
+
+describe('last-resort lane', () => {
+  it('runs when every direct engine failed, and its results are returned', async () => {
+    const l = lane();
+    roster.general = [engine('bing', 'fail').entry, engine('duckduckgo', 'fail').entry, l.entry];
+    const out = await runV1Search({ query: QUERY, category: 'general' });
+    expect(l.spy).toHaveBeenCalledTimes(1);
+    expect(out.results.length).toBeGreaterThan(0);
+    expect(out.results.every((r) => r.url.startsWith('https://bing_browser.example/'))).toBe(true);
+    expect(out.enginesUsed).toEqual(['bing_browser']);
+    expect(out.degraded).toBe(false);
+    // The response says the last-resort lane was used.
+    expect(out.pool_degraded?.reasons).toContain('last_resort');
+    expect(out.outcomes.map((o) => o.engine)).toEqual(['bing', 'duckduckgo', 'bing_browser']);
+  });
+
+  // Every direct engine being down marks the pool collapsed, which keeps a
+  // low-confidence survivor's scores unstretched so the score floor can drop
+  // it. The lane's set passed the off-topic check: it is scored like any
+  // healthy set, or the floor would cut it to one result.
+  it('scores the lane set like a healthy set', async () => {
+    const l = lane();
+    roster.general = [engine('bing', 'fail').entry, engine('duckduckgo', 'fail').entry, l.entry];
+    const out = await runV1Search({ query: QUERY, category: 'general' });
+    expect(out.pool_degraded?.reasons).toContain('pool_collapsed');
+    expect(out.results).toHaveLength(4);
+    expect(out.results[0].relevance_score).toBe(1);
+  });
+
+  it('runs when every direct engine is resting', async () => {
+    const l = lane();
+    roster.general = [engine('bing', 'rest').entry, engine('duckduckgo', 'rest').entry, l.entry];
+    const out = await runV1Search({ query: QUERY, category: 'general' });
+    expect(l.spy).toHaveBeenCalledTimes(1);
+    expect(out.enginesUsed).toEqual(['bing_browser']);
+  });
+
+  it('runs when the direct sets were all dropped as off-topic', async () => {
+    const l = lane();
+    roster.general = [engine('bing', 'off').entry, engine('duckduckgo', 'empty').entry, l.entry];
+    const out = await runV1Search({ query: QUERY, category: 'general' });
+    expect(l.spy).toHaveBeenCalledTimes(1);
+    expect(out.enginesUsed).toEqual(['bing_browser']);
+  });
+
+  // The lane is a last resort: never asked while a direct engine answers.
+  it.each<[Behaviour, Behaviour]>([
+    ['ok', 'fail'],
+    ['fail', 'ok'],
+    ['ok', 'rest'],
+    ['ok', 'off'],
+  ])('never runs while a direct engine is healthy (%s, %s)', async (a, b) => {
+    const l = lane();
+    roster.general = [engine('bing', a).entry, engine('duckduckgo', b).entry, l.entry];
+    const out = await runV1Search({ query: QUERY, category: 'general' });
+    expect(l.spy).not.toHaveBeenCalled();
+    expect(out.outcomes.some((o) => o.engine === 'bing_browser')).toBe(false);
+    expect(out.pool_degraded?.reasons ?? []).not.toContain('last_resort');
+  });
+
+  // The same off-topic check as every engine: a decoy set from the lane is
+  // dropped, not returned.
+  it('drops an off-topic set from the lane', async () => {
+    const l = lane('off');
+    roster.general = [engine('bing', 'fail').entry, l.entry];
+    const out = await runV1Search({ query: QUERY, category: 'general' });
+    expect(l.spy).toHaveBeenCalledTimes(1);
+    expect(out.results).toEqual([]);
+    expect(out.outcomes.find((o) => o.engine === 'bing_browser')?.offQuery).toBe(true);
+  });
+
+  it('reports the lane failure when it cannot run either', async () => {
+    const failing = engine('bing_browser', 'fail');
+    roster.general = [engine('bing', 'fail').entry, { ...failing.entry, lastResort: true }];
+    const out = await runV1Search({ query: QUERY, category: 'general' });
+    const o = out.outcomes.find((x) => x.engine === 'bing_browser');
+    expect(o?.ok).toBe(false);
+    expect(o?.error).toContain('403');
+    expect(out.degraded).toBe(true);
+  });
+
+  // A caller who picked engines gets only those.
+  it('does not run when the caller named other engines', async () => {
+    const l = lane();
+    roster.general = [engine('bing', 'fail').entry, engine('duckduckgo', 'fail').entry, l.entry];
+    await runV1Search({ query: QUERY, category: 'general', engineFilter: ['duckduckgo'] });
+    expect(l.spy).not.toHaveBeenCalled();
+  });
+
+  // A thin vertical that found a little is topped up from the general pool;
+  // that top-up is not a last resort and must not start a browser.
+  it('is not part of a starved vertical\'s top-up from the general pool', async () => {
+    const l = lane();
+    const one = engine('github-code', 'ok');
+    roster.code = [{ ...one.entry, engine: { name: 'github-code', search: async () => (await one.entry.engine.search('', {})).slice(0, 1) } }];
+    roster.general = [engine('bing', 'ok').entry, l.entry];
+    await runV1Search({ query: QUERY, category: 'code' });
+    expect(l.spy).not.toHaveBeenCalled();
+  });
+
+  it('is not part of the first wave', async () => {
+    const l = lane();
+    const bing = engine('bing', 'ok');
+    roster.general = [bing.entry, l.entry];
+    await runV1Search({ query: QUERY, category: 'general' });
+    expect(bing.spy).toHaveBeenCalledTimes(1);
+    expect(l.spy).not.toHaveBeenCalled();
+  });
+
+  // A vertical that comes back empty falls back to the general pool, and the
+  // lane runs there.
+  it('runs on the general fallback of a vertical that found nothing', async () => {
+    const l = lane();
+    roster.code = [engine('github-code', 'fail').entry];
+    roster.general = [engine('bing', 'fail').entry, l.entry];
+    const out = await runV1Search({ query: QUERY, category: 'code' });
+    expect(l.spy).toHaveBeenCalledTimes(1);
+    expect(out.enginesUsed).toEqual(['bing_browser']);
+  });
+});

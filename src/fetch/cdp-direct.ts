@@ -558,7 +558,7 @@ export function coherentIdentity(rawUserAgent: string, platform: NodeJS.Platform
 /** Open a real CDP transport against a launched browser's HTTP debug endpoint by
  *  discovering a page target and connecting via the optional CRI factory. This is
  *  the production `connectTransport` — tests inject their own. */
-async function defaultConnectTransport(
+export async function defaultConnectTransport(
   cdpUrl: string,
   signal?: AbortSignal,
 ): Promise<CdpTransport | null> {
@@ -629,7 +629,7 @@ function isIpLiteralHost(host: string): boolean {
  * exact leak), the rung REFUSES: `{ refuse: true }` makes the caller return null
  * and the fetch degrades to the normal browser tier, which does honour it.
  */
-function proxyArgFor(cfg: { useProxy: boolean; proxyUrl: string | null }):
+export function proxyArgFor(cfg: { useProxy: boolean; proxyUrl: string | null }):
   | { refuse: true }
   | { refuse: false; arg: string | null } {
   if (!cfg.useProxy || !cfg.proxyUrl) return { refuse: false, arg: null };
