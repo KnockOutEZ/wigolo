@@ -104,7 +104,7 @@ Searches the web and converts results to Documents.
 
 - `client` — `WigoloMcpClient` instance
 - `max_results` — default 5
-- `read` — how many top result pages wigolo reads, 0-3 (default 3). Each read page's Document holds up to 30,000 characters of the page text at `read: 1`, 24,975 at `read: 2` and 16,641 at `read: 3`, cut on a paragraph where it can and ended with `[... content truncated]` when the page is longer, so the read pages fit wigolo's 50,000-character page-text budget. The other Documents hold the result snippet. `0` reads no pages and returns snippets only.
+- `read` — how many top result pages wigolo reads, 0-3 (default 3). Each read page's Document holds up to 24,975 characters of the page text at `read: 2` and 16,641 at `read: 3`, cut on a paragraph where it can and ended with `[... content truncated]` when the page is longer, so the read pages fit wigolo's 50,000-character page-text budget. At `read: 1` the Document holds the first 30,000 characters wigolo reads of any page; a longer page is cut there with no marker. The other Documents hold the result snippet. `0` reads no pages and returns snippets only.
 - Document metadata — `content` is `"page"` for a Document that holds page text and `"snippet"` for one that holds the result snippet. wigolo's flags come through when set: `fetch_failed` (the page could not be read; with the default search backend, on a timeout the snippet stands in and `content_from_snippet` is `true`) and `content_truncated` (the page text was cut, or dropped, by the page-text budget).
 - `include_domains` / `exclude_domains` — domain filters
 - `category` — "general", "code", "docs", "news", "papers"
