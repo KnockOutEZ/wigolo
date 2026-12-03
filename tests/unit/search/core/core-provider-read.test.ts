@@ -734,6 +734,91 @@ describe('read on a cached row', () => {
     expect(withText(r.data.results)).toEqual([URLS[1], URLS[2]]);
   });
 
+  // WHY: the size limits a call sets shape the page text stored in the row.
+  // A capped call served from a row an uncapped call wrote got whole pages
+  // (the 30,000 + 20,000 split read callers cap to avoid), and an uncapped
+  // call served from a capped row got cut pages. Each call must get pages cut
+  // to its own limits.
+  describe('page text follows the size limits of the call served', () => {
+    const LONG_BODY = Array.from(
+      { length: 120 },
+      (_, i) => `<p>${PAGE_TEXT} Paragraph ${i} carries prose so the page is long enough to cut.</p>`,
+    ).join('');
+    const longRouter = () => ({
+      fetch: vi.fn((url: string) =>
+        Promise.resolve({ ...page(url), html: `<html><head><title>T</title></head><body><article><h1>T</h1>${LONG_BODY}</article></body></html>` }),
+      ),
+      prewarmBrowser: vi.fn(async () => {}),
+    });
+    const pageLengths = (items: SearchResultItem[]) => items.slice(0, 2).map((r) => r.markdown_content?.length ?? 0);
+
+    it.each([
+      ['max_content_chars', { max_content_chars: 2000 }],
+      ['content_max_chars', { content_max_chars: 2000 }],
+      ['max_total_chars', { max_total_chars: 4000 }],
+    ] as const)('a call with %s is not served the uncut pages of an earlier call', async (_name, limit) => {
+      const router = longRouter();
+      const query = { query: `cut pages ${_name}`, read: 2, include_full_markdown: true };
+
+      const uncut = await new CoreSearchProvider().search(query, { router } as never);
+      expect(uncut.ok).toBe(true);
+      if (!uncut.ok) return;
+      for (const n of pageLengths(uncut.data.results)) expect(n).toBeGreaterThan(5000);
+
+      const cut = await new CoreSearchProvider().search({ ...query, ...limit }, { router } as never);
+      expect(cut.ok).toBe(true);
+      if (!cut.ok) return;
+      expect(cut.data.results[0].cached).toBeUndefined();
+      const lengths = pageLengths(cut.data.results);
+      expect(lengths[0]).toBeGreaterThan(0);
+      // A 4,000 budget is used up by the first long page.
+      if ('max_total_chars' in limit) expect(lengths[0] + lengths[1]).toBeLessThanOrEqual(4000);
+      else for (const n of lengths) expect(n).toBeLessThanOrEqual(2000 + '\n\n[... content truncated]'.length);
+
+      // The capped row must not serve the uncapped call either.
+      const again = await new CoreSearchProvider().search(query, { router } as never);
+      expect(again.ok).toBe(true);
+      if (!again.ok) return;
+      expect(again.data.results[0].cached).toBe(true);
+      expect(pageLengths(again.data.results)).toEqual(pageLengths(uncut.data.results));
+    });
+
+    // WHY: a call that reads no pages returns no page text, so its limits
+    // change nothing it gets back and must not cost it the cached row.
+    it('a call that reads no pages is served from the cache whatever its limits', async () => {
+      const router = longRouter();
+      await new CoreSearchProvider().search({ query: 'cut pages no read', read: 2, include_full_markdown: true }, { router } as never);
+
+      const r = await new CoreSearchProvider().search(
+        { query: 'cut pages no read', read: 0, max_content_chars: 2000, content_max_chars: 2000, max_total_chars: 4000 },
+        { router } as never,
+      );
+      expect(r.ok).toBe(true);
+      if (!r.ok) return;
+      expect(runV1Search).toHaveBeenCalledTimes(1);
+      expect(r.data.results[0].cached).toBe(true);
+      expect(r.data.results.every((x) => x.markdown_content === undefined)).toBe(true);
+    });
+
+    it('a repeat call with the same limit is served from the cache', async () => {
+      const router = longRouter();
+      const query = { query: 'cut pages repeat', read: 2, include_full_markdown: true, max_content_chars: 2000 };
+
+      const first = await new CoreSearchProvider().search(query, { router } as never);
+      const second = await new CoreSearchProvider().search(query, { router } as never);
+      expect(first.ok && second.ok).toBe(true);
+      if (!first.ok || !second.ok) return;
+      expect(router.fetch).toHaveBeenCalledTimes(2);
+      expect(runV1Search).toHaveBeenCalledTimes(1);
+      expect(second.data.results[0].cached).toBe(true);
+      expect(pageLengths(second.data.results)).toEqual(pageLengths(first.data.results));
+      for (const n of pageLengths(second.data.results)) {
+        expect(n).toBeGreaterThan(0);
+        expect(n).toBeLessThanOrEqual(2000 + '\n\n[... content truncated]'.length);
+      }
+    });
+  });
+
   it('returns page text for no more than read pages', async () => {
     cacheSearchResults(
       key('cached five texts'),

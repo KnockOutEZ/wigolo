@@ -228,6 +228,23 @@ export function isOffQuerySet(query: string, results: RawSearchResult[]): boolea
   return relevant / results.length < MIN_RELEVANT_SHARE;
 }
 
+/** Stricter reading than {@link isOffQuerySet}: at least 2 of the top 3 results
+ * carry at least half of the query's terms, and never fewer than two of them
+ * when the query has two or more, in their title or URL. A set matched on one
+ * query word fails it. */
+export function isStrictOnTopicSet(query: string, results: RawSearchResult[]): boolean {
+  if (results.length < MIN_SET_SIZE) return false;
+  const tokens = queryTokens(query);
+  if (tokens.length === 0) return false;
+  const need = tokens.length === 1 ? 1 : Math.max(2, Math.ceil(tokens.length / 2));
+  const carries = (r: RawSearchResult) => {
+    const t = `${normalise(r.title ?? '')} ${urlText(r)}`;
+    const words = new Set(t.split(SPLIT_RE));
+    return tokens.filter((tok) => tokenPresent(tok, t, words)).length >= need;
+  };
+  return results.slice(0, 3).filter(carries).length >= 2;
+}
+
 export function guardOffQuery(query: string, outcomes: EngineOutcome[]): EngineOutcome[] {
   return outcomes.map((o) =>
     o.ok && isOffQuerySet(query, o.results)

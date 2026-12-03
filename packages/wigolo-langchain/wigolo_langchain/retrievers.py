@@ -16,6 +16,24 @@ from wigolo_langchain.types import INCLUDE_CONTENT_REMOVED
 
 logger = logging.getLogger(__name__)
 
+# wigolo cuts each read page to 30,000 characters and shares 50,000 characters
+# of page text across the pages it reads. The cap leaves room for the
+# 25-character marker a cut page ends with, so every read page fits the budget
+# and a long first page cannot starve the others.
+_SERVER_PAGE_MAX_CHARS = 30_000
+_SERVER_TOTAL_MAX_CHARS = 50_000
+_TRUNC_MARKER_CHARS = 25
+
+
+def page_text_max_chars(read: int) -> int:
+    """Per-page cap on page text for a search that reads `read` pages."""
+    return min(_SERVER_PAGE_MAX_CHARS, _SERVER_TOTAL_MAX_CHARS // read - _TRUNC_MARKER_CHARS)
+
+
+# Flags wigolo sets on a result whose page text was cut, not read, or
+# replaced by the snippet.
+_PAGE_FLAGS = ("content_truncated", "fetch_failed", "content_from_snippet")
+
 
 class WigoloSearchRetriever(BaseRetriever):
     """Retriever that uses wigolo's search tool to find relevant documents.
@@ -28,7 +46,7 @@ class WigoloSearchRetriever(BaseRetriever):
     max_results: int = Field(default=5, description="Maximum search results")
     read: int = Field(
         default=3, ge=0, le=3, strict=True,
-        description="How many top result pages wigolo reads for evidence, 0-3 (0 reads none); Documents hold snippets either way (#858)",
+        description="How many top result pages wigolo reads, 0-3; their Documents hold page text, the rest snippets (0 reads none)",
     )
     include_domains: Optional[list[str]] = Field(default=None, description="Domain whitelist")
     exclude_domains: Optional[list[str]] = Field(default=None, description="Domain blacklist")
@@ -79,6 +97,10 @@ class WigoloSearchRetriever(BaseRetriever):
             "max_results": self.max_results,
             "read": self.read,
         }
+        # wigolo returns the text of the pages it read only when asked for it.
+        if self.read > 0:
+            search_params["include_full_markdown"] = True
+            search_params["max_content_chars"] = page_text_max_chars(self.read)
 
         if self.include_domains:
             search_params["include_domains"] = self.include_domains
@@ -105,15 +127,20 @@ class WigoloSearchRetriever(BaseRetriever):
 
         documents: list[Document] = []
         for result in results:
-            page_content = result.get("markdown_content") or result.get("snippet", "")
+            page_text = result.get("markdown_content")
+            page_content = page_text or result.get("snippet", "")
             metadata = {
                 "title": result.get("title", ""),
                 "url": result.get("url", ""),
                 "relevance_score": result.get("relevance_score", 0.0),
                 "source": "wigolo",
+                "content": "page" if page_text and not result.get("content_from_snippet") else "snippet",
             }
             if result.get("snippet"):
                 metadata["snippet"] = result["snippet"]
+            for flag in _PAGE_FLAGS:
+                if result.get(flag):
+                    metadata[flag] = result[flag]
 
             documents.append(Document(page_content=page_content, metadata=metadata))
 
