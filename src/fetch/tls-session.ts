@@ -17,11 +17,24 @@ import { getConfig } from '../config.js';
 import { createLogger } from '../logger.js';
 import { anySignal } from '../util/abort.js';
 import { shouldProxyHop } from './proxy-dispatcher.js';
+import { readCapped, type CappableResponse } from './read-capped.js';
 import { TlsTierUnavailableError, headersToRecord, loadBackend, type WreqSession } from './tls-tier.js';
 
 const log = createLogger('fetch');
 
 const DEFAULT_LIFETIME_MS = 30 * 60_000;
+
+/** Largest engine response body read, in decoded bytes. A results page is well under 1 MB. */
+export const ENGINE_MAX_RESPONSE_BYTES = 5 * 1024 * 1024;
+
+// Decodes as `Response.text()` does: UTF-8, byte-order mark dropped.
+const UTF8 = new TextDecoder();
+
+/** The body as text. Throws ResponseTooLargeError past ENGINE_MAX_RESPONSE_BYTES. */
+async function readEngineBody(resp: CappableResponse, headers: Record<string, string>): Promise<string> {
+  const body = await readCapped(resp, ENGINE_MAX_RESPONSE_BYTES, { contentLength: headers['content-length'] });
+  return UTF8.decode(body);
+}
 
 /** wreq-js 2.3.1 keeps session cookie jars in a cache with a 300 s idle
  *  timeout (`SessionManager::new`, `time_to_idle(Duration::from_secs(300))` in
@@ -208,11 +221,12 @@ export class EngineSession {
       live.lastUsedAt = Date.now();
       const resp = await live.session.fetch(url, init);
       engineTransports.set(this.opts.engine, 'session');
+      const respHeaders = headersToRecord(resp.headers);
       return {
         status: resp.status,
         url: resp.url ?? url,
-        headers: headersToRecord(resp.headers),
-        text: await raceAbort(resp.text(), combined.signal),
+        headers: respHeaders,
+        text: await raceAbort(readEngineBody(resp, respHeaders), combined.signal),
         transport: 'session',
       };
     } finally {
@@ -280,7 +294,7 @@ export class EngineSession {
     if (this.opts.warmupUrl) {
       try {
         const warm = await session.fetch(this.opts.warmupUrl, { headers: neutralHeaders(this.opts.headers), signal });
-        await raceAbort(warm.text(), signal);
+        await raceAbort(readEngineBody(warm, headersToRecord(warm.headers)), signal);
         // A refused warm-up set no usable cookies: fail this mint so the next request retries.
         if (warm.status < 200 || warm.status >= 400) {
           throw new Error(`engine session warm-up returned HTTP ${warm.status}`);
@@ -306,6 +320,6 @@ export class EngineSession {
     resp.headers.forEach((v, k) => {
       out[k] = v;
     });
-    return { status: resp.status, url: resp.url || url, headers: out, text: await resp.text(), transport: 'plain' };
+    return { status: resp.status, url: resp.url || url, headers: out, text: await readEngineBody(resp, out), transport: 'plain' };
   }
 }

@@ -342,7 +342,9 @@ describe('EngineSession waiting and teardown', () => {
             status: 200,
             url,
             headers: { entries: () => [] as Iterable<[string, string]> },
-            text: () => (opts.hangBody && url !== HOME ? new Promise<string>(() => {}) : Promise.resolve(`s${no}`)),
+            body: opts.hangBody && url !== HOME
+              ? new ReadableStream<Uint8Array>({ pull: () => new Promise<void>(() => {}) })
+              : new Response(`s${no}`).body,
           };
         },
         close: async () => { closed.push(no); },
@@ -394,7 +396,7 @@ describe('EngineSession waiting and teardown', () => {
               void gate.then(resolve);
             });
           }
-          return { status: 200, url, headers: { entries: () => [] as Iterable<[string, string]> }, text: async () => `s${no}` };
+          return { status: 200, url, headers: { entries: () => [] as Iterable<[string, string]> }, body: new Response(`s${no}`).body };
         },
         close: async () => {},
       };
