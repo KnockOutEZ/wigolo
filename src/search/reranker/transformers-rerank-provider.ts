@@ -12,6 +12,7 @@ import type {
 import { createLogger } from '../../logger.js';
 import { getConfig } from '../../config.js';
 import { withDownloadLimit } from '../../fetch/body-flow.js';
+import { markNativeSessionCreated } from '../../util/native-exit.js';
 
 const log = createLogger('reranker');
 
@@ -89,6 +90,7 @@ export class TransformersRerankProvider implements RerankProvider {
       AutoModelForSequenceClassification.from_pretrained(this.modelId),
     ]))
       .then(([tokenizer, model]) => {
+        markNativeSessionCreated();
         this.tokenizer = tokenizer;
         this.model = model;
         return { tokenizer, model };

@@ -1,0 +1,130 @@
+// Stopping a server with SIGTERM must end with exit code 0, promptly.
+//
+// On macOS, forcing the process out with process.exit() once a native inference
+// session exists aborts with
+//   libc++abi: ... mutex lock failed: Invalid argument
+// and the process dies on SIGABRT (exit 134), so a supervisor sees a crash on
+// every normal stop. With a session, the servers now release their handles and
+// let the event loop drain; the fixture prints DRAINED only on that path, so the
+// path is checked on every OS, not only where the abort shows.
+//
+// Without a session the servers still exit at once: draining would let work in
+// flight (a first-run model download) hold the stop open for the grace period.
+//
+// Needs the built dist (`npm run build`). The reranker model is copied from
+// ~/.wigolo/transformers when present, otherwise downloaded on first load.
+
+import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { spawn } from 'node:child_process';
+import { cpSync, existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { createServer } from 'node:net';
+import { homedir, tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+const projectRoot = join(import.meta.dirname, '..', '..');
+const distDir = join(projectRoot, 'dist');
+const fixture = join(import.meta.dirname, 'fixtures', 'signal-exit-server.mjs');
+const cachedModels = join(homedir(), '.wigolo', 'transformers');
+
+// A clean stop measures ~20 ms. The limit sits below the 2 s search-engine
+// bootstrap wait in shutdown, whose timer once held the loop open after the
+// wait was over, and far below the 10 s grace period.
+const EXIT_LIMIT_MS = 1500;
+
+interface StopResult {
+  code: number | null;
+  signal: NodeJS.Signals | null;
+  stopMs: number;
+  ranked: string[];
+  drained: boolean;
+  stderr: string;
+}
+
+function freePort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const srv = createServer();
+    srv.once('error', reject);
+    srv.listen(0, '127.0.0.1', () => {
+      const addr = srv.address();
+      const port = typeof addr === 'object' && addr ? addr.port : 0;
+      srv.close(() => resolve(port));
+    });
+  });
+}
+
+async function runAndStop(dataDir: string, mode: 'mcp' | 'serve', load: 'rerank' | 'busy'): Promise<StopResult> {
+  const port = String(await freePort());
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [fixture, distDir, mode, port, load], {
+      env: { ...process.env, WIGOLO_DATA_DIR: dataDir, LOG_LEVEL: 'warn', WIGOLO_API_TOKEN: 'signal-exit-test' },
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
+    let stderr = '';
+    let ranked: string[] = [];
+    let signalledAt = 0;
+    const hardKill = setTimeout(() => child.kill('SIGKILL'), 170_000);
+    child.stdout.resume();
+    child.stderr.on('data', (chunk: Buffer) => {
+      stderr += chunk.toString();
+      const ready = /READY (\[.*\])/.exec(stderr);
+      const listening = mode === 'mcp' || stderr.includes('Daemon running at');
+      if (ready && listening && !signalledAt) {
+        ranked = JSON.parse(ready[1]) as string[];
+        signalledAt = Date.now();
+        child.kill('SIGTERM');
+      }
+    });
+    child.on('error', reject);
+    child.on('exit', (code, signal) => {
+      clearTimeout(hardKill);
+      resolve({
+        code,
+        signal,
+        stopMs: signalledAt ? Date.now() - signalledAt : -1,
+        ranked,
+        drained: stderr.includes('DRAINED'),
+        stderr,
+      });
+    });
+  });
+}
+
+describe('server stop on SIGTERM (E2E)', () => {
+  let dataDir: string;
+
+  beforeAll(() => {
+    if (!existsSync(join(distDir, 'server.js'))) {
+      throw new Error('dist/ is missing: run `npm run build` before the e2e suite');
+    }
+    dataDir = mkdtempSync(join(tmpdir(), 'wigolo-signal-exit-'));
+    if (existsSync(cachedModels)) cpSync(cachedModels, join(dataDir, 'transformers'), { recursive: true });
+  });
+
+  afterAll(() => {
+    rmSync(dataDir, { recursive: true, force: true });
+  });
+
+  function expectExit0Promptly(r: StopResult): void {
+    expect(r.signal, r.stderr).toBeNull();
+    expect(r.code, r.stderr).toBe(0);
+    expect(r.stopMs).toBeGreaterThanOrEqual(0);
+    expect(r.stopMs).toBeLessThan(EXIT_LIMIT_MS);
+    expect(r.stderr).not.toContain('mutex lock failed');
+  }
+
+  for (const mode of ['mcp', 'serve'] as const) {
+    it(`${mode}: after a reranker inference, exits 0 by draining`, async () => {
+      const r = await runAndStop(dataDir, mode, 'rerank');
+      // The reranker really ran: the on-topic passage outranks the off-topic one.
+      expect(r.ranked, r.stderr).toEqual(['on-topic', 'off-topic']);
+      expectExit0Promptly(r);
+      expect(r.drained, r.stderr).toBe(true);
+    }, 180_000);
+
+    it(`${mode}: with no model loaded, exits 0 at once even with work in flight`, async () => {
+      const r = await runAndStop(dataDir, mode, 'busy');
+      expectExit0Promptly(r);
+      expect(r.drained, r.stderr).toBe(false);
+    }, 60_000);
+  }
+});
