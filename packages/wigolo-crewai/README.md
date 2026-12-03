@@ -21,7 +21,7 @@ This package needs the `wigolo` SDK 0.3.6 or later, which ships with the next
 release. Until then, pip cannot resolve it. From a source checkout, the
 repository's SDK already takes `read` but still carries version 0.3.5, so
 install this package without its dependency check, and install its
-dependencies, `crewai` included, yourself:
+dependencies, `crewai` included, yourself. Run these from the repository root:
 
 ```bash
 pip install -e sdks/python 'pydantic>=2' 'crewai>=0.70.0'
