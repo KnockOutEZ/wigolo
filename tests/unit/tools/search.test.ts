@@ -6,6 +6,7 @@ import { resetConfig } from '../../../src/config.js';
 import { initDatabase, closeDatabase } from '../../../src/cache/db.js';
 import { cacheSearchResults } from '../../../src/cache/store.js';
 import { expandIfSingle } from '../../../src/search/multi-query.js';
+import { legacyCacheKey } from '../../../src/search/legacy/searxng-orchestrator.js';
 import { _resetSearchProviderForTest } from '../../../src/providers/search-provider.js';
 
 // The core provider builds its own engine pool and dispatches through
@@ -204,7 +205,7 @@ describe('handleSearch', () => {
 
   describe('force_refresh', () => {
     it('bypasses search cache when force_refresh is true', async () => {
-      cacheSearchResults('test', [
+      cacheSearchResults(legacyCacheKey(expandIfSingle('test'), { query: 'test', include_content: false }, 'default'), [
         { title: 'Stale', url: 'https://cached.example/1', snippet: 'stale snippet', relevance_score: 0.9 },
       ], ['cached-engine']);
 
@@ -218,8 +219,8 @@ describe('handleSearch', () => {
     });
 
     it('uses search cache when force_refresh is false/undefined', async () => {
-      // Single strings are auto-expanded; cache key uses the expanded multi-query join
-      const expandedKey = expandIfSingle('test').join(' | ');
+      // Single strings are auto-expanded; the legacy key is built from the expanded list
+      const expandedKey = legacyCacheKey(expandIfSingle('test'), { query: 'test', include_content: false }, 'default');
       cacheSearchResults(expandedKey, [
         { title: 'Stale', url: 'https://cached.example/1', snippet: 'stale snippet', relevance_score: 0.9 },
       ], ['cached-engine']);
@@ -252,7 +253,7 @@ describe('handleSearch', () => {
     });
 
     it('bypasses multi-query search cache when force_refresh is true', async () => {
-      cacheSearchResults('test a | test b', [
+      cacheSearchResults(legacyCacheKey(['test a', 'test b'], { query: ['test a', 'test b'], include_content: false }, 'default'), [
         { title: 'Stale Multi', url: 'https://cached.example/2', snippet: 'stale', relevance_score: 0.9 },
       ], ['multi-cached']);
 

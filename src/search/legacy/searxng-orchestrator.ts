@@ -5,6 +5,7 @@ import type {
   RawSearchResult,
   SearchEngine,
   StageResult,
+  Mode,
 } from '../../types.js';
 import type { SmartRouter } from '../../fetch/router.js';
 import type { SearchContext } from '../../providers/search-provider.js';
@@ -98,9 +99,12 @@ function legacyEngineCounts(attempted: number, errors: string[]): EngineCounts {
 
 // Stored sets are filtered and capped, so the key carries every option that
 // shapes the set; a narrower request's set never answers a broader one, and a
-// hit needs no re-filtering.
-function legacyCacheKey(query: string, input: SearchInput): string {
-  return buildSearchCacheKey(query, {
+// hit needs no re-filtering. The mode is always set, so a legacy key never
+// equals a bare query: rows from older builds (query-only keys) are never read
+// and age out with their TTL. JSON keeps a query list apart from a string
+// that contains " | ", and a string apart from a list.
+export function legacyCacheKey(query: string | string[], input: SearchInput, mode: Mode): string {
+  return buildSearchCacheKey(JSON.stringify(query), {
     category: input.category,
     include_domains: input.include_domains,
     exclude_domains: input.exclude_domains,
@@ -110,6 +114,8 @@ function legacyCacheKey(query: string, input: SearchInput): string {
     language: input.language,
     time_range: input.time_range,
     exact_match: input.exact_match,
+    search_engines: input.search_engines,
+    mode,
   });
 }
 
@@ -231,7 +237,7 @@ export async function runSearxngSearch(
     const displayQuery = autoExpanded && typeof input.query === 'string'
       ? input.query
       : normalizedQueries[0];
-    const cacheKey = legacyCacheKey(normalizedQueries.join(' | '), input);
+    const cacheKey = legacyCacheKey(normalizedQueries, input, mode);
 
     const staleMaxSeconds = mode === 'cache' ? config.fastStaleMaxHours * 3600 : 0;
     const cached = input.force_refresh
@@ -384,8 +390,10 @@ export async function runSearxngSearch(
       fetchElapsed = Date.now() - fetchStart;
     }
 
-    // A zero-result run (e.g. every engine failed) must not be served back later as "empty".
-    if (results.length > 0) {
+    // A zero-result run must not be served back later as "empty", and a set
+    // built while an engine failed is incomplete: a hit would skip the retry
+    // and drop the failure from the status and warning.
+    if (results.length > 0 && errors.length === 0) {
       try {
         cacheSearchResults(cacheKey, results, enginesUsed);
       } catch (err) {
@@ -445,7 +453,7 @@ export async function runSearxngSearch(
   const staleMaxSeconds = mode === 'cache' ? config.fastStaleMaxHours * 3600 : 0;
   const cached = input.force_refresh
     ? null
-    : getCachedSearchResults(legacyCacheKey(queryStr, input), { staleMaxSeconds });
+    : getCachedSearchResults(legacyCacheKey(queryStr, input, mode), { staleMaxSeconds });
   if (cached && !includeContent) {
     log.info('serving search results from cache', {
       query: queryStr,
@@ -616,9 +624,9 @@ export async function runSearxngSearch(
     fetchElapsed = Date.now() - fetchStart;
   }
 
-  if (results.length > 0) {
+  if (results.length > 0 && errors.length === 0) {
     try {
-      cacheSearchResults(legacyCacheKey(queryStr, input), results, [...enginesUsed]);
+      cacheSearchResults(legacyCacheKey(queryStr, input, mode), results, [...enginesUsed]);
     } catch (err) {
       log.warn('failed to cache search results', { error: String(err) });
     }

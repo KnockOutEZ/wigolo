@@ -63,6 +63,15 @@ describe('buildSearchCacheKey', () => {
     expect(balanced).not.toBe('q'); // depth always present -> always fingerprinted
   });
 
+  // WHY: only the legacy backend sets mode. A key without it must stay
+  // byte-identical, so rows the default backend already stored keep hitting.
+  it('mode changes the key when set and leaves keys without it untouched', () => {
+    const withoutMode = buildSearchCacheKey('q', { search_depth: 'balanced' });
+    expect(withoutMode).not.toContain('"mode"');
+    expect(buildSearchCacheKey('q', { mode: 'cache' })).not.toBe(buildSearchCacheKey('q', { mode: 'default' }));
+    expect(buildSearchCacheKey('q', { mode: 'default' })).not.toBe('q');
+  });
+
   it('normalises search_engines: casing, order, and duplicates share one key', () => {
     const a = buildSearchCacheKey('q', { search_engines: ['DuckDuckGo'] });
     const b = buildSearchCacheKey('q', { search_engines: ['duckduckgo'] });
