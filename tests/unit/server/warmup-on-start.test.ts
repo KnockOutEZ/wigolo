@@ -338,11 +338,38 @@ describe('warmEngines connections and server stop', () => {
     expect((await hello).includes(Buffer.from('localhost'))).toBe(true);
   });
 
+  it('does not follow a redirect to another host', async () => {
+    // WHY: the warm-up's connections go direct. A redirect target could be a
+    // host a configured proxy should carry, so it is never dialled; the first
+    // answer already primed the origin.
+    const { createServer: createHttpServer } = await import('node:http');
+    let asked = 0;
+    const redirector = createHttpServer((_req, res) => {
+      asked++;
+      res.writeHead(302, { Location: `http://127.0.0.1:${new URL(stall.origin).port}/` }).end();
+    });
+    await new Promise<void>((r) => redirector.listen(0, '127.0.0.1', () => r()));
+    try {
+      const addr = redirector.address();
+      warmEngines([`http://127.0.0.1:${typeof addr === 'object' && addr ? addr.port : 0}/`]);
+      await _getEngineWarmPendingForTest();
+      await new Promise((r) => setTimeout(r, 200));
+
+      expect(asked).toBe(1);
+      expect(stall.accepted).toBe(0);
+    } finally {
+      redirector.close();
+    }
+  });
+
   it('makes no direct connection to an origin a configured proxy would carry', async () => {
     // WHY: the warm-up dials directly. Behind a proxy that is the only way out
     // (or that the user set for privacy) it must not go around it; the proxy
     // resolves those hosts, so there is nothing local to prime.
     vi.stubEnv('HTTPS_PROXY', 'http://127.0.0.1:9');
+    // An inherited exemption would let the local host go direct.
+    vi.stubEnv('NO_PROXY', '');
+    vi.stubEnv('no_proxy', '');
     resetConfig();
     expect(installProxyDispatcher()).not.toBeNull();
 

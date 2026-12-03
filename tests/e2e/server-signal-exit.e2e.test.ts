@@ -44,6 +44,8 @@ interface StopResult {
   ranked: string[];
   drained: boolean;
   stderr: string;
+  /** With a stall: the warm-up's connection was still open when the signal was sent. */
+  stallOpenAtStop: boolean;
 }
 
 function freePort(): Promise<number> {
@@ -114,12 +116,14 @@ async function runAndStop(
     let ranked: string[] = [];
     let signalledAt = 0;
     let stallConnected = !stall;
+    let stallOpenAtStop = false;
     // Stop once the server is up and, with a stall, once the warm-up is connecting to it.
     const maybeStop = () => {
       const ready = /READY (\[.*\])/.exec(stderr);
       const listening = mode === 'mcp' || stderr.includes('Daemon running at');
       if (ready && listening && stallConnected && !signalledAt) {
         ranked = JSON.parse(ready[1]) as string[];
+        stallOpenAtStop = (stall?.sockets.size ?? 0) > 0;
         signalledAt = Date.now();
         child.kill('SIGTERM');
       }
@@ -141,6 +145,7 @@ async function runAndStop(
         ranked,
         drained: stderr.includes('DRAINED'),
         stderr,
+        stallOpenAtStop,
       });
     });
   });
@@ -195,6 +200,8 @@ describe('server stop on SIGTERM (E2E)', () => {
     const stall = await stallServer();
     try {
       const r = await runAndStop(dataDir, 'mcp', 'rerank', stall);
+      // Otherwise the warm-up had already ended and the case proves nothing.
+      expect(r.stallOpenAtStop, r.stderr).toBe(true);
       expect(r.ranked, r.stderr).toEqual(['on-topic', 'off-topic']);
       expectExit0Promptly(r);
       expect(r.drained, r.stderr).toBe(true);

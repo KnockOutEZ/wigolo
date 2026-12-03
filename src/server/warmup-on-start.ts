@@ -1,4 +1,4 @@
-import { isIP, type Socket } from 'node:net';
+import { connect as netConnect, isIP, type Socket } from 'node:net';
 import { connect as tlsConnect } from 'node:tls';
 import { Agent, type buildConnector } from 'undici';
 import { createLogger } from '../logger.js';
@@ -50,15 +50,18 @@ const engineWarmStops = new Set<() => void>();
  * only way to end it early.
  */
 function trackedConnector(sockets: Set<Socket>): buildConnector.connector {
-  // Engine origins are https. SNI names the host, as undici's own connector
-  // does; some engine hosts refuse a handshake without it. An IP gets none.
-  return ({ hostname, port, servername }, callback) => {
+  // SNI names the host, as undici's own connector does; some engine hosts
+  // refuse a handshake without it. An IP gets none.
+  return ({ hostname, port, protocol, servername }, callback) => {
+    const secure = protocol !== 'http:';
     const name = servername || (isIP(hostname) ? undefined : hostname);
-    const socket = tlsConnect({ host: hostname, port: Number(port) || 443, ...(name ? { servername: name } : {}) });
+    const socket = secure
+      ? tlsConnect({ host: hostname, port: Number(port) || 443, ...(name ? { servername: name } : {}) })
+      : netConnect({ host: hostname, port: Number(port) || 80 });
     sockets.add(socket);
     const onError = (err: Error) => callback(err, null);
     socket.once('error', onError);
-    socket.once('secureConnect', () => {
+    socket.once(secure ? 'secureConnect' : 'connect', () => {
       socket.off('error', onError);
       callback(null, socket);
     });
@@ -95,6 +98,8 @@ export function warmEngines(origins: readonly string[] = ENGINE_WARM_ORIGINS): v
     direct.map((origin) =>
       fetch(origin, {
         signal: AbortSignal.timeout(ENGINE_WARM_TIMEOUT_MS),
+        // A redirect is not followed: its target could be one the proxy should carry.
+        redirect: 'manual',
         // undici's extension to RequestInit; the DOM typings do not declare it.
         ...({ dispatcher: agent } as Record<string, unknown>),
       })
