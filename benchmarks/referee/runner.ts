@@ -22,25 +22,32 @@ export interface RunOptions {
 const TASK_MEMORY_CAP_KB = 4 * 1024 * 1024;
 const MEMORY_SAMPLE_MS = 500;
 
-const PS_COLUMNS = 'pid=,ppid=,pgid=,rss=';
+const PS_ARGS = ['-A', '-o', 'pid=,ppid=,pgid=,rss=,lstart='];
+
+/** Where a process sits and when it started; the start time tells a process apart from a later one that reuses its pid. */
+export interface TaskProcess { pgid: number; started: string }
 
 /**
- * The task's processes in `ps -A -o pid=,ppid=,pgid=,rss=` output, mapped pid -> pgid, with their resident memory in KB.
+ * The task's processes in `ps -A -o pid=,ppid=,pgid=,rss=,lstart=` output, by pid, with their resident memory in KB.
  * A task is its own group plus every descendant, because a browser engine starts in a group of its own.
  * `known` carries the previous sample, so a descendant orphaned since then is still counted; it is kept only while
- * its pid still has the same group, so a reused pid of an unrelated process is not.
+ * its pid has the same group and start time, so a reused pid of an unrelated process is not.
  */
-export function taskProcesses(psOutput: string, rootPid: number, known: ReadonlyMap<number, number> = new Map()): { pids: Map<number, number>; rssKb: number } {
-  const rows: Array<{ pid: number; ppid: number; pgid: number; rss: number }> = [];
+export function taskProcesses(psOutput: string, rootPid: number, known: ReadonlyMap<number, TaskProcess> = new Map()): { pids: Map<number, TaskProcess>; rssKb: number } {
+  const rows: Array<{ pid: number; ppid: number; rss: number } & TaskProcess> = [];
   for (const line of psOutput.split('\n')) {
-    const m = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s*$/.exec(line);
-    if (m) rows.push({ pid: Number(m[1]), ppid: Number(m[2]), pgid: Number(m[3]), rss: Number(m[4]) });
+    const m = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\S.*?)\s*$/.exec(line);
+    if (m) rows.push({ pid: Number(m[1]), ppid: Number(m[2]), pgid: Number(m[3]), rss: Number(m[4]), started: m[5] });
   }
-  const pids = new Map<number, number>();
-  for (const r of rows) if (r.pid === rootPid || r.pgid === rootPid || known.get(r.pid) === r.pgid) pids.set(r.pid, r.pgid);
+  const pids = new Map<number, TaskProcess>();
+  const add = (r: (typeof rows)[number]): void => { pids.set(r.pid, { pgid: r.pgid, started: r.started }); };
+  for (const r of rows) {
+    const was = known.get(r.pid);
+    if (r.pid === rootPid || r.pgid === rootPid || (was?.pgid === r.pgid && was.started === r.started)) add(r);
+  }
   for (let grew = true; grew; ) {
     grew = false;
-    for (const r of rows) if (!pids.has(r.pid) && pids.has(r.ppid)) { pids.set(r.pid, r.pgid); grew = true; }
+    for (const r of rows) if (!pids.has(r.pid) && pids.has(r.ppid)) { add(r); grew = true; }
   }
   let rssKb = 0;
   for (const r of rows) if (pids.has(r.pid)) rssKb += r.rss;
@@ -179,16 +186,25 @@ function runTask(buildDir: string, runDir: string, taskId: string, args: string[
         ...(killed ? { killed } : {}),
       });
     };
-    // Groups the task started outside its own (a browser engine leads one), as seen by the last memory sample.
-    let tree = new Map<number, number>();
+    const root = child.pid ?? -1;
+    const tracked = process.platform !== 'win32' && child.pid !== undefined;
+    // The task's processes as of the last memory sample, including any it started outside its own group.
+    let tree = new Map<number, TaskProcess>();
     // A descendant holding the pipes open can keep `close` from firing; give up on it shortly after the kill.
     const end = (why: NonNullable<Trace['killed']>): void => {
       if (killed || settled) return;
       killed = why;
       clearTimeout(sampler);
+      // Look again just before signalling, so the kill reaches descendants started since the last sample and skips any
+      // pid that has since been reused.
+      let now = tree;
+      if (tracked) {
+        try { now = taskProcesses(execFileSync('ps', PS_ARGS, { encoding: 'utf8', maxBuffer: 16 << 20 }), root, tree).pids; } catch { /* keep the last sample */ }
+      }
       killGroup(child);
-      for (const [pid, pgid] of tree) {
-        try { process.kill(pid === pgid ? -pgid : pid, 'SIGKILL'); } catch { /* already gone */ }
+      for (const [pid, p] of now) {
+        if (p.pgid === root) continue;
+        try { process.kill(pid === p.pgid ? -pid : pid, 'SIGKILL'); } catch { /* already gone */ }
       }
       grace = setTimeout(() => finish(null), 3000);
     };
@@ -197,21 +213,21 @@ function runTask(buildDir: string, runDir: string, taskId: string, args: string[
     // The child leads its own process group (detached), and the sampler follows its descendants into any group they
     // start, so only processes the task started are counted or signalled. Windows has no `ps` and no groups, so the cap
     // is not enforced there.
-    const sample = (root: number): void => {
-      sampler = setTimeout(() => execFile('ps', ['-A', '-o', PS_COLUMNS], { maxBuffer: 16 << 20 }, (e, stdout) => {
+    const sample = (pgid: number): void => {
+      sampler = setTimeout(() => execFile('ps', PS_ARGS, { maxBuffer: 16 << 20 }, (e, stdout) => {
         if (settled || killed) return;
         if (e) {
           note = `\nreferee: could not read memory with ps (${e.message}); no memory cap for this task\n`;
           return;
         }
-        const seen = taskProcesses(stdout, root, tree);
-        tree = new Map([...seen.pids].filter(([, pgid]) => pgid !== root));
-        if (seen.rssKb <= memoryCapKb) return sample(root);
+        const seen = taskProcesses(stdout, pgid, tree);
+        tree = seen.pids;
+        if (seen.rssKb <= memoryCapKb) return sample(pgid);
         note = `\nreferee: ended after its processes used ${Math.round(seen.rssKb / 1024)} MB, over the ${Math.round(memoryCapKb / 1024)} MB memory cap\n`;
         end('memory');
       }), MEMORY_SAMPLE_MS);
     };
-    if (process.platform !== 'win32' && child.pid) sample(child.pid);
+    if (tracked) sample(root);
   });
 }
 

@@ -255,17 +255,19 @@ describe.runIf(process.platform !== 'win32')('referee task memory cap', () => {
   });
 
   it("sums resident memory over the task's group and descendants only", () => {
-    // pid ppid pgid rss: 100 leads the task; 101 is in its group; 300 is its child in a group of its own and 301 that
-    // child's child; 200 and 900 belong to nobody in the task.
-    const ps = [' 100 1 100 1000', ' 101 100 100 2500', ' 300 101 300 40000', ' 301 300 300 500', ' 200 1 200 99999', ' 900 1 900 7', 'bad line'].join('\n');
+    // pid ppid pgid rss lstart: 100 leads the task; 101 is in its group; 300 is its child in a group of its own and 301
+    // that child's child; 200 and 900 belong to nobody in the task.
+    const T = 'Thu Dec  3 01:35:24 2026';
+    const ps = [` 100 1 100 1000 ${T}`, ` 101 100 100 2500 ${T}`, ` 300 101 300 40000 ${T}`, ` 301 300 300 500 ${T}`, ` 200 1 200 99999 ${T}`, ` 900 1 900 7 ${T}`, 'bad line'].join('\n');
     const first = taskProcesses(ps, 100);
     expect(first.rssKb).toBe(44000);
     expect([...first.pids.keys()].sort()).toEqual([100, 101, 300, 301]);
     // 100 and 101 have exited, so 300 is reparented to init: it is still counted from the last sample.
-    const later = taskProcesses(' 300 1 300 40000\n 301 300 300 500\n 200 1 200 99999\n', 100, first.pids);
+    const later = taskProcesses(` 300 1 300 40000 ${T}\n 301 300 300 500 ${T}\n 200 1 200 99999 ${T}\n`, 100, first.pids);
     expect(later.rssKb).toBe(40500);
-    // A reused pid in another group is not the process seen before.
-    expect(taskProcesses(' 300 1 777 123\n', 100, first.pids).rssKb).toBe(0);
+    // A reused pid is not the process seen before: in another group, or leading a group of its own but started later.
+    expect(taskProcesses(` 300 1 777 123 ${T}`, 100, first.pids).rssKb).toBe(0);
+    expect(taskProcesses(' 300 1 300 123 Thu Dec  3 01:40:00 2026', 100, first.pids).rssKb).toBe(0);
     expect(taskProcesses(ps, 555).rssKb).toBe(0);
   });
 });
