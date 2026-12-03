@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { detectBlockedPage } from '../../../src/fetch/blocked-page.js';
+import { detectBlockedPage, isBlockPageAfterPass } from '../../../src/fetch/blocked-page.js';
 
 const fixture = (dir: string, name: string) =>
   readFileSync(join(__dirname, '../../fixtures', dir, name), 'utf-8');
@@ -145,5 +145,78 @@ describe('detectBlockedPage', () => {
       const html = spaShell('noscript-required.html');
       expect(detectBlockedPage(200, html, undefined, { statusUnknown: true })).toBeUndefined();
     });
+  });
+});
+
+describe('isBlockPageAfterPass', () => {
+  it('flags the "Request Blocked" page that came back after a reported pass', () => {
+    expect(isBlockPageAfterPass(blockPage('request-blocked-after-pass.html'))).toBe(true);
+  });
+
+  it('flags the classic "Sorry, you have been blocked" page', () => {
+    expect(isBlockPageAfterPass(blockPage('cloudflare-403-blocked.html'))).toBe(true);
+  });
+
+  it('flags the network-security block banner', () => {
+    expect(isBlockPageAfterPass(blockPage('reddit-403.html'))).toBe(true);
+  });
+
+  it('flags a "Request Blocked" page that never says "you have been blocked"', () => {
+    expect(isBlockPageAfterPass('<html><body><h1>Request Blocked</h1><p>The request was rejected by the security policy. Reference ID: 77f0</p></body></html>')).toBe(true);
+  });
+
+  it('flags a block headline written with a typographic apostrophe', () => {
+    expect(isBlockPageAfterPass('<html><body><h1>You’ve been blocked</h1><p>Ray ID: 1a2b</p></body></html>')).toBe(true);
+  });
+
+  it.each([
+    'whoa there, partner!',
+    'Access to this page has been denied.',
+    'Our CDN was unable to reach our servers.',
+  ])('flags the catalog block banner "%s", which has no block headline', (banner) => {
+    expect(isBlockPageAfterPass(`<html><body><h1>${banner}</h1><p>Reference ID: 77f0</p></body></html>`)).toBe(true);
+  });
+
+  it('measures the whole page, so a long article behind 31KB of head markup is not a block page', () => {
+    // The headline sits inside the first 32KB and the article body runs past it.
+    const head = '<link rel="preload" href="/assets/chunk-0123456789abcdef.js" as="script">'.repeat(420);
+    const article =
+      `<html><head>${head}</head><body><article><h1>Why you've been blocked by a firewall</h1>` +
+      '<p>Firewalls block traffic for many reasons, and this long guide explains each one in turn. </p>'.repeat(40) +
+      '</article></body></html>';
+    expect(article.indexOf('<h1>')).toBeLessThan(32768);
+    expect(article.indexOf('<h1>')).toBeGreaterThan(30000);
+    expect(isBlockPageAfterPass(article)).toBe(false);
+  });
+
+  it('does not flag a short ordinary page', () => {
+    expect(isBlockPageAfterPass(blockPage('short-ok.html'))).toBe(false);
+  });
+
+  it('does not flag a short page that quotes a block phrase', () => {
+    expect(isBlockPageAfterPass(blockPage('short-quote.html'))).toBe(false);
+  });
+
+  it('does not flag a full article that uses block-page wording', () => {
+    const article =
+      '<html><body><article><h1>Why sites block scrapers</h1>' +
+      ('<p>Many readers write in after a page told them "Request blocked" or that you have been blocked. ' +
+        'This guide walks through why that happens and what an operator can change. </p>').repeat(12) +
+      '</article></body></html>';
+    expect(isBlockPageAfterPass(article)).toBe(false);
+  });
+
+  it('skips the text pass on a page with no block word, so hostile markup stays cheap', () => {
+    // 4,000 unclosed script tags make the script-stripping pass rescan the page
+    // once per tag (seconds on 4MB). A page without any block word never needs it.
+    const hostile = '<html><body>' + '<script>x'.repeat(4000) + 'a'.repeat(4_000_000) + '</body></html>';
+    const started = performance.now();
+    expect(isBlockPageAfterPass(hostile)).toBe(false);
+    expect(performance.now() - started).toBeLessThan(250);
+  });
+
+  it('does not flag an empty body', () => {
+    expect(isBlockPageAfterPass('')).toBe(false);
+    expect(isBlockPageAfterPass(undefined)).toBe(false);
   });
 });

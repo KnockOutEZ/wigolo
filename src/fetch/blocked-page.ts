@@ -27,9 +27,9 @@ function hasDataDomeBlockFlag(headers: Record<string, string> | undefined): bool
 }
 
 /** The visible text of a page, so a notice split by inline markup (`enable <b>JavaScript</b>`) still reads as one. */
-function visibleText(html: string): string {
+function visibleText(html: string, maxChars = 32768): string {
   return html
-    .slice(0, 32768)
+    .slice(0, maxChars)
     .replace(/<(script|style)\b[\s\S]*?<\/\1>/gi, ' ')
     .replace(/<[^>]*>/g, ' ')
     .replace(/\s+/g, ' ')
@@ -39,6 +39,30 @@ function visibleText(html: string): string {
 /** Text with the passages inside double quotation marks removed: someone quoting a block message is not blocked. */
 function withoutQuotedPassages(text: string): string {
   return text.replace(/["“][^"“”]{1,200}["”]/g, ' ');
+}
+
+// Block-page headlines that carry no challenge marker ("Request Blocked", "Sorry, you have been blocked").
+const BLOCK_HEADLINE = /\b(?:request blocked|you(?:\s+have|'ve|’ve)\s+been\s+blocked)\b/i;
+// A full block page, footer and all, is about 1,000 characters of text. Real pages are longer, so a page
+// above this size is content even when its prose uses block-page wording.
+const BLOCK_PAGE_MAX_TEXT = 2000;
+// A word every block page above carries. Checked on the raw page first, in one linear pass, so the
+// whole-page text pass (slow on hostile markup such as thousands of unclosed script tags) runs only
+// on a page that could be a block page.
+const BLOCK_WORD = /blocked|denied|partner|unable to reach/i;
+
+/**
+ * After a challenge was reported as passed, is the page a block page rather than the real content?
+ * The clear-check looks for challenge markers, and a block page has none, so it reads as a pass
+ * (issue #853). Short body, block wording outside quotation marks.
+ */
+export function isBlockPageAfterPass(html: string | null | undefined): boolean {
+  if (!html || !BLOCK_WORD.test(html)) return false;
+  // The whole document: a large real page can open with 32KB of head markup and almost no text.
+  const text = visibleText(html, html.length);
+  if (text.length >= BLOCK_PAGE_MAX_TEXT) return false;
+  const unquoted = withoutQuotedPassages(text);
+  return BLOCK_HEADLINE.test(unquoted) || detectAntiBotBlock(unquoted) !== null;
 }
 
 /**

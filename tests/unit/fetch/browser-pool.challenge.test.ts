@@ -1,4 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { resetConfig } from '../../../src/config.js';
 
 // Programmable page behaviour shared with the playwright mock below. Each test
@@ -438,6 +440,71 @@ describe('browser-pool anti-bot fast-fail (D6)', () => {
     await vi.advanceTimersByTimeAsync(6000);
     await assertion;
     delete process.env.WIGOLO_CHALLENGE_COMPLETION_MS;
+    await pool.shutdown();
+  });
+
+  // A "Request Blocked … you have been blocked … Ray ID" page carries none of
+  // the challenge markers, so the clear-check reads it as a pass, and it holds
+  // too much text for the near-empty guard. Before #853 it came back as page text.
+  const REQUEST_BLOCKED_PAGE = readFileSync(
+    join(__dirname, '../../fixtures/blocked-pages/request-blocked-after-pass.html'),
+    'utf-8',
+  );
+
+  it('a challenge that "passes" onto a block page is a ChallengeBlockedError, not page text', async () => {
+    vi.useFakeTimers();
+    process.env.WIGOLO_CHALLENGE_COMPLETION_MS = '5000';
+    resetConfig();
+    state.status = 403;
+    state.headers = { 'content-type': 'text/html', 'cf-mitigated': 'challenge' };
+    state.bodies = [MODERN_CF_CHALLENGE, REQUEST_BLOCKED_PAGE];
+
+    const pool = new MultiBrowserPool();
+    const p = pool.fetchWithBrowser('https://blocked.example/');
+    const captured = p.then((res) => res, (e: unknown) => e);
+    await vi.advanceTimersByTimeAsync(6000);
+    const outcome = await captured;
+    expect(outcome).toBeInstanceOf(ChallengeBlockedError);
+    expect((outcome as ChallengeBlockedError).code).toBe('blocked_by_challenge');
+    // A "pass" that lands on a block page never cleared: no solve method is claimed.
+    expect((outcome as ChallengeBlockedError).solveMethod).toBeNull();
+    delete process.env.WIGOLO_CHALLENGE_COMPLETION_MS;
+    await pool.shutdown();
+  });
+
+  it('a real pass onto a full article that uses block-page wording in its prose stays page text', async () => {
+    // The block check is for block pages, which are short. A real article
+    // reached after a genuine pass, even one that says "you have been blocked",
+    // must still come back as text.
+    vi.useFakeTimers();
+    state.status = 403;
+    state.headers = { 'content-type': 'text/html', 'cf-mitigated': 'challenge' };
+    const helpPage =
+      '<html><head><title>Account help</title></head><body><article><h1>Locked accounts</h1>' +
+      ('<p>If a page tells you that you have been blocked, too many sign-in attempts failed and the ' +
+        'account is locked for an hour. Reset your password from the sign-in page, or contact support. </p>').repeat(12) +
+      '</article></body></html>';
+    state.bodies = [MODERN_CF_CHALLENGE, helpPage];
+
+    const pool = new MultiBrowserPool();
+    const p = pool.fetchWithBrowser('https://help.example/locked');
+    await vi.advanceTimersByTimeAsync(6000);
+    const res = await p;
+    expect(res.html).toContain('Locked accounts');
+    expect(res.statusCode).toBe(200);
+    await pool.shutdown();
+  });
+
+  it('a page with block wording and no challenge before it is returned as text (no pass was reported)', async () => {
+    // The check is scoped to a reported pass. A 200 the origin really returned
+    // is left alone here, matching detectBlockedPage's rule for a real 2xx.
+    state.status = 200;
+    state.bodies = [REQUEST_BLOCKED_PAGE];
+
+    const pool = new MultiBrowserPool();
+    const res = await pool.fetchWithBrowser('https://jobs.example/listing');
+    expect(res.html).toContain('Request Blocked');
+    expect(res.statusCode).toBe(200);
     await pool.shutdown();
   });
 
