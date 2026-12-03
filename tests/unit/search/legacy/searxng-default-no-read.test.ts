@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { resetConfig } from '../../../../src/config.js';
 import { initDatabase, closeDatabase } from '../../../../src/cache/db.js';
 import { cacheSearchResults } from '../../../../src/cache/store.js';
-import { runSearxngSearch } from '../../../../src/search/legacy/searxng-orchestrator.js';
+import { runSearxngSearch, legacyCacheKey } from '../../../../src/search/legacy/searxng-orchestrator.js';
 import type { SmartRouter } from '../../../../src/fetch/router.js';
 import type { RawSearchResult, SearchEngine } from '../../../../src/types.js';
 
@@ -110,7 +110,7 @@ describe('legacy search does not read result pages by default', () => {
   });
 
   it('a cache hit without include_content returns no page text', async () => {
-    cacheSearchResults('rust ownership cached', [
+    cacheSearchResults(legacyCacheKey('rust ownership cached', { query: 'rust ownership cached', mode: 'cache' }, 'cache'), [
       { ...hits[0], markdown_content: 'PAGE BODY FROM AN EARLIER READ', content_truncated: true },
     ], ['bing']);
     const r = await runSearxngSearch(
