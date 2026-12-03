@@ -306,6 +306,25 @@ describe('BingBrowserEngine', () => {
     expect(h.browsers.every((b) => b.closed)).toBe(true);
   });
 
+  it('reports a challenge page as a challenge even when it mentions the result class', async () => {
+    const h = harness({
+      page: '<html><head><style>.b_algo{margin:0}</style></head><body><div class="g-recaptcha"></div>please verify you are a human</body></html>',
+    });
+    await expect(new BingBrowserEngine(h.deps).search('rust ownership')).rejects.toBeInstanceOf(EngineChallengeError);
+  });
+
+  // The pool stops waiting at its own deadline; a search still queued then
+  // must not start a browser nobody will read.
+  it('does not start a browser after the pool has stopped waiting', async () => {
+    const h = harness({ navDelayMs: 200 });
+    const engine = new BingBrowserEngine(h.deps);
+    const first = engine.search('rust ownership');
+    const late = engine.search('rust ownership', { deadlineAt: Date.now() + 100 });
+    await first;
+    await expect(late).rejects.toThrow(/timed out/);
+    expect(h.browsers).toHaveLength(1);
+  });
+
   it('returns no results for a result page with none', async () => {
     const h = harness({ page: '<html><body><ol id="b_results"></ol></body></html>' });
     await expect(new BingBrowserEngine(h.deps).search('qwxzzv')).resolves.toEqual([]);

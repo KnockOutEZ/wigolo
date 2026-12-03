@@ -182,7 +182,9 @@ export class BingBrowserEngine implements SearchEngine {
   }
 
   search(query: string, options: SearchEngineOptions = {}): Promise<RawSearchResult[]> {
-    const deadline = Date.now() + LANE_BUDGET_MS;
+    // Never past the pool's own deadline: a late answer is not read.
+    const own = Date.now() + LANE_BUDGET_MS;
+    const deadline = options.deadlineAt === undefined ? own : Math.min(own, options.deadlineAt);
     const run = this.queue.then(() => this.searchOnce(query, options, deadline));
     this.queue = run.catch(() => {});
     return run;
@@ -231,12 +233,11 @@ export class BingBrowserEngine implements SearchEngine {
       const timed: CdpTransport = { send: (m, p) => beforeDeadline(raw.send(m, p), deadline), close: raw.close };
       await presentHeadfulName(timed, deadline);
       const html = await readResultPage(timed, bingSearchUrl(query, options.country), deadline);
-      if (!html.includes('b_algo') && isCaptchaHtml(html)) {
+      const results = this.parser.parseResults(html, options.maxResults ?? 10);
+      if (results.length === 0 && isCaptchaHtml(html)) {
         throw new EngineChallengeError('Bing showed the browser lane a challenge');
       }
-      return this.parser
-        .parseResults(html, options.maxResults ?? 10)
-        .map((r) => ({ ...r, engine: this.name }));
+      return results.map((r) => ({ ...r, engine: this.name }));
     } catch (err) {
       // The pool may have stopped waiting already; the reason still reaches the log.
       log.warn('browser lane failed', { error: err instanceof Error ? err.message : String(err) });
