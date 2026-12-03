@@ -14,6 +14,7 @@ vi.mock('../../../src/cli/warmup.js', async (importOriginal) => {
 });
 vi.mock('../../../src/cli/shutdown.js', () => ({ shutdownCli: vi.fn(async () => {}) }));
 vi.mock('../../../src/fetch/proxy-dispatcher.js', () => ({ installProxyDispatcher: vi.fn() }));
+vi.mock('../../../src/fetch/body-flow.js', () => ({ installBodyFlowGlobally: vi.fn() }));
 
 const { warmupExitCode } = await vi.importActual<typeof import('../../../src/cli/warmup.js')>(
   '../../../src/cli/warmup.js',

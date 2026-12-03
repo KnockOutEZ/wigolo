@@ -217,6 +217,54 @@ class TestWigoloSearchReaderConfig:
         reader = WigoloSearchReader(client=MagicMock())
         assert reader.max_results == 5
 
+    @pytest.mark.parametrize("bad", [-1, 4, True, "2"])
+    def test_read_rejects_anything_but_a_whole_number_from_zero_to_three(self, bad):
+        # WHY: wigolo refuses read outside 0..3. read=True (a straight rename of
+        # include_content=True) would otherwise slip through as 1 page.
+        with pytest.raises(ValueError):
+            WigoloSearchReader(client=MagicMock(), read=bad)
+
+    @pytest.mark.parametrize("old", [True, False])
+    def test_refuses_include_content_with_an_error_that_names_read(self, old):
+        # WHY: include_content was replaced by read. A caller upgrading should be
+        # told what to pass instead, not just that the keyword is unknown.
+        with pytest.raises(TypeError, match="use read"):
+            WigoloSearchReader(client=MagicMock(), include_content=old)
+
+    def test_still_refuses_other_unknown_keywords(self):
+        # WHY: catching include_content must not make the reader swallow typos.
+        with pytest.raises(TypeError, match="max_result"):
+            WigoloSearchReader(client=MagicMock(), max_result=3)
+
+
+class TestWigoloSearchReaderRead:
+    """The reader asks wigolo to read result pages with read, not include_content."""
+
+    @pytest.mark.asyncio
+    async def test_sends_read_three_by_default_and_never_include_content(self):
+        mock_client = AsyncMock(spec=WigoloMcpClient)
+        mock_client.call_tool = AsyncMock(return_value=_make_search_result())
+
+        await WigoloSearchReader(client=mock_client).aload_data(query="q")
+
+        params = mock_client.call_tool.call_args[0][1]
+        # WHY: Documents are built from page markdown, and wigolo search reads no
+        # pages unless asked. include_content is deprecated and goes away.
+        assert params["read"] == 3
+        assert "include_content" not in params
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("read", [0, 1, 2, 3])
+    async def test_sends_the_read_value_it_is_given(self, read):
+        mock_client = AsyncMock(spec=WigoloMcpClient)
+        mock_client.call_tool = AsyncMock(return_value=_make_search_result())
+
+        await WigoloSearchReader(client=mock_client, read=read).aload_data(query="q")
+
+        params = mock_client.call_tool.call_args[0][1]
+        # WHY: read: 0 must reach wigolo as 0 (snippets only), not be dropped.
+        assert params["read"] == read
+
 
 class TestWigoloSearchReaderLoadData:
     """Test load_data for searching."""

@@ -1,5 +1,6 @@
 import type { SearchEngine, SearchEngineOptions, RawSearchResult } from '../../types.js';
 import { createLogger } from '../../logger.js';
+import { engineHttpError, engineJson } from '../core/engine-base.js';
 
 const log = createLogger('search');
 
@@ -53,9 +54,9 @@ export class CratesIoEngine implements SearchEngine {
       },
     });
 
-    if (!response.ok) throw new Error(`crates.io returned ${response.status}`);
+    if (!response.ok) throw engineHttpError('crates.io', response);
 
-    const data = (await response.json()) as CratesIoResponse;
+    const data = (await engineJson(response)) as CratesIoResponse;
     return this.parseCrates(data.crates ?? []);
   }
 

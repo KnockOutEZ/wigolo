@@ -739,23 +739,20 @@ describe('runV1Search — degraded paths', () => {
     expect(out.enginesUsed).toEqual(['ok']);
   });
 
-  it('reports skipped engines (breaker tripped) in outcomes but not enginesUsed', async () => {
-    // Use the real breaker wrapper with threshold=1 to deterministically
-    // trip and then return a skipped outcome on the next dispatch.
+  it('reports skipped engines (resting) in outcomes but not enginesUsed', async () => {
+    // Use the real wrapper: a challenge rests the engine at once, so the next
+    // dispatch is a skipped outcome.
     const { wrapWithRetryAndBreaker, _resetBreakersForTest } = await import(
       '../../../../src/search/core/engine-base.js'
     );
     _resetBreakersForTest();
 
     const flakySpy = vi.fn(async () => {
-      throw new Error('boom');
+      throw new Error('flaky returned captcha challenge');
     });
-    const flaky = wrapWithRetryAndBreaker(
-      { name: 'flaky', search: flakySpy },
-      { failureThreshold: 1, cooldownMs: 60_000 },
-    );
+    const flaky = wrapWithRetryAndBreaker({ name: 'flaky', search: flakySpy });
 
-    // First call trips the breaker.
+    // First call is challenged and starts a rest.
     verticalState.general = [{ engine: flaky }];
     const first = await runV1Search({ query: 'general query' });
     expect(first.enginesUsed).toEqual([]);
@@ -775,6 +772,7 @@ describe('runV1Search — degraded paths', () => {
     const flakyOutcome = out.outcomes.find((o) => o.engine === 'flaky');
     expect(flakyOutcome?.ok).toBe(false);
     expect(flakyOutcome?.skipped).toBe(true);
+    expect(flakyOutcome?.restReason).toBe('challenge');
 
     _resetBreakersForTest();
   });

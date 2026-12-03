@@ -111,6 +111,54 @@ describe('routedExtract — product branch', () => {
     expect(mockDefuddle).toHaveBeenCalledOnce();
     expect(result.extractor).toBe('defuddle');
   });
+
+  // A Product JSON-LD block is a one-line summary. When the rendered page also
+  // carries its description and feature text, returning only the summary drops
+  // the content the caller fetched the page for, while the browser tier still
+  // labels the page fully rendered.
+  it('keeps the page body after the product summary when the body says more', async () => {
+    mockClassify.mockReturnValue('product');
+    const summary = '# Tower\n\nA model of a tower.\n\n**Price:** USD 10.00\n**SKU:** 123';
+    mockProduct.mockResolvedValue(res({ extractor: 'site-specific', title: 'Tower', markdown: summary }));
+    const body = 'The base has lampposts, benches and trees. '.repeat(10) +
+      'The upper portion features observation platforms and elevators.';
+    mockDefuddle.mockResolvedValue(res({ extractor: 'defuddle', title: 'Tower page', markdown: body }));
+
+    const result = await routedExtract({ html: HTML, url: URL });
+
+    expect(result.title).toBe('Tower');
+    expect(result.markdown.startsWith(summary)).toBe(true);
+    expect(result.markdown).toContain('observation platforms and elevators');
+  });
+
+  it('uses the readability body when the defuddle body is no longer than the summary', async () => {
+    mockClassify.mockReturnValue('product');
+    const summary = '# Tower\n\n'.padEnd(150, 'x');
+    mockProduct.mockResolvedValue(res({ extractor: 'site-specific', title: 'Tower', markdown: summary }));
+    mockDefuddle.mockResolvedValue(res({ extractor: 'defuddle', markdown: 'short defuddle body '.repeat(5) }));
+    mockReadability.mockReturnValue(res({
+      extractor: 'readability',
+      markdown: 'The upper portion features observation platforms and elevators. '.repeat(5),
+    }));
+
+    const result = await routedExtract({ html: HTML, url: URL });
+
+    expect(result.markdown.startsWith(summary)).toBe(true);
+    expect(result.markdown).toContain('observation platforms and elevators');
+    expect(result.markdown).not.toContain('short defuddle body');
+  });
+
+  it('keeps the summary alone when no body extractor finds more than it', async () => {
+    mockClassify.mockReturnValue('product');
+    const summary = res({ extractor: 'site-specific', title: 'Tower', markdown: '# Tower\n\n'.padEnd(150, 'x') });
+    mockProduct.mockResolvedValue(summary);
+    mockDefuddle.mockResolvedValue(null);
+    mockReadability.mockReturnValue(null);
+
+    const result = await routedExtract({ html: HTML, url: URL });
+
+    expect(result.markdown).toBe(summary.markdown);
+  });
 });
 
 describe('routedExtract — news branch', () => {

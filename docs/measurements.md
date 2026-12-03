@@ -26,7 +26,7 @@ How a run behaves:
 - Each task runs in a fresh process with its own home and data folder inside the run folder, so your earlier wigolo cache and settings are not used. The set runs (`npm run referee`) copy the models into the run folder from the folder `WIGOLO_DATA_DIR` names if it is set, otherwise from `~/.wigolo` (read only), and download them once per run if neither has them. They share your normal browser engine cache.
 - Set run folders are kept, with each task's home and data folder and the run's copy of the models (about 290 MB per run). Delete a run folder when you no longer need its report.
 - `referee:size`, `referee:runtime` and `referee:surface` use a temp folder for everything, including models and the browser engine, and delete it at the end.
-- Each run writes `report.md` (readable) and `report.json` (for compare) to `benchmarks/referee/runs/RUN_ID/`. The command prints that folder on its last line.
+- Each run writes `report.md` (readable) and `report.json` (for compare) to `benchmarks/referee/runs/RUN_ID/`. The command prints that folder on its last line. A `referee:surface` run also writes `server-stderr.log` there, holding the last 1 MB of what the server printed to stderr, when the server printed any. If the server ends mid-run, `report.md` opens with a "Server exited" section that says when it ended (during which search, at startup or between searches), with its exit code and signal.
 - A set run stopped with Ctrl-C picks up where it stopped the next time you run the same set: finished tasks are skipped.
 - The command exits 0 when every task passed, 1 otherwise, 2 on a usage error, and 130 when stopped with Ctrl-C. In a set run (`npm run referee`), a task passes when the wigolo process exits 0 and prints a JSON result; `referee:size`, `referee:runtime` and `referee:surface` decide pass or fail per step and say how in their own sections. Its outcome, such as `honestFailure`, comes separately from the set's scorer, so an honest failure can still be a passed task. Live sets usually exit 1, because wigolo often exits non-zero when it reports a failed fetch: the baseline `fetch-docs-news` run on the developer Mac passed 23 of 25.
 
@@ -275,7 +275,7 @@ No search failed outright on any machine.
 
 ## Compare two reports
 
-**What it does.** Puts the numbers of two reports side by side and marks each change as a regression or an improvement. Use it to compare a new build with the 0.3.4 baseline from the same machine type.
+**What it does.** Puts the numbers of two reports side by side and marks each change as a regression, within tolerance, or an improvement. Use it to compare a new build with the 0.3.4 baseline from the same machine type.
 
 ```bash
 npm run referee:compare -- benchmarks/referee/reports/0.3.4/macos-arm64-dev/fetch-docs-news.report.json benchmarks/referee/runs/RUN_ID
@@ -285,9 +285,29 @@ Replace `RUN_ID` with the run folder name the run printed on its last line.
 
 Each argument is a `report.json` file or a run folder. It takes a second and downloads nothing. It warns when the two reports come from different sets.
 
-Some numbers are gates: if one of them gets worse, or is missing from one side, the command exits 1. The gates are tasks passed and failed, `fetch.correct`, `fetch.wrongAsSuccess`, `offtopic.offTopic`, `searchqa.found`, `runtime.leftoverProcesses` and `size.installBytes`. Every other number is shown and marked but does not change the exit code. Timings are not gated.
+Some numbers are gates: if one of them gets worse by more than its tolerance, or is missing from one side, the command exits 1. A gated number that got worse by no more than its tolerance is marked `within tolerance` and does not change the exit code. Every other number is shown and marked but does not change the exit code. Timings are not gated.
 
-**Limits.** Compare marks any change, however small, so a gated number can exit 1 with no change in wigolo. A gated count that moves by one on a live set exits 1. The size gate is byte-exact: two installs of the same 0.3.4 on the same Mac differed by 1,157 bytes, and comparing them exited 1. Look at the size of a change, not only the mark. Two runs of the same build also differ in their timings, and compare marks those changes too. Read a change against the limits of that number before calling it a regression. It does not check that the two reports come from the same machine.
+Each tolerance is the largest change seen between two runs of the published 0.3.5 made on 2026-12-02 on one machine: the set runs, `referee:size` and `referee:runtime` on the developer Mac, twice each, and two runs each of the `search-qa` and `off-topic` sets on the manual CI workflow (runs 46784159699 and 46784177050 for `search-qa`, 46784195246 and 46784215523 for `off-topic`). Install size also counts the committed 0.3.5 report, because the two 2026-12-02 installs were the same size to the byte. Tasks passed and failed move more on a large set than on a small one, so their tolerance is set per set; a set that was never rerun (`surface`) gets 0. When the two reports come from different sets, the smaller tolerance applies. The gate list in [`benchmarks/referee/gates.ts`](../benchmarks/referee/gates.ts) records each one with its source.
+
+The tolerances were measured on two kinds of machine only: an Apple silicon Mac (macOS, arm64) and the GitHub-hosted CI runners (Ubuntu x64, macOS arm64, Windows x64). They apply to every machine.
+
+| Gate | Set | Tolerance | Source |
+| --- | --- | --- | --- |
+| `passed`, `failed` | `search-qa` (100 tasks) | 3 | CI Ubuntu passed 97 and 94. CI macOS 95 and 96, CI Windows 95 and 94, developer Mac 27 and 26. |
+| `passed`, `failed` | `off-topic` (30 tasks) | 1 | CI Ubuntu 27 and 27, CI macOS 27 and 27, CI Windows 27 and 26, developer Mac 13 and 14. |
+| `passed`, `failed` | `fetch-docs-news` (25 tasks) | 1 | Developer Mac passed 23 and 22. |
+| `passed`, `failed` | `fetch-apps-shops` (25 tasks) | 1 | Developer Mac passed 19 and 20. |
+| `passed`, `failed` | `runtime` (4 tasks) | 0 | Developer Mac passed 4 and 4. |
+| `passed`, `failed` | `size` (4 tasks) | 0 | Developer Mac passed 4 and 4. |
+| `passed`, `failed` | every other set | 0 | Never rerun, so kept exact. |
+| `fetch.correct` | all sets | 1 | Developer Mac: `fetch-docs-news` 15 and 14, `fetch-apps-shops` 14 and 15. |
+| `searchqa.found` | all sets | 11 | CI Ubuntu found 14 and 3, with the same search engine answering nearly every question in both runs. CI macOS 8 and 5, CI Windows 3 and 5, developer Mac 0 and 0. |
+| `size.installBytes` | all sets | 2,972 bytes | Developer Mac: the committed 0.3.5 report 754,806,244 bytes, both 2026-12-02 installs 754,809,216 bytes. Two installs of 0.3.4 differed by 1,157 bytes. |
+| `fetch.wrongAsSuccess` | all sets | 0 | Kept exact: a wrong page returned as a success is never noise. It did not move between runs. |
+| `offtopic.offTopic` | all sets | 0 | Kept exact: an off-topic set returned as results is never noise. It was 0 in every run. |
+| `runtime.leftoverProcesses` | all sets | 0 | Kept exact: a process left running is a defect. It was 0 in every run. |
+
+**Limits.** A tolerance comes from two runs, not from many, so a change just outside it can still be noise, and a real change inside it is hidden. The committed 0.3.5 reports, recorded two days earlier, differ from the 2026-12-02 runs by more than the tolerance in places: CI Ubuntu `search-qa` passed 99 against 94 and found 15 against 3, CI Windows `off-topic` passed 29 against 26, and the developer Mac `runtime` passed 3 against 4 (its search step got no results). A compare against those reports can exit 1 with no change in wigolo, so read such a change before calling it a regression. The `searchqa.found` tolerance is wide: while search engines answer different machines differently, compare cannot tell a drop of up to 11 found questions from noise, so a compare that exits 0 does not show that found did not drop; read the `searchqa.found` delta. Two runs of the same build also differ in their timings, and compare marks those changes too. Read a change against the limits of that number before calling it a regression. It does not check that the two reports come from the same machine.
 
 ## The manual CI workflow
 

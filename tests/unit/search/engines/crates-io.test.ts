@@ -19,6 +19,7 @@ function captureFetch(body: unknown, ok = true, status = 200): {
       status,
       json: async () => body,
       text: async () => JSON.stringify(body),
+      arrayBuffer: async () => new TextEncoder().encode(JSON.stringify(body)).buffer,
     } as Response;
   });
   return { calls, restore: () => spy.mockRestore() };

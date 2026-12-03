@@ -1,5 +1,6 @@
 import type { SearchEngine, SearchEngineOptions, RawSearchResult } from '../../types.js';
 import { createLogger } from '../../logger.js';
+import { engineHttpError, engineJson } from '../core/engine-base.js';
 
 const log = createLogger('search');
 
@@ -35,9 +36,9 @@ export class MdnEngine implements SearchEngine {
     log.debug('mdn search', { query });
 
     const response = await fetch(url, { signal: AbortSignal.timeout(timeoutMs) });
-    if (!response.ok) throw new Error(`MDN returned ${response.status}`);
+    if (!response.ok) throw engineHttpError('MDN', response);
 
-    const data = (await response.json()) as MdnResponse;
+    const data = (await engineJson(response)) as MdnResponse;
     return this.parseDocs(data.documents ?? []);
   }
 

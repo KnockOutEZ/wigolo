@@ -11,7 +11,8 @@ import { searxngConfigured } from '../searxng/enabled.js';
 import { createLogger } from '../logger.js';
 import { ensureAdminToken, readAdminToken, tokenMatches } from './admin-token.js';
 import { browserReadyForWork } from '../fetch/browser-acquire.js';
-import { resetBreakers, getBreakerSnapshot } from '../search/core/engine-base.js';
+import { resetBreakers } from '../search/core/engine-base.js';
+import { listEngineRecords } from '../search/core/engine-ledger.js';
 import { resolveApiToken } from './rest/auth.js';
 import type { RestRouter } from './rest/router.js';
 
@@ -368,7 +369,7 @@ export class DaemonHttpServer {
 
     resetBreakers();
     res.writeHead(200, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify({ reset: true, breakers: getBreakerSnapshot() }));
+    res.end(JSON.stringify({ reset: true, breakers: listEngineRecords() }));
   }
 
   private async handleStreamableHttpRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {

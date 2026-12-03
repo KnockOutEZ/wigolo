@@ -163,6 +163,32 @@ describe('engine_telemetry (sub-ticket 3.13)', () => {
     expect(rows[0].result_count).toBe(1); // q1 results still counted
   });
 
+  it('reports a resting engine as skipped with the ledger reason and the time left, single and merged', async () => {
+    // WHY: a caller should see WHY an engine sat out (a challenge, a timeout
+    // streak) and when it will be called again, not just that it was skipped.
+    const { BreakerOpenError } = await import('../../../src/search/core/engine-base.js');
+    const resting: SearchEngine = {
+      name: 'mojeek',
+      search: vi.fn(async (q: string) => {
+        if (q === 'q1') return [makeResult('mojeek', 'https://m.com/x')];
+        throw new BreakerOpenError('mojeek', 540_000, 'challenge');
+      }),
+    };
+    verticalState.general = [
+      makeEntry('bing', [makeResult('bing', 'https://a.com/x')]),
+      { engine: resting },
+    ];
+    const provider = new CoreSearchProvider();
+    const ctx = { router: undefined as never, samplingServer: undefined as never, engines: [], backendStatus: undefined as never };
+    for (const query of ['q2', ['q1', 'q2']] as const) {
+      const out = await provider.search({ query: query as string | string[], include_content: false }, ctx);
+      expect(out.ok).toBe(true);
+      if (!out.ok) return;
+      const ent = out.data.engine_telemetry!.find((e) => e.name === 'mojeek');
+      expect(ent).toMatchObject({ outcome: 'skipped', reason: 'challenge', cooldown_remaining_ms: 540_000 });
+    }
+  });
+
   it('keeps the first-seen reason and cooldown when both dispatches are breaker-skipped', async () => {
     // First-seen-wins, mirroring how `error` merges: the earliest dispatch's
     // cooldown is the one callers saw first and the one closest to reality.
@@ -190,6 +216,73 @@ describe('engine_telemetry (sub-ticket 3.13)', () => {
     expect(ent!.outcome).toBe('skipped');
     expect(ent!.reason).toBe('breaker_open');
     expect(ent!.cooldown_remaining_ms).toBe(42_000);
+  });
+
+  it('reports a paced skip as paced, not as a rest, and raises no engine warning', async () => {
+    // WHY: a request that pacing kept out of the time budget says nothing about
+    // the engine's health. Reporting it as breaker_open (documented as a rest)
+    // blamed engines that answered every request they were sent.
+    const { ThrottledError } = await import('../../../src/search/core/engine-base.js');
+    const busy: SearchEngine = {
+      name: 'mojeek',
+      search: vi.fn(async (q: string) => {
+        if (q === 'q1') return [makeResult('mojeek', 'https://m.com/x')];
+        throw new ThrottledError('mojeek', 800);
+      }),
+    };
+    verticalState.general = [makeEntry('bing', [makeResult('bing', 'https://a.com/x')]), { engine: busy }];
+    const provider = new CoreSearchProvider();
+    const out = await provider.search(
+      { query: ['q1', 'q2'], include_content: false },
+      { router: undefined as never, samplingServer: undefined as never, engines: [], backendStatus: undefined as never },
+    );
+    expect(out.ok).toBe(true);
+    if (!out.ok) return;
+    const ent = out.data.engine_telemetry!.find((e) => e.name === 'mojeek');
+    expect(ent).toMatchObject({ reason: 'paced', cooldown_remaining_ms: 800, result_count: 1 });
+    expect(out.data.engine_warnings).toEqual([]);
+  });
+
+  it('leaves a variant that reached no engine out of queries_executed', async () => {
+    // WHY: on a wide array query the last variants can be paced out of every
+    // engine. Listing them as run tells the caller they were searched when no
+    // request was ever sent for them.
+    const { ThrottledError } = await import('../../../src/search/core/engine-base.js');
+    const pacedOn = (name: string, unsent: string[]): SearchEngine => ({
+      name,
+      search: vi.fn(async (q: string) => {
+        if (unsent.includes(q)) throw new ThrottledError(name, 500);
+        return [makeResult(name, `https://${name}.com/${q}`)];
+      }),
+    });
+    // q2 reaches bing only; q3 reaches neither engine.
+    verticalState.general = [{ engine: pacedOn('bing', ['q3']) }, { engine: pacedOn('mojeek', ['q2', 'q3']) }];
+    const provider = new CoreSearchProvider();
+    const out = await provider.search(
+      { query: ['q1', 'q2', 'q3'], include_content: false },
+      { router: undefined as never, samplingServer: undefined as never, engines: [], backendStatus: undefined as never },
+    );
+    expect(out.ok).toBe(true);
+    if (!out.ok) return;
+    expect(out.data.queries_executed).toEqual(['q1', 'q2']);
+  });
+
+  it('does not run the recovery wave for an engine that was only paced', async () => {
+    // WHY: the recovery wave re-asks engines whose breaker tripped. A paced
+    // engine has no free slot in this search; asking it again only sends the
+    // request later than the search's time budget allows.
+    const { ThrottledError } = await import('../../../src/search/core/engine-base.js');
+    const paced = vi.fn(async () => {
+      throw new ThrottledError('mojeek', 500);
+    });
+    verticalState.general = [{ engine: { name: 'mojeek', search: paced } }];
+    const provider = new CoreSearchProvider();
+    const out = await provider.search(
+      { query: 'q1', include_content: false },
+      { router: undefined as never, samplingServer: undefined as never, engines: [], backendStatus: undefined as never },
+    );
+    expect(out.ok).toBe(true);
+    expect(paced).toHaveBeenCalledTimes(1);
   });
 
   it('marks failing engine outcome=error', async () => {
@@ -278,5 +371,102 @@ describe('engine_warnings (M2) — top-level search response surface', () => {
     expect(warn!.code).toBe('http_401');
     // env-var hint must mention the token name so users can act on it.
     expect(warn!.hint).toMatch(/WIGOLO_GITHUB_TOKEN/);
+  });
+});
+
+describe('engine_telemetry transport', () => {
+  it('reports an engine whose session fell back to a plain request as degraded', async () => {
+    // WHY: with the impersonation tier missing, an engine still answers over a
+    // plain request, but the spike measured that lane far worse (0/20 on-topic
+    // for Bing). Telemetry must say so, or a degraded run looks healthy.
+    const { _setTlsBackendForTests } = await import('../../../src/fetch/tls-tier.js');
+    const { EngineSession, _resetEngineTransports } = await import('../../../src/fetch/tls-session.js');
+    _resetEngineTransports();
+    _setTlsBackendForTests({ fetch: vi.fn() });
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('ok', { status: 200 })));
+    const session = new EngineSession({ engine: 'sessioned', browser: 'chrome_142' });
+    const sessioned: SearchEngine = {
+      name: 'sessioned',
+      search: vi.fn(async () => {
+        await session.fetch('https://engine.test/search?q=q');
+        return [makeResult('sessioned', 'https://c.com/x')];
+      }),
+    };
+    verticalState.general = [makeEntry('bing', [makeResult('bing', 'https://a.com/x')]), { engine: sessioned }];
+    try {
+      const provider = new CoreSearchProvider();
+      const out = await provider.search(
+        { query: 'q', include_content: false },
+        { router: undefined as never, samplingServer: undefined as never, engines: [], backendStatus: undefined as never },
+      );
+      expect(out.ok).toBe(true);
+      if (!out.ok) return;
+      const degraded = out.data.engine_telemetry!.find((e) => e.name === 'sessioned');
+      expect(degraded!.outcome).toBe('ok');
+      expect(degraded!.transport).toBe('degraded');
+      const plain = out.data.engine_telemetry!.find((e) => e.name === 'bing');
+      expect(plain!.transport).toBeUndefined();
+    } finally {
+      _setTlsBackendForTests(null);
+      _resetEngineTransports();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('marks an engine that errored after its request went out plain as degraded', async () => {
+    // WHY: an engine whose plain request was refused (a 403, an unparsable
+    // page) is the case the degraded mark exists for. Dropping the mark on the
+    // error branch would hide the likeliest cause of that error.
+    const { runEnginesParallel } = await import('../../../src/search/core/engine-base.js');
+    const { EngineSession, _resetEngineTransports } = await import('../../../src/fetch/tls-session.js');
+    const { _setTlsBackendForTests } = await import('../../../src/fetch/tls-tier.js');
+    _resetEngineTransports();
+    _setTlsBackendForTests({ fetch: vi.fn() });
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('blocked', { status: 403 })));
+    try {
+      const session = new EngineSession({ engine: 'refused', browser: 'chrome_142' });
+      const refused: SearchEngine = {
+        name: 'refused',
+        search: async () => {
+          const r = await session.fetch('https://engine.test/search?q=q');
+          throw new Error(`engine returned HTTP ${r.status}`);
+        },
+      };
+      const healthy: SearchEngine = { name: 'healthy', search: async () => { throw new Error('parse failed'); } };
+      const out = await runEnginesParallel([{ engine: refused }, { engine: healthy }], 'q');
+      expect(out.find((o) => o.engine === 'refused')).toMatchObject({ ok: false, error: 'engine returned HTTP 403', transport: 'degraded' });
+      expect(out.find((o) => o.engine === 'healthy')!.transport).toBeUndefined();
+    } finally {
+      _setTlsBackendForTests(null);
+      _resetEngineTransports();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('does not mark a breaker skip or a soft-deadline timeout as a request that went out plain, except the timeout that did', async () => {
+    // WHY: the degraded mark is per engine for the process. A call the breaker
+    // rejects sends no request, so it must not claim a plain one went out. A
+    // call abandoned at the pool deadline did dispatch, so it keeps the mark.
+    const { runEnginesParallel, BreakerOpenError } = await import('../../../src/search/core/engine-base.js');
+    const { EngineSession, _resetEngineTransports } = await import('../../../src/fetch/tls-session.js');
+    const { _setTlsBackendForTests } = await import('../../../src/fetch/tls-tier.js');
+    _resetEngineTransports();
+    _setTlsBackendForTests({ fetch: vi.fn() });
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('ok', { status: 200 })));
+    try {
+      for (const engine of ['skipped', 'slow']) {
+        await new EngineSession({ engine, browser: 'chrome_142' }).fetch('https://engine.test/');
+      }
+      const skipped: SearchEngine = { name: 'skipped', search: async () => { throw new BreakerOpenError('skipped', 5000); } };
+      const slow: SearchEngine = { name: 'slow', search: () => new Promise(() => {}) };
+      const out = await runEnginesParallel([{ engine: skipped }, { engine: slow }], 'q', undefined, { softDeadlineMs: 20 });
+      expect(out.find((o) => o.engine === 'skipped')).toMatchObject({ skipped: true });
+      expect(out.find((o) => o.engine === 'skipped')!.transport).toBeUndefined();
+      expect(out.find((o) => o.engine === 'slow')).toMatchObject({ timedOut: true, transport: 'degraded' });
+    } finally {
+      _setTlsBackendForTests(null);
+      _resetEngineTransports();
+      vi.unstubAllGlobals();
+    }
   });
 });

@@ -20,6 +20,7 @@ import { aiSolveChallenge, type ImageSolveSubType, type WidgetImage } from './ai
 import { humanSolveChallenge } from './human-solve.js';
 import { connectScrapingBrowser } from './scraping-browser.js';
 import { cdpDirectFetch } from './cdp-direct.js';
+import { browserInstalledOnDisk } from './browser-acquire.js';
 import { resolveStealthUA, stealthLaunchArgs, stealthContextOptions, parseChromeMajor, resolveStealthLauncher, recordLaunchedChromeMajor, STEALTH_INIT_SCRIPT } from './stealth.js';
 import { humanizePage } from './behavior.js';
 import { recordDomainClearance, clearDomainClearance } from '../cache/store.js';
@@ -272,6 +273,9 @@ function getLauncher(type: BrowserType) {
 
 interface TypePool {
   browser: Browser | null;
+  // The browser start in progress, shared by every caller that arrives while
+  // it runs so overlapping starts launch one browser, not one each.
+  launching: Promise<Browser> | null;
   pool: BrowserContext[];
   activeCount: number;
   waitQueue: Array<(ctx: BrowserContext) => void>;
@@ -315,6 +319,7 @@ export class MultiBrowserPool {
     for (const type of types) {
       this.pools.set(type, {
         browser: null,
+        launching: null,
         pool: [],
         activeCount: 0,
         waitQueue: [],
@@ -366,20 +371,28 @@ export class MultiBrowserPool {
     return this.selector.select();
   }
 
-  private async launchBrowser(type: BrowserType): Promise<Browser> {
+  private launchBrowser(type: BrowserType): Promise<Browser> {
     const typePool = this.pools.get(type)!;
-    if (!typePool.browser) {
-      const launcher = getLauncher(type);
-      const cfg = getConfig();
-      const proxy = playwrightProxyOption(cfg.proxyUrl, cfg.useProxy);
-      log.debug('launching browser', { type, proxied: proxy !== undefined });
-      typePool.browser = await launcher.launch({
-        headless: true,
-        env: sanitizedChildEnv({ stripProxy: true }),
-        ...(proxy ? { proxy } : {}),
-      });
-    }
-    return typePool.browser;
+    if (typePool.browser) return Promise.resolve(typePool.browser);
+    if (this.shutdownCalled) return Promise.reject(new Error('browser pool is shut down'));
+    typePool.launching ??= this.startBrowser(type, typePool).finally(() => {
+      typePool.launching = null;
+    });
+    return typePool.launching;
+  }
+
+  private async startBrowser(type: BrowserType, typePool: TypePool): Promise<Browser> {
+    const launcher = getLauncher(type);
+    const cfg = getConfig();
+    const proxy = playwrightProxyOption(cfg.proxyUrl, cfg.useProxy);
+    log.debug('launching browser', { type, proxied: proxy !== undefined });
+    const browser = await launcher.launch({
+      headless: true,
+      env: sanitizedChildEnv({ stripProxy: true }),
+      ...(proxy ? { proxy } : {}),
+    });
+    typePool.browser = browser;
+    return browser;
   }
 
   /**
@@ -522,7 +535,11 @@ export class MultiBrowserPool {
    * optional dep absent (or `stealthDriver: 'playwright'`, or firefox/webkit)
    * falls back to the standard launcher silently.
    */
-  private async launchDedicatedStealthBrowser(type: BrowserType, forceNoProxy = false): Promise<Browser> {
+  private async launchDedicatedStealthBrowser(
+    type: BrowserType,
+    forceNoProxy = false,
+    forceBundled = false,
+  ): Promise<Browser> {
     const cfg = getConfig();
     const standard = getLauncher(type);
     // `resolveStealthLauncher` proves the hardened driver IMPORTS — never that
@@ -571,6 +588,10 @@ export class MultiBrowserPool {
         return standard.launch(opts);
       }
     };
+
+    // A retry after the installed Chrome was challenged. Leaves the cached
+    // channel probe alone so later reads still prefer the installed Chrome.
+    if (forceBundled) return launchWithFallback(baseOpts);
 
     // Only chromium supports the authentic installed-browser channel. For
     // firefox/webkit (or a 'chromium'-forced config) launch bundled directly.
@@ -669,6 +690,10 @@ export class MultiBrowserPool {
     // abort) fall through to the normal browser tier UNCHANGED. The rung makes no
     // claim to beat the existing stealth/patchright tier — it is a live-evaluation
     // escalation only, and never hard-fails a fetch.
+    let forceBundled = false;
+    // The engine a bundled retry runs on, resolved once so the presence probe
+    // and the launch agree.
+    let retryType: BrowserType | undefined;
     if (config.cdpDirect !== 'off') {
       const contentOnly =
         !options.actions?.length &&
@@ -684,12 +709,28 @@ export class MultiBrowserPool {
           signal: options.signal,
           timeoutMs: options.timeoutMs,
         });
-        if (direct) {
+        if (direct && !('challenged' in direct)) {
           log.info('cdp-direct rung served content', { url });
           return direct;
         }
-        log.debug('cdp-direct rung returned null, falling back to browser tier', { url });
         if (options.signal?.aborted) throw options.signal.reason;
+        if (direct) {
+          // Some sites challenge the installed Chrome on every try and still
+          // serve the bundled browser. Retry once there when it is on disk;
+          // never run the installed Chrome a second time for this read.
+          retryType = this.resolveType(options.browserType, url);
+          if (!browserInstalledOnDisk([retryType])) {
+            log.info('installed Chrome was challenged and no bundled browser is present, reporting blocked', { url });
+            throw new ChallengeBlockedError(url, undefined, undefined, undefined, {
+              challengeClass: direct.challengeClass,
+              solveMethod: null,
+            });
+          }
+          log.info('installed Chrome was challenged, retrying once on the bundled browser', { url });
+          forceBundled = true;
+        } else {
+          log.debug('cdp-direct rung returned null, falling back to browser tier', { url });
+        }
       }
     }
 
@@ -784,7 +825,7 @@ export class MultiBrowserPool {
         ctx = await localContext(resolvedType);
       }
     } else if (useStealth) {
-      resolvedType = this.resolveType(options.browserType, url);
+      resolvedType = retryType ?? this.resolveType(options.browserType, url);
       // Bound concurrency BEFORE launching so a burst cannot exceed the cap.
       await this.acquireStealthSlot(options.signal);
       stealthSlotHeld = true;
@@ -802,7 +843,7 @@ export class MultiBrowserPool {
       // success path the catch never runs, so the finally below stays the sole
       // releaser — no double-release.
       try {
-        dedicatedBrowser = await this.launchDedicatedStealthBrowser(resolvedType, options.forceNoProxy);
+        dedicatedBrowser = await this.launchDedicatedStealthBrowser(resolvedType, options.forceNoProxy, forceBundled);
         // UA/platform coherence (T1-C). The advertised UA MUST match the actual
         // runtime: its platform token reflects the real OS (process.platform)
         // and its Chrome major reflects the ACTUAL launched browser's version
@@ -857,7 +898,7 @@ export class MultiBrowserPool {
       // in the finally like a dedicated stealth context (the browser stays up).
       ctx = await localContext(resolvedType);
     } else {
-      resolvedType = this.resolveType(options.browserType, url);
+      resolvedType = retryType ?? this.resolveType(options.browserType, url);
       log.debug('fetching with browser', { url, type: resolvedType });
       ctx = await this.acquireForType(resolvedType);
     }
@@ -1715,6 +1756,12 @@ export class MultiBrowserPool {
       const closePromises = typePool.pool.map(ctx => ctx.close().catch(() => {}));
       typePool.pool = [];
       await Promise.all(closePromises);
+
+      // Wait for a start still in flight so its browser is closed below, not
+      // left running after shutdown returns.
+      if (typePool.launching) {
+        await typePool.launching.catch(() => {});
+      }
 
       if (typePool.browser) {
         await typePool.browser.close().catch(() => {});

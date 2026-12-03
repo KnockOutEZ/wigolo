@@ -11,6 +11,7 @@ import type {
 } from '../../providers/rerank-provider.js';
 import { createLogger } from '../../logger.js';
 import { getConfig } from '../../config.js';
+import { withDownloadLimit } from '../../fetch/body-flow.js';
 
 const log = createLogger('reranker');
 
@@ -114,21 +115,27 @@ export class TransformersRerankProvider implements RerankProvider {
     // because a retry overwrites it and the failed attempt's model would be
     // left resident with no owner to release it.
     let attemptModel: Model | null = null;
-    // The two halves are tracked separately: the model can finish downloading
-    // while the tokenizer is still loading, and a dispose in that window must
-    // release the model even though the load never completes.
-    const modelPromise = AutoModelForSequenceClassification.from_pretrained(this.modelId).then(async (model) => {
-      if (generation !== this.loadGeneration) {
-        // A dispose landed while the model was downloading. Nobody else will
-        // release it, so do it here.
-        await this.releaseModel(model);
-        throw new Error('reranker disposed during initialization');
-      }
-      attemptModel = model;
-      this.acquiredModel = model;
-      return model;
-    });
-    this.loadPromise = Promise.all([AutoTokenizer.from_pretrained(this.modelId), modelPromise])
+
+    // Both downloads stay inside the limited context: the download cap has to
+    // apply to the model fetch too, so the fetch cannot start before the limit.
+    this.loadPromise = withDownloadLimit(() => {
+      // The two halves are tracked separately: the model can finish downloading
+      // while the tokenizer is still loading, and a dispose in that window must
+      // release the model even though the load never completes.
+      const modelPromise = AutoModelForSequenceClassification.from_pretrained(this.modelId).then(async (model) => {
+
+        if (generation !== this.loadGeneration) {
+          // A dispose landed while the model was downloading. Nobody else will
+          // release it, so do it here.
+          await this.releaseModel(model);
+          throw new Error('reranker disposed during initialization');
+        }
+        attemptModel = model;
+        this.acquiredModel = model;
+        return model;
+      });
+      return Promise.all([AutoTokenizer.from_pretrained(this.modelId), modelPromise]);
+    })
       .then(async ([tokenizer, model]) => {
         if (generation !== this.loadGeneration) {
           // A dispose landed while this load was in flight — the readiness
@@ -144,6 +151,7 @@ export class TransformersRerankProvider implements RerankProvider {
         return { tokenizer, model };
       })
       .catch(async (err: unknown) => {
+
         // Release what THIS attempt acquired. A tokenizer failure after the
         // model resolved would otherwise leak the weights: the catch clears
         // `loadPromise`, the retry overwrites `acquiredModel`, and the failed

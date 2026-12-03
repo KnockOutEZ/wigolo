@@ -38,6 +38,30 @@ describe('executeSearch', () => {
     expect(result).toEqual(baseOutput);
   });
 
+  // WHY: --no-content must not hide an explicit --read; an out-of-range value
+  // has to reach the search so it is refused, and a valid one must be kept.
+  it('--no-content does not override an explicit --read', async () => {
+    vi.mocked(handleSearch).mockResolvedValue({ ok: true, data: baseOutput });
+    await executeSearch({ command: 'search', positional: ['q'], flags: { 'no-content': 'true', read: '4' } }, deps);
+    expect(handleSearch).toHaveBeenLastCalledWith(expect.objectContaining({ read: 4 }), mockEngines, mockRouter, mockStatus);
+
+    await executeSearch({ command: 'search', positional: ['q'], flags: { read: '2', 'no-content': 'true' } }, deps);
+    expect(handleSearch).toHaveBeenLastCalledWith(expect.objectContaining({ read: 2 }), mockEngines, mockRouter, mockStatus);
+
+    await executeSearch({ command: 'search', positional: ['q'], flags: { 'no-content': 'true' } }, deps);
+    expect(handleSearch).toHaveBeenLastCalledWith(expect.objectContaining({ read: 0 }), mockEngines, mockRouter, mockStatus);
+  });
+
+  // WHY: include_content is deprecated and draws a notice; --no-content, with or
+  // without --read, must never send it.
+  it('--no-content never sends the deprecated include_content', async () => {
+    vi.mocked(handleSearch).mockResolvedValue({ ok: true, data: baseOutput });
+    for (const flags of [{ 'no-content': 'true' }, { 'no-content': 'true', read: '1' }]) {
+      await executeSearch({ command: 'search', positional: ['q'], flags }, deps);
+      expect(vi.mocked(handleSearch).mock.lastCall?.[0]).not.toHaveProperty('include_content');
+    }
+  });
+
   it('maps --limit flag to max_results', async () => {
     vi.mocked(handleSearch).mockResolvedValue({ ok: true, data: baseOutput });
     await executeSearch({ command: 'search', positional: ['q'], flags: { limit: '10' } }, deps);
