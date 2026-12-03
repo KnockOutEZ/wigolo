@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
-from typing import Optional
+from typing import Any, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
+
+INCLUDE_CONTENT_REMOVED = "include_content was removed; use read (0 to 3, 0 for snippets only)"
 
 
 class SearchInput(BaseModel):
@@ -33,6 +35,14 @@ class SearchInput(BaseModel):
     format: Optional[str] = Field(
         default=None, pattern=r"^(full|context)$", description="Output format"
     )
+
+    @model_validator(mode="before")
+    @classmethod
+    def _refuse_include_content(cls, data: Any) -> Any:
+        # Unknown fields are ignored, so include_content=False would read three pages.
+        if isinstance(data, dict) and "include_content" in data:
+            raise ValueError(INCLUDE_CONTENT_REMOVED)
+        return data
 
 
 class FetchInput(BaseModel):

@@ -12,6 +12,7 @@ from langchain_core.retrievers import BaseRetriever
 from pydantic import ConfigDict, Field, model_validator
 
 from wigolo_langchain.client import WigoloMcpClient
+from wigolo_langchain.types import INCLUDE_CONTENT_REMOVED
 
 logger = logging.getLogger(__name__)
 
@@ -43,7 +44,7 @@ class WigoloSearchRetriever(BaseRetriever):
     def _refuse_include_content(cls, data: Any) -> Any:
         # Unknown fields are ignored, so include_content=False would read three pages.
         if isinstance(data, dict) and "include_content" in data:
-            raise ValueError("include_content was removed; use read (0 to 3, 0 for snippets only)")
+            raise ValueError(INCLUDE_CONTENT_REMOVED)
         return data
 
     def _get_relevant_documents(
