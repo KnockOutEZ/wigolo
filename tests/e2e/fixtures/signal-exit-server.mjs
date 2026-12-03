@@ -42,7 +42,9 @@ if (load === 'rerank') {
 // timeout would outlast the stop.
 if (stallPort) {
   const { warmEngines } = await importDist('server/warmup-on-start.js');
+  // Taken before the call: the warm-up's own timeout starts inside it.
+  const warmStarted = Date.now();
   warmEngines([`https://127.0.0.1:${stallPort}`]);
-  process.stderr.write(`WARM_STARTED ${Date.now()}\n`);
+  process.stderr.write(`WARM_STARTED ${warmStarted}\n`);
 }
 process.stderr.write(`READY ${JSON.stringify(ready)}\n`);
