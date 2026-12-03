@@ -1163,13 +1163,11 @@ describe('runV1Search — per-result starvation re-dispatch', () => {
     expect(out.pool_degraded).toBeUndefined();
   });
 
-  it('does not double-count a URL a shared engine returns in both waves', async () => {
+  it('does not ask a shared engine again when a thin vertical starts the general pool', async () => {
     // code + general share an engine name (duckduckgo). A thin code vertical
-    // triggers the starvation re-dispatch to general, where the SAME engine
-    // returns the SAME URL again. WHY: without per-(engine,url) dedupe across
-    // waves the shared URL's RRF contribution + engine_consensus would be
-    // summed twice, inflating its rank on a wasted duplicate. Consensus for a
-    // URL only that one engine returned must stay 1.
+    // starts the general pool, which holds the SAME engine. WHY: the same
+    // query to the same engine returns the same URL; asking again spends a
+    // request and, counted twice, would inflate that URL's consensus.
     const sharedUrl = 'https://shared.test/doc';
     const codeDdg = makeEntry({
       name: 'duckduckgo',
@@ -1187,11 +1185,11 @@ describe('runV1Search — per-result starvation re-dispatch', () => {
     verticalState.general = [generalDdg.entry];
 
     const out = await runV1Search({ query: 'fix typescript error', maxResults: 10 });
-    // Starvation fired (thin code vertical).
-    expect(generalDdg.spy).toHaveBeenCalled();
+    expect(codeDdg.spy).toHaveBeenCalledOnce();
+    expect(generalDdg.spy).not.toHaveBeenCalled();
     const shared = out.results.find((r) => r.url === sharedUrl);
     expect(shared).toBeDefined();
-    // Only duckduckgo returned this URL, across two waves — counted once.
+    // Only duckduckgo returned this URL — counted once.
     expect(shared!.evidence_score?.components.engine_consensus).toBe(1);
     // The URL appears exactly once (dedup intact).
     expect(out.results.filter((r) => r.url === sharedUrl)).toHaveLength(1);
@@ -1682,6 +1680,34 @@ describe('runV1Search — engineFilter (search_engines parameter)', () => {
     expect(ddgSpy).toHaveBeenCalledOnce();
   });
 
+
+  it('asks a named opt-in engine that returns nothing only once', async () => {
+    // Naming an opt-in engine dispatches it first. An empty answer leaves the
+    // pool failing, but a second ask of the same engine with the same query
+    // is a second external request that cannot find anything new.
+    const { entry: bing, spy: bingSpy } = makeEntry({
+      name: 'bing',
+      results: [makeResult('bing', 'https://bing.test/x')],
+    });
+    const { entry: ddg, spy: ddgSpy } = makeEntry({
+      name: 'duckduckgo',
+      results: [makeResult('duckduckgo', 'https://ddg.test/y')],
+    });
+    const { entry: mojeek, spy: mojeekSpy } = makeEntry({
+      name: 'mojeek',
+      optIn: true,
+      results: [],
+    });
+    verticalState.general = [bing, ddg, mojeek];
+
+    await runV1Search({
+      query: 'test query',
+      engineFilter: ['mojeek'],
+    });
+    expect(mojeekSpy).toHaveBeenCalledOnce();
+    expect(bingSpy).not.toHaveBeenCalled();
+    expect(ddgSpy).not.toHaveBeenCalled();
+  });
 });
 
 describe('runV1Search — off-query drops across the general fallback', () => {

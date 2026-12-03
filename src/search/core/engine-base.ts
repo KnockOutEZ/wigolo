@@ -126,6 +126,15 @@ export interface RunEnginesOptions {
    * `enough` holds. They get only what is left of the soft deadline. */
   reserves?: EngineEntry[];
   hedgeMs?: number;
+  /** Asked for more engines to start when the first engines are slow or
+   * failing, as reserves are, and once more when every first engine is in.
+   * Gets the first engines' answers so far and the ms left of the soft
+   * deadline. Never asked once `enough` holds or the deadline has passed. An
+   * engine it returns again is not started twice. */
+  fill?: (settled: readonly EngineOutcome[], poolLeftMs: number | undefined) => EngineEntry[];
+  /** Called with each reserve or fill engine as it starts, in the order their
+   * outcomes follow the first engines' outcomes. */
+  onStart?: (entry: EngineEntry) => void;
 }
 
 export interface BreakerConfig {
@@ -644,17 +653,54 @@ export async function runEnginesParallel(
   const fullBudget = softDeadlineMs && softDeadlineMs > 0 ? softDeadlineMs : undefined;
 
   const reserves = runOptions?.reserves ?? [];
-  const reservePromises: Promise<EngineOutcome>[] = [];
+  const fill = runOptions?.fill;
+  // Reserve and fill engines, in the order they started.
+  const extraPromises: Promise<EngineOutcome>[] = [];
+  const poolLeft = (): number | undefined =>
+    fullBudget === undefined ? undefined : fullBudget - (Date.now() - poolStart);
+  const canStart = (left: number | undefined): boolean =>
+    !cutFired && graceTimer === undefined && (left === undefined || left > 0);
+  const startExtra = (entry: EngineEntry, left: number | undefined): void => {
+    runOptions?.onStart?.(entry);
+    extraPromises.push(launch(entry, left));
+  };
+
   let reservesClosed = reserves.length === 0;
   let hedgeTimer: ReturnType<typeof setTimeout> | undefined;
   const startReserves = (why: 'slow' | 'failing' | 'no-first'): void => {
     if (reservesClosed) return;
     reservesClosed = true;
-    if (cutFired || graceTimer !== undefined) return;
-    const left = fullBudget === undefined ? undefined : fullBudget - (Date.now() - poolStart);
-    if (left !== undefined && left <= 0) return;
+    const left = poolLeft();
+    if (!canStart(left)) return;
     log.info('starting reserve engines', { why, reserves: reserves.map((r) => r.engine.name), poolLeftMs: left });
-    for (const r of reserves) reservePromises.push(launch(r, left));
+    for (const r of reserves) startExtra(r, left);
+  };
+
+  const firstAnswers: EngineOutcome[] = [];
+  const filled = new Set<EngineEntry>();
+  const startFill = (why: 'slow' | 'failing' | 'answer' | 'first-in'): void => {
+    const left = poolLeft();
+    if (!fill || !canStart(left)) return;
+    let wanted: EngineEntry[] = [];
+    try {
+      wanted = fill(firstAnswers, left).filter((e) => !filled.has(e));
+    } catch (err) {
+      log.warn('pool fill check failed; starting no fill engines', { error: String(err) });
+    }
+    if (wanted.length === 0) return;
+    log.info('starting fill engines', { why, engines: wanted.map((e) => e.engine.name), poolLeftMs: left });
+    for (const e of wanted) {
+      filled.add(e);
+      startExtra(e, left);
+    }
+  };
+
+  // Once the first engines are slow or failing, every later answer gets the
+  // fill another look: it may be the first sign the pool is short.
+  let fillArmed = false;
+  const armFill = (why: 'slow' | 'failing'): void => {
+    fillArmed = true;
+    startFill(why);
   };
 
   // Failing: fewer than half the first engines can still return results.
@@ -662,25 +708,32 @@ export async function runEnginesParallel(
   let failed = 0;
   const promises = entries.map((entry) =>
     launch(entry, fullBudget).then((o) => {
-      if (!o.ok || o.results.length === 0) {
-        failed++;
-        if (entries.length - failed < needed) startReserves('failing');
+      firstAnswers.push(o);
+      if ((!o.ok || o.results.length === 0) && entries.length - ++failed < needed) {
+        startReserves('failing');
+        armFill('failing');
+      } else if (fillArmed) {
+        startFill('answer');
       }
       return o;
     }),
   );
   if (entries.length === 0) startReserves('no-first');
-  else if (!reservesClosed && runOptions?.hedgeMs !== undefined) {
-    hedgeTimer = setTimeout(() => startReserves('slow'), Math.max(0, runOptions.hedgeMs));
+  else if ((!reservesClosed || fill) && runOptions?.hedgeMs !== undefined) {
+    hedgeTimer = setTimeout(() => {
+      startReserves('slow');
+      armFill('slow');
+    }, Math.max(0, runOptions.hedgeMs));
   }
 
   try {
     const outcomes = await Promise.all(promises);
-    // Every first engine is in, so nothing starts reserves from here on.
-    // Started reserves follow the first engines, in roster order.
-    return reservePromises.length === 0 ? outcomes : [...outcomes, ...(await Promise.all(reservePromises))];
+    // Every first engine is in: nothing starts a reserve from here on, and the
+    // fill gets its last look. Started engines follow, in the order they started.
+    clearTimeout(hedgeTimer);
+    startFill('first-in');
+    return extraPromises.length === 0 ? outcomes : [...outcomes, ...(await Promise.all(extraPromises))];
   } finally {
     clearTimeout(graceTimer);
-    clearTimeout(hedgeTimer);
   }
 }

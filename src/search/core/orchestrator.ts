@@ -17,7 +17,6 @@ import {
   SEARCH_ENGINE_DEADLINE_MS,
   type EngineEntry,
   type EngineOutcome,
-  type RunEnginesOptions,
 } from './engine-base.js';
 import { recencyMultiplier, hasTemporalIntent } from './recency-boost.js';
 import { applyAuthorityBoost } from '../reranker/authority-boost.js';
@@ -434,13 +433,13 @@ export async function runV1Search(
   // within-window AND undated ones — so recall isn't sacrificed for results
   // that merely lack a parseable published_date.
   //
-  // Opt-in engines join only when named in the allowlist below. Every later
-  // wave reuses `entries` or filters the same way, so none can pull them in.
+  // Opt-in engines join only when named in the allowlist below. The fill
+  // engines filter the same way, so none can pull them in.
   let entries = withoutOptIn(allEntries);
 
   // Apply caller-supplied engine allowlist (SearchInput.search_engines).
   // Normalise ONCE up front (trim, lowercase, dedupe, sort) and use that
-  // normalised list at every gate below — primary and starvation backfill.
+  // normalised list at every gate below — the first engines and the fill.
   // Normalising at the gates (rather than raw-matching) keeps the orchestrator consistent with the cache-key fingerprint in
   // cache/store.ts, which trims the same value: a whitespace-padded valid name
   // like [' duckduckgo '] must dispatch ONLY that engine, not miss the
@@ -495,12 +494,12 @@ export async function runV1Search(
   // the domain, date-window and exact-phrase filters the merged list goes
   // through below. Agreement reads sets this way, so it never rests on results
   // the search throws away.
-  const keptForAgreement = (settled: readonly EngineOutcome[]): EngineOutcome[] =>
+  const keptForAgreement = (settled: readonly EngineOutcome[], dated = true): EngineOutcome[] =>
     guardOffQuery(query, [...settled]).map((o) => ({
       ...o,
       results: applyDomainFilters(o.results, input.includeDomains, input.excludeDomains).filter(
         (r) =>
-          !isDatedOutOfWindow(r.published_date, effectiveFromDate, effectiveToDate) &&
+          (!dated || !isDatedOutOfWindow(r.published_date, effectiveFromDate, effectiveToDate)) &&
           (!exactPhrase || `${r.title} ${r.snippet}`.toLowerCase().includes(exactPhrase)),
       ),
     }));
@@ -514,42 +513,83 @@ export async function runV1Search(
     return urls.size;
   };
 
-  // Every dispatch wave waits at most the pool budget and never past the call
-  // deadline; a chronically-tripped engine gets the tighter budget. A wave also
-  // stops waiting once two independent engines agree (plus a short grace).
-  const runOptions = (reserves: EngineEntry[] = []): RunEnginesOptions => ({
-    softDeadlineMs: Math.min(ENGINE_POOL_SOFT_DEADLINE_MS, timeLeft()),
-    chronicSoftDeadlineMs: ENGINE_POOL_CHRONIC_SOFT_DEADLINE_MS,
-    enough: (settled) => {
-      const kept = keptForAgreement(settled);
-      return keptCount(kept) >= requestedMax && independentAgreement(query, kept);
-    },
-    graceMs: AGREEMENT_GRACE_MS,
-    reserves,
-    hedgeMs: RESERVE_HEDGE_MS,
-  });
-  const waveFits = () => timeLeft() >= MIN_WAVE_MS;
-
   log.info('orchestrator dispatching engines', {
     vertical,
     engineCount: entries.length,
     hasDateBound,
   });
 
-  // Initial dispatch: engineQuery carries the error-token quoting (if any). For
-  // a small include_domains set we additionally inject a `site:` operator group
-  // so engines that honour it narrow at the source; applyDomainFilters below is
+  // engineQuery carries the error-token quoting (if any). For a small
+  // include_domains set we additionally inject a `site:` operator group so
+  // engines that honour it narrow at the source; applyDomainFilters below is
   // still the hard post-filter safety net.
   const primaryDispatchQuery = engineQuery + siteScopeSuffix(input.includeDomains);
-  const runGuarded = async (waveEntries: EngineEntry[], waveQuery: string, reserves?: EngineEntry[]) =>
-    guardOffQuery(query, await runEnginesParallel(waveEntries, waveQuery, options, runOptions(reserves)));
   // Reserves wait out the start of the first dispatch and join it only when
   // its engines are slow or failing. An engine the caller named runs at once.
   const reserveEntries = named ? [] : entries.filter((e) => e.reserve);
   entries = entries.filter((e) => !reserveEntries.includes(e));
-  const outcomes = await runGuarded(entries, primaryDispatchQuery, reserveEntries);
-  // Started reserves' outcomes follow the first engines' in roster order.
-  const dispatchedEntries = [...entries, ...reserveEntries.slice(0, outcomes.length - entries.length)];
+
+  // Fill engines start inside the same dispatch when its answers fall short:
+  // the same engines without the `site:` group when a site-scoped query finds
+  // too few on-domain pages, and the general pool when a topic pool finds
+  // fewer than STARVATION_FLOOR. Each is asked once per search.
+  const siteScoped = siteScopeSuffix(input.includeDomains) !== '';
+  const broadEntries = siteScoped
+    ? (entries.length > 0 ? entries : reserveEntries).map(
+        (e): EngineEntry => ({
+          ...e,
+          engine: { name: e.engine.name, search: (_q, o) => e.engine.search(engineQuery, o) },
+        }),
+      )
+    : [];
+  const asked = new Set([...entries, ...reserveEntries].map((e) => e.engine.name.toLowerCase()));
+  const generalEntries =
+    vertical === 'general' || vertical === 'images'
+      ? []
+      : (engineAllowlist && engineAllowlist.length > 0
+          ? applyEngineAllowlist(getGeneralEngines(), engineAllowlist)
+          : withoutOptIn(getGeneralEngines()).filter((e) => !e.reserve)
+        ).filter((e) => !asked.has(e.engine.name.toLowerCase()));
+  const starvationFloor = Math.min(requestedMax, STARVATION_FLOOR);
+  const fill = (settled: readonly EngineOutcome[], poolLeftMs: number | undefined): EngineEntry[] => {
+    // A request with less than this left would be cut off before it answered.
+    if (poolLeftMs !== undefined && poolLeftMs < MIN_WAVE_MS) return [];
+    // As applyFreshnessWindow does, the date window gives way when it would drop every result.
+    const count = keptCount(keptForAgreement(settled)) || keptCount(keptForAgreement(settled, false));
+    const wanted = count < requestedMax ? [...broadEntries] : [];
+    // A topic pool with nothing at all is left to the fallback to general below.
+    if (count > 0 && count < starvationFloor) wanted.push(...generalEntries);
+    return wanted;
+  };
+
+  // The dispatch waits at most the pool budget and never past the call
+  // deadline; a chronically-tripped engine gets the tighter budget. It stops
+  // waiting once two independent engines agree (plus a short grace).
+  const dispatchedEntries: EngineEntry[] = [...entries];
+  const outcomes = guardOffQuery(
+    query,
+    await runEnginesParallel(entries, primaryDispatchQuery, options, {
+      softDeadlineMs: Math.min(ENGINE_POOL_SOFT_DEADLINE_MS, timeLeft()),
+      chronicSoftDeadlineMs: ENGINE_POOL_CHRONIC_SOFT_DEADLINE_MS,
+      enough: (settled) => {
+        const kept = keptForAgreement(settled);
+        return keptCount(kept) >= requestedMax && independentAgreement(query, kept);
+      },
+      graceMs: AGREEMENT_GRACE_MS,
+      reserves: reserveEntries,
+      hedgeMs: RESERVE_HEDGE_MS,
+      fill,
+      onStart: (e) => dispatchedEntries.push(e),
+    }),
+  );
+  // The first engines and any started reserves make up the pool whose health
+  // is judged below; fill engines only add answers.
+  const isPool = (i: number): boolean => i < entries.length || reserveEntries.includes(dispatchedEntries[i]);
+  const poolOutcomes = outcomes.filter((_, i) => isPool(i));
+  const startedGeneral = dispatchedEntries.some((e) => generalEntries.includes(e));
+  if (startedGeneral) {
+    log.info('vertical starved below floor, started the general pool', { from: vertical, floor: starvationFloor });
+  }
 
   const wantsRecency =
     vertical === 'news' || hasDateBound || hasTemporalIntent(query);
@@ -571,11 +611,9 @@ export async function runV1Search(
   // exact-phrase filter can read it; repopulated on each scoreOutcomes call.
   const urlExactMatchHit = new Set<string>();
 
-  // Fuse + score a set of engine outcomes into a sorted result list. Rebuilt
-  // from scratch each call so a backfill / starvation wave that appends more
-  // outcomes re-runs RRF + the full score map over the combined set (per-result
-  // merge, not a naive concat). `entryList` must be positionally aligned with
-  // `outcomeList` so per-engine weight/secondary metadata lines up.
+  // Fuse + score a set of engine outcomes into a sorted result list.
+  // `entryList` must be positionally aligned with `outcomeList` so per-engine
+  // weight/secondary metadata lines up.
   function scoreOutcomes(
     outcomeList: EngineOutcome[],
     entryList: EngineEntry[],
@@ -585,11 +623,10 @@ export async function runV1Search(
     const urlPrimaryCount = new Map<string, number>();
     const urlSecondaryCount = new Map<string, number>();
     urlExactMatchHit.clear();
-    // A shared engine (e.g. DuckDuckGo, Brave) can dispatch across more than
-    // one wave — the vertical pool plus the domain-backfill / starvation
-    // re-dispatch. Count each (engine, canonical-url) pair ONCE (first, best-
-    // rank occurrence wins) so a URL a shared engine returns in two waves
-    // doesn't get its RRF contribution + consensus double-summed.
+    // An engine asked both with and without the `site:` group can return one
+    // URL twice. Count each (engine, canonical-url) pair ONCE (first, best-
+    // rank occurrence wins) so its RRF contribution + consensus are not
+    // double-summed.
     const countedByEngine = new Set<string>();
 
     for (let i = 0; i < outcomeList.length; i++) {
@@ -700,31 +737,8 @@ export async function runV1Search(
     return scored;
   }
 
-  // Accumulate outcomes + their aligned entries across dispatch waves so the
-  // score map fuses every wave per-result rather than concatenating.
-  const allOutcomes: EngineOutcome[] = [...outcomes];
-  const wavedEntries: EngineEntry[] = [...dispatchedEntries];
-
-  // Dispatch-level domain scoping starves the on-domain set (site: narrows
-  // recall). When the primary wave used a site-scoped query and the post-filter
-  // survivors fall short of maxResults, run one broad backfill wave (no site:
-  // scoping) and re-apply the hard filter — refilling with on-domain survivors
-  // the narrow wave missed.
-  const siteScoped = siteScopeSuffix(input.includeDomains) !== '';
-  if (siteScoped) {
-    const preBackfill = applyDomainFilters(
-      scoreOutcomes(allOutcomes, wavedEntries),
-      input.includeDomains,
-      input.excludeDomains,
-    );
-    if (preBackfill.length < requestedMax && waveFits()) {
-      const backfillOutcomes = await runGuarded(entries, engineQuery);
-      allOutcomes.push(...backfillOutcomes);
-      wavedEntries.push(...entries);
-    }
-  }
-
-  let merged = scoreOutcomes(allOutcomes, wavedEntries);
+  const allOutcomes = outcomes;
+  let merged = scoreOutcomes(allOutcomes, dispatchedEntries);
 
   merged = applyDomainFilters(merged, input.includeDomains, input.excludeDomains);
 
@@ -746,7 +760,7 @@ export async function runV1Search(
 
   let poolDegraded: EnginePoolHealth | undefined;
 
-  const primaryHealthy = outcomes.filter((o) => o.ok && o.results.length > 0).length;
+  const primaryHealthy = poolOutcomes.filter((o) => o.ok && o.results.length > 0).length;
   // Engines left in flight after an agreement are not part of the pool's health.
   // A reserve that gave nothing did not help, but no first engine dropped out
   // because of it, so it does not count against the pool either. With no first
@@ -754,70 +768,27 @@ export async function runV1Search(
   const idleReserves = new Set(
     entries.length === 0
       ? []
-      : outcomes.filter((o, i) => i >= entries.length && !(o.ok && o.results.length > 0)),
+      : poolOutcomes.filter((o, i) => i >= entries.length && !(o.ok && o.results.length > 0)),
   );
   const poolCount = (list: readonly EngineOutcome[]): number =>
     list.filter((o) => !o.notAwaited && !idleReserves.has(o)).length;
-  const primaryCounted = poolCount(outcomes);
+  const primaryCounted = poolCount(poolOutcomes);
 
-  // Per-result starvation re-dispatch: a non-general/non-images vertical that
-  // fused fewer than STARVATION_FLOOR (and below the requested max) has a pool
-  // too thin for the query. Pull the general pool with the SAME query+options
-  // and RRF-merge its results in per-result (re-run the score map over the
-  // combined outcomes). Gated on post-fusion COUNT, distinct from the query-
-  // wide degraded fallback below (which only fires at zero results).
-  const starvationFloor = Math.min(requestedMax, STARVATION_FLOOR);
-  // Partial-starvation only: the vertical returned SOME results but fewer than
-  // the floor. A zero-result vertical is left to the query-wide degraded
-  // fallback below (which re-runs as general AND reports vertical='general'),
-  // so the two paths don't both fire on the same empty vertical.
-  if (
-    merged.length > 0 &&
-    merged.length < starvationFloor &&
-    vertical !== 'general' &&
-    vertical !== 'images' &&
-    !opts._isFallback &&
-    waveFits()
-  ) {
-    const generalEntries =
-      engineAllowlist && engineAllowlist.length > 0
-        ? applyEngineAllowlist(getGeneralEngines(), engineAllowlist)
-        : withoutOptIn(getGeneralEngines()).filter((e) => !e.reserve);
-    if (generalEntries.length > 0) {
-      log.info('vertical starved below floor, backfilling from general', {
-        from: vertical,
-        count: merged.length,
-        floor: starvationFloor,
-      });
-      const generalOutcomes = await runGuarded(generalEntries, engineQuery);
-      allOutcomes.push(...generalOutcomes);
-      wavedEntries.push(...generalEntries);
-      merged = scoreOutcomes(allOutcomes, wavedEntries);
-      merged = applyDomainFilters(merged, input.includeDomains, input.excludeDomains);
-      merged = applyFreshnessWindow(merged, effectiveFromDate, effectiveToDate);
-      if (exactPhrase) {
-        merged = merged.filter((r) => {
-          const key = canonKey(r.url);
-          if (urlExactMatchHit.has(key)) return true;
-          const hay = `${r.title} ${r.snippet}`.toLowerCase();
-          return hay.includes(exactPhrase);
-        });
-      }
-      const healthy = allOutcomes.filter((o) => o.ok && o.results.length > 0).length;
-      const reasons = poolDegraded?.reasons ?? [];
-      poolDegraded = {
-        healthy,
-        total: poolCount(allOutcomes),
-        degraded: true,
-        reasons: [...reasons, 'starvation_redispatch'],
-      };
-    }
+  // A starved topic pool that started the general pool says so: the answers
+  // came partly from outside the topic's own engines.
+  if (startedGeneral) {
+    poolDegraded = {
+      healthy: allOutcomes.filter((o) => o.ok && o.results.length > 0).length,
+      total: poolCount(allOutcomes),
+      degraded: true,
+      reasons: ['starvation_redispatch'],
+    };
   }
 
   const maxResults = requestedMax;
   let results = merged.slice(0, maxResults);
 
-  // Pool COLLAPSE signal (distinct from a benign starvation backfill):
+  // Pool COLLAPSE signal (distinct from a benign start of the general pool):
   // the primary wave left fewer than half the dispatched engines healthy — the
   // burst-collapse shape of the live incident, where the pool fell to one
   // degraded survivor. This is the ONLY degradation that triggers the
