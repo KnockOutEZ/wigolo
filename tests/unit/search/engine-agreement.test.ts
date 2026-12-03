@@ -281,6 +281,37 @@ describe('runV1Search early return on agreement', () => {
     expect(out.results.every((r) => r.url.includes('c.example'))).toBe(true);
   });
 
+  // A set with every query word but not the phrase is dropped by exact_match.
+  it('does not count sets without the exact phrase in an exact_match search', async () => {
+    const wordsOnly = (engine: string, host: string): RawSearchResult[] =>
+      [1, 2, 3].map((i) => ({
+        title: `Nested key ${i} with Postgres jsonb_set`, url: `https://${host}/a/${i}`, snippet: 'Update one field.', relevance_score: 1, engine,
+      }));
+    verticalState.general = [
+      entry('bing', wordsOnly('bing', 'a.example'), 200),
+      entry('wikipedia', wordsOnly('wikipedia', 'b.example'), 300),
+      entry('slow-own-index', onTopic('slow-own-index', 'c.example'), 2_000),
+    ];
+    const { out } = await timed(runV1Search({ query: QUERY, exactMatch: true }));
+
+    expect(out.outcomes.find((o) => o.engine === 'slow-own-index')).toMatchObject({ ok: true });
+    expect(out.results.some((r) => r.url.includes('c.example'))).toBe(true);
+  });
+
+  // Results dated outside the caller's window are dropped once fresher ones exist.
+  it('does not count sets dated outside the requested window', async () => {
+    const dated = (results: RawSearchResult[], date: string) => results.map((r) => ({ ...r, published_date: date }));
+    verticalState.general = [
+      entry('bing', dated(onTopic('bing', 'a.example'), '2020-01-01'), 200),
+      entry('wikipedia', dated(onTopic('wikipedia', 'b.example'), '2020-01-01'), 300),
+      entry('slow-own-index', dated(onTopic('slow-own-index', 'c.example'), '2026-06-01'), 2_000),
+    ];
+    const { out } = await timed(runV1Search({ query: QUERY, fromDate: '2026-01-01' }));
+
+    expect(out.outcomes.find((o) => o.engine === 'slow-own-index')).toMatchObject({ ok: true });
+    expect(out.results.some((r) => r.url.includes('c.example'))).toBe(true);
+  });
+
   it('does not count a set the off-query guard drops before the domain filter runs', async () => {
     // 3 on-topic results inside 16 (under a fifth), led by junk from a site the
     // caller excludes. The guard drops the whole set; filtered, it would agree.

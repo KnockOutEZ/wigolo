@@ -481,22 +481,27 @@ export async function runV1Search(
     category: vertical === 'general' ? undefined : vertical,
   };
 
+  // What the search keeps of one engine's raw set: the off-query guard, then
+  // the domain, date-window and exact-phrase filters the merged list goes
+  // through below. Agreement reads sets this way, so it never rests on results
+  // the search throws away.
+  const keptForAgreement = (settled: readonly EngineOutcome[]): EngineOutcome[] =>
+    guardOffQuery(query, [...settled]).map((o) => ({
+      ...o,
+      results: applyDomainFilters(o.results, input.includeDomains, input.excludeDomains).filter(
+        (r) =>
+          !isDatedOutOfWindow(r.published_date, effectiveFromDate, effectiveToDate) &&
+          (!exactPhrase || `${r.title} ${r.snippet}`.toLowerCase().includes(exactPhrase)),
+      ),
+    }));
+
   // Every dispatch wave waits at most the pool budget and never past the call
   // deadline; a chronically-tripped engine gets the tighter budget. A wave also
   // stops waiting once two independent engines agree (plus a short grace).
   const runOptions = (): RunEnginesOptions => ({
     softDeadlineMs: Math.min(ENGINE_POOL_SOFT_DEADLINE_MS, timeLeft()),
     chronicSoftDeadlineMs: ENGINE_POOL_CHRONIC_SOFT_DEADLINE_MS,
-    // Only results the search keeps can end the wait: the off-query guard
-    // reads the raw set, then the domain filters run, in the search's order.
-    enough: (settled) =>
-      independentAgreement(
-        query,
-        guardOffQuery(query, [...settled]).map((o) => ({
-          ...o,
-          results: applyDomainFilters(o.results, input.includeDomains, input.excludeDomains),
-        })),
-      ),
+    enough: (settled) => independentAgreement(query, keptForAgreement(settled)),
     graceMs: AGREEMENT_GRACE_MS,
   });
   const waveFits = () => timeLeft() >= MIN_WAVE_MS;
