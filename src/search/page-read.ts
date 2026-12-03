@@ -47,14 +47,28 @@ export function pageReadPlan(input: SearchInput): PageReadPlan {
   return { read: implied, limit: input.max_fetches, exact: false };
 }
 
+// content_from_snippet only ever comes with fetch_failed. content_truncated can
+// come alone: a page the total character budget left no room for.
+function hasReadOutcome(r: SearchResultItem): boolean {
+  return r.markdown_content !== undefined || r.fetch_failed !== undefined || r.content_truncated !== undefined;
+}
+
 // A reply merged from two backends that each read their own top N pages keeps
-// the read outcomes of the top N merged results only: read: N reads N pages.
+// the read outcomes of the first N merged results that carry one: read: N
+// returns N reads. The merge can rank a page neither backend read (a URL both
+// return, below N in each list) into the top N; it stays unread and unmarked,
+// and the outcomes below it are kept rather than dropped.
 // An implied read sets no count, so its merged text is left as read.
 export function capMergedPageReads(input: SearchInput, results: SearchResultItem[]): SearchResultItem[] {
   const plan = pageReadPlan(input);
   if (!plan.exact) return results;
-  return results.map((r, i) => {
-    if (i < plan.limit) return r;
+  let kept = 0;
+  return results.map((r) => {
+    if (!hasReadOutcome(r)) return r;
+    if (kept < plan.limit) {
+      kept++;
+      return r;
+    }
     const { markdown_content, fetch_failed, content_truncated, content_from_snippet, ...rest } = r;
     return rest;
   });

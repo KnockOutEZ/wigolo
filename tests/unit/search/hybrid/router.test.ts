@@ -490,6 +490,84 @@ describe('HybridSearchProvider', () => {
       const results = await run({ format: 'answer', max_fetches: 1 });
       expect(results.filter((r) => r.markdown_content)).toHaveLength(3);
     });
+
+    it('a page the character budget cut to nothing still counts as one of the N reads', async () => {
+      // The real backends strip page text into evidence, and a page past the
+      // total character budget carries only content_truncated: both are reads.
+      const core = mockProvider('core', () =>
+        ok({
+          results: [
+            withText('core-0', 'https://example.com/core-0', 1),
+            { ...makeResult('core-1', 'https://example.com/core-1', 0.8), content_truncated: true },
+          ],
+          engines_used: ['bing'],
+        }),
+      );
+      const sx = mockProvider('searxng', () =>
+        ok({
+          results: [
+            withText('fb-0', 'https://example.com/fb-0', 0.9),
+            withText('fb-1', 'https://example.com/fb-1', 0.8),
+          ],
+          engines_used: ['searxng:google'],
+        }),
+      );
+      const out = await new HybridSearchProvider(core, sx).search({ query: 'kubernetes operators', read: 3 }, ctx);
+      if (!out.ok) throw new Error('expected ok');
+      const results = out.data.results;
+      expect(results.map((r) => r.title)).toEqual(['core-0', 'fb-0', 'core-1', 'fb-1']);
+      expect(results[2].content_truncated).toBe(true);
+      expect(readFields(results[3])).toBe(false);
+    });
+
+    describe('a URL both backends return ranks first in the merge though neither read it', () => {
+      // Each backend reads its own top N, as on the real backends. The shared
+      // page sits at #3 in both lists, so read: 1 and read: 2 leave it unread,
+      // yet RRF ranks a URL two lists agree on above every single-list URL.
+      const reading = (name: 'core' | 'searxng', prefix: string, topScore: number) =>
+        mockProvider(name, (input) => {
+          const urls = [`${prefix}-0`, `${prefix}-1`, 'shared', `${prefix}-3`];
+          return ok({
+            results: urls.map((u, i) => ({
+              ...makeResult(u, `https://example.com/${u}`, i === 0 ? topScore : 0.5 - i * 0.05),
+              ...(i < (input.read ?? 0) ? { markdown_content: `${u} page text` } : {}),
+            })),
+            engines_used: [name],
+          });
+        });
+      const runShared = async (read: number) => {
+        const out = await new HybridSearchProvider(reading('core', 'core', 1), reading('searxng', 'fb', 0.9)).search(
+          { query: 'kubernetes operators', read },
+          ctx,
+        );
+        if (!out.ok) throw new Error('expected ok');
+        expect(out.data.fallback_signal).toBeTruthy();
+        expect(out.data.results[0].title).toBe('shared');
+        return out.data.results;
+      };
+      const titlesWithText = (results: SearchResultItem[]) =>
+        results.filter((r) => r.markdown_content).map((r) => r.title);
+
+      it('read: 2 keeps the two pages that were loaded instead of dropping one for the unread top result', async () => {
+        const results = await runShared(2);
+        expect(titlesWithText(results)).toEqual(['core-0', 'fb-0']);
+        expect(results.filter(readFields)).toHaveLength(2);
+        // Nothing was loaded for the shared page, so it claims no read.
+        expect(readFields(results[0])).toBe(false);
+      });
+
+      it('read: 1 still returns one page of text when the top merged result was never read', async () => {
+        const results = await runShared(1);
+        expect(titlesWithText(results)).toEqual(['core-0']);
+        expect(results.filter(readFields)).toHaveLength(1);
+      });
+
+      it('read: 3 reads the shared page in both lists, so it keeps its text at the top', async () => {
+        const results = await runShared(3);
+        expect(titlesWithText(results)).toEqual(['shared', 'core-0', 'fb-0']);
+        expect(results.filter(readFields)).toHaveLength(3);
+      });
+    });
   });
 
   it('passes the same context through to both providers', async () => {
