@@ -221,11 +221,20 @@ describe.runIf(process.platform !== 'win32')('referee task memory cap', () => {
   }, 30_000);
 
   it('fails a task killed for memory even when its own process already printed an answer and exited 0', async () => {
-    // The descendant holding the pipes is what gets killed, so `close` still reports the leader's exit code 0.
+    // The descendant holding the pipes is what gets killed, so `close` still reports the leader's exit code 0. The leader
+    // exits before the first memory sample, so the descendant is only known from the look taken as the leader exits.
     const hog: RefereeSet = { name: 'unit', tasks: [{ id: 'hog', args: () => ['hog', 'exit'] }] };
-    const { report } = await runSet({ set: hog, buildDir, runsDir, taskMemoryCapKb: 200 * 1024, taskTimeoutMs: 15_000 });
-    expect(report.tasks[0]).toMatchObject({ taskId: 'hog', ok: false, killed: 'memory' });
-    expect(report.summary).toMatchObject({ passed: 0, failed: 1 });
+    let kid = 0;
+    try {
+      const { report } = await runSet({ set: hog, buildDir, runsDir, taskMemoryCapKb: 200 * 1024, taskTimeoutMs: 15_000 });
+      kid = Number(readFileSync(`${calls}.hog`, 'utf8'));
+      expect(report.tasks[0]).toMatchObject({ taskId: 'hog', ok: false, killed: 'memory' });
+      expect(report.summary).toMatchObject({ passed: 0, failed: 1 });
+      for (const end = Date.now() + 3000; alive(kid) && Date.now() < end; ) await new Promise((r) => setTimeout(r, 50));
+      expect(alive(kid)).toBe(false);
+    } finally {
+      if (kid && alive(kid)) process.kill(kid, 'SIGKILL');
+    }
   }, 30_000);
 
   it("counts and signals only the task's own processes, never a big process the run did not start", async () => {
@@ -259,23 +268,23 @@ describe.runIf(process.platform !== 'win32')('referee task memory cap', () => {
     // that child's child; 200 and 900 belong to nobody in the task.
     const T = 'Thu Dec  3 01:35:24 2026';
     const ps = [` 100 1 100 1000 ${T}`, ` 101 100 100 2500 ${T}`, ` 300 101 300 40000 ${T}`, ` 301 300 300 500 ${T}`, ` 200 1 200 99999 ${T}`, ` 900 1 900 7 ${T}`, 'bad line'].join('\n');
-    const first = taskProcesses(ps, 100);
+    const none = new Map();
+    const first = taskProcesses(ps, 100, none, false);
     expect(first.rssKb).toBe(44000);
     expect([...first.pids.keys()].sort()).toEqual([100, 101, 300, 301]);
-    // 100 and 101 have exited, so 300 is reparented to init: it is still counted from the last sample.
-    const later = taskProcesses(` 300 1 300 40000 ${T}\n 301 300 300 500 ${T}\n 200 1 200 99999 ${T}\n`, 100, first.pids);
-    expect(later.rssKb).toBe(40500);
-    // A reused pid is not the process seen before: in another group, or leading a group of its own but started later.
-    expect(taskProcesses(` 300 1 777 123 ${T}`, 100, first.pids).rssKb).toBe(0);
-    expect(taskProcesses(' 300 1 300 123 Thu Dec  3 01:40:00 2026', 100, first.pids).rssKb).toBe(0);
-    expect(taskProcesses(ps, 555).rssKb).toBe(0);
-    // Once the task's own process has exited, its pid and group id can be reused by a process started later: not ours.
-    const L = 'Thu Dec  3 01:40:00 2026';
-    const exited = Date.parse(T) + 5000;
-    expect(taskProcesses(` 100 1 100 5000 ${L}\n 102 100 100 600 ${L}\n 300 1 300 40000 ${T}`, 100, first.pids, exited).rssKb).toBe(40000);
-    // A member of the task's group started before that exit is still the task's, even when every member seen before is gone.
-    expect(taskProcesses(` 102 1 100 600 ${T}`, 100, first.pids, exited).rssKb).toBe(600);
-    expect(taskProcesses(` 102 1 100 600 ${L}`, 100, first.pids).rssKb).toBe(600);
+    expect(taskProcesses(ps, 555, none, false).rssKb).toBe(0);
+    // 100 and 101 have exited, so 300 is reparented to init: it is still counted from the last look.
+    const later = taskProcesses(` 300 1 300 40000 ${T}\n 301 300 300 500 ${T}\n 302 301 300 70 ${T}\n 200 1 200 99999 ${T}\n`, 100, first.pids, true);
+    expect(later.rssKb).toBe(40570);
+    // A reused pid is not the process seen before: in another group, or with another start time.
+    const L = 'Thu Dec  3 01:35:25 2026';
+    expect(taskProcesses(` 300 1 777 123 ${T}`, 100, first.pids, true).rssKb).toBe(0);
+    expect(taskProcesses(` 300 1 300 123 ${L}`, 100, first.pids, true).rssKb).toBe(0);
+    // Once the task's own process has exited, its pid and group id are free: a group with that id, even one started
+    // within the same second, is someone else's unless it was already known as the task's.
+    expect(taskProcesses(` 100 1 100 5000 ${L}\n 102 100 100 600 ${L}`, 100, first.pids, true).rssKb).toBe(0);
+    expect(taskProcesses(` 100 1 100 5000 ${L}\n 102 100 100 600 ${L}`, 100, none, true).rssKb).toBe(0);
+    expect(taskProcesses(` 101 1 100 2500 ${T}\n 103 101 100 600 ${L}`, 100, first.pids, true).rssKb).toBe(3100);
   });
 });
 
