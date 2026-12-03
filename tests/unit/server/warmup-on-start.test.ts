@@ -191,7 +191,7 @@ describe('warmEngines', () => {
       ]),
     );
     // Opt-in engines run only when named, so a server start never contacts them.
-    expect(origins.some((o) => /mojeek|marginalia/.test(o))).toBe(false);
+    expect(origins.some((o) => /mojeek|marginalia|mwmbl/.test(o))).toBe(false);
   });
 
   it('is a no-op when WIGOLO_WARM_ENGINES=0', async () => {
