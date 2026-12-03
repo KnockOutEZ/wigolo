@@ -13,10 +13,19 @@ from wigolo_llamaindex.client import WigoloMcpClient
 
 logger = logging.getLogger(__name__)
 
-# Per-page cap on page text. wigolo shares 50,000 characters of page text
-# across the pages it reads; three pages of 16,000 (each cut on a paragraph
-# with a marker) fit, so a long first page cannot starve the others.
-PAGE_TEXT_MAX_CHARS = 16_000
+# wigolo cuts each read page to 30,000 characters and shares 50,000 characters
+# of page text across the pages it reads. The cap leaves room for the
+# 25-character marker a cut page ends with, so every read page fits the budget
+# and a long first page cannot starve the others.
+_SERVER_PAGE_MAX_CHARS = 30_000
+_SERVER_TOTAL_MAX_CHARS = 50_000
+_TRUNC_MARKER_CHARS = 25
+
+
+def page_text_max_chars(read: int) -> int:
+    """Per-page cap on page text for a search that reads `read` pages."""
+    return min(_SERVER_PAGE_MAX_CHARS, _SERVER_TOTAL_MAX_CHARS // read - _TRUNC_MARKER_CHARS)
+
 
 # Flags wigolo sets on a result whose page text was cut, not read, or
 # replaced by the snippet.
@@ -190,7 +199,7 @@ class WigoloSearchReader(BaseReader):
         # wigolo returns the text of the pages it read only when asked for it.
         if self.read > 0:
             search_params["include_full_markdown"] = True
-            search_params["max_content_chars"] = PAGE_TEXT_MAX_CHARS
+            search_params["max_content_chars"] = page_text_max_chars(self.read)
 
         if self.include_domains:
             search_params["include_domains"] = self.include_domains

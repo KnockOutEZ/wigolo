@@ -498,11 +498,48 @@ class TestWigoloSearchReaderPageTextBudget:
         assert [d.metadata["content"] for d in read_docs] == ["page"] * read
         for i, d in enumerate(read_docs):
             assert d.text.startswith(f"Page {i} paragraph 0.")
-            assert d.text.endswith(_TRUNC_MARKER)
-            assert len(d.text) > 10_000
+            # At read: 1 the one page keeps all the text wigolo reads of it.
+            if read == 1:
+                assert len(d.text) == _SERVER_PAGE_MAX_CHARS
+            else:
+                assert d.text.endswith(_TRUNC_MARKER)
+                assert len(d.text) > 10_000
             assert "content_truncated" not in d.metadata
         assert sum(len(d.text) for d in read_docs) <= _SERVER_TOTAL_BUDGET
         assert [d.text for d in docs[read:]] == [f"Snippet {i}." for i in range(read, 5)]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("read", [1, 2, 3])
+    async def test_the_page_cap_fits_the_server_budget_at_every_read(self, read):
+        mock_client = AsyncMock(spec=WigoloMcpClient)
+        mock_client.call_tool = AsyncMock(return_value=_make_search_result())
+
+        await WigoloSearchReader(client=mock_client, read=read).aload_data(query="q")
+
+        # WHY: a page with no paragraph to cut on comes back at the cap plus the
+        # marker. If read such pages overrun the 50,000 budget, the last one is
+        # cut mid-text or dropped to its snippet. A cap above 30,000 asks for
+        # more than wigolo reads of any page.
+        cap = mock_client.call_tool.call_args[0][1]["max_content_chars"]
+        assert cap <= _SERVER_PAGE_MAX_CHARS
+        assert read * (cap + len(_TRUNC_MARKER)) <= _SERVER_TOTAL_BUDGET
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("breaks", [True, False], ids=["paragraphs", "one_block"])
+    @pytest.mark.parametrize(("read", "at_least"), [(1, 30_000), (2, 24_000), (3, 16_000)])
+    async def test_a_long_page_is_not_cut_below_what_the_budget_allows(self, read, at_least, breaks):
+        mock_client = AsyncMock(spec=WigoloMcpClient)
+        mock_client.call_tool = AsyncMock(
+            side_effect=lambda _tool, params: _budget_server_search(params, breaks=breaks)
+        )
+
+        docs = await WigoloSearchReader(client=mock_client, read=read).aload_data(query="q")
+
+        # WHY: a fixed 16,000 cap cut long pages at read: 1 and 2 that the
+        # budget would give in full: at read: 2 a page was cut near 16,000 with
+        # about half the budget unused.
+        for d in docs[:read]:
+            assert len(d.text) >= at_least
 
 
 class TestWigoloSearchReaderPageTextMetadata:

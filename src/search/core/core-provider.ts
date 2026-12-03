@@ -269,6 +269,12 @@ export class CoreSearchProvider implements SearchProvider {
       search_depth: depth,
       reranker: getConfig().reranker,
       search_engines: input.search_engines,
+      // The row stores page text already cut to these limits.
+      ...(readPages && {
+        content_max_chars: input.content_max_chars,
+        max_content_chars: input.max_content_chars,
+        max_total_chars: input.max_total_chars,
+      }),
     });
 
     let items: SearchResultItem[] = [];
