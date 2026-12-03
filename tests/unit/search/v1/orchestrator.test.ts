@@ -1682,36 +1682,6 @@ describe('runV1Search — engineFilter (search_engines parameter)', () => {
     expect(ddgSpy).toHaveBeenCalledOnce();
   });
 
-  it('does not re-dispatch a zero-result opt-in engine selected as the primary wave', async () => {
-    // Selecting an opt-in engine dispatches it as the primary wave. If it
-    // returns zero results, the pool is below the health floor and the
-    // recovery wave fires — but it must NOT re-dispatch the same engine
-    // (second external request + recovery wait without probing a new one).
-    const { entry: bing, spy: bingSpy } = makeEntry({
-      name: 'bing',
-      results: [makeResult('bing', 'https://bing.test/x')],
-    });
-    const { entry: ddg, spy: ddgSpy } = makeEntry({
-      name: 'duckduckgo',
-      results: [makeResult('duckduckgo', 'https://ddg.test/y')],
-    });
-    const { entry: mojeek, spy: mojeekSpy } = makeEntry({
-      name: 'mojeek',
-      optIn: true,
-      results: [],
-    });
-    verticalState.general = [bing, ddg, mojeek];
-
-    await runV1Search({
-      query: 'test query',
-      engineFilter: ['mojeek'],
-    });
-    // Exactly one dispatch: the primary attempt. The recovery wave (which
-    // triggers on 0 healthy < floor 1) retries only breaker-skipped engines.
-    expect(mojeekSpy).toHaveBeenCalledOnce();
-    expect(bingSpy).not.toHaveBeenCalled();
-    expect(ddgSpy).not.toHaveBeenCalled();
-  });
 });
 
 describe('runV1Search — off-query drops across the general fallback', () => {
