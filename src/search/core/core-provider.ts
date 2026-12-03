@@ -899,11 +899,13 @@ export class CoreSearchProvider implements SearchProvider {
     // Pool health: total = engines dispatched, healthy = engines that returned
     // ≥1 result. Degraded when any didn't contribute OR a dispatch flagged a
     // degrade reason (e.g. starvation re-dispatch). Single "pool degraded to N
-    // engines" surface. Cache hits omit it (no telemetry to source from).
+    // engines" surface. Cache hits omit it (no telemetry to source from). An
+    // engine the search stopped waiting for on agreement is in neither count.
     const enginePool = engineTelemetry
       ? (() => {
-          const total = engineTelemetry.length;
-          const healthy = engineTelemetry.filter((t) => t.result_count > 0).length;
+          const counted = engineTelemetry.filter((t) => t.reason !== 'not_needed');
+          const total = counted.length;
+          const healthy = counted.filter((t) => t.result_count > 0).length;
           const reasons = [...poolReasons];
           const degraded = healthy < total || reasons.length > 0;
           return {

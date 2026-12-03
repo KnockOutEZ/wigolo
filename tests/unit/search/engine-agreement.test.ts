@@ -262,6 +262,24 @@ describe('runV1Search early return on agreement', () => {
     expect(elapsed).toBeGreaterThanOrEqual(3_000);
     expect(out.outcomes.find((o) => o.engine === 'wikipedia')).toMatchObject({ ok: true });
   });
+
+  // Agreement on results the domain filter will drop must not cut the one
+  // engine whose results the caller can keep.
+  it.each([
+    ['include_domains', { includeDomains: ['c.example'] }],
+    ['exclude_domains', { excludeDomains: ['a.example', 'b.example'] }],
+  ])('does not count results that %s will drop', async (_name, filters) => {
+    verticalState.general = [
+      entry('bing', onTopic('bing', 'a.example'), 200),
+      entry('wikipedia', onTopic('wikipedia', 'b.example'), 300),
+      entry('slow-own-index', onTopic('slow-own-index', 'c.example'), 2_000),
+    ];
+    const { out } = await timed(runV1Search({ query: QUERY, ...filters }));
+
+    expect(out.outcomes.find((o) => o.engine === 'slow-own-index')).toMatchObject({ ok: true });
+    expect(out.results.length).toBeGreaterThan(0);
+    expect(out.results.every((r) => r.url.includes('c.example'))).toBe(true);
+  });
 });
 
 describe('runEnginesParallel agreement', () => {
@@ -405,6 +423,8 @@ describe('search call: agreement and deadline seen by the caller', () => {
     expect(row).toMatchObject({ outcome: 'skipped', reason: 'not_needed' });
     expect(out.data.engine_warnings).toEqual([]);
     expect(computeSearchStatus(out.data)).toEqual({ status: 'ok' });
+    // Stopping on purpose is not a degraded pool.
+    expect(out.data.engine_pool).toEqual({ healthy: 2, total: 2, degraded: false });
   });
 
   it('lets a real failure in one query outweigh an engine left behind in another', async () => {

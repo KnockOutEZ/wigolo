@@ -487,7 +487,12 @@ export async function runV1Search(
   const runOptions = (): RunEnginesOptions => ({
     softDeadlineMs: Math.min(ENGINE_POOL_SOFT_DEADLINE_MS, timeLeft()),
     chronicSoftDeadlineMs: ENGINE_POOL_CHRONIC_SOFT_DEADLINE_MS,
-    enough: (settled) => independentAgreement(query, settled),
+    // Only results the domain filters keep can end the wait.
+    enough: (settled) =>
+      independentAgreement(
+        query,
+        settled.map((o) => ({ ...o, results: applyDomainFilters(o.results, input.includeDomains, input.excludeDomains) })),
+      ),
     graceMs: AGREEMENT_GRACE_MS,
   });
   const waveFits = () => timeLeft() >= MIN_WAVE_MS;
