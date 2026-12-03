@@ -14,9 +14,15 @@ from langchain_core.tools import BaseTool
 from pydantic import ConfigDict, Field
 
 from wigolo_langchain.client import WigoloMcpClient
-from wigolo_langchain.types import FetchInput, SearchInput
+from wigolo_langchain.types import INCLUDE_CONTENT_REMOVED, FetchInput, SearchInput
 
 logger = logging.getLogger(__name__)
+
+
+def _refuse_include_content(kwargs: dict[str, Any]) -> None:
+    # _run/_arun take **kwargs, so a direct caller's include_content would vanish.
+    if "include_content" in kwargs:
+        raise TypeError(INCLUDE_CONTENT_REMOVED)
 
 
 class WigoloSearchTool(BaseTool):
@@ -58,6 +64,8 @@ class WigoloSearchTool(BaseTool):
         """Synchronous search — wraps async version."""
         import asyncio
 
+        _refuse_include_content(kwargs)
+
         try:
             loop = asyncio.get_running_loop()
         except RuntimeError:
@@ -96,6 +104,7 @@ class WigoloSearchTool(BaseTool):
         **kwargs: Any,
     ) -> str:
         """Async search execution."""
+        _refuse_include_content(kwargs)
         params = self._build_params(
             query=query, max_results=max_results, read=read,
             content_max_chars=content_max_chars, max_total_chars=max_total_chars,

@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
-from typing import Optional
+from typing import Any, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
+from pydantic.json_schema import SkipJsonSchema
+
+INCLUDE_CONTENT_REMOVED = "include_content was removed; use read (0 to 3, 0 for snippets only)"
 
 
 class SearchInput(BaseModel):
@@ -33,6 +36,16 @@ class SearchInput(BaseModel):
     format: Optional[str] = Field(
         default=None, pattern=r"^(full|context)$", description="Output format"
     )
+
+    # A field, not a model validator: agent runtimes such as LangGraph's ToolNode
+    # relay only errors that carry a field location. Hidden from the model's schema.
+    include_content: SkipJsonSchema[Any] = Field(default=None, exclude=True)
+
+    @field_validator("include_content", mode="before")
+    @classmethod
+    def _refuse_include_content(cls, value: Any) -> Any:
+        # Unknown fields are ignored, so include_content=False would read three pages.
+        raise ValueError(INCLUDE_CONTENT_REMOVED)
 
 
 class FetchInput(BaseModel):
