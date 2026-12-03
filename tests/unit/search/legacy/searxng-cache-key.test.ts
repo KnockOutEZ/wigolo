@@ -222,6 +222,94 @@ describe('legacy search cache key', () => {
     }
   });
 
+  // A read call stores the set with page text. A later call that reads a
+  // different number of pages, or none, must not get that text back: a read
+  // call skips the cache and loads its own top N, and a call with no read gets
+  // the cached set without page text.
+  it.each([
+    ['multi query', ['rust ownership'], undefined],
+    ['single query, mode "cache"', 'rust ownership', 'cache'],
+  ] as Array<[string, string | string[], 'cache' | undefined]>)('a row stored by one read size is not served to another (%s)', async (_label, query, mode) => {
+    const page = '<p>Ownership moves values between bindings; this paragraph explains borrowing rules in depth.</p>'.repeat(10);
+    const readingRouter = () => ({
+      fetch: vi.fn(async (url: string) => ({
+        url, finalUrl: url, contentType: 'text/html', statusCode: 200, method: 'http' as const, headers: {},
+        html: `<html><head><title>T</title></head><body><article><h1>T</h1>${page}</article></body></html>`,
+      })),
+    });
+    const five = () => [engine('bing', async () => [1, 2, 3, 4, 5].map((n) => hit('bing', n)))];
+
+    const r3 = readingRouter();
+    const three = await runSearxngSearch({ query, mode, read: 3 }, { engines: five(), router: r3 as unknown as SmartRouter });
+    expect(r3.fetch).toHaveBeenCalledTimes(3);
+    expect(three.ok && JSON.stringify(three.data)).toContain('explains borrowing rules in depth');
+
+    const r1 = readingRouter();
+    const oneEngines = five();
+    const one = await runSearxngSearch({ query, mode, read: 1 }, { engines: oneEngines, router: r1 as unknown as SmartRouter });
+    expect(oneEngines[0].search).toHaveBeenCalled();
+    expect(r1.fetch).toHaveBeenCalledTimes(1);
+    expect(one.ok && one.data.results.some((x) => x.cached)).toBe(false);
+
+    const r0 = readingRouter();
+    const noneEngines = five();
+    const none = await runSearxngSearch({ query, mode, read: 0 }, { engines: noneEngines, router: r0 as unknown as SmartRouter });
+    expect(noneEngines[0].search).not.toHaveBeenCalled();
+    expect(r0.fetch).not.toHaveBeenCalled();
+    expect(none.ok && none.data.results.every((x) => x.cached)).toBe(true);
+    expect(JSON.stringify(none)).not.toContain('explains borrowing rules in depth');
+    expect(none.ok && none.data.results.some((x) => x.content_truncated != null)).toBe(false);
+  });
+
+  // A scoped set is filtered before it is stored. A repeat of the same scoped
+  // request is answered from it, but a request scoped to another domain is not.
+  it('include_domains: a hit returns only the scoped domain, and another scope is not answered by it', async () => {
+    const both = () => [engine('bing'), engine('duckduckgo')];
+    const scoped = { query: ['rust ownership'], include_domains: ['bing1.example.com'] };
+    await runSearxngSearch(structuredClone(scoped), { engines: both(), router });
+
+    const repeat = both();
+    const hitResult = await runSearxngSearch(structuredClone(scoped), { engines: repeat, router });
+    expect(repeat.some((e) => e.search.mock.calls.length > 0)).toBe(false);
+    expect(hitResult.ok && hitResult.data.results.every((x) => x.cached)).toBe(true);
+    expect(hosts(hitResult)).toEqual(['bing1.example.com']);
+
+    const other = both();
+    const otherResult = await runSearxngSearch(
+      { query: ['rust ownership'], include_domains: ['duckduckgo1.example.com'] },
+      { engines: other, router },
+    );
+    expect(other[1].search).toHaveBeenCalled();
+    expect(hosts(otherResult)).toEqual(['duckduckgo1.example.com']);
+  });
+
+  // Each of these options narrows or reshapes the stored set. A set stored
+  // with one must not answer the same query asked without it.
+  it.each([
+    ['exclude_domains', { exclude_domains: ['duckduckgo1.example.com'] }],
+    ['from_date', { from_date: '2024-01-01' }],
+    ['to_date', { to_date: '2030-01-01' }],
+    ['time_range', { time_range: 'year' }],
+    ['category', { category: 'news' }],
+    ['language', { language: 'de' }],
+    ['exact_match', { exact_match: true }, ['"rust ownership"']],
+  ] as Array<[string, Partial<SearchInput>, string[]?]>)('a set stored with %s does not answer the same query without it', async (_label, option, plainQuery) => {
+    const dated = (name: string) => engine(name, async () => [{ ...hit(name), published_date: '2025-06-01' }]);
+    const both = () => [dated('bing'), dated('duckduckgo')];
+    const narrowed = { query: ['rust ownership'], ...option } as SearchInput;
+    const first = await runSearxngSearch(structuredClone(narrowed), { engines: both(), router });
+    expect(first.ok && first.data.results.length).toBeGreaterThan(0);
+
+    const repeat = both();
+    await runSearxngSearch(structuredClone(narrowed), { engines: repeat, router });
+    expect(repeat.some((e) => e.search.mock.calls.length > 0)).toBe(false);
+
+    const plain = both();
+    const r = await runSearxngSearch({ query: plainQuery ?? ['rust ownership'] }, { engines: plain, router });
+    expect(plain[0].search).toHaveBeenCalled();
+    expect(r.ok && r.data.results.some((x) => x.cached)).toBe(false);
+  });
+
   // The narrower key must not cost the cache its purpose: the same request
   // twice still skips the engines the second time, in every mode.
   it.each([
