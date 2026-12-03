@@ -107,6 +107,8 @@ function installFetchRoutes(routes: RouteSpec[]): {
       headers: new Headers(),
       json: async () => route.body ?? {},
       text: async () => route.text ?? JSON.stringify(route.body ?? {}),
+      // Engine sessions read the body through a size cap, which takes the bytes.
+      arrayBuffer: async () => new TextEncoder().encode(route.text ?? JSON.stringify(route.body ?? {})).buffer,
     } as Response;
   });
   return { calls, restore: () => spy.mockRestore() };
