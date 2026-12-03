@@ -1,5 +1,5 @@
 import { beforeEach, afterEach } from 'vitest';
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -83,6 +83,10 @@ const savedCIEnv: Partial<Record<(typeof CI_ENV_KEYS)[number], string | undefine
 
 beforeEach(() => {
   ensureTestDataDir();
+  // Engine rests recorded by one test must not skip engines in the next. Same
+  // as resetEngineLedger(), inlined for the static-import reason above; only
+  // the worker's own temp dir, never a WIGOLO_DATA_DIR the developer set.
+  rmSync(join(TEST_DATA_DIR, 'engine-health'), { recursive: true, force: true });
   for (const key of CI_ENV_KEYS) {
     savedCIEnv[key] = process.env[key];
     delete process.env[key];

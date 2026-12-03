@@ -15,7 +15,8 @@ import type {
   SearchResultItem,
   StageResult,
 } from '../../types.js';
-import { runV1Search } from './orchestrator.js';
+import { runV1Search, type OrchestratorOutput } from './orchestrator.js';
+import type { EngineOutcome } from './engine-base.js';
 import { applyContextRank } from './context-rank.js';
 import { expandQuery, LOW_RECALL_THRESHOLD } from './query-expansion.js';
 import { dedupAgainstRecentUrls } from './recent-cache-dedup.js';
@@ -89,8 +90,9 @@ function hasPageText(item: SearchResultItem): boolean {
 
 // Whether a cached row records a finished read of this page: its text (empty
 // when the page loaded and the extractor found none), a body dropped by the
-// char budget, or a failure of the page itself. A timeout belongs to the call
-// that hit it, not the page, so the page counts as unread.
+// char budget, or a failure of the page itself. A page the fetch router reports
+// as blocked carries that error in fetch_failed, never empty text. A timeout
+// belongs to the call that hit it, not the page, so the page counts as unread.
 function pageReadSettled(item: SearchResultItem): boolean {
   if (item.fetch_failed) return !TIMEOUT_FLAGS.has(item.fetch_failed);
   return typeof item.markdown_content === 'string' || item.content_truncated === true;
@@ -188,6 +190,17 @@ function buildRareTermVariant(query: string): string | null {
     v = v.replace(re, (_m, pre, tok) => `${pre}"${tok}"`);
   }
   return v !== query ? v : null;
+}
+
+/** True unless every engine skipped the query: a request went to at least one. */
+function reachedAnEngine(dispatch: OrchestratorOutput): boolean {
+  const outcomes = dispatch.outcomes ?? [];
+  return outcomes.length === 0 || outcomes.some((o) => !o.skipped);
+}
+
+function skipReason(o: EngineOutcome): NonNullable<EngineTelemetry['reason']> {
+  if (o.paced) return 'paced';
+  return o.restReason ?? 'breaker_open';
 }
 
 export class CoreSearchProvider implements SearchProvider {
@@ -481,8 +494,10 @@ export class CoreSearchProvider implements SearchProvider {
       if (collisionVariant && dispatchQueries.includes(collisionVariant)) {
         autoRewrites.push(collisionVariant);
       }
+      // A variant every engine skipped (paced out of the time budget, or
+      // resting) reached no engine, so it is not reported as run.
       queriesExecuted.length = 0;
-      queriesExecuted.push(...dispatchQueries);
+      queriesExecuted.push(...dispatchQueries.filter((_, i) => reachedAnEngine(dispatches[i])));
 
       let fused =
         dispatches.length === 1
@@ -525,7 +540,7 @@ export class CoreSearchProvider implements SearchProvider {
           // we keep ranking signal from both passes.
           fused = fuseRankedLists([fused, retry.results]);
           autoRewrites.push(rewrite);
-          queriesExecuted.push(rewrite);
+          if (reachedAnEngine(retry)) queriesExecuted.push(rewrite);
           // Merge enginesUsed + outcomes from the retry into the in-scope
           // accumulators so the response telemetry reflects the full work.
           dispatches.push(retry);
@@ -582,7 +597,7 @@ export class CoreSearchProvider implements SearchProvider {
             existing.dedup_kept += kept;
             if (outcome !== 'ok' && existing.outcome === 'ok') existing.outcome = outcome;
             if (o.error && !existing.error) existing.error = o.error;
-            if (o.skipped && !existing.reason) existing.reason = 'breaker_open';
+            if (o.skipped && !existing.reason) existing.reason = skipReason(o);
             if (o.cooldownRemainingMs !== undefined && existing.cooldown_remaining_ms === undefined) {
               existing.cooldown_remaining_ms = o.cooldownRemainingMs;
             }
@@ -595,7 +610,7 @@ export class CoreSearchProvider implements SearchProvider {
               outcome,
               dedup_kept: kept,
               ...(o.error ? { error: o.error } : {}),
-              ...(o.skipped ? { reason: 'breaker_open' as const } : {}),
+              ...(o.skipped ? { reason: skipReason(o) } : {}),
               ...(o.cooldownRemainingMs !== undefined
                 ? { cooldown_remaining_ms: o.cooldownRemainingMs }
                 : {}),

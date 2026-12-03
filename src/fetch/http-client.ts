@@ -5,7 +5,7 @@ import { guardFetchUrl, guardResolvedHost } from '../watch/ssrf.js';
 import { createPinnedAgent } from './pinned-dispatcher.js';
 import { shouldProxyHop } from './proxy-dispatcher.js';
 import { readCapped } from './read-capped.js';
-import type { Agent } from 'undici';
+import type { Dispatcher } from 'undici';
 
 export interface HttpFetchOptions {
   headers?: Record<string, string>;
@@ -173,13 +173,13 @@ async function fetchWithRedirects(
   // Every Agent created across the redirect chain, kept only so the finally below can close them
   // once the body has been consumed. An Agent left open is a socket leak, and the body is read
   // inside this function, so closing on the way out is safe.
-  const agents: Agent[] = [];
+  const agents: Dispatcher[] = [];
 
   try {
   while (true) {
     // Per HOP, not per request: an IP-literal hop takes no pin, and leaving the previous hop's
     // Agent in scope would send that request through a dispatcher built for a different host.
-    let pinnedAgent: Agent | undefined;
+    let pinnedAgent: Dispatcher | undefined;
     if (visited.has(currentUrl)) {
       throw new HttpFetchError(`Redirect loop detected at ${currentUrl}`, false);
     }

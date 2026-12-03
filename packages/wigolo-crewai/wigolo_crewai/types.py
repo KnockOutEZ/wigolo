@@ -19,8 +19,12 @@ class SearchInput(BaseModel):
     max_results: int = Field(
         default=5, ge=1, le=20, description="Maximum number of results to return"
     )
-    include_content: bool = Field(
-        default=True, description="Fetch full extracted content for the results"
+    read: int = Field(
+        default=3,
+        ge=0,
+        le=3,
+        strict=True,
+        description="Read the top N result pages for extracted content, 0-3 (0 returns snippets only)",
     )
     time_range: Optional[str] = Field(
         default=None,
