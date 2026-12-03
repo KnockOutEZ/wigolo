@@ -748,7 +748,11 @@ export async function runV1Search(
 
   const primaryHealthy = outcomes.filter((o) => o.ok && o.results.length > 0).length;
   // Engines left in flight after an agreement are not part of the pool's health.
-  const primaryCounted = outcomes.filter((o) => !o.notAwaited).length;
+  // A reserve that gave nothing did not help, but no first engine dropped out
+  // because of it, so it does not count against the pool either.
+  const primaryCounted = outcomes.filter(
+    (o, i) => !o.notAwaited && (i < entries.length || (o.ok && o.results.length > 0)),
+  ).length;
 
   // Per-result starvation re-dispatch: a non-general/non-images vertical that
   // fused fewer than STARVATION_FLOOR (and below the requested max) has a pool
@@ -772,7 +776,7 @@ export async function runV1Search(
     const generalEntries =
       engineAllowlist && engineAllowlist.length > 0
         ? applyEngineAllowlist(getGeneralEngines(), engineAllowlist)
-        : withoutOptIn(getGeneralEngines());
+        : withoutOptIn(getGeneralEngines()).filter((e) => !e.reserve);
     if (generalEntries.length > 0) {
       log.info('vertical starved below floor, backfilling from general', {
         from: vertical,

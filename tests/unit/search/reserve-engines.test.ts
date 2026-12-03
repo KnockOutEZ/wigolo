@@ -291,6 +291,31 @@ describe('reserve engines in a search', () => {
     expect(out.enginesUsed).toContain('reserve');
   });
 
+  it('a reserve that gives nothing does not count against the pool', async () => {
+    // One of two first engines answers: 1 of 2 is not a collapse. A reserve
+    // that started for the slow one and failed must not turn it into one.
+    verticalState.general = [
+      entry('bing', onTopic('bing', 'a.example'), 100),
+      hanging('wikipedia'),
+      { ...failing('reserve', 50), reserve: true },
+    ];
+    const { out } = await timed(runV1Search({ query: QUERY }));
+    expect(out.outcomes.map((o: EngineOutcome) => o.engine)).toContain('reserve');
+    expect(out.pool_degraded?.reasons).not.toContain('pool_collapsed');
+    expect(out.pool_degraded?.total).toBe(2);
+  });
+
+  it('a general reserve stays out of the starvation backfill', async () => {
+    verticalState.news = [entry('hn-algolia', onTopic('hn-algolia', 'n.example', 1))];
+    const general = entry('bing', onTopic('bing', 'a.example'));
+    const reserve = entry('reserve', onTopic('reserve', 'r.example'), 0, { reserve: true });
+    verticalState.general = [general, reserve];
+    const { out } = await timed(runV1Search({ query: QUERY, category: 'news' }));
+    expect(out.pool_degraded?.reasons).toContain('starvation_redispatch');
+    expect(general.engine.search).toHaveBeenCalledTimes(1);
+    expect(reserve.engine.search).not.toHaveBeenCalled();
+  });
+
   it('a reserve the caller names runs in the first dispatch', async () => {
     const reserve = recordAsk(entry('reserve', onTopic('reserve', 'r.example'), 0, { reserve: true }));
     const bing = entry('bing', onTopic('bing', 'a.example'));
