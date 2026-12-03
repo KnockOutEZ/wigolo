@@ -43,5 +43,6 @@ if (load === 'rerank') {
 if (stallPort) {
   const { warmEngines } = await importDist('server/warmup-on-start.js');
   warmEngines([`https://127.0.0.1:${stallPort}`]);
+  process.stderr.write(`WARM_STARTED ${Date.now()}\n`);
 }
 process.stderr.write(`READY ${JSON.stringify(ready)}\n`);
