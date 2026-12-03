@@ -1,6 +1,5 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { lstat, readdir, rm } from 'node:fs/promises';
-import type { Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createLogger } from '../logger.js';
@@ -181,9 +180,9 @@ function startReaper(): Reaper | null {
   child.on('error', (err) => lost(err.message));
   child.on('exit', (code, sig) => lost(`exit ${code ?? sig}`));
   child.stdin?.on('error', (err) => lost(err.message));
-  // Neither the process nor the pipe may keep wigolo running.
+  // The process may not keep wigolo running. Its stdin pipe is write-only and
+  // holds the event loop only while a write is pending.
   child.unref();
-  (child.stdin as Socket | null)?.unref?.();
   return r;
 }
 
