@@ -981,4 +981,57 @@ describe('fetchContentForResults — server shutdown', () => {
 
     expect(results[0].fetch_failed).toBe('shutting_down');
   });
+
+  // A page that was read in full is kept, even though the stop began meanwhile.
+  it('keeps a page read in full while the stop began', async () => {
+    const { beginShutdown, _resetShutdownForTest } = await import('../../../src/util/shutdown.js');
+    const router = {
+      fetch: vi.fn(async (url: string) => {
+        beginShutdown();
+        return makeRaw(url);
+      }),
+    } as unknown as SmartRouter;
+    const results = [makeResult('https://a.com/1')];
+    try {
+      await fetchContentForResults(results, router, {
+        contentMaxChars: 1000,
+        maxTotalChars: 10000,
+        fetchTimeoutMs: 5000,
+        totalDeadline: Date.now() + 60000,
+        forceRefresh: false,
+        maxFetches: 1,
+      });
+    } finally {
+      _resetShutdownForTest();
+    }
+
+    expect(results[0].fetch_failed).toBeUndefined();
+    expect(results[0].markdown_content).toBe('# Body for https://a.com/1');
+  });
+
+  // A timeout the stop did not cause keeps its own code, so the snippet
+  // fallback still applies to it.
+  it('keeps a total_timeout reached before the stop', async () => {
+    const { beginShutdown, _resetShutdownForTest } = await import('../../../src/util/shutdown.js');
+    const router = { fetch: vi.fn() } as unknown as SmartRouter;
+    const results = [{ ...makeResult('https://a.com/1'), snippet: 'A real snippet about the page.' }];
+    beginShutdown();
+    try {
+      await fetchContentForResults(results, router, {
+        contentMaxChars: 1000,
+        maxTotalChars: 10000,
+        fetchTimeoutMs: 5000,
+        totalDeadline: Date.now() - 1,
+        forceRefresh: false,
+        maxFetches: 1,
+        snippetFallback: true,
+      });
+    } finally {
+      _resetShutdownForTest();
+    }
+
+    expect(router.fetch).not.toHaveBeenCalled();
+    expect(results[0].fetch_failed).toBe('total_timeout');
+    expect(results[0].markdown_content).toBe('A real snippet about the page.');
+  });
 });

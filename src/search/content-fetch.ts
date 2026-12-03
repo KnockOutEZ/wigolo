@@ -203,8 +203,11 @@ async function fetchOne(
   stageSignal: AbortSignal,
 ): Promise<SingleFetch> {
   const outcome = await fetchOneNow(url, router, ctx, stageSignal);
-  // Whatever a cancelled fetch threw or returned, a stop is not the page's fault.
-  return outcome.error && isShuttingDown() ? { error: SHUTDOWN_FLAG } : outcome;
+  // Whatever a cancelled fetch threw or returned, a stop is not the page's
+  // fault. A stop never surfaces as a timeout, so a timeout keeps its code and
+  // its snippet fallback.
+  if (!outcome.error || TIMEOUT_FLAGS.has(outcome.error)) return outcome;
+  return isShuttingDown() ? { error: SHUTDOWN_FLAG } : outcome;
 }
 
 async function fetchOneNow(
