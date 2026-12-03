@@ -16,7 +16,7 @@ import type {
   StageResult,
 } from '../../types.js';
 import { runV1Search, type OrchestratorOutput } from './orchestrator.js';
-import type { EngineOutcome } from './engine-base.js';
+import { SEARCH_ENGINE_DEADLINE_MS, type EngineOutcome } from './engine-base.js';
 import { applyContextRank } from './context-rank.js';
 import { expandQuery, LOW_RECALL_THRESHOLD } from './query-expansion.js';
 import { dedupAgainstRecentUrls } from './recent-cache-dedup.js';
@@ -203,6 +203,7 @@ function reachedAnEngine(dispatch: OrchestratorOutput): boolean {
 }
 
 function skipReason(o: EngineOutcome): NonNullable<EngineTelemetry['reason']> {
+  if (o.notAwaited) return 'not_needed';
   if (o.paced) return 'paced';
   return o.restReason ?? 'breaker_open';
 }
@@ -462,6 +463,9 @@ export class CoreSearchProvider implements SearchProvider {
       // proportional; when no max_results is set the orchestrator default
       // already over-fetches relative to a typical floor, so we leave it.
       const dispatchMaxResults = bufferedMaxResults(input.max_results);
+      // One engine deadline for this search: its parallel dispatches and the
+      // low-recall retry below all share it.
+      const engineDeadlineAt = Date.now() + SEARCH_ENGINE_DEADLINE_MS;
 
       const dispatches = await Promise.all(
         dispatchQueries.map((q) =>
@@ -479,6 +483,7 @@ export class CoreSearchProvider implements SearchProvider {
             timeRange: input.time_range,
             exactMatch: input.exact_match,
             engineFilter: input.search_engines,
+            deadlineAt: engineDeadlineAt,
           }),
         ),
       );
@@ -539,6 +544,7 @@ export class CoreSearchProvider implements SearchProvider {
             timeRange: input.time_range,
             exactMatch: input.exact_match,
             engineFilter: input.search_engines,
+            deadlineAt: engineDeadlineAt,
           });
           // RRF-merge the retry results on top of the initial dispatch so
           // we keep ranking signal from both passes.
@@ -586,7 +592,8 @@ export class CoreSearchProvider implements SearchProvider {
       for (const d of dispatches) {
         for (const o of d.outcomes ?? []) {
           const existing = telemetryByEngine.get(o.engine);
-          const outcome: EngineTelemetry['outcome'] = o.skipped
+          const skipped = o.skipped || o.notAwaited;
+          const outcome: EngineTelemetry['outcome'] = skipped
             ? 'skipped'
             : o.ok
               ? 'ok'
@@ -601,7 +608,7 @@ export class CoreSearchProvider implements SearchProvider {
             existing.dedup_kept += kept;
             if (outcome !== 'ok' && existing.outcome === 'ok') existing.outcome = outcome;
             if (o.error && !existing.error) existing.error = o.error;
-            if (o.skipped && !existing.reason) existing.reason = skipReason(o);
+            if (skipped && !existing.reason) existing.reason = skipReason(o);
             if (o.cooldownRemainingMs !== undefined && existing.cooldown_remaining_ms === undefined) {
               existing.cooldown_remaining_ms = o.cooldownRemainingMs;
             }
@@ -614,7 +621,7 @@ export class CoreSearchProvider implements SearchProvider {
               outcome,
               dedup_kept: kept,
               ...(o.error ? { error: o.error } : {}),
-              ...(o.skipped ? { reason: skipReason(o) } : {}),
+              ...(skipped ? { reason: skipReason(o) } : {}),
               ...(o.cooldownRemainingMs !== undefined
                 ? { cooldown_remaining_ms: o.cooldownRemainingMs }
                 : {}),

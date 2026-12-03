@@ -89,6 +89,10 @@ export interface EngineOutcome {
    * its own abort timeout still fires; a late result may populate cache but
    * is not awaited. */
   timedOut?: boolean;
+  /** True when the engine was still in flight once the pool had enough (see
+   * {@link RunEnginesOptions.enough}) and its grace period ended. Not a
+   * failure: its request keeps running, but the search did not wait for it. */
+  notAwaited?: boolean;
   /** True when the engine's results were dropped by the off-query set check. */
   offQuery?: boolean;
   /** Set when the engine's session fell back to a plain request. */
@@ -107,6 +111,11 @@ export interface RunEnginesOptions {
    * healthy or transiently-slow-once engine keeps the full pool deadline.
    * Generic and data-driven — keyed on the ledger, never an engine name. */
   chronicSoftDeadlineMs?: number;
+  /** Checked each time an engine answers, with every answer so far. Once it
+   * holds, the pool waits `graceMs` more, then records engines still in flight
+   * as `notAwaited` and stops waiting for them. */
+  enough?: (settled: readonly EngineOutcome[]) => boolean;
+  graceMs?: number;
 }
 
 export interface BreakerConfig {
@@ -138,6 +147,12 @@ export const ENGINE_PACE_JITTER_MS = 500;
 /** A paced request must leave at least this long before the pool deadline (at
  * most half the budget), so it has time to answer instead of being cut off. */
 export const ENGINE_PACE_SEND_MARGIN_MS = 1_000;
+
+/** One deadline for a whole search call: every dispatch wave, the fallback to
+ * the general pool and the caller's own retries share it, so waves cannot stack
+ * their pool budgets. Room for a first wave at the orchestrator's 3.5s pool
+ * budget and one more. */
+export const SEARCH_ENGINE_DEADLINE_MS = 7_000;
 
 /** Marginalia's minimum gap. It rate-limits (429) aggressively under a burst.
  * Registered against the engine name, not special-cased in the dispatch logic. */
@@ -444,6 +459,7 @@ export function wrapWithRetryAndBreaker(
 /** Unique sentinel so a soft-deadline win is distinguishable from a real
  * engine result — a plain value could collide with an engine's payload. */
 const SOFT_DEADLINE = Symbol('soft-deadline');
+const ENOUGH = Symbol('enough');
 
 export async function runEnginesParallel(
   entries: EngineEntry[],
@@ -453,6 +469,34 @@ export async function runEnginesParallel(
 ): Promise<EngineOutcome[]> {
   const softDeadlineMs = runOptions?.softDeadlineMs;
   const chronicSoftDeadlineMs = runOptions?.chronicSoftDeadlineMs;
+
+  // Once `enough` holds, a grace timer resolves `cut` and every engine still in
+  // flight loses its race. Answers that arrive after their own race was lost
+  // (soft deadline or cut) were not used, so they never count toward enough.
+  const enough = runOptions?.enough;
+  const answered: EngineOutcome[] = [];
+  let graceTimer: ReturnType<typeof setTimeout> | undefined;
+  let cutFired = false;
+  let fireCut: () => void = () => {};
+  const cut = new Promise<typeof ENOUGH>((resolve) => {
+    fireCut = () => resolve(ENOUGH);
+  });
+  const noteAnswer = (outcome: EngineOutcome): void => {
+    if (!enough || cutFired || graceTimer !== undefined) return;
+    answered.push(outcome);
+    let met = false;
+    try {
+      met = enough(answered);
+    } catch (err) {
+      log.warn('pool agreement check failed; waiting for every engine', { error: String(err) });
+    }
+    if (met) {
+      graceTimer = setTimeout(() => {
+        cutFired = true;
+        fireCut();
+      }, Math.max(0, runOptions?.graceMs ?? 0));
+    }
+  };
 
   const promises = entries.map((entry): Promise<EngineOutcome> => {
     const name = entry.engine.name;
@@ -503,26 +547,45 @@ export async function runEnginesParallel(
         },
       );
 
-    // No soft deadline (or a zero/negative one): legacy behaviour — await the
-    // engine directly so we wait for the slowest.
-    if (budget === undefined) return settled;
-
-    // Prevent the abandoned engine promise from becoming an unhandled
-    // rejection: its late error is swallowed here (the outcome is already
-    // recorded as timedOut). A late SUCCESS still resolves and any cache
+    // An abandoned engine's late answer resolves unseen, after any cache
     // side-effects in the adapter already ran.
-    settled.catch(() => {});
+    let abandoned = false;
+    // A rejection would also reach the race below, so this side chain drops it.
+    settled.then((o) => {
+      if (!abandoned) noteAnswer(o);
+    }, () => {});
 
-    let deadlineTimer: ReturnType<typeof setTimeout>;
-    const deadline = new Promise<typeof SOFT_DEADLINE>((resolve) => {
-      deadlineTimer = setTimeout(() => resolve(SOFT_DEADLINE), budget);
-    });
+    // No soft deadline (or a zero/negative one) and no early stop: legacy
+    // behaviour — await the engine directly so we wait for the slowest.
+    if (budget === undefined && !enough) return settled;
 
-    return Promise.race([settled, deadline]).then((r): EngineOutcome => {
+    let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
+    const deadline =
+      budget === undefined
+        ? undefined
+        : new Promise<typeof SOFT_DEADLINE>((resolve) => {
+            deadlineTimer = setTimeout(() => {
+              abandoned = true;
+              resolve(SOFT_DEADLINE);
+            }, budget);
+          });
+
+    return Promise.race(deadline ? [settled, deadline, cut] : [settled, cut]).then((r): EngineOutcome => {
       // Clear the deadline timer when the engine wins the race so a fast pool
       // doesn't leave dangling timers keeping the event loop (and a short-
       // lived CLI process) alive to the budget.
       clearTimeout(deadlineTimer);
+      if (r === ENOUGH) {
+        abandoned = true;
+        return {
+          engine: name,
+          ok: false,
+          results: [],
+          error: 'not awaited: independent engines already agreed',
+          latencyMs: Date.now() - start,
+          notAwaited: true,
+        };
+      }
       return r === SOFT_DEADLINE
         ? {
             engine: name,
@@ -540,5 +603,9 @@ export async function runEnginesParallel(
     });
   });
 
-  return Promise.all(promises);
+  try {
+    return await Promise.all(promises);
+  } finally {
+    clearTimeout(graceTimer);
+  }
 }

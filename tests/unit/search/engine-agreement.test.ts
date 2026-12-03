@@ -1,0 +1,392 @@
+// Early return on agreement between independent engines, and one hard deadline
+// per search call.
+//
+// WHY: a search used to wait for every engine up to the pool deadline, even
+// when good results had arrived in the first second. Once two engines that draw
+// on DIFFERENT upstream indexes both return on-topic sets, waiting for the rest
+// buys little, so the search returns after a short grace period. Two engines
+// that share an index (DuckDuckGo serves Bing's) agreeing proves nothing, so
+// they must not end the wait. A set that matches only one word of the query is
+// not on-topic enough to count. Separately, retry waves used to stack their own
+// deadlines, so one search could run for many seconds: every wave now shares
+// one deadline per call. Deterministic: scripted engines, fake timers.
+
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import type { RawSearchResult } from '../../../src/types.js';
+import type { EngineEntry } from '../../../src/search/core/engine-base.js';
+
+const verticalState: Record<'general' | 'news' | 'code' | 'docs' | 'papers' | 'images', EngineEntry[]> = {
+  general: [],
+  news: [],
+  code: [],
+  docs: [],
+  papers: [],
+  images: [],
+};
+
+vi.mock('../../../src/search/core/verticals/general.js', () => ({
+  getGeneralEngines: () => verticalState.general,
+  _resetGeneralEnginesForTest: () => {},
+}));
+vi.mock('../../../src/search/core/verticals/news.js', () => ({
+  getNewsEngines: () => verticalState.news,
+  _resetNewsEnginesForTest: () => {},
+}));
+vi.mock('../../../src/search/core/verticals/code.js', () => ({
+  getCodeEngines: () => verticalState.code,
+  _resetCodeEnginesForTest: () => {},
+}));
+vi.mock('../../../src/search/core/verticals/docs.js', () => ({
+  getDocsEngines: () => verticalState.docs,
+  _resetDocsEnginesForTest: () => {},
+}));
+vi.mock('../../../src/search/core/verticals/papers.js', () => ({
+  getPapersEngines: () => verticalState.papers,
+  _resetPapersEnginesForTest: () => {},
+}));
+vi.mock('../../../src/search/core/verticals/images.js', () => ({
+  getImageEngines: () => verticalState.images,
+  _resetImageEnginesForTest: () => {},
+}));
+
+const { runV1Search, AGREEMENT_GRACE_MS } = await import(
+  '../../../src/search/core/orchestrator.js'
+);
+const { _resetBreakersForTest, BreakerOpenError, SEARCH_ENGINE_DEADLINE_MS, runEnginesParallel, wrapWithRetryAndBreaker, isEngineChronicallyUnhealthy } =
+  await import('../../../src/search/core/engine-base.js');
+const { engineFamily, independentAgreement } = await import('../../../src/search/core/engine-families.js');
+const { isStrictOnTopicSet } = await import('../../../src/search/core/off-query.js');
+const { CoreSearchProvider } = await import('../../../src/search/core/core-provider.js');
+const { computeSearchStatus } = await import('../../../src/search/status.js');
+
+const CTX = { router: undefined as never, samplingServer: undefined as never, engines: [], backendStatus: undefined as never };
+
+const QUERY = 'postgres jsonb_set nested key';
+
+function onTopic(engine: string, host: string): RawSearchResult[] {
+  return [1, 2, 3].map((i) => ({
+    title: `Postgres jsonb_set nested key update ${i}`,
+    url: `https://${host}/q/${i}/postgres-jsonb-set-nested-key`,
+    snippet: 'How to update a nested key with jsonb_set in Postgres.',
+    relevance_score: 1,
+    engine,
+  }));
+}
+
+// Each result carries one query word: on-topic for the lenient set check, not
+// for agreement.
+function oneWordSet(engine: string): RawSearchResult[] {
+  return [
+    { title: 'Set (mathematics)', url: 'https://wiki.example/set', snippet: 'A set is a collection.', relevance_score: 1, engine },
+    { title: 'Key (lock)', url: 'https://wiki.example/key', snippet: 'A key opens a lock.', relevance_score: 1, engine },
+    { title: 'Download Postgres', url: 'https://dl.example/postgres', snippet: 'Installers.', relevance_score: 1, engine },
+  ];
+}
+
+function entry(name: string, results: RawSearchResult[], delayMs = 0): EngineEntry {
+  return {
+    engine: {
+      name,
+      search: vi.fn(
+        () => new Promise<RawSearchResult[]>((resolve) => setTimeout(() => resolve(results), delayMs)),
+      ),
+    },
+    quality: 'medium',
+  };
+}
+
+function hanging(name: string): EngineEntry {
+  return { engine: { name, search: vi.fn(() => new Promise<RawSearchResult[]>(() => {})) }, quality: 'medium' };
+}
+
+async function timed<T>(work: Promise<T>): Promise<{ out: T; elapsed: number }> {
+  const start = Date.now();
+  let out: T | undefined;
+  let done = false;
+  void work.then((v) => {
+    out = v;
+    done = true;
+  });
+  for (let i = 0; i < 400 && !done; i++) await vi.advanceTimersByTimeAsync(50);
+  if (!done) throw new Error('search did not settle within 20s of fake time');
+  return { out: out as T, elapsed: Date.now() - start };
+}
+
+describe('engine families', () => {
+  it('counts engines that share an upstream index as one family', () => {
+    expect(engineFamily('duckduckgo')).toBe(engineFamily('bing'));
+    expect(engineFamily('bing_news')).toBe(engineFamily('bing'));
+    expect(engineFamily('ddg-image')).toBe(engineFamily('bing'));
+    expect(engineFamily('brave-image')).toBe(engineFamily('brave'));
+  });
+
+  it('gives every other engine, plugins included, a family of its own', () => {
+    expect(engineFamily('wikipedia')).not.toBe(engineFamily('bing'));
+    expect(engineFamily('brave')).not.toBe(engineFamily('bing'));
+    expect(engineFamily('mwmbl')).not.toBe(engineFamily('wikipedia'));
+    expect(engineFamily('my-plugin')).toBe('my-plugin');
+  });
+});
+
+describe('strict on-topic set reading', () => {
+  it('refuses a set that matches only one query word per result', () => {
+    expect(isStrictOnTopicSet('ERROR: permission denied for schema public', [
+      { title: 'Error - Definition and Meaning', url: 'https://dict.example/error', snippet: '', relevance_score: 1, engine: 'x' },
+      { title: 'ERROR | English meaning', url: 'https://dictionary.example/error', snippet: '', relevance_score: 1, engine: 'x' },
+      { title: 'Error synonyms', url: 'https://thesaurus.example/error', snippet: '', relevance_score: 1, engine: 'x' },
+    ])).toBe(false);
+    expect(isStrictOnTopicSet('java CompletableFuture thenCompose vs thenApply', [
+      { title: 'Download Java', url: 'https://java.example/download', snippet: '', relevance_score: 1, engine: 'x' },
+      { title: 'Java | Oracle', url: 'https://oracle.example/java', snippet: '', relevance_score: 1, engine: 'x' },
+      { title: 'Java (island)', url: 'https://wiki.example/java', snippet: '', relevance_score: 1, engine: 'x' },
+    ])).toBe(false);
+    expect(isStrictOnTopicSet(QUERY, oneWordSet('x'))).toBe(false);
+  });
+
+  it('accepts a set whose top results carry most of the query', () => {
+    expect(isStrictOnTopicSet(QUERY, onTopic('x', 'a.example'))).toBe(true);
+  });
+
+  it('needs two of the top three, not one', () => {
+    const [hit] = onTopic('x', 'a.example');
+    const miss = oneWordSet('x');
+    expect(isStrictOnTopicSet(QUERY, [hit, miss[0], miss[1]])).toBe(false);
+    expect(isStrictOnTopicSet(QUERY, [miss[0], miss[1], hit, hit])).toBe(false);
+  });
+
+  it('does not judge a set too small to read', () => {
+    expect(isStrictOnTopicSet(QUERY, onTopic('x', 'a.example').slice(0, 2))).toBe(false);
+  });
+
+  it('needs two strict sets from two families to call it agreement', () => {
+    const ok = (engine: string, results: RawSearchResult[]) => ({ engine, ok: true, results, latencyMs: 1 });
+    expect(independentAgreement(QUERY, [ok('bing', onTopic('bing', 'a.example')), ok('wikipedia', onTopic('wikipedia', 'b.example'))])).toBe(true);
+    expect(independentAgreement(QUERY, [ok('bing', onTopic('bing', 'a.example')), ok('duckduckgo', onTopic('duckduckgo', 'b.example'))])).toBe(false);
+    expect(independentAgreement(QUERY, [ok('bing', onTopic('bing', 'a.example')), ok('wikipedia', oneWordSet('wikipedia'))])).toBe(false);
+    expect(independentAgreement(QUERY, [ok('bing', onTopic('bing', 'a.example')), { ...ok('wikipedia', onTopic('wikipedia', 'b.example')), ok: false }])).toBe(false);
+  });
+});
+
+describe('runV1Search early return on agreement', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    _resetBreakersForTest();
+    for (const k of Object.keys(verticalState) as Array<keyof typeof verticalState>) verticalState[k] = [];
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    _resetBreakersForTest();
+  });
+
+  it('returns after the grace period once two independent engines agree', async () => {
+    verticalState.general = [
+      entry('bing', onTopic('bing', 'a.example'), 200),
+      entry('wikipedia', onTopic('wikipedia', 'b.example'), 300),
+      entry('slow-own-index', onTopic('slow-own-index', 'c.example'), 3_000),
+    ];
+    const { out, elapsed } = await timed(runV1Search({ query: QUERY }));
+
+    expect(elapsed).toBeLessThan(300 + AGREEMENT_GRACE_MS + 100);
+    const slow = out.outcomes.find((o) => o.engine === 'slow-own-index');
+    expect(slow).toMatchObject({ ok: false, notAwaited: true, results: [] });
+    expect(slow?.timedOut).toBeUndefined();
+    expect(out.results.length).toBeGreaterThan(0);
+    // A straggler left behind on agreement is not an unhealthy pool.
+    expect(out.pool_degraded?.reasons ?? []).not.toContain('pool_collapsed');
+    expect(out.pool_degraded?.reasons ?? []).not.toContain('thin_pool');
+  });
+
+  it('still takes a straggler that answers inside the grace period', async () => {
+    verticalState.general = [
+      entry('bing', onTopic('bing', 'a.example'), 200),
+      entry('wikipedia', onTopic('wikipedia', 'b.example'), 300),
+      entry('quick-straggler', onTopic('quick-straggler', 'c.example'), 300 + AGREEMENT_GRACE_MS - 100),
+    ];
+    const { out } = await timed(runV1Search({ query: QUERY }));
+    expect(out.outcomes.find((o) => o.engine === 'quick-straggler')).toMatchObject({ ok: true });
+    expect(out.results.some((r) => r.url.includes('c.example'))).toBe(true);
+  });
+
+  it('waits for the full pool when no two engines agree', async () => {
+    verticalState.general = [
+      entry('bing', onTopic('bing', 'a.example'), 200),
+      entry('wikipedia', oneWordSet('wikipedia'), 300),
+      entry('slow-own-index', onTopic('slow-own-index', 'c.example'), 3_000),
+    ];
+    const { out, elapsed } = await timed(runV1Search({ query: QUERY }));
+
+    expect(elapsed).toBeGreaterThanOrEqual(3_000);
+    expect(out.outcomes.find((o) => o.engine === 'slow-own-index')).toMatchObject({ ok: true });
+    expect(out.results.some((r) => r.url.includes('c.example'))).toBe(true);
+  });
+
+  it('does not return early when the two agreeing engines share an index', async () => {
+    verticalState.general = [
+      entry('bing', onTopic('bing', 'a.example'), 200),
+      entry('duckduckgo', onTopic('duckduckgo', 'b.example'), 300),
+      entry('wikipedia', onTopic('wikipedia', 'c.example'), 3_000),
+    ];
+    const { out, elapsed } = await timed(runV1Search({ query: QUERY }));
+
+    expect(elapsed).toBeGreaterThanOrEqual(3_000);
+    expect(out.outcomes.find((o) => o.engine === 'wikipedia')).toMatchObject({ ok: true });
+  });
+});
+
+describe('runEnginesParallel agreement', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    _resetBreakersForTest();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    _resetBreakersForTest();
+  });
+
+  it('does not count an answer that came after its engine was already dropped', async () => {
+    // A chronically failing engine gets a 1s budget, so its answer at 1.5s is
+    // not used. Counting it would end the wait on results nobody kept.
+    const chronic = 'late-own-index';
+    const failing = wrapWithRetryAndBreaker({ name: chronic, search: async () => { throw new Error('down'); } }, { retryAttempts: 1 });
+    for (let i = 0; i < 3; i++) {
+      const p = failing.search('q').catch(() => {});
+      await vi.runAllTimersAsync();
+      await p;
+    }
+    vi.advanceTimersByTime(600_000);
+    expect(isEngineChronicallyUnhealthy(chronic)).toBe(true);
+
+    const run = runEnginesParallel(
+      [
+        entry('bing', onTopic('bing', 'a.example'), 100),
+        entry(chronic, onTopic(chronic, 'b.example'), 1_500),
+        entry('slow-own-index', onTopic('slow-own-index', 'c.example'), 3_000),
+      ],
+      QUERY,
+      {},
+      { softDeadlineMs: 5_000, chronicSoftDeadlineMs: 1_000, enough: (s) => independentAgreement(QUERY, s), graceMs: AGREEMENT_GRACE_MS },
+    );
+    const { out } = await timed(run);
+    expect(out.find((o) => o.engine === chronic)).toMatchObject({ timedOut: true });
+    expect(out.find((o) => o.engine === 'slow-own-index')).toMatchObject({ ok: true });
+  });
+});
+
+describe('runV1Search hard deadline', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    _resetBreakersForTest();
+    for (const k of Object.keys(verticalState) as Array<keyof typeof verticalState>) verticalState[k] = [];
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    _resetBreakersForTest();
+  });
+
+  it('never runs past one deadline, however many waves the search would start', async () => {
+    // Every engine hangs. A site-scoped papers search starts a primary wave, a
+    // broad backfill wave, then falls back to general, which starts two more.
+    // Each wave alone may wait for the pool budget; together they used to stack.
+    verticalState.papers = [hanging('arxiv'), hanging('openalex')];
+    verticalState.general = [hanging('bing'), hanging('wikipedia')];
+    const { out, elapsed } = await timed(
+      runV1Search({ query: QUERY, category: 'papers', includeDomains: ['example.org'] }),
+    );
+
+    expect(elapsed).toBeLessThanOrEqual(SEARCH_ENGINE_DEADLINE_MS);
+    // The four waves at the 3.5s pool budget would have stacked to 14s.
+    expect(elapsed).toBeLessThan(14_000);
+    expect(out.results).toEqual([]);
+  });
+
+  it('starts no engine once the caller deadline has passed', async () => {
+    const bing = entry('bing', onTopic('bing', 'a.example'));
+    verticalState.general = [bing];
+    const { out, elapsed } = await timed(runV1Search({ query: QUERY, deadlineAt: Date.now() + 100 }));
+
+    expect(bing.engine.search).not.toHaveBeenCalled();
+    expect(elapsed).toBeLessThan(100);
+    expect(out.degraded).toBe(true);
+  });
+
+  it('starts no recovery wave with too little time left to answer', async () => {
+    const tripped = {
+      engine: {
+        name: 'bing',
+        search: vi.fn(async () => onTopic('bing', 'a.example')).mockRejectedValueOnce(new BreakerOpenError('bing', 1_000)),
+      },
+      quality: 'medium' as const,
+    };
+    verticalState.general = [tripped, hanging('wikipedia')];
+    await timed(runV1Search({ query: QUERY, deadlineAt: Date.now() + 4_000 }));
+    expect(tripped.engine.search).toHaveBeenCalledTimes(1);
+  });
+
+  it('starts no starvation backfill with too little time left to answer', async () => {
+    verticalState.news = [entry('hn-algolia', onTopic('hn-algolia', 'a.example').slice(0, 1), 3_200)];
+    const bing = entry('bing', onTopic('bing', 'b.example'));
+    verticalState.general = [bing];
+    await timed(runV1Search({ query: QUERY, category: 'news', deadlineAt: Date.now() + 4_000 }));
+    expect(bing.engine.search).not.toHaveBeenCalled();
+  });
+
+  it('starts no site-scope backfill with too little time left to answer', async () => {
+    const bing = entry('bing', [], 3_200);
+    verticalState.general = [bing];
+    await timed(runV1Search({ query: QUERY, includeDomains: ['example.org'], deadlineAt: Date.now() + 4_000 }));
+    expect(bing.engine.search).toHaveBeenCalledTimes(1);
+  });
+
+  it('shares the caller deadline with a fallback wave instead of starting a fresh one', async () => {
+    verticalState.papers = [hanging('arxiv')];
+    const bing = hanging('bing');
+    verticalState.general = [bing];
+    const deadlineAt = Date.now() + 2_000;
+    const { elapsed } = await timed(runV1Search({ query: QUERY, category: 'papers', deadlineAt }));
+
+    // The papers wave used the whole 2s, so the general fallback never starts.
+    expect(elapsed).toBeLessThanOrEqual(2_000);
+    expect(bing.engine.search).not.toHaveBeenCalled();
+  });
+});
+
+describe('search call: agreement and deadline seen by the caller', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    _resetBreakersForTest();
+    for (const k of Object.keys(verticalState) as Array<keyof typeof verticalState>) verticalState[k] = [];
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    _resetBreakersForTest();
+  });
+
+  it('reports an engine left behind on agreement as not needed, not as a failure', async () => {
+    verticalState.general = [
+      entry('bing', onTopic('bing', 'a.example'), 100),
+      entry('wikipedia', onTopic('wikipedia', 'b.example'), 150),
+      hanging('slow-own-index'),
+    ];
+    const { out } = await timed(new CoreSearchProvider().search({ query: QUERY, include_content: false }, CTX));
+    expect(out.ok).toBe(true);
+    if (!out.ok) return;
+    const row = out.data.engine_telemetry!.find((e) => e.name === 'slow-own-index');
+    expect(row).toMatchObject({ outcome: 'skipped', reason: 'not_needed' });
+    expect(out.data.engine_warnings).toEqual([]);
+    expect(computeSearchStatus(out.data)).toEqual({ status: 'ok' });
+  });
+
+  it('gives the low-recall retry what is left of the same deadline, not a fresh one', async () => {
+    // 'k8s pods' finds nothing, so the search retries as 'kubernetes pods'. The
+    // site-scoped first dispatch already spent the whole deadline on two waves.
+    const bing = hanging('bing');
+    verticalState.general = [bing];
+    const { elapsed } = await timed(
+      new CoreSearchProvider().search({ query: 'k8s pods', include_domains: ['example.org'], include_content: false }, CTX),
+    );
+    const sent = vi.mocked(bing.engine.search).mock.calls.map((c) => String(c[0]));
+    expect(sent.length).toBeGreaterThan(0);
+    expect(sent.some((q) => q.startsWith('kubernetes'))).toBe(false);
+    expect(elapsed).toBeLessThanOrEqual(SEARCH_ENGINE_DEADLINE_MS);
+  });
+});

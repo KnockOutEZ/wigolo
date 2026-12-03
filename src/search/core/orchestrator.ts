@@ -14,6 +14,7 @@ import {
 } from './intent-router.js';
 import {
   runEnginesParallel,
+  SEARCH_ENGINE_DEADLINE_MS,
   type EngineEntry,
   type EngineOutcome,
   type RunEnginesOptions,
@@ -26,6 +27,7 @@ import { detectRareTerms, rareTermFactor, isRareTermMiss } from './rare-terms.js
 import { resolveTimeRange, isDatedOutOfWindow, type TimeRange } from './time-range.js';
 import { getConfig } from '../../config.js';
 import { guardOffQuery, OFF_QUERY_REASON } from './off-query.js';
+import { independentAgreement } from './engine-families.js';
 
 // Hosts matching this regex are demoted when the query is ≤2 tokens — short
 // brand-name queries like "next" tend to surface retail collisions
@@ -95,6 +97,12 @@ const ENGINE_POOL_SOFT_DEADLINE_MS = 3_500;
 // perma-failing engine's straggler cost on every call while a healthy or
 // transiently-slow engine keeps the full pool deadline. Generic + data-driven.
 const ENGINE_POOL_CHRONIC_SOFT_DEADLINE_MS = 1_200;
+/** A wave that cannot wait this long for its engines is not started: their
+ * requests would be cut off before they could answer. */
+const MIN_WAVE_MS = 1_000;
+/** Once engines from two index families return on-topic sets, stragglers get
+ * this long before the wave stops waiting for them. */
+export const AGREEMENT_GRACE_MS = 300;
 // A non-general vertical returning fewer than this after fusion is starved:
 // its engine pool is too thin for the query. We backfill from the general
 // pool rather than shipping a near-empty set.
@@ -216,6 +224,10 @@ export interface OrchestratorInput {
    * name matches an entry (case-insensitive) are dispatched. Wired from
    * SearchInput.search_engines via the MCP schema and CLI --search-engines. */
   engineFilter?: string[];
+  /** Epoch ms by which every wave of this call must be done. Pass the same
+   * value to each call of one search. Defaults to now +
+   * {@link SEARCH_ENGINE_DEADLINE_MS}. */
+  deadlineAt?: number;
 }
 
 export interface OrchestratorOutput {
@@ -365,8 +377,11 @@ export async function runV1Search(
   opts: RunV1SearchOptions = {},
 ): Promise<OrchestratorOutput> {
   const query = typeof input.query === 'string' ? input.query.trim() : '';
-  if (query.length === 0) {
-    log.warn('orchestrator received empty query');
+  const deadlineAt = input.deadlineAt ?? Date.now() + SEARCH_ENGINE_DEADLINE_MS;
+  const timeLeft = () => deadlineAt - Date.now();
+  if (query.length === 0 || timeLeft() < MIN_WAVE_MS) {
+    if (query.length === 0) log.warn('orchestrator received empty query');
+    else log.info('search deadline reached before dispatch', { timeLeftMs: timeLeft() });
     return {
       vertical: 'general',
       results: [],
@@ -466,14 +481,16 @@ export async function runV1Search(
     category: vertical === 'general' ? undefined : vertical,
   };
 
-  // Soft deadline shared by every dispatch wave: bound the overall wait so one
-  // slow/hung engine can't drag the response to its 10s abort budget; a
-  // chronically-tripped engine gets the tighter budget. Same config across the
-  // primary + backfill + starvation waves so latency is bounded uniformly.
-  const runOptions: RunEnginesOptions = {
-    softDeadlineMs: ENGINE_POOL_SOFT_DEADLINE_MS,
+  // Every dispatch wave waits at most the pool budget and never past the call
+  // deadline; a chronically-tripped engine gets the tighter budget. A wave also
+  // stops waiting once two independent engines agree (plus a short grace).
+  const runOptions = (): RunEnginesOptions => ({
+    softDeadlineMs: Math.min(ENGINE_POOL_SOFT_DEADLINE_MS, timeLeft()),
     chronicSoftDeadlineMs: ENGINE_POOL_CHRONIC_SOFT_DEADLINE_MS,
-  };
+    enough: (settled) => independentAgreement(query, settled),
+    graceMs: AGREEMENT_GRACE_MS,
+  });
+  const waveFits = () => timeLeft() >= MIN_WAVE_MS;
 
   log.info('orchestrator dispatching engines', {
     vertical,
@@ -486,9 +503,9 @@ export async function runV1Search(
   // so engines that honour it narrow at the source; applyDomainFilters below is
   // still the hard post-filter safety net.
   const primaryDispatchQuery = engineQuery + siteScopeSuffix(input.includeDomains);
-  const runGuarded = async (...a: Parameters<typeof runEnginesParallel>) =>
-    guardOffQuery(query, await runEnginesParallel(...a));
-  const outcomes = await runGuarded(entries, primaryDispatchQuery, options, runOptions);
+  const runGuarded = async (waveEntries: EngineEntry[], waveQuery: string) =>
+    guardOffQuery(query, await runEnginesParallel(waveEntries, waveQuery, options, runOptions()));
+  const outcomes = await runGuarded(entries, primaryDispatchQuery);
 
   const wantsRecency =
     vertical === 'news' || hasDateBound || hasTemporalIntent(query);
@@ -665,8 +682,8 @@ export async function runV1Search(
       input.includeDomains,
       input.excludeDomains,
     );
-    if (preBackfill.length < requestedMax) {
-      const backfillOutcomes = await runGuarded(entries, engineQuery, options, runOptions);
+    if (preBackfill.length < requestedMax && waveFits()) {
+      const backfillOutcomes = await runGuarded(entries, engineQuery);
       allOutcomes.push(...backfillOutcomes);
       wavedEntries.push(...entries);
     }
@@ -706,6 +723,8 @@ export async function runV1Search(
   // recovery wave itself does not recurse). Skipped for empty verticals, which
   // the query-wide degraded fallback handles.
   const primaryHealthy = outcomes.filter((o) => o.ok && o.results.length > 0).length;
+  // Engines left in flight after an agreement are not part of the pool's health.
+  const primaryCounted = outcomes.filter((o) => !o.notAwaited).length;
   // A paced skip is not a breaker trip: asking that engine again would only
   // send the request later than this search's time budget allows.
   const skippedPrimary = new Set(
@@ -713,9 +732,10 @@ export async function runV1Search(
   );
   const recoveryEntries = entries.filter((e) => skippedPrimary.has(e.engine.name));
   if (
-    outcomes.length > 0 &&
-    primaryHealthy < poolHealthFloor(outcomes.length) &&
-    recoveryEntries.length > 0
+    primaryCounted > 0 &&
+    primaryHealthy < poolHealthFloor(primaryCounted) &&
+    recoveryEntries.length > 0 &&
+    waveFits()
   ) {
     log.info('pool degraded below floor, running recovery wave', {
       vertical,
@@ -723,12 +743,7 @@ export async function runV1Search(
       dispatched: outcomes.length,
       recoveryEngines: recoveryEntries.map((e) => e.engine.name),
     });
-    const recoveryOutcomes = await runGuarded(
-      recoveryEntries,
-      primaryDispatchQuery,
-      options,
-      runOptions,
-    );
+    const recoveryOutcomes = await runGuarded(recoveryEntries, primaryDispatchQuery);
     allOutcomes.push(...recoveryOutcomes);
     wavedEntries.push(...recoveryEntries);
     merged = scoreOutcomes(allOutcomes, wavedEntries);
@@ -767,7 +782,8 @@ export async function runV1Search(
     merged.length < starvationFloor &&
     vertical !== 'general' &&
     vertical !== 'images' &&
-    !opts._isFallback
+    !opts._isFallback &&
+    waveFits()
   ) {
     const generalEntries =
       engineAllowlist && engineAllowlist.length > 0
@@ -779,12 +795,7 @@ export async function runV1Search(
         count: merged.length,
         floor: starvationFloor,
       });
-      const generalOutcomes = await runGuarded(
-        generalEntries,
-        engineQuery,
-        options,
-        runOptions,
-      );
+      const generalOutcomes = await runGuarded(generalEntries, engineQuery);
       allOutcomes.push(...generalOutcomes);
       wavedEntries.push(...generalEntries);
       merged = scoreOutcomes(allOutcomes, wavedEntries);
@@ -820,7 +831,7 @@ export async function runV1Search(
   // re-dispatch (which recovered genuine recall) must NOT. Surfaced as a
   // dedicated reason so the core-provider floor can gate on it precisely.
   const poolCollapsed =
-    outcomes.length > 0 && primaryHealthy < poolHealthFloor(outcomes.length);
+    primaryCounted > 0 && primaryHealthy < poolHealthFloor(primaryCounted);
   if (poolCollapsed) {
     const reasons = poolDegraded?.reasons ?? [];
     poolDegraded = {
@@ -830,9 +841,9 @@ export async function runV1Search(
       reasons: reasons.includes('pool_collapsed') ? reasons : [...reasons, 'pool_collapsed'],
     };
   } else if (
-    outcomes.length > 0 &&
+    primaryCounted > 0 &&
     primaryHealthy <= THIN_POOL_MAX_CONTRIBUTORS &&
-    primaryHealthy < outcomes.length
+    primaryHealthy < primaryCounted
   ) {
     // THIN-pool signal (advisory only, distinct from collapse). Two conditions,
     // both required:
@@ -935,7 +946,7 @@ export async function runV1Search(
     }
     if (!skipFallback) {
       log.info('vertical degraded, falling back to general', { from: vertical });
-      const fb = await runV1Search({ ...input, category: 'general' }, { _isFallback: true });
+      const fb = await runV1Search({ ...input, category: 'general', deadlineAt }, { _isFallback: true });
       // Keep every engine this vertical dispatched (failures, skips, off-query
       // drops and empty answers) so the response reports what really ran; the
       // reason follows the combined result.
