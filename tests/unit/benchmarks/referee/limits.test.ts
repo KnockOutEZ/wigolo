@@ -112,6 +112,15 @@ describe('referee:limits CLI', () => {
     expect(run(write('garbage', 'not json')).status).toBe(2);
     expect(run(join(root, 'does-not-exist')).status).toBe(2);
   });
+
+  it('exits 2 on a report that names no set, so a broken search-qa report cannot pass as a set with no limits', () => {
+    const { set: _set, ...noSet } = report({ 'searchqa.medianMs': 99999 });
+    for (const [name, r] of [['no-set', noSet], ['empty-set', { ...noSet, set: '' }], ['number-set', { ...noSet, set: 7 }]] as const) {
+      const out = run(write(name, r));
+      expect(out.status, name).toBe(2);
+      expect(out.stdout, name).toBe('');
+    }
+  });
 });
 
 describe('the manual CI workflow', () => {

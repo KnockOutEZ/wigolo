@@ -14,6 +14,10 @@ try {
   process.stderr.write(`cannot read report: ${(e as Error).message}\n`);
   process.exit(2);
 }
+if (typeof report.set !== 'string' || report.set === '') {
+  process.stderr.write(`cannot read report: ${paths[0]} names no set\n`);
+  process.exit(2);
+}
 
 const { rows, failed } = checkLimits(report);
 const where = `${report.version ?? '?'} on ${report.machine?.os ?? '?'} ${report.machine?.arch ?? '?'}`;

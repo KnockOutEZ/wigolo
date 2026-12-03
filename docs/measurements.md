@@ -317,7 +317,7 @@ The tolerances were measured on two kinds of machine only: an Apple silicon Mac 
 npm run referee:limits -- benchmarks/referee/runs/RUN_ID
 ```
 
-It prints each number beside its limit and exits 1 when one is over, or missing. A report where every search failed has no search time, so it fails. A set with no limits exits 0 and says so. A missing or unreadable report exits 2. The manual CI workflow runs it after every set, on every machine, and prints the result in the log and the job summary. The release runbook runs it before each release.
+It prints each number beside its limit and exits 1 when one is over, or missing. A report where every search failed has no search time, so it fails. A set with no limits exits 0 and says so. A missing or unreadable report, or one that names no set, exits 2. The manual CI workflow runs it after every set, on every machine, and prints the result in the log and the job summary. The release runbook runs it before each release.
 
 **Why fixed limits, not a tolerance.** Two runs of one build on one machine differ more in their search times than in their counts. On CI Ubuntu, 38 `search-qa` runs of `main`'s search code on 2026-12-02 and 2026-12-03 had medians of 768 to 1,957 ms, except one, and p95s of 1,424 to 3,855 ms. Two runs of the same build were up to 1,102 ms apart on the median and 2,147 ms apart on p95. A compare against the previous release would fail on that spread alone. The limits sit above it: the slowest of those medians is 1,043 ms under 3,000, and the slowest p95 is 4,145 ms under 8,000. On CI macOS, four runs had medians of 2,061 to 2,422 ms and p95s up to 3,037 ms; on CI Windows, four runs had medians of 1,607 to 1,820 ms and p95s up to 2,109 ms.
 
