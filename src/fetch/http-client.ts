@@ -262,6 +262,9 @@ async function fetchWithRedirects(
       : { signal: timeout, cleanup: () => {} };
     const signal = combined.signal;
 
+    // The signal stays attached until this hop is done, body read included: a
+    // site that sends headers and then stalls must still time out or be cancelled.
+    try {
     let response: Response;
     try {
       const ua = getRotatingUserAgent(getConfig());
@@ -296,8 +299,6 @@ async function fetchWithRedirects(
       const isConnErr = err instanceof Error && RETRYABLE_ERROR_CODES.has((err as NodeJS.ErrnoException).code ?? '');
       const retryable = isTimeout || isConnErr;
       throw Object.assign(err instanceof Error ? err : new Error(String(err)), { retryable });
-    } finally {
-      combined.cleanup();
     }
 
     if (response.status === 304) {
@@ -408,6 +409,9 @@ async function fetchWithRedirects(
       headers,
       rawBuffer,
     };
+    } finally {
+      combined.cleanup();
+    }
   }
   } finally {
     for (const a of agents) {

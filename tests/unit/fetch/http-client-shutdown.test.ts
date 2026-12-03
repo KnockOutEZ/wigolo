@@ -29,6 +29,25 @@ afterEach(async () => {
   await new Promise((r) => server.close(r));
 });
 
+async function stallingSite() {
+  let sent!: () => void;
+  const headersSent = new Promise<void>((r) => { sent = r; });
+  const site = http.createServer((_req, res) => {
+    res.writeHead(200, { 'content-type': 'text/html' });
+    res.write('<html><body>');
+    sent();
+  });
+  await new Promise<void>((r) => site.listen(0, '127.0.0.1', r));
+  return {
+    base: `http://127.0.0.1:${(site.address() as AddressInfo).port}`,
+    headersSent,
+    close: async () => {
+      site.closeAllConnections();
+      await new Promise((r) => site.close(r));
+    },
+  };
+}
+
 describe('httpFetch when the server stops', () => {
   it('ends a request in flight at once instead of waiting for its timeout', async () => {
     const started = Date.now();
@@ -41,6 +60,39 @@ describe('httpFetch when the server stops', () => {
 
     await expect(req).rejects.toMatchObject({ name: 'AbortError' });
     expect(Date.now() - started).toBeLessThan(2000);
+  });
+
+  // A site that sends its headers and then stalls the body: the stop and the
+  // request's own timeout must still reach the body read.
+  it('ends a body read in flight at once', async () => {
+    const stalled = await stallingSite();
+    try {
+      const started = Date.now();
+      const req = httpFetch(`${stalled.base}/p`, { allowPrivate: true, timeoutMs: 30_000 });
+      req.catch(() => {});
+      await stalled.headersSent;
+      // Give the client time to get the headers and start reading the body.
+      await new Promise((r) => setTimeout(r, 100));
+
+      beginShutdown();
+
+      await expect(req).rejects.toMatchObject({ name: 'AbortError' });
+      expect(Date.now() - started).toBeLessThan(2000);
+    } finally {
+      await stalled.close();
+    }
+  });
+
+  it('times out a stalled body read', async () => {
+    const stalled = await stallingSite();
+    try {
+      const started = Date.now();
+      await expect(httpFetch(`${stalled.base}/p`, { allowPrivate: true, timeoutMs: 300 }))
+        .rejects.toMatchObject({ name: 'TimeoutError' });
+      expect(Date.now() - started).toBeLessThan(5000);
+    } finally {
+      await stalled.close();
+    }
   });
 
   it('starts no request once the stop began', async () => {
