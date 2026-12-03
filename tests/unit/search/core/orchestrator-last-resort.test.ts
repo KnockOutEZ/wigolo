@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import type { RawSearchResult, SearchEngine } from '../../../../src/types.js';
+import type { RawSearchResult, SearchEngine, SearchOutput, StageResult } from '../../../../src/types.js';
+import type { SearchContext } from '../../../../src/providers/search-provider.js';
 import { BreakerOpenError, type EngineEntry } from '../../../../src/search/core/engine-base.js';
 
 const roster: { general: EngineEntry[]; code: EngineEntry[] } = { general: [], code: [] };
@@ -14,6 +15,8 @@ vi.mock('../../../../src/search/core/verticals/code.js', () => ({
 }));
 
 const { runV1Search } = await import('../../../../src/search/core/orchestrator.js');
+const { CoreSearchProvider } = await import('../../../../src/search/core/core-provider.js');
+const { HybridSearchProvider } = await import('../../../../src/search/hybrid/router.js');
 
 const QUERY = 'rust borrow checker lifetimes';
 
@@ -37,7 +40,10 @@ function offTopic(engine: string): RawSearchResult[] {
   }));
 }
 
-type Behaviour = 'ok' | 'fail' | 'rest' | 'off' | 'empty';
+type Behaviour = 'ok' | 'fail' | 'rest' | 'off' | 'empty' | 'slow';
+
+// Past the pool's 3.5 s soft deadline, well inside the engine's own timeout.
+const SLOW_MS = 4_500;
 
 function engine(name: string, behaviour: Behaviour): { entry: EngineEntry; spy: ReturnType<typeof vi.fn> } {
   const spy = vi.fn(async (): Promise<RawSearchResult[]> => {
@@ -45,6 +51,9 @@ function engine(name: string, behaviour: Behaviour): { entry: EngineEntry; spy: 
     if (behaviour === 'rest') throw new BreakerOpenError(name, 60_000, 'challenge');
     if (behaviour === 'off') return offTopic(name);
     if (behaviour === 'empty') return [];
+    if (behaviour === 'slow') {
+      await new Promise((r) => setTimeout(r, SLOW_MS));
+    }
     return onTopic(name);
   });
   const e: SearchEngine = { name, search: spy };
@@ -97,20 +106,27 @@ describe('last-resort lane', () => {
     expect(out.enginesUsed).toEqual(['bing_browser']);
   });
 
-  it('runs when the direct sets were all dropped as off-topic', async () => {
+  it('runs when the direct sets were dropped as off-topic or failed', async () => {
     const l = lane();
-    roster.general = [engine('bing', 'off').entry, engine('duckduckgo', 'empty').entry, l.entry];
+    roster.general = [engine('bing', 'off').entry, engine('duckduckgo', 'fail').entry, l.entry];
     const out = await runV1Search({ query: QUERY, category: 'general' });
     expect(l.spy).toHaveBeenCalledTimes(1);
     expect(out.enginesUsed).toEqual(['bing_browser']);
   });
 
   // The lane is a last resort: never asked while a direct engine answers.
+  // An answer with no results is still an answer: Wikipedia returns nothing
+  // for most long-tail queries, and a typo or a narrow search must not start
+  // a browser.
   it.each<[Behaviour, Behaviour]>([
     ['ok', 'fail'],
     ['fail', 'ok'],
     ['ok', 'rest'],
     ['ok', 'off'],
+    ['empty', 'fail'],
+    ['empty', 'rest'],
+    ['off', 'empty'],
+    ['empty', 'empty'],
   ])('never runs while a direct engine is healthy (%s, %s)', async (a, b) => {
     const l = lane();
     roster.general = [engine('bing', a).entry, engine('duckduckgo', b).entry, l.entry];
@@ -118,6 +134,25 @@ describe('last-resort lane', () => {
     expect(l.spy).not.toHaveBeenCalled();
     expect(out.outcomes.some((o) => o.engine === 'bing_browser')).toBe(false);
     expect(out.pool_degraded?.reasons ?? []).not.toContain('last_resort');
+  });
+
+  // An engine still in flight at the soft deadline is slow, not refusing.
+  it('never runs when a direct engine only missed the soft deadline', async () => {
+    const l = lane();
+    roster.general = [engine('bing', 'slow').entry, engine('duckduckgo', 'fail').entry, l.entry];
+    const out = await runV1Search({ query: QUERY, category: 'general' });
+    expect(out.outcomes.find((o) => o.engine === 'bing')?.timedOut).toBe(true);
+    expect(l.spy).not.toHaveBeenCalled();
+    expect(out.pool_degraded?.reasons ?? []).not.toContain('last_resort');
+  }, 15_000);
+
+  // Hybrid mode with a ready sidecar has its own fallback.
+  it('does not run when the caller asked to skip it', async () => {
+    const l = lane();
+    roster.general = [engine('bing', 'fail').entry, engine('duckduckgo', 'fail').entry, l.entry];
+    const out = await runV1Search({ query: QUERY, category: 'general', skipLastResort: true });
+    expect(l.spy).not.toHaveBeenCalled();
+    expect(out.results).toEqual([]);
   });
 
   // The same off-topic check as every engine: a decoy set from the lane is
@@ -178,5 +213,50 @@ describe('last-resort lane', () => {
     const out = await runV1Search({ query: QUERY, category: 'code' });
     expect(l.spy).toHaveBeenCalledTimes(1);
     expect(out.enginesUsed).toEqual(['bing_browser']);
+  });
+
+  // Hybrid mode asks its sidecar when core comes back empty. With the sidecar
+  // ready, core must not first spend up to 16 s on the browser lane.
+  describe('in hybrid mode', () => {
+    const ctx = { engines: [], router: {} } as unknown as SearchContext;
+
+    function sidecar() {
+      const search = vi.fn(async (): Promise<StageResult<SearchOutput>> => ({
+        ok: true,
+        data: {
+          results: [{ title: 'Rust lifetimes', url: 'https://sidecar.example/rust', snippet: '', relevance_score: 0.9 }],
+          query: QUERY,
+          engines_used: ['sidecar'],
+          total_time_ms: 1,
+        },
+      }));
+      return { name: 'searxng' as const, search };
+    }
+
+    it('skips the lane and asks the ready sidecar', async () => {
+      const l = lane();
+      roster.general = [engine('bing', 'fail').entry, engine('duckduckgo', 'fail').entry, l.entry];
+      const sx = sidecar();
+      const out = await new HybridSearchProvider(new CoreSearchProvider(), sx, true).search(
+        { query: QUERY, include_content: false },
+        ctx,
+      );
+      expect(l.spy).not.toHaveBeenCalled();
+      expect(sx.search).toHaveBeenCalledTimes(1);
+      expect(out.ok && out.data.results.map((r) => r.url)).toEqual(['https://sidecar.example/rust']);
+    });
+
+    it('keeps the lane when the sidecar is not available', async () => {
+      const l = lane();
+      roster.general = [engine('bing', 'fail').entry, engine('duckduckgo', 'fail').entry, l.entry];
+      const sx = sidecar();
+      const out = await new HybridSearchProvider(new CoreSearchProvider(), sx, false).search(
+        { query: QUERY, include_content: false },
+        ctx,
+      );
+      expect(l.spy).toHaveBeenCalledTimes(1);
+      expect(sx.search).not.toHaveBeenCalled();
+      expect(out.ok && out.data.engines_used).toEqual(['bing_browser']);
+    });
   });
 });

@@ -218,6 +218,9 @@ export interface OrchestratorInput {
    * name matches an entry (case-insensitive) are dispatched. Wired from
    * SearchInput.search_engines via the MCP schema and CLI --search-engines. */
   engineFilter?: string[];
+  /** When true, the last-resort engines never run. Set by a caller that has
+   * its own fallback ready (hybrid mode with a ready sidecar). */
+  skipLastResort?: boolean;
 }
 
 export interface OrchestratorOutput {
@@ -456,7 +459,9 @@ export async function runV1Search(
   }
 
   // Last-resort engines wait until the rest of the search has failed.
-  const lastResortEntries = entries.filter((e) => e.lastResort === true);
+  const lastResortEntries = input.skipLastResort
+    ? []
+    : entries.filter((e) => e.lastResort === true);
   entries = entries.filter((e) => e.lastResort !== true);
 
   const options: SearchEngineOptions = {
@@ -816,11 +821,12 @@ export async function runV1Search(
     }
   }
 
-  // No engine in any wave gave a usable set: each failed, rested, timed out,
-  // came back empty or was dropped as off-topic. Ask the last-resort engines,
-  // under the same off-topic check.
+  // Every direct engine in every wave refused: it failed, was resting, was
+  // paced out or had its set dropped as off-topic. An engine that answered
+  // (even with nothing) or only missed the soft deadline is healthy, and the
+  // lane stays shut. The lane's set goes through the same off-topic check.
   const usedLastResort =
-    lastResortEntries.length > 0 && !allOutcomes.some((o) => o.ok && o.results.length > 0);
+    lastResortEntries.length > 0 && !allOutcomes.some((o) => o.ok || o.timedOut === true);
   if (usedLastResort) {
     log.info('no engine gave a usable set, running the last-resort lane', {
       vertical,

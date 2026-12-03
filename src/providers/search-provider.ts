@@ -20,6 +20,9 @@ export interface SearchContext {
   backendStatus?: BackendStatus;
   samplingServer?: SamplingCapableServer;
   onProgress?: ProgressCallback;
+  /** Core search skips its last-resort browser lane: the caller has its own
+   * fallback ready. */
+  skipLastResort?: boolean;
 }
 
 export interface SearchProvider {
