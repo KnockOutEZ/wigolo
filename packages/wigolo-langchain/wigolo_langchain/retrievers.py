@@ -28,7 +28,7 @@ class WigoloSearchRetriever(BaseRetriever):
     max_results: int = Field(default=5, description="Maximum search results")
     read: int = Field(
         default=3, ge=0, le=3, strict=True,
-        description="How many top result pages wigolo reads for evidence, 0-3 (0 reads none); Documents hold snippets either way (#858)",
+        description="How many top result pages wigolo reads, 0-3; their Documents hold page text, the rest snippets (0 reads none)",
     )
     include_domains: Optional[list[str]] = Field(default=None, description="Domain whitelist")
     exclude_domains: Optional[list[str]] = Field(default=None, description="Domain blacklist")
@@ -79,6 +79,9 @@ class WigoloSearchRetriever(BaseRetriever):
             "max_results": self.max_results,
             "read": self.read,
         }
+        # wigolo returns the text of the pages it read only when asked for it.
+        if self.read > 0:
+            search_params["include_full_markdown"] = True
 
         if self.include_domains:
             search_params["include_domains"] = self.include_domains

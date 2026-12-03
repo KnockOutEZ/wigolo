@@ -104,7 +104,7 @@ Searches the web and converts results to Documents.
 
 - `client` — `WigoloMcpClient` instance
 - `max_results` — default 5
-- `read` — how many top result pages wigolo reads for evidence, 0-3 (default 3; 0 reads none). The Documents hold result snippets either way; returning page text is tracked in [#858](https://github.com/KnockOutEZ/wigolo/issues/858).
+- `read` — how many top result pages wigolo reads, 0-3 (default 3). Each read page's Document holds the page text; the other Documents hold the result snippet, as does a page past wigolo's total page-text budget (50,000 characters by default). `0` reads no pages and returns snippets only.
 - `include_domains` / `exclude_domains` — domain filters
 - `category` — "general", "code", "docs", "news", "papers"
 

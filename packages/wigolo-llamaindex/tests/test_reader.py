@@ -49,6 +49,26 @@ def _make_search_result(n: int = 2, query: str = "test") -> dict:
     }
 
 
+def _server_search(params: dict) -> dict:
+    """Search reply shaped by wigolo's own rule: of five results, only the top
+    `read` pages are read, and their text is returned only when the call asks
+    for include_full_markdown. Every other result carries its snippet alone."""
+    read = params.get("read", 0)
+    full = params.get("include_full_markdown") is True
+    results = []
+    for i in range(5):
+        r = {
+            "title": f"Result {i}",
+            "url": f"https://example.com/r{i}",
+            "snippet": f"Snippet {i}.",
+            "relevance_score": 0.9 - i * 0.1,
+        }
+        if full and i < read:
+            r["markdown_content"] = f"# Page {i}\nThe full text of page {i}."
+        results.append(r)
+    return {"results": results, "query": params["query"]}
+
+
 class TestWigoloWebReaderConfig:
     """Test web reader configuration."""
 
@@ -355,3 +375,36 @@ class TestWigoloSearchReaderLoadData:
         docs = await reader.aload_data(query="test")
 
         assert docs == []
+
+
+class TestWigoloSearchReaderPageText:
+    """Read pages come back as page text, unread ones as snippets (#858)."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("read", [1, 2, 3])
+    async def test_read_n_gives_page_text_for_the_first_n_documents_and_snippets_after(self, read):
+        mock_client = AsyncMock(spec=WigoloMcpClient)
+        mock_client.call_tool = AsyncMock(side_effect=lambda _tool, params: _server_search(params))
+
+        docs = await WigoloSearchReader(client=mock_client, read=read).aload_data(query="q")
+
+        # WHY: retrieval is what these Documents are for. wigolo reads the top
+        # pages but returns their text only when asked, so without that ask
+        # every Document held a one-line snippet even after a page read.
+        pages = [f"# Page {i}\nThe full text of page {i}." for i in range(read)]
+        snippets = [f"Snippet {i}." for i in range(read, 5)]
+        assert [d.text for d in docs] == pages + snippets
+
+    @pytest.mark.asyncio
+    async def test_read_zero_gives_snippets_and_asks_for_no_page_reads(self):
+        mock_client = AsyncMock(spec=WigoloMcpClient)
+        mock_client.call_tool = AsyncMock(side_effect=lambda _tool, params: _server_search(params))
+
+        docs = await WigoloSearchReader(client=mock_client, read=0).aload_data(query="q")
+
+        params = mock_client.call_tool.call_args[0][1]
+        # WHY: read: 0 is the fast, snippet-only call; there is no page text to
+        # ask for, and the request must not ask wigolo to read any page.
+        assert params["read"] == 0
+        assert not params.get("include_full_markdown")
+        assert [d.text for d in docs] == [f"Snippet {i}." for i in range(5)]

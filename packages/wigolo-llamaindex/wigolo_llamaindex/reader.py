@@ -178,6 +178,9 @@ class WigoloSearchReader(BaseReader):
             "max_results": self.max_results,
             "read": self.read,
         }
+        # wigolo returns the text of the pages it read only when asked for it.
+        if self.read > 0:
+            search_params["include_full_markdown"] = True
 
         if self.include_domains:
             search_params["include_domains"] = self.include_domains
