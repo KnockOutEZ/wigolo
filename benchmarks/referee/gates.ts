@@ -53,11 +53,11 @@ export const LIMITS: Record<string, Record<string, Limit>> = {
   'search-qa': {
     'summary.searchqa.medianMs': {
       max: 3000,
-      source: 'Phase 1 target. main on CI Ubuntu, 32 of 33 runs: 1,174-1,957 ms, same-build runs up to 745 ms apart',
+      source: 'Phase 1 target. CI Ubuntu, 38 runs of main search code: 37 at 768-1,957 ms, one at 3,802 when an engine hung',
     },
     'summary.searchqa.p95Ms': {
       max: 8000,
-      source: 'Phase 1 target. main on CI Ubuntu, 33 runs: 1,424-3,855 ms, same-build runs up to 2,147 ms apart',
+      source: 'Phase 1 target. CI Ubuntu, 38 runs of main search code: 1,424-3,855 ms; same-build runs up to 2,147 ms apart',
     },
   },
 };
