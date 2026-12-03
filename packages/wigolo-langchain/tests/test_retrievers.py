@@ -37,6 +37,90 @@ def _make_search_output(results: list[dict] | None = None, query: str = "test") 
     }
 
 
+def _server_search(params: dict) -> dict:
+    """Search reply shaped by wigolo's own rule: of five results, only the top
+    `read` pages are read, and their text is returned only when the call asks
+    for include_full_markdown. Every other result carries its snippet alone."""
+    read = params.get("read", 0)
+    full = params.get("include_full_markdown") is True
+    results = []
+    for i in range(5):
+        r = {
+            "title": f"Result {i}",
+            "url": f"https://example.com/r{i}",
+            "snippet": f"Snippet {i}.",
+            "relevance_score": 0.9 - i * 0.1,
+        }
+        if full and i < read:
+            r["markdown_content"] = f"# Page {i}\nThe full text of page {i}."
+        results.append(r)
+    return {"results": results, "query": params["query"]}
+
+
+# wigolo's page-text rules, as in src/search/content-fetch.ts and truncate.ts.
+_SERVER_PAGE_MAX_CHARS = 30_000
+_SERVER_TOTAL_BUDGET = 50_000
+_TRUNC_MARKER = "\n\n[... content truncated]"
+
+
+def _smart_truncate(text: str, max_chars: int) -> str:
+    if len(text) <= max_chars:
+        return text
+    head = text[:max_chars]
+    last_break = max(head.rfind("\n\n"), head.rfind("\n#"))
+    if last_break > max_chars * 0.7:
+        return head[:last_break] + _TRUNC_MARKER
+    return head + _TRUNC_MARKER
+
+
+def _long_page(i: int, breaks: bool) -> str:
+    # About 40,000 characters: in paragraphs like a long encyclopedia page, or
+    # one unbroken block like a long table, where no paragraph cut is found.
+    sep = "\n\n" if breaks else " | "
+    return sep.join(f"Page {i} paragraph {p}. " + "x" * 980 for p in range(40))
+
+
+def _budget_server_search(
+    params: dict, timed_out: tuple[int, ...] = (), breaks: bool = True
+) -> dict:
+    """Search reply that applies wigolo's page-text limits: each read page is cut
+    to 30,000 characters, then to max_content_chars on a paragraph with a marker
+    when asked, then all read pages share one 50,000-character budget. A read
+    that times out carries its snippet as page text, flagged."""
+    read = params.get("read", 0)
+    full = params.get("include_full_markdown") is True
+    per_page = params.get("max_content_chars")
+    used = 0
+    results = []
+    for i in range(5):
+        r = {
+            "title": f"Result {i}",
+            "url": f"https://example.com/r{i}",
+            "snippet": f"Snippet {i}.",
+            "relevance_score": 0.9 - i * 0.1,
+        }
+        results.append(r)
+        if not full or i >= read:
+            continue
+        if i in timed_out:
+            r["fetch_failed"] = "timeout"
+            r["markdown_content"] = r["snippet"]
+            r["content_from_snippet"] = True
+            continue
+        text = _long_page(i, breaks)[:_SERVER_PAGE_MAX_CHARS]
+        if per_page is not None:
+            text = _smart_truncate(text, per_page)
+        if used >= _SERVER_TOTAL_BUDGET:
+            r["content_truncated"] = True
+            continue
+        if len(text) > _SERVER_TOTAL_BUDGET - used:
+            text = text[: _SERVER_TOTAL_BUDGET - used]
+            r["content_truncated"] = True
+        used += len(text)
+        r["markdown_content"] = text
+    return {"results": results, "query": params["query"]}
+
+
 class TestWigoloSearchRetrieverConfig:
     """Test retriever configuration."""
 
@@ -216,3 +300,121 @@ class TestWigoloSearchRetrieverDocuments:
         assert len(docs) == 5
         for i, doc in enumerate(docs):
             assert doc.metadata["title"] == f"Result {i}"
+
+
+class TestWigoloSearchRetrieverPageText:
+    """Read pages come back as page text, unread ones as snippets (#858)."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("read", [1, 2, 3])
+    async def test_read_n_gives_page_text_for_the_first_n_documents_and_snippets_after(self, read):
+        mock_client = AsyncMock(spec=WigoloMcpClient)
+        mock_client.call_tool = AsyncMock(side_effect=lambda _tool, params: _server_search(params))
+
+        docs = await WigoloSearchRetriever(client=mock_client, read=read).ainvoke("q")
+
+        # WHY: retrieval is what these Documents are for. wigolo reads the top
+        # pages but returns their text only when asked, so without that ask
+        # every Document held a one-line snippet even after a page read.
+        pages = [f"# Page {i}\nThe full text of page {i}." for i in range(read)]
+        snippets = [f"Snippet {i}." for i in range(read, 5)]
+        assert [d.page_content for d in docs] == pages + snippets
+
+    @pytest.mark.asyncio
+    async def test_read_zero_gives_snippets_and_asks_for_no_page_reads(self):
+        mock_client = AsyncMock(spec=WigoloMcpClient)
+        mock_client.call_tool = AsyncMock(side_effect=lambda _tool, params: _server_search(params))
+
+        docs = await WigoloSearchRetriever(client=mock_client, read=0).ainvoke("q")
+
+        params = mock_client.call_tool.call_args[0][1]
+        # WHY: read: 0 is the fast, snippet-only call; there is no page text to
+        # ask for, and the request must not ask wigolo to read any page.
+        assert params["read"] == 0
+        assert not params.get("include_full_markdown")
+        assert [d.page_content for d in docs] == [f"Snippet {i}." for i in range(5)]
+
+
+class TestWigoloSearchRetrieverPageTextBudget:
+    """Every read page gets page text within wigolo's shared budget (#858)."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("breaks", [True, False], ids=["paragraphs", "one_block"])
+    @pytest.mark.parametrize("read", [1, 2, 3])
+    async def test_long_pages_each_come_back_as_marked_page_text(self, read, breaks):
+        mock_client = AsyncMock(spec=WigoloMcpClient)
+        mock_client.call_tool = AsyncMock(
+            side_effect=lambda _tool, params: _budget_server_search(params, breaks=breaks)
+        )
+
+        docs = await WigoloSearchRetriever(client=mock_client, read=read).ainvoke("q")
+
+        # WHY: wigolo shares 50,000 characters of page text across the pages it
+        # reads. Without a per-page cap, two long pages took 30,000 and 20,000
+        # (the second cut mid-text, unmarked) and the third read page came back
+        # as a snippet, so the default read: 3 gave text for two pages at most.
+        # A page with no paragraph to cut on fills the whole cap plus the
+        # marker, so three capped pages must still fit the budget.
+        read_docs = docs[:read]
+        assert [d.metadata["content"] for d in read_docs] == ["page"] * read
+        for i, d in enumerate(read_docs):
+            assert d.page_content.startswith(f"Page {i} paragraph 0.")
+            assert d.page_content.endswith(_TRUNC_MARKER)
+            assert len(d.page_content) > 10_000
+            assert "content_truncated" not in d.metadata
+        assert sum(len(d.page_content) for d in read_docs) <= _SERVER_TOTAL_BUDGET
+        assert [d.page_content for d in docs[read:]] == [f"Snippet {i}." for i in range(read, 5)]
+
+
+class TestWigoloSearchRetrieverPageTextMetadata:
+    """Document metadata says which Documents hold page text (#858)."""
+
+    @pytest.mark.asyncio
+    async def test_a_timed_out_read_is_marked_as_a_snippet_not_a_page(self):
+        mock_client = AsyncMock(spec=WigoloMcpClient)
+        mock_client.call_tool = AsyncMock(
+            side_effect=lambda _tool, params: _budget_server_search(params, timed_out=(1,))
+        )
+
+        docs = await WigoloSearchRetriever(client=mock_client, read=3).ainvoke("q")
+
+        # WHY: on a timed-out read wigolo puts the snippet where the page text
+        # goes. Without the flags that Document looks like a read page, and a
+        # caller cannot tell page text from a one-line snippet.
+        assert [d.metadata["content"] for d in docs] == ["page", "snippet", "page", "snippet", "snippet"]
+        assert docs[1].page_content == "Snippet 1."
+        assert docs[1].metadata["content_from_snippet"] is True
+        assert docs[1].metadata["fetch_failed"] == "timeout"
+        for d in [docs[0], docs[2], docs[3], docs[4]]:
+            assert not set(d.metadata) & {"content_from_snippet", "fetch_failed", "content_truncated"}
+
+    @pytest.mark.asyncio
+    async def test_a_page_past_the_budget_is_marked_as_a_cut_snippet(self):
+        results = [
+            {"title": "A", "url": "https://example.com/a", "snippet": "Snippet A.",
+             "markdown_content": "Page A, cut at the budget.", "content_truncated": True},
+            {"title": "B", "url": "https://example.com/b", "snippet": "Snippet B.",
+             "content_truncated": True},
+        ]
+        mock_client = AsyncMock(spec=WigoloMcpClient)
+        mock_client.call_tool = AsyncMock(return_value={"results": results, "query": "q"})
+
+        docs = await WigoloSearchRetriever(client=mock_client, read=2).ainvoke("q")
+
+        # WHY: a page wigolo read but had no budget left for keeps its snippet;
+        # content_truncated tells the caller the page text was cut or dropped.
+        assert [(d.metadata["content"], d.metadata["content_truncated"]) for d in docs] == [
+            ("page", True), ("snippet", True),
+        ]
+        assert docs[1].page_content == "Snippet B."
+
+    @pytest.mark.asyncio
+    async def test_read_zero_documents_are_marked_as_snippets(self):
+        mock_client = AsyncMock(spec=WigoloMcpClient)
+        mock_client.call_tool = AsyncMock(side_effect=lambda _tool, params: _budget_server_search(params))
+
+        docs = await WigoloSearchRetriever(client=mock_client, read=0).ainvoke("q")
+
+        params = mock_client.call_tool.call_args[0][1]
+        assert "max_content_chars" not in params
+        assert [d.metadata["content"] for d in docs] == ["snippet"] * 5
