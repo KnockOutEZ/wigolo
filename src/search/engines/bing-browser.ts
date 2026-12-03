@@ -204,7 +204,10 @@ export class BingBrowserEngine implements SearchEngine {
         locate,
       );
       if (res.ok) return res.chrome;
-      if (res.reason === 'launch-failed') failures.push(`${name}: ${res.detail}`);
+      if (res.reason === 'launch-failed') {
+        log.warn('browser lane: browser did not start', { browser: name, detail: res.detail });
+        failures.push(`${name}: ${res.detail}`);
+      }
     }
     if (failures.length > 0) throw new Error(`browser lane: no installed browser started (${failures.join('; ')})`);
     if (deadline - Date.now() < MIN_START_MS) throw new Error('browser lane: timed out waiting to start a browser');
@@ -234,6 +237,10 @@ export class BingBrowserEngine implements SearchEngine {
       return this.parser
         .parseResults(html, options.maxResults ?? 10)
         .map((r) => ({ ...r, engine: this.name }));
+    } catch (err) {
+      // The pool may have stopped waiting already; the reason still reaches the log.
+      log.warn('browser lane failed', { error: err instanceof Error ? err.message : String(err) });
+      throw err;
     } finally {
       // Bounded: a hung connection must not keep the browser from being closed.
       if (transport) await beforeDeadline(transport.close(), Date.now() + 1_000).catch(() => {});
