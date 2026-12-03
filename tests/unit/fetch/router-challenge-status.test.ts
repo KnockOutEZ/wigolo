@@ -1,4 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { resetConfig } from '../../../src/config.js';
 
 vi.mock('../../../src/fetch/auth.js', () => ({
@@ -156,6 +158,32 @@ describe('SmartRouter — Part 2: proxy-bypass direct-retry on managed challenge
     const result = await router.fetch('https://blocked.example.com/x', { renderJs: 'always' });
     expect((result as StageError).error).toBeUndefined();
     expect(result.html).toContain('cleared the challenge');
+    expect(fetchWithBrowser).toHaveBeenCalledTimes(2);
+  });
+
+  it('a direct-retry that lands on a block page is blocked_by_challenge, not a cleared page', async () => {
+    // The router logs the direct retry as having cleared the challenge. A block
+    // page with no challenge markers would pass the shell guard, so it is
+    // checked for block-page wording before it is returned as content.
+    proxyEnv();
+    const blockPage = readFileSync(
+      join(__dirname, '../../fixtures/blocked-pages/request-blocked-after-pass.html'),
+      'utf-8',
+    );
+    let attempt = 0;
+    const fetchWithBrowser = vi.fn(async (url: string): Promise<RawFetchResult> => {
+      attempt += 1;
+      if (attempt === 1) throw new ChallengeBlockedError(url, undefined, undefined, 403);
+      return { ...clearedResult(url), html: blockPage };
+    });
+    const router = new SmartRouter({
+      httpClient,
+      browserPool: { fetchWithBrowser } as unknown as BrowserPoolInterface,
+      pdfProbe: async () => false,
+    });
+    const result = await router.fetch('https://blocked.example.com/x', { renderJs: 'always' });
+    expect((result as StageError).error).toBe('blocked_by_challenge');
+    expect(result.html).toBeUndefined();
     expect(fetchWithBrowser).toHaveBeenCalledTimes(2);
   });
 

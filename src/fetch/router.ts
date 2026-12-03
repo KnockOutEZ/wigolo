@@ -40,6 +40,7 @@ import {
   type ClearanceTier,
 } from './clearance-reuse.js';
 import { ChallengeBlockedError } from './browser-pool.js';
+import { isBlockPageAfterPass } from './blocked-page.js';
 import { isResponseTooLarge } from './read-capped.js';
 import { classifyChallenge } from './challenge-classify.js';
 import { BrowserAcquirer, BROWSER_INSTALLING_NOTE, BROWSER_UNAVAILABLE_ERROR } from './browser-acquire.js';
@@ -834,7 +835,8 @@ export class SmartRouter {
       const direct = this.guardChallengeShell(
         await this.browserPool.fetchWithBrowser(url, { ...browserOptions, forceNoProxy: true }),
       );
-      if (isStageError(direct)) return null; // still blocked — fall through to fast-fail
+      // Still blocked, or "cleared" onto a block page with no challenge marker — fall through to fast-fail.
+      if (isStageError(direct) || isBlockPageAfterPass(direct.html)) return null;
       logger.info('direct-egress retry cleared the managed challenge', { url });
       return direct;
     } catch {

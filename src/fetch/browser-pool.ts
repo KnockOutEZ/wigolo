@@ -13,6 +13,7 @@ import { playwrightProxyOption } from './proxy-credentials.js';
 import { redactUrl } from '../util/redact-url.js';
 import { isAntiBotStatus, hasBrowserChallengeBody, isChallengeShell, isChallengeResponse, stillShowingChallenge, hasChallengeHeader, isNearEmptyBody } from './tls-tier.js';
 import { pollUntilCleared, type ClearanceCookie } from './challenge-completion.js';
+import { isBlockPageAfterPass } from './blocked-page.js';
 import { classifyChallenge, classifyImageSubType } from './challenge-classify.js';
 import { runSolveLadder, type SolveLadderResult } from './solve-ladder.js';
 import { autoPassChallenge } from './auto-pass.js';
@@ -1352,8 +1353,10 @@ export class MultiBrowserPool {
       // clear-check reads as a pass. Label it a block instead of leaking the
       // stub. Runs AFTER networkidle + the hydration probe, so a genuinely
       // cleared page (slow SPA included) has real content and is unaffected.
-      if (enteredChallengePoll && isNearEmptyBody(html)) {
-        log.warn('challenge auto-passed but hydrated body is near-empty — labeling blocked', { url });
+      // A block page ("Request Blocked … you have been blocked") also has no
+      // marker but too much text for the near-empty gate, so it is checked too.
+      if (enteredChallengePoll && (isNearEmptyBody(html) || isBlockPageAfterPass(html))) {
+        log.warn('challenge auto-passed but the hydrated body is a near-empty stub or a block page — labeling blocked', { url });
         throw new ChallengeBlockedError(
           url, undefined, undefined, undefined,
           // A "pass" that hydrated to a near-empty stub never really cleared —
