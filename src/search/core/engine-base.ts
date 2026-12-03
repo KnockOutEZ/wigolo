@@ -678,7 +678,7 @@ export async function runEnginesParallel(
 
   const firstAnswers: EngineOutcome[] = [];
   const filled = new Set<EngineEntry>();
-  const startFill = (why: 'slow' | 'failing' | 'first-in'): void => {
+  const startFill = (why: 'slow' | 'failing' | 'answer' | 'first-in'): void => {
     const left = poolLeft();
     if (!fill || !canStart(left)) return;
     let wanted: EngineEntry[] = [];
@@ -695,18 +695,25 @@ export async function runEnginesParallel(
     }
   };
 
+  // Once the first engines are slow or failing, every later answer gets the
+  // fill another look: it may be the first sign the pool is short.
+  let fillArmed = false;
+  const armFill = (why: 'slow' | 'failing'): void => {
+    fillArmed = true;
+    startFill(why);
+  };
+
   // Failing: fewer than half the first engines can still return results.
   const needed = Math.ceil(entries.length / 2);
   let failed = 0;
   const promises = entries.map((entry) =>
     launch(entry, fullBudget).then((o) => {
       firstAnswers.push(o);
-      if (!o.ok || o.results.length === 0) {
-        failed++;
-        if (entries.length - failed < needed) {
-          startReserves('failing');
-          startFill('failing');
-        }
+      if ((!o.ok || o.results.length === 0) && entries.length - ++failed < needed) {
+        startReserves('failing');
+        armFill('failing');
+      } else if (fillArmed) {
+        startFill('answer');
       }
       return o;
     }),
@@ -715,7 +722,7 @@ export async function runEnginesParallel(
   else if ((!reservesClosed || fill) && runOptions?.hedgeMs !== undefined) {
     hedgeTimer = setTimeout(() => {
       startReserves('slow');
-      startFill('slow');
+      armFill('slow');
     }, Math.max(0, runOptions.hedgeMs));
   }
 

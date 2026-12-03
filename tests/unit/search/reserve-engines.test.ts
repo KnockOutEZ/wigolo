@@ -385,7 +385,7 @@ describe('reserve engines in a search', () => {
 });
 
 describe('the pool runner after its first engines are in', () => {
-  it('keeps the first answers when the fill check throws, at the hedge or at the end', async () => {
+  it('keeps the first answers when the fill check throws, at the hedge, on a later answer or at the end', async () => {
     // WHY: the hedge check runs in a timer callback, where a throw would be
     // uncaught and take the process down.
     const fill = vi.fn(() => {
@@ -394,7 +394,7 @@ describe('the pool runner after its first engines are in', () => {
     const { out } = await timed(
       runEnginesParallel([entry('a', onTopic('a', 'a.example'), 800)], QUERY, undefined, { softDeadlineMs: 2_000, hedgeMs: 500, fill }),
     );
-    expect(fill).toHaveBeenCalledTimes(2);
+    expect(fill).toHaveBeenCalledTimes(3);
     expect(out.map((o: EngineOutcome) => [o.engine, o.ok])).toEqual([['a', true]]);
   });
 
@@ -528,6 +528,30 @@ describe('fill engines in a search', () => {
     const { out } = await timed(runV1Search({ query: QUERY, category: 'news' }));
     expect(out.enginesUsed).toContain('bing');
     expect(out.pool_degraded?.reasons).toEqual(['starvation_redispatch', 'pool_collapsed']);
+  });
+
+  it('a topic answer that lands after the hedge still starts the general pool', async () => {
+    // At the hedge nothing has answered; hn's one result at 1.6 s is the
+    // first sign the pool is short, with 1.9 s of the deadline left.
+    verticalState.news = [entry('hn-algolia', onTopic('hn-algolia', 'n.example', 1), 1_600), hanging('lobsters')];
+    const bing = recordAsk(entry('bing', onTopic('bing', 'a.example')));
+    verticalState.general = [bing];
+    const t0 = Date.now();
+    const { out } = await timed(runV1Search({ query: QUERY, category: 'news' }));
+    expect(startedAt(bing, t0)).toBe(1_600);
+    expect(out.enginesUsed).toContain('bing');
+  });
+
+  it('a topic result outside the date window that the search still keeps counts as a result', async () => {
+    // The only result is older than the window; the search keeps it rather
+    // than return nothing, so the pool is starved, not empty.
+    const old = onTopic('hn-algolia', 'n.example', 1).map((r) => ({ ...r, published_date: '2026-11-01T00:00:00Z' }));
+    verticalState.news = [entry('hn-algolia', old, 100)];
+    const bing = entry('bing', onTopic('bing', 'a.example'));
+    verticalState.general = [bing];
+    const { out } = await timed(runV1Search({ query: QUERY, category: 'news', fromDate: '2026-12-01' }));
+    expect(bing.engine.search).toHaveBeenCalledTimes(1);
+    expect(out.vertical).toBe('news');
   });
 
   it('a topic search with enough results asks no general engine', async () => {

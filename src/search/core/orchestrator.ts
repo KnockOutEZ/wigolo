@@ -494,12 +494,12 @@ export async function runV1Search(
   // the domain, date-window and exact-phrase filters the merged list goes
   // through below. Agreement reads sets this way, so it never rests on results
   // the search throws away.
-  const keptForAgreement = (settled: readonly EngineOutcome[]): EngineOutcome[] =>
+  const keptForAgreement = (settled: readonly EngineOutcome[], dated = true): EngineOutcome[] =>
     guardOffQuery(query, [...settled]).map((o) => ({
       ...o,
       results: applyDomainFilters(o.results, input.includeDomains, input.excludeDomains).filter(
         (r) =>
-          !isDatedOutOfWindow(r.published_date, effectiveFromDate, effectiveToDate) &&
+          (!dated || !isDatedOutOfWindow(r.published_date, effectiveFromDate, effectiveToDate)) &&
           (!exactPhrase || `${r.title} ${r.snippet}`.toLowerCase().includes(exactPhrase)),
       ),
     }));
@@ -554,7 +554,8 @@ export async function runV1Search(
   const fill = (settled: readonly EngineOutcome[], poolLeftMs: number | undefined): EngineEntry[] => {
     // A request with less than this left would be cut off before it answered.
     if (poolLeftMs !== undefined && poolLeftMs < MIN_WAVE_MS) return [];
-    const count = keptCount(keptForAgreement(settled));
+    // As applyFreshnessWindow does, the date window gives way when it would drop every result.
+    const count = keptCount(keptForAgreement(settled)) || keptCount(keptForAgreement(settled, false));
     const wanted = count < requestedMax ? [...broadEntries] : [];
     // A topic pool with nothing at all is left to the fallback to general below.
     if (count > 0 && count < starvationFloor) wanted.push(...generalEntries);
