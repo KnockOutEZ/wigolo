@@ -549,6 +549,7 @@ describe('tls-tier: caller signal shares the per-fetch budget (latency regressio
   });
 
   afterEach(() => {
+    _resetShutdownForTest();
     process.env = originalEnv;
     resetConfig();
     _setTlsBackendForTests(null);
@@ -633,19 +634,17 @@ describe('tls-tier: caller signal shares the per-fetch budget (latency regressio
   it('a server shutdown aborts the request in flight', async () => {
     let abortedDuringFetch = false;
     _setTlsBackendForTests({
-      fetch: async (url, init) => {
-        await new Promise<void>((resolve) => init?.signal?.addEventListener('abort', () => resolve(), { once: true }));
+      fetch: async (_url, init) => {
+        // The stop begins while this request is on the wire.
+        const aborted = new Promise<void>((resolve) => init?.signal?.addEventListener('abort', () => resolve(), { once: true }));
+        beginShutdown();
+        await aborted;
         abortedDuringFetch = true;
         throw init?.signal?.reason;
       },
     });
     const started = Date.now();
-    setTimeout(() => beginShutdown(), 10);
-    try {
-      await tlsFetch('https://example.com/page', { timeoutMs: 30_000 }).catch(() => {});
-    } finally {
-      _resetShutdownForTest();
-    }
+    await tlsFetch('https://example.com/page', { timeoutMs: 30_000 }).catch(() => {});
     expect(abortedDuringFetch).toBe(true);
     expect(Date.now() - started).toBeLessThan(2000);
   });

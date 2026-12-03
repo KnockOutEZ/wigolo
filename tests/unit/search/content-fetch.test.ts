@@ -951,3 +951,34 @@ describe('fetchContentForResults — thrown browser start failure', () => {
     expect(results[0].fetch_failed).toBe('browser_engine_unavailable');
   });
 });
+
+// WHY: a page read cut short by a server stop says nothing about the page. The
+// search cache keeps a failed read for a day, so the stop must be recorded as
+// its own code, never as whatever error the cancelled fetch threw.
+describe('fetchContentForResults — server shutdown', () => {
+  it('records shutting_down when the stop cancels the read', async () => {
+    const { beginShutdown, _resetShutdownForTest } = await import('../../../src/util/shutdown.js');
+    const router = {
+      fetch: vi.fn(async () => {
+        beginShutdown();
+        throw new Error('browser pool is shut down');
+      }),
+    } as unknown as SmartRouter;
+    const results = [makeResult('https://a.com/1')];
+
+    try {
+      await fetchContentForResults(results, router, {
+        contentMaxChars: 1000,
+        maxTotalChars: 10000,
+        fetchTimeoutMs: 5000,
+        totalDeadline: Date.now() + 60000,
+        forceRefresh: false,
+        maxFetches: 1,
+      });
+    } finally {
+      _resetShutdownForTest();
+    }
+
+    expect(results[0].fetch_failed).toBe('shutting_down');
+  });
+});

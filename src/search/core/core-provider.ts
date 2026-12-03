@@ -38,7 +38,7 @@ import { buildEngineWarnings } from './engine-warnings.js';
 import { faviconUrlFor } from './favicon.js';
 import { runSynthesis } from '../answer-synthesis.js';
 import { applyEvidenceDefault, renderCitationsXml } from '../evidence.js';
-import { fetchContentForResults, TIMEOUT_FLAGS } from '../content-fetch.js';
+import { fetchContentForResults, SHUTDOWN_FLAG, TIMEOUT_FLAGS } from '../content-fetch.js';
 import { MACHINE_FAILURE_CODES } from '../../fetch/machine-failure.js';
 import { noteIncludeContentDeprecated, pageReadPlan, readRefusal } from '../page-read.js';
 import {
@@ -94,10 +94,15 @@ function hasPageText(item: SearchResultItem): boolean {
 // char budget, or a failure of the page itself. A page the fetch router reports
 // as blocked carries that error in fetch_failed, never empty text. A timeout
 // belongs to the call that hit it, and a missing browser engine to this
-// machine, not the page, so in both cases the page counts as unread.
+// machine, not the page, and a read cut short by a server stop to neither, so
+// in these cases the page counts as unread.
 function pageReadSettled(item: SearchResultItem): boolean {
   if (item.fetch_failed) {
-    return !TIMEOUT_FLAGS.has(item.fetch_failed) && !MACHINE_FAILURE_CODES.has(item.fetch_failed);
+    return (
+      !TIMEOUT_FLAGS.has(item.fetch_failed) &&
+      !MACHINE_FAILURE_CODES.has(item.fetch_failed) &&
+      item.fetch_failed !== SHUTDOWN_FLAG
+    );
   }
   return typeof item.markdown_content === 'string' || item.content_truncated === true;
 }

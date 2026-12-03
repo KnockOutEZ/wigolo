@@ -566,6 +566,8 @@ describe('read on a cached row', () => {
   it.each([
     ['browser_engine_unavailable', 'cached engine unavailable'],
     ['playwright_not_installed', 'cached engine not installed'],
+    // A read cut short by a server stop says nothing about the page either.
+    ['shutting_down', 'cached shutdown'],
   ])(
     'a cached row whose top page failed with %s is not served; the pages are read again',
     async (flag, query) => {

@@ -153,6 +153,18 @@ describe('browser starts refused once a shutdown began', () => {
     expect(starts).toHaveLength(0);
   });
 
+  // The server closes the pool only after the stop began. A late fetch must
+  // report the stop, not a plain pool error that a caller would take for a
+  // failure of the page.
+  it('a fetch after the server stop closed the pool reports the stop', async () => {
+    const pool = new MultiBrowserPool();
+    beginShutdown();
+    await pool.shutdown();
+
+    await expect(pool.fetchWithBrowser('https://spa.test/page')).rejects.toMatchObject({ name: 'AbortError' });
+    expect(starts).toHaveLength(0);
+  });
+
   it('the shared browser is not started again', async () => {
     beginShutdown();
 
