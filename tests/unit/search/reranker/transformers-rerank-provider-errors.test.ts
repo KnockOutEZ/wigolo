@@ -157,4 +157,26 @@ describe('TransformersRerankProvider error wrapping', () => {
     releaseTokenizer();
     await expect(warmup).rejects.toThrow(/disposed during initialization/);
   });
+  it('releases a model that resolves after its attempt already failed', async () => {
+    // WHY: the tokenizer can fail before the model download finishes. The catch
+    // then ran while the attempt's model was still null, so nothing was
+    // released; the late model stored itself in `acquiredModel`, and a later
+    // successful attempt cleared that reference — leaving the failed attempt's
+    // model resident for the life of the process with no owner to release it.
+    const modelA = { dispose: vi.fn(async () => undefined) };
+    let releaseModel = () => {};
+    const modelGate = new Promise<void>((r) => { releaseModel = r; });
+    tk.mockRejectedValueOnce(new Error('tokenizer boom'));
+    mdl.mockImplementation(() => modelGate.then(() => modelA) as never);
+
+    const provider = new TransformersRerankProvider();
+    await expect(provider.warmup()).rejects.toThrow(/tokenizer boom/);
+
+    // The model download finishes only now — the attempt is already over.
+    releaseModel();
+    await new Promise((r) => setTimeout(r, 10));
+
+    // Nobody else owned the late model, so its own callback released it.
+    expect(modelA.dispose).toHaveBeenCalledTimes(1);
+  });
 });

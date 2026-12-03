@@ -115,7 +115,10 @@ export class TransformersRerankProvider implements RerankProvider {
     // because a retry overwrites it and the failed attempt's model would be
     // left resident with no owner to release it.
     let attemptModel: Model | null = null;
-
+    // Set once this attempt has failed. A model still downloading at that
+    // moment has no owner left to release it — the catch below has already
+    // run and never saw it — so its own callback has to release it.
+    let attemptFailed = false;
     // Both downloads stay inside the limited context: the download cap has to
     // apply to the model fetch too, so the fetch cannot start before the limit.
     this.loadPromise = withDownloadLimit(() => {
@@ -123,7 +126,13 @@ export class TransformersRerankProvider implements RerankProvider {
       // while the tokenizer is still loading, and a dispose in that window must
       // release the model even though the load never completes.
       const modelPromise = AutoModelForSequenceClassification.from_pretrained(this.modelId).then(async (model) => {
-
+        if (attemptFailed) {
+          // This attempt already failed, so the catch below has run and never
+          // saw this model. Nothing else points at it either — release it
+          // here or it stays resident for the life of the process.
+          await this.releaseModel(model);
+          throw new Error('load attempt failed before its model resolved');
+        }
         if (generation !== this.loadGeneration) {
           // A dispose landed while the model was downloading. Nobody else will
           // release it, so do it here.
@@ -151,7 +160,10 @@ export class TransformersRerankProvider implements RerankProvider {
         return { tokenizer, model };
       })
       .catch(async (err: unknown) => {
-
+        // This attempt has failed. A model that is still downloading now has
+        // no owner: the catch below never saw it, and the attempt is over.
+        // Flag it so the model's own callback releases it when it resolves.
+        attemptFailed = true;
         // Release what THIS attempt acquired. A tokenizer failure after the
         // model resolved would otherwise leak the weights: the catch clears
         // `loadPromise`, the retry overwrites `acquiredModel`, and the failed
