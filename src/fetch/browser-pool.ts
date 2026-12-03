@@ -27,6 +27,7 @@ import { humanizePage } from './behavior.js';
 import { recordDomainClearance, clearDomainClearance } from '../cache/store.js';
 import { CLEARANCE_COOKIE_NAME, clearanceExpiresIso } from './clearance-reuse.js';
 import { guardResolvedHost } from '../watch/ssrf.js';
+import { BrowserLaunchError } from './machine-failure.js';
 import type { RawFetchResult, BrowserType, ActionResult, BrowserAction, ChallengeClass, SolveMethod } from '../types.js';
 
 /**
@@ -279,7 +280,7 @@ interface TypePool {
   launching: Promise<Browser> | null;
   pool: BrowserContext[];
   activeCount: number;
-  waitQueue: Array<(ctx: BrowserContext) => void>;
+  waitQueue: Array<{ resolve: (ctx: BrowserContext) => void; reject: (err: unknown) => void }>;
   idleTimers: Map<BrowserContext, ReturnType<typeof setTimeout>>;
 }
 
@@ -387,11 +388,16 @@ export class MultiBrowserPool {
     const cfg = getConfig();
     const proxy = playwrightProxyOption(cfg.proxyUrl, cfg.useProxy);
     log.debug('launching browser', { type, proxied: proxy !== undefined });
-    const browser = await launcher.launch({
-      headless: true,
-      env: sanitizedChildEnv({ stripProxy: true }),
-      ...(proxy ? { proxy } : {}),
-    });
+    let browser: Browser;
+    try {
+      browser = await launcher.launch({
+        headless: true,
+        env: sanitizedChildEnv({ stripProxy: true }),
+        ...(proxy ? { proxy } : {}),
+      });
+    } catch (err) {
+      throw new BrowserLaunchError(err);
+    }
     typePool.browser = browser;
     return browser;
   }
@@ -436,15 +442,25 @@ export class MultiBrowserPool {
 
     if (typePool.activeCount < maxBrowsers) {
       typePool.activeCount++;
-      const browser = await this.launchBrowser(type);
-      // acceptDownloads lets a PDF (or other binary) response be captured as a
-      // download rather than triggering an unhandled navigation error. Harmless
-      // for normal navigations — no download event fires.
-      return browser.newContext({ acceptDownloads: true });
+      try {
+        const browser = await this.launchBrowser(type);
+        // acceptDownloads lets a PDF (or other binary) response be captured as a
+        // download rather than triggering an unhandled navigation error. Harmless
+        // for normal navigations — no download event fires.
+        return await browser.newContext({ acceptDownloads: true });
+      } catch (err) {
+        // A failed start holds no context: free the slot, and give a fetch
+        // queued behind it its own attempt rather than leaving it waiting for
+        // a release that will never come.
+        typePool.activeCount--;
+        const next = typePool.waitQueue.shift();
+        if (next) this.acquireForType(type).then(next.resolve, next.reject);
+        throw err;
+      }
     }
 
-    return new Promise<BrowserContext>((resolve) => {
-      typePool.waitQueue.push(resolve);
+    return new Promise<BrowserContext>((resolve, reject) => {
+      typePool.waitQueue.push({ resolve, reject });
     });
   }
 
@@ -454,8 +470,7 @@ export class MultiBrowserPool {
     const typePool = this.pools.get(type)!;
 
     if (typePool.waitQueue.length > 0) {
-      const resolve = typePool.waitQueue.shift()!;
-      resolve(ctx);
+      typePool.waitQueue.shift()!.resolve(ctx);
       return;
     }
 
@@ -844,7 +859,8 @@ export class MultiBrowserPool {
       // success path the catch never runs, so the finally below stays the sole
       // releaser — no double-release.
       try {
-        dedicatedBrowser = await this.launchDedicatedStealthBrowser(resolvedType, options.forceNoProxy, forceBundled);
+        dedicatedBrowser = await this.launchDedicatedStealthBrowser(resolvedType, options.forceNoProxy, forceBundled)
+          .catch((err: unknown) => { throw new BrowserLaunchError(err); });
         // UA/platform coherence (T1-C). The advertised UA MUST match the actual
         // runtime: its platform token reflects the real OS (process.platform)
         // and its Chrome major reflects the ACTUAL launched browser's version

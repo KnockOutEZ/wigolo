@@ -44,6 +44,7 @@ import { isBlockPageAfterPass } from './blocked-page.js';
 import { isResponseTooLarge } from './read-capped.js';
 import { classifyChallenge } from './challenge-classify.js';
 import { BrowserAcquirer, BROWSER_INSTALLING_NOTE, BROWSER_UNAVAILABLE_ERROR } from './browser-acquire.js';
+import { BrowserLaunchError, BROWSER_ENGINE_UNAVAILABLE, PLAYWRIGHT_NOT_INSTALLED } from './machine-failure.js';
 import { anySignal } from '../util/abort.js';
 import { guardFetchUrl, guardResolvedHost } from '../watch/ssrf.js';
 import {
@@ -485,6 +486,16 @@ function isConnectionTimeout(err: unknown): boolean {
   return code !== undefined && TIMEOUT_ERROR_CODES.has(code);
 }
 
+/** The browser engine cannot run on this machine: a machine-side failure, not a page one. */
+function browserStartFailure(reason: string): StageError {
+  return {
+    error: BROWSER_ENGINE_UNAVAILABLE,
+    error_reason: reason,
+    stage: 'fetch',
+    hint: 'run `wigolo doctor` to see why the browser engine cannot start',
+  };
+}
+
 export class SmartRouter {
   private readonly domainMap = new Map<string, DomainStats>();
   private readonly httpClient?: HttpClient;
@@ -675,7 +686,6 @@ export class SmartRouter {
         return this.toRawFetchResult(result);
       }
     }
-    if (!this.browserPool) throw new Error('SmartRouter: browserPool not configured');
     // Domain-marked / binary auto path — not an anti-bot escalation, so 'auto'
     // leaves it unhardened; 'on' still hardens every browser fetch.
     return this.browserFetch(url, {
@@ -705,7 +715,7 @@ export class SmartRouter {
     url: string,
     options: BrowserFetchArgs & { fallback?: RawFetchResult },
   ): Promise<RawFetchResult | StageError> {
-    if (!this.browserPool) throw new Error('SmartRouter: browserPool not configured');
+    if (!this.browserPool) return browserStartFailure('no browser engine is configured for this fetcher');
 
     const { fallback, ...browserOptions } = options;
     const acquired = await this.browserAcquirer.ensureBrowser();
@@ -732,7 +742,7 @@ export class SmartRouter {
       }
       logger.info('browser engine not ready within budget and no lower-tier content — failing with actionable error', { url });
       return {
-        error: 'browser_engine_unavailable',
+        error: BROWSER_ENGINE_UNAVAILABLE,
         error_reason: BROWSER_UNAVAILABLE_ERROR,
         stage: 'fetch',
         hint: 'run `wigolo warmup --browser` to install the browser engine now, then retry',
@@ -800,6 +810,7 @@ export class SmartRouter {
           solve_method: null,
         };
       }
+      if (err instanceof BrowserLaunchError) return browserStartFailure(err.message);
       throw err;
     }
   }
@@ -1055,10 +1066,11 @@ export class SmartRouter {
           contentCompleteness: pw.completeness,
         };
       } catch (err) {
-        if (err instanceof Error && err.message === 'playwright_not_installed') {
+        if (err instanceof BrowserLaunchError) return browserStartFailure(err.message);
+        if (err instanceof Error && err.message === PLAYWRIGHT_NOT_INSTALLED) {
           const hint = (err as Error & { hint?: string }).hint ?? 'npx playwright install chromium';
           return {
-            error: 'playwright_not_installed',
+            error: PLAYWRIGHT_NOT_INSTALLED,
             error_reason: 'Stealth mode requested but Playwright chromium is not installed',
             stage: 'fetch',
             hint,
@@ -1101,7 +1113,6 @@ export class SmartRouter {
 
     // Actions always force Playwright --- actions need a live browser page
     if (actions && actions.length > 0) {
-      if (!this.browserPool) throw new Error('SmartRouter: browserPool not configured');
       const authOptions = useAuth ? (await getAuthOptions() ?? {}) : {};
       logger.debug('routing to playwright', { url, reason: 'actions present' });
       return this.browserFetch(url, {
@@ -1116,7 +1127,6 @@ export class SmartRouter {
 
     // Always Playwright for auth or explicit override
     if (renderJs === 'always' || useAuth) {
-      if (!this.browserPool) throw new Error('SmartRouter: browserPool not configured');
       const authOptions = useAuth ? (await getAuthOptions() ?? {}) : {};
       logger.debug('routing to playwright', { url, reason: useAuth ? 'auth' : 'render_js=always' });
       // Explicit browser request (auth / render_js:always) — not an anti-bot
@@ -1308,7 +1318,6 @@ export class SmartRouter {
             return this.guardChallengeShell(tlsTry.result);
           }
         }
-        if (!this.browserPool) throw new Error('SmartRouter: browserPool not configured');
         logger.info('challenge shell at 2xx: escalating to browser', {
           url,
           domain,
@@ -1334,7 +1343,6 @@ export class SmartRouter {
         if (tlsTry.ok) {
           return tlsTry.result;
         }
-        if (!this.browserPool) throw new Error('SmartRouter: browserPool not configured');
         logger.info('anti-bot signal: tls tier failed, escalating to playwright', {
           url,
           domain,
@@ -1365,7 +1373,6 @@ export class SmartRouter {
         isAntiBotStatus(result.statusCode) &&
         isChallengeResponse(result.statusCode, result.html, result.headers)
       ) {
-        if (!this.browserPool) throw new Error('SmartRouter: browserPool not configured');
         logger.info('anti-bot challenge: escalating to browser (tls tier disabled)', {
           url,
           domain,
@@ -1390,7 +1397,6 @@ export class SmartRouter {
       const status = result.statusCode;
       const isSuccessful = status >= 200 && status < 300;
       if (isSuccessful && contentAppearsEmpty(result.html)) {
-        if (!this.browserPool) throw new Error('SmartRouter: browserPool not configured');
         logger.info('SPA shell detected, marking domain for playwright', { url, domain });
         stats.preferPlaywright = true;
         // Benign SPA render — anti-bot hardening only when the mode is 'on'.
@@ -1451,7 +1457,6 @@ export class SmartRouter {
       }
 
       if (stats.failureCount >= threshold) {
-        if (!this.browserPool) throw new Error('SmartRouter: browserPool not configured');
         logger.info('failure threshold reached, marking domain for playwright', { url, domain, threshold });
         stats.preferPlaywright = true;
         // Repeated plain-HTTP failure is not itself an anti-bot signal —

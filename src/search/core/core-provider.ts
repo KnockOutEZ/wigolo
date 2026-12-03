@@ -38,7 +38,8 @@ import { buildEngineWarnings } from './engine-warnings.js';
 import { faviconUrlFor } from './favicon.js';
 import { runSynthesis } from '../answer-synthesis.js';
 import { applyEvidenceDefault, renderCitationsXml } from '../evidence.js';
-import { fetchContentForResults, MACHINE_FAILURE_FLAGS, TIMEOUT_FLAGS } from '../content-fetch.js';
+import { fetchContentForResults, TIMEOUT_FLAGS } from '../content-fetch.js';
+import { MACHINE_FAILURE_CODES } from '../../fetch/machine-failure.js';
 import { noteIncludeContentDeprecated, pageReadPlan, readRefusal } from '../page-read.js';
 import {
   buildSearchCacheKey,
@@ -96,7 +97,7 @@ function hasPageText(item: SearchResultItem): boolean {
 // machine, not the page, so in both cases the page counts as unread.
 function pageReadSettled(item: SearchResultItem): boolean {
   if (item.fetch_failed) {
-    return !TIMEOUT_FLAGS.has(item.fetch_failed) && !MACHINE_FAILURE_FLAGS.has(item.fetch_failed);
+    return !TIMEOUT_FLAGS.has(item.fetch_failed) && !MACHINE_FAILURE_CODES.has(item.fetch_failed);
   }
   return typeof item.markdown_content === 'string' || item.content_truncated === true;
 }

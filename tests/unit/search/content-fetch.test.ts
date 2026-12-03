@@ -924,3 +924,30 @@ describe('fetchContentForResults — router error result', () => {
     expect(extractMock).toHaveBeenCalledTimes(1);
   });
 });
+
+// WHY: a browser start that fails on a path the router does not map (the
+// proxy-free retry after a bot check runs a fresh browser start) reaches the
+// read as a thrown error. Its text would be cached as a fault of the page for a
+// day; the machine-side code makes the next search read the page again.
+describe('fetchContentForResults — thrown browser start failure', () => {
+  it('records the machine-side code, not the launch text', async () => {
+    const { BrowserLaunchError } = await import('../../../src/fetch/machine-failure.js');
+    const router = {
+      fetch: vi.fn(async () => {
+        throw new BrowserLaunchError(new Error('browserType.launch: spawn EPERM'));
+      }),
+    } as unknown as SmartRouter;
+    const results = [makeResult('https://a.com/1')];
+
+    await fetchContentForResults(results, router, {
+      contentMaxChars: 1000,
+      maxTotalChars: 10000,
+      fetchTimeoutMs: 5000,
+      totalDeadline: Date.now() + 60000,
+      forceRefresh: false,
+      maxFetches: 1,
+    });
+
+    expect(results[0].fetch_failed).toBe('browser_engine_unavailable');
+  });
+});
