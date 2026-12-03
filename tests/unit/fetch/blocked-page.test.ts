@@ -206,13 +206,34 @@ describe('isBlockPageAfterPass', () => {
     expect(isBlockPageAfterPass(article)).toBe(false);
   });
 
-  it('skips the text pass on a page with no block word, so hostile markup stays cheap', () => {
-    // 4,000 unclosed script tags make the script-stripping pass rescan the page
-    // once per tag (seconds on 4MB). A page without any block word never needs it.
-    const hostile = '<html><body>' + '<script>x'.repeat(4000) + 'a'.repeat(4_000_000) + '</body></html>';
+  it('stays linear on hostile markup', () => {
+    // 4,000 unclosed script tags: a strip that rescans the rest of the page once
+    // per tag takes seconds on 4MB.
+    const hostile = '<html><body><!-- blocked -->' + '<script>x'.repeat(4000) + 'a'.repeat(4_000_000) + '</body></html>';
     const started = performance.now();
     expect(isBlockPageAfterPass(hostile)).toBe(false);
     expect(performance.now() - started).toBeLessThan(250);
+  });
+
+  it('still drops script text when a later script tag is left open', () => {
+    const html = `<html><body><h1>Request Blocked</h1><script>${'var a = 1; '.repeat(300)}</script><script>x</body></html>`;
+    expect(isBlockPageAfterPass(html)).toBe(true);
+  });
+
+  it('reads a style tag inside a script as script text, not as an element', () => {
+    const html = '<html><body><script>var s = "<style>";</script><h1>Request Blocked</h1><style>h1{}</style></body></html>';
+    expect(isBlockPageAfterPass(html)).toBe(true);
+  });
+
+  it('leaves a word break where a script element was removed', () => {
+    expect(isBlockPageAfterPass('<html><body><h1>Request<script>x()</script>blocked</h1></body></html>')).toBe(true);
+  });
+
+  it('does not flag a short article whose long quotation contains block wording', () => {
+    const quote = 'Request Blocked. ' + 'The operator explained at length why the firewall rejected the traffic that morning, '.repeat(3);
+    const html = `<html><body><article><h1>Incident review</h1><p>The status page read: "${quote}" Service was restored within the hour.</p></article></body></html>`;
+    expect(quote.length).toBeGreaterThan(200);
+    expect(isBlockPageAfterPass(html)).toBe(false);
   });
 
   it('does not flag an empty body', () => {

@@ -26,11 +26,36 @@ function hasDataDomeBlockFlag(headers: Record<string, string> | undefined): bool
   return false;
 }
 
+/**
+ * Drop each `<script>`/`<style>` element, opener to its nearest closing tag; an element with no closing tag
+ * is left as it is. Once a closing tag is missing, every later opener of that kind lacks one too, so it is
+ * looked for once: a page with thousands of unclosed script tags costs one pass, not one pass per tag.
+ */
+function withoutScriptsAndStyles(html: string): string {
+  const opener = /<(script|style)\b/gi;
+  const unclosed = new Set<string>();
+  let out = '';
+  let kept = 0;
+  for (let m = opener.exec(html); m; m = opener.exec(html)) {
+    const tag = m[1].toLowerCase();
+    if (unclosed.has(tag)) continue;
+    const closer = new RegExp(`</${tag}>`, 'gi');
+    closer.lastIndex = m.index;
+    const end = closer.exec(html);
+    if (!end) {
+      unclosed.add(tag);
+      continue;
+    }
+    out += html.slice(kept, m.index) + ' ';
+    kept = end.index + end[0].length;
+    opener.lastIndex = kept;
+  }
+  return out + html.slice(kept);
+}
+
 /** The visible text of a page, so a notice split by inline markup (`enable <b>JavaScript</b>`) still reads as one. */
 function visibleText(html: string, maxChars = 32768): string {
-  return html
-    .slice(0, maxChars)
-    .replace(/<(script|style)\b[\s\S]*?<\/\1>/gi, ' ')
+  return withoutScriptsAndStyles(html.slice(0, maxChars))
     .replace(/<[^>]*>/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
@@ -46,10 +71,6 @@ const BLOCK_HEADLINE = /\b(?:request blocked|you(?:\s+have|'ve|’ve)\s+been\s+b
 // A full block page, footer and all, is about 1,000 characters of text. Real pages are longer, so a page
 // above this size is content even when its prose uses block-page wording.
 const BLOCK_PAGE_MAX_TEXT = 2000;
-// A word every block page above carries. Checked on the raw page first, in one linear pass, so the
-// whole-page text pass (slow on hostile markup such as thousands of unclosed script tags) runs only
-// on a page that could be a block page.
-const BLOCK_WORD = /blocked|denied|partner|unable to reach/i;
 
 /**
  * After a challenge was reported as passed, is the page a block page rather than the real content?
@@ -57,11 +78,12 @@ const BLOCK_WORD = /blocked|denied|partner|unable to reach/i;
  * (issue #853). Short body, block wording outside quotation marks.
  */
 export function isBlockPageAfterPass(html: string | null | undefined): boolean {
-  if (!html || !BLOCK_WORD.test(html)) return false;
+  if (!html) return false;
   // The whole document: a large real page can open with 32KB of head markup and almost no text.
   const text = visibleText(html, html.length);
   if (text.length >= BLOCK_PAGE_MAX_TEXT) return false;
-  const unquoted = withoutQuotedPassages(text);
+  // Any length of quotation: on this path a quoted block phrase is never the page's own message.
+  const unquoted = text.replace(/["“][^"“”]*["”]/g, ' ');
   return BLOCK_HEADLINE.test(unquoted) || detectAntiBotBlock(unquoted) !== null;
 }
 
