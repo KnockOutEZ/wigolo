@@ -11,6 +11,7 @@ const h = vi.hoisted(() => ({
   embedGate: null as null | { resolve: () => void; promise: Promise<void> },
   rerankGate: null as null | { resolve: () => void; promise: Promise<void> },
   failLoads: false,
+  failTokenizer: false,
 }));
 
 function gate(): { resolve: () => void; promise: Promise<void> } {
@@ -42,12 +43,18 @@ vi.mock('fastembed', () => ({
 vi.mock('@huggingface/transformers', () => ({
   AutoTokenizer: {
     from_pretrained: vi.fn(async () => {
+      if (h.failTokenizer) throw new RangeError('tokenizer load failed');
+      return {};
+    }),
+  },
+  AutoModelForSequenceClassification: {
+    // The model load is what creates the inference session.
+    from_pretrained: vi.fn(async () => {
       if (h.rerankGate) await h.rerankGate.promise;
       if (h.failLoads) throw new RangeError('model load failed');
       return {};
     }),
   },
-  AutoModelForSequenceClassification: { from_pretrained: vi.fn(async () => ({})) },
   env: { cacheDir: '' },
 }));
 
@@ -65,6 +72,7 @@ describe.each(loaders)('$name load reports its native session', ({ load, hold })
     h.embedGate = null;
     h.rerankGate = null;
     h.failLoads = false;
+    h.failTokenizer = false;
   });
 
   it('marks once the load has produced a session, not while it is in flight', async () => {
@@ -83,5 +91,20 @@ describe.each(loaders)('$name load reports its native session', ({ load, hold })
     h.failLoads = true;
     await expect(load()).rejects.toThrow();
     expect(h.mark).not.toHaveBeenCalled();
+  });
+});
+
+describe('reranker load with a failed tokenizer', () => {
+  it('still marks the session the loaded model created', async () => {
+    h.mark.mockReset();
+    h.rerankGate = null;
+    h.failLoads = false;
+    h.failTokenizer = true;
+    try {
+      await expect(new TransformersRerankProvider().warmup()).rejects.toThrow();
+      expect(h.mark).toHaveBeenCalled();
+    } finally {
+      h.failTokenizer = false;
+    }
   });
 });

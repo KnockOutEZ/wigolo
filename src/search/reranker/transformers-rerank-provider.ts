@@ -87,10 +87,13 @@ export class TransformersRerankProvider implements RerankProvider {
 
     this.loadPromise = withDownloadLimit(() => Promise.all([
       AutoTokenizer.from_pretrained(this.modelId),
-      AutoModelForSequenceClassification.from_pretrained(this.modelId),
+      // The session exists once the model resolves, even if the tokenizer fails.
+      AutoModelForSequenceClassification.from_pretrained(this.modelId).then((model) => {
+        markNativeSessionCreated();
+        return model;
+      }),
     ]))
       .then(([tokenizer, model]) => {
-        markNativeSessionCreated();
         this.tokenizer = tokenizer;
         this.model = model;
         return { tokenizer, model };

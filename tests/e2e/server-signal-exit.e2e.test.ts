@@ -14,8 +14,8 @@
 // Needs the built dist (`npm run build`). The reranker model is copied from
 // ~/.wigolo/transformers when present, otherwise downloaded on first load.
 
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
-import { spawn } from 'node:child_process';
+import { describe, it, expect, beforeAll, afterAll, afterEach } from 'vitest';
+import { spawn, type ChildProcess } from 'node:child_process';
 import { cpSync, existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { homedir, tmpdir } from 'node:os';
@@ -52,6 +52,9 @@ function freePort(): Promise<number> {
   });
 }
 
+// A test that times out must not leave its server running.
+const live = new Set<ChildProcess>();
+
 async function runAndStop(dataDir: string, mode: 'mcp' | 'serve', load: 'rerank' | 'busy'): Promise<StopResult> {
   const port = String(await freePort());
   return new Promise((resolve, reject) => {
@@ -59,10 +62,10 @@ async function runAndStop(dataDir: string, mode: 'mcp' | 'serve', load: 'rerank'
       env: { ...process.env, WIGOLO_DATA_DIR: dataDir, LOG_LEVEL: 'warn', WIGOLO_API_TOKEN: 'signal-exit-test' },
       stdio: ['pipe', 'pipe', 'pipe'],
     });
+    live.add(child);
     let stderr = '';
     let ranked: string[] = [];
     let signalledAt = 0;
-    const hardKill = setTimeout(() => child.kill('SIGKILL'), 170_000);
     child.stdout.resume();
     child.stderr.on('data', (chunk: Buffer) => {
       stderr += chunk.toString();
@@ -75,8 +78,9 @@ async function runAndStop(dataDir: string, mode: 'mcp' | 'serve', load: 'rerank'
       }
     });
     child.on('error', reject);
-    child.on('exit', (code, signal) => {
-      clearTimeout(hardKill);
+    // 'close', not 'exit': stderr must be fully read before DRAINED is checked.
+    child.on('close', (code, signal) => {
+      live.delete(child);
       resolve({
         code,
         signal,
@@ -98,6 +102,11 @@ describe('server stop on SIGTERM (E2E)', () => {
     }
     dataDir = mkdtempSync(join(tmpdir(), 'wigolo-signal-exit-'));
     if (existsSync(cachedModels)) cpSync(cachedModels, join(dataDir, 'transformers'), { recursive: true });
+  });
+
+  afterEach(() => {
+    for (const child of live) child.kill('SIGKILL');
+    live.clear();
   });
 
   afterAll(() => {
