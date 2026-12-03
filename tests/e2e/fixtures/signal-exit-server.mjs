@@ -11,6 +11,7 @@
 //         the connection and never answers the TLS handshake, so the warm-up is
 //         still connecting at stop time, as when an engine host is slow to
 //         answer from a loaded machine.
+// SIGNAL_EXIT_SEARCH_URL (env): see below.
 // DRAINED is printed only when the process ends by an event-loop drain:
 // `beforeExit` never fires on process.exit().
 import { join } from 'node:path';
@@ -20,6 +21,24 @@ const [, , distDir, mode, port, load, stallPort] = process.argv;
 const importDist = (rel) => import(pathToFileURL(join(distDir, rel)).href);
 
 process.once('beforeExit', () => process.stderr.write('DRAINED\n'));
+
+// SIGNAL_EXIT_SEARCH_URL: the server's search engines return that one page
+// instead of querying the web, so a research or agent call reaches its page
+// fetch with no live request.
+if (process.env.SIGNAL_EXIT_SEARCH_URL) {
+  const url = process.env.SIGNAL_EXIT_SEARCH_URL;
+  const results = async () => [{
+    title: 'Acme Anvils',
+    url,
+    snippet: 'Acme makes anvils for the shutdown test.',
+    relevance_score: 1,
+    engine: 'stand-in',
+  }];
+  const { BingEngine } = await importDist('search/engines/bing.js');
+  const { DuckDuckGoEngine } = await importDist('search/engines/duckduckgo.js');
+  BingEngine.prototype.search = results;
+  DuckDuckGoEngine.prototype.search = results;
+}
 
 if (mode === 'mcp') {
   const { startServer } = await importDist('server.js');

@@ -47,9 +47,9 @@ interface StopResult {
   drained: boolean;
   stderr: string;
   /** With a stall: the warm-up's connection was still open when the signal was sent. */
-  stallOpenAtStop: boolean;
+  stallOpenAtStop?: boolean;
   /** With a stall: ms from the child starting the warm-up to the signal. */
-  warmAgeAtStop: number;
+  warmAgeAtStop?: number;
 }
 
 function freePort(): Promise<number> {
@@ -415,6 +415,115 @@ async function modelExtractAndStop(dataDir: string): Promise<ModelStopResult> {
   }
 }
 
+interface PageCallStopResult extends StopResult {
+  pageRequests: number;
+  /** The call's reply, or null when the client never got one. */
+  reply: { isError?: boolean } | null;
+}
+
+/**
+ * MCP over stdio: a research or agent call whose search returns one local page.
+ * "during": the page never answers, and SIGTERM goes 300 ms after its request
+ * arrives, so the page fetch is in flight at the stop. "after": the page
+ * answers, and SIGTERM goes 300 ms after the call's reply.
+ */
+async function pageCallAndStop(
+  dataDir: string,
+  tool: 'agent' | 'research',
+  when: 'during' | 'after',
+): Promise<PageCallStopResult> {
+  let child: ChildProcess | undefined;
+  let signalledAt = 0;
+  let pageRequests = 0;
+  const stop = () => {
+    if (child && !signalledAt) {
+      signalledAt = Date.now();
+      child.kill('SIGTERM');
+    }
+  };
+  const page = createHttpServer((_req, res) => {
+    pageRequests += 1;
+    if (when === 'during') {
+      setTimeout(stop, 300);
+      return;
+    }
+    res.writeHead(200, { 'content-type': 'text/html' });
+    res.end('<html><head><title>Acme Anvils</title></head><body><main><h1>Acme Anvils</h1>'
+      + `<p>${'Acme makes anvils for the shutdown test. '.repeat(20)}</p></main></body></html>`);
+  });
+  const pagePort = await new Promise<number>((resolve) => {
+    page.listen(0, '127.0.0.1', () => {
+      const addr = page.address();
+      resolve(typeof addr === 'object' && addr ? addr.port : 0);
+    });
+  });
+  const pageUrl = `http://127.0.0.1:${pagePort}/anvils`;
+  const args = tool === 'agent'
+    ? { prompt: 'what does acme make', urls: [pageUrl], max_pages: 1 }
+    : { question: 'what does acme make', depth: 'quick', max_sources: 1 };
+  try {
+    return await new Promise((resolve, reject) => {
+      const proc = spawn(process.execPath, [fixture, distDir, 'mcp', '0', 'crawl'], {
+        env: {
+          ...process.env,
+          WIGOLO_DATA_DIR: dataDir,
+          LOG_LEVEL: 'warn',
+          WIGOLO_FETCH_ALLOW_PRIVATE: 'true',
+          WIGOLO_WARM_ENGINES: '0',
+          SIGNAL_EXIT_SEARCH_URL: pageUrl,
+        },
+        stdio: ['pipe', 'pipe', 'pipe'],
+      });
+      child = proc;
+      live.add(proc);
+      const send = (msg: object) => proc.stdin.write(`${JSON.stringify(msg)}\n`);
+      let stderr = '';
+      let stdout = '';
+      let ranked: string[] = [];
+      let sent = false;
+      proc.stdout.on('data', (chunk: Buffer) => {
+        stdout += chunk.toString();
+        if (when === 'after' && /"id":2\b/.test(stdout)) setTimeout(stop, 300);
+      });
+      proc.stderr.on('data', (chunk: Buffer) => {
+        stderr += chunk.toString();
+        const ready = /READY (\[.*\])/.exec(stderr);
+        if (ready && !sent) {
+          sent = true;
+          ranked = JSON.parse(ready[1]) as string[];
+          send({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'signal-exit-test', version: '0' } } });
+          send({ jsonrpc: '2.0', method: 'notifications/initialized' });
+          send({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: tool, arguments: args } });
+        }
+      });
+      proc.on('error', reject);
+      proc.on('close', (code, signal) => {
+        live.delete(proc);
+        const closedAt = Date.now();
+        let reply: PageCallStopResult['reply'] = null;
+        for (const line of stdout.split('\n')) {
+          if (!line.trim()) continue;
+          const msg = JSON.parse(line) as { id?: number; result?: PageCallStopResult['reply'] };
+          if (msg.id === 2) reply = msg.result ?? null;
+        }
+        resolve({
+          code,
+          signal,
+          stopMs: signalledAt ? closedAt - signalledAt : -1,
+          ranked,
+          drained: stderr.includes('DRAINED'),
+          stderr,
+          pageRequests,
+          reply,
+        });
+      });
+    });
+  } finally {
+    page.closeAllConnections();
+    await new Promise((r) => page.close(r));
+  }
+}
+
 describe('server stop on SIGTERM (E2E)', () => {
   let dataDir: string;
 
@@ -485,6 +594,31 @@ describe('server stop on SIGTERM (E2E)', () => {
     expect(r.stderr).not.toContain('mutex lock failed');
     expect(r.drained, r.stderr).toBe(true);
   }, 180_000);
+
+  // Research and agent race each page fetch against a 15 s timer. A timer left
+  // running after the fetch ended held the drained loop open until the 10 s
+  // forced exit, which aborted: after any such call, and after one stopped
+  // mid-fetch.
+  for (const tool of ['agent', 'research'] as const) {
+    for (const when of ['during', 'after'] as const) {
+      const moment = when === 'during' ? 'with its page fetch in flight' : 'right after it answers';
+      it(`mcp: stopped ${moment}, ${tool} exits 0 well inside the grace`, async () => {
+        const r = await pageCallAndStop(dataDir, tool, when);
+        expect(r.ranked, r.stderr).toEqual(['on-topic', 'off-topic']);
+        // Otherwise the call never reached its page fetch and the case proves nothing.
+        expect(r.pageRequests, r.stderr).toBeGreaterThanOrEqual(1);
+        expect(r.signal, r.stderr).toBeNull();
+        expect(r.code, r.stderr).toBe(0);
+        expect(r.stopMs).toBeGreaterThanOrEqual(0);
+        expect(r.stopMs, r.stderr.slice(-6000)).toBeLessThan(3000);
+        expect(r.reply, r.stderr).not.toBeNull();
+        expect(r.stderr).not.toContain('tool calls still running at shutdown');
+        expect(r.stderr).not.toContain('Database not initialized');
+        expect(r.stderr).not.toContain('mutex lock failed');
+        expect(r.drained, r.stderr).toBe(true);
+      }, 180_000);
+    }
+  }
 
   for (const mode of ['mcp', 'serve'] as const) {
     it(`${mode}: after a reranker inference, exits 0 by draining`, async () => {
