@@ -978,7 +978,7 @@ export async function runV1Search(
       const kept = allOutcomes;
       const outcomes = [...kept, ...fb.outcomes];
       const counted = fb.pool_degraded
-        ? { ...fb.pool_degraded, total: fb.pool_degraded.total + kept.length }
+        ? { ...fb.pool_degraded, total: fb.pool_degraded.total + kept.filter((o) => !o.notAwaited).length }
         : undefined;
       const pool = withOffQueryReason(fb.results, outcomes, counted);
       return { ...fb, outcomes, ...(pool ? { pool_degraded: pool } : {}) };

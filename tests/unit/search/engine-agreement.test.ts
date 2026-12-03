@@ -58,6 +58,7 @@ const { engineFamily, independentAgreement } = await import('../../../src/search
 const { isOffQuerySet, isStrictOnTopicSet } = await import('../../../src/search/core/off-query.js');
 const { CoreSearchProvider } = await import('../../../src/search/core/core-provider.js');
 const { computeSearchStatus } = await import('../../../src/search/status.js');
+const { resetConfig } = await import('../../../src/config.js');
 
 const CTX = { router: undefined as never, samplingServer: undefined as never, engines: [], backendStatus: undefined as never };
 
@@ -424,6 +425,29 @@ describe('runV1Search early return on agreement', () => {
     expect(out.outcomes.find((o) => o.engine === 'slow-own-index')).toMatchObject({ notAwaited: true });
     expect(out.pool_degraded).toMatchObject({ healthy: 3, total: 3 });
     expect(out.pool_degraded?.reasons).toContain('starvation_redispatch');
+  });
+
+  it('leaves an engine cut in a vertical out of the total once it falls back to general', async () => {
+    // A threshold above the top normalised score drops every result, so the
+    // code vertical comes back empty and falls back to a thin general pool.
+    process.env.WIGOLO_RELEVANCE_THRESHOLD = '1.5';
+    resetConfig();
+    try {
+      verticalState.code = [
+        entry('stackoverflow', onTopic('stackoverflow', 'so.example'), 200),
+        entry('crates-io', onTopic('crates-io', 'crates.example'), 300),
+        hanging('github-code'),
+      ];
+      verticalState.general = [entry('bing', onTopic('bing', 'a.example'), 100), entry('wikipedia', [], 50)];
+      const { out } = await timed(runV1Search({ query: QUERY, category: 'code' }));
+
+      expect(out.outcomes.find((o) => o.engine === 'github-code')).toMatchObject({ notAwaited: true });
+      // Two general engines plus the two code engines the vertical waited for.
+      expect(out.pool_degraded).toMatchObject({ total: 4 });
+    } finally {
+      delete process.env.WIGOLO_RELEVANCE_THRESHOLD;
+      resetConfig();
+    }
   });
 
   it('does not count a set the off-query guard drops before the domain filter runs', async () => {
