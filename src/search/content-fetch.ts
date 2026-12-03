@@ -139,6 +139,13 @@ function renderModeFor(ctx: FetchContentContext): 'auto' | 'always' {
 // 404, DNS) does not, so the fallback is deliberately scoped to timeouts.
 export const TIMEOUT_FLAGS: ReadonlySet<string> = new Set(['timeout', 'stage_timeout', 'total_timeout']);
 
+// fetch_failed reasons the fetch router returns when this machine has no usable
+// browser engine. They say nothing about the page and clear once it is installed.
+export const MACHINE_FAILURE_FLAGS: ReadonlySet<string> = new Set([
+  'browser_engine_unavailable',
+  'playwright_not_installed',
+]);
+
 /** Map an abort/error reason to the fetch_failed flag value. */
 function reasonToFlag(reason: unknown): string {
   if (reason instanceof DOMException) {

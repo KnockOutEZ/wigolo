@@ -522,7 +522,76 @@ describe('read on a cached row', () => {
     expect(second.data.results[0].cached).toBe(true);
     expect(second.data.results[0].fetch_failed).toBe('blocked_by_challenge');
     expect(second.data.results[0].markdown_content).toBeUndefined();
+    // A failure of the page itself is a finished read: the repeat loads nothing.
+    expect(runV1Search).toHaveBeenCalledTimes(1);
+    expect(router.fetch).toHaveBeenCalledTimes(2);
   });
+
+  // WHY: a missing or unready browser engine is a fault of this machine, not
+  // the page, and it goes away once the engine is installed. Caching it as a
+  // finished read handed every repeat of the search the same failure for the
+  // row's lifetime, even after the install finished.
+  it.each([
+    ['browser_engine_unavailable', 'browser engine not ready'],
+    ['playwright_not_installed', 'browser engine not installed'],
+  ])('a page that failed with %s is read again on the repeat call', async (flag, reason) => {
+    let engineReady = false;
+    const router = {
+      fetch: vi.fn((url: string) =>
+        Promise.resolve(
+          url === URLS[0] && !engineReady ? { error: flag, error_reason: reason, stage: 'fetch' } : page(url),
+        ),
+      ),
+      prewarmBrowser: vi.fn(async () => {}),
+    };
+    const input = { query: `repeat ${flag}`, read: 2, include_full_markdown: true };
+
+    const first = await new CoreSearchProvider().search(input, { router } as never);
+    expect(first.ok).toBe(true);
+    if (!first.ok) return;
+    expect(first.data.results[0].fetch_failed).toBe(flag);
+    expect(router.fetch).toHaveBeenCalledTimes(2);
+
+    engineReady = true;
+    const second = await new CoreSearchProvider().search(input, { router } as never);
+    expect(second.ok).toBe(true);
+    if (!second.ok) return;
+    expect(fetchedUrls(router).slice(2).sort()).toEqual([URLS[0], URLS[1]]);
+    expect(second.data.results[0].fetch_failed).toBeUndefined();
+    expect(withText(second.data.results)).toEqual([URLS[0], URLS[1]]);
+  });
+
+  // WHY: rows written before this rule carry the machine failure as a settled
+  // read. They must not be served either.
+  it.each([
+    ['browser_engine_unavailable', 'cached engine unavailable'],
+    ['playwright_not_installed', 'cached engine not installed'],
+  ])(
+    'a cached row whose top page failed with %s is not served; the pages are read again',
+    async (flag, query) => {
+      cacheSearchResults(
+        key(query),
+        URLS.map((url, i) => ({
+          title: `R${i}`, url, snippet: `s${i}`, relevance_score: 1 - i * 0.05,
+          ...(i === 0 ? { fetch_failed: flag } : i === 1 ? { markdown_content: PAGE_TEXT } : {}),
+        })),
+        ['e1'],
+      );
+      const router = spyRouter();
+
+      const r = await new CoreSearchProvider().search(
+        { query, read: 2, include_full_markdown: true },
+        { router } as never,
+      );
+
+      expect(r.ok).toBe(true);
+      if (!r.ok) return;
+      expect(runV1Search).toHaveBeenCalledTimes(1);
+      expect(fetchedUrls(router).sort()).toEqual([URLS[0], URLS[1]]);
+      expect(r.data.results[0].fetch_failed).toBeUndefined();
+      expect(withText(r.data.results)).toEqual([URLS[0], URLS[1]]);
+    },
+  );
 
   // WHY: a cache hit must answer the same as the call that filled the row. When
   // every page read had no text, the repeat still has to build the evidence
