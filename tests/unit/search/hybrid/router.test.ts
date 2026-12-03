@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { HybridSearchProvider } from '../../../../src/search/hybrid/router.js';
 import { LEGACY_NO_RESULTS_REASON } from '../../../../src/search/legacy/searxng-orchestrator.js';
+import { MAX_READ } from '../../../../src/search/page-read.js';
 import type {
   SearchProvider,
   SearchContext,
@@ -420,6 +421,73 @@ describe('HybridSearchProvider', () => {
       }));
       const out = await run(sx);
       expect(out.ok && out.data.status).toBe('ok');
+    });
+  });
+
+  describe('WHY: read: N is a promise of N page reads, so the merged reply carries text for at most N results', () => {
+    const withText = (title: string, url: string, score: number): SearchResultItem => ({
+      ...makeResult(title, url, score),
+      markdown_content: `${title} page text`,
+    });
+    // Each backend reads its own top N; the merge must not hand back both sets.
+    // A top-1 score of 1.0 on an off-query title fires the fallback.
+    const run = async (input: SearchInput) => {
+      const core = mockProvider('core', () =>
+        ok({
+          results: [
+            withText('core-1', 'https://example.com/core-1', 1),
+            { ...withText('core-2', 'https://example.com/core-2', 0.8), content_truncated: true },
+          ],
+          engines_used: ['bing'],
+        }),
+      );
+      const sx = mockProvider('searxng', () =>
+        ok({
+          results: [
+            { ...withText('fb-1', 'https://example.com/fb-1', 0.9), content_from_snippet: true },
+            { ...makeResult('fb-2', 'https://example.com/fb-2', 0.8), fetch_failed: 'http_error' },
+          ],
+          engines_used: ['searxng:google'],
+        }),
+      );
+      const out = await new HybridSearchProvider(core, sx).search(
+        { query: 'kubernetes operators', ...input },
+        ctx,
+      );
+      expect(sx.search).toHaveBeenCalledTimes(1);
+      if (!out.ok) throw new Error('expected ok');
+      return out.data.results;
+    };
+    const readFields = (r: SearchResultItem) =>
+      r.markdown_content !== undefined ||
+      r.fetch_failed !== undefined ||
+      r.content_truncated !== undefined ||
+      r.content_from_snippet !== undefined;
+
+    it('read: 2 leaves page text on the top two merged results only', async () => {
+      const results = await run({ read: 2 });
+      expect(results.map((r) => r.title)).toEqual(['core-1', 'fb-1', 'core-2', 'fb-2']);
+      expect(results.filter((r) => r.markdown_content).length).toBe(2);
+      expect(results.slice(0, 2).every((r) => r.markdown_content)).toBe(true);
+      // Read outcomes below the top N belong to reads the caller did not ask for.
+      expect(results.slice(2).some(readFields)).toBe(false);
+    });
+
+    it('read: 1 keeps the single top result read', async () => {
+      const results = await run({ read: 1 });
+      expect(results[0].markdown_content).toBeTruthy();
+      expect(results.slice(1).some(readFields)).toBe(false);
+    });
+
+    it('the deprecated include_content: true caps at the most a read may take', async () => {
+      const results = await run({ include_content: true });
+      expect(results.slice(MAX_READ).some(readFields)).toBe(false);
+      expect(results.slice(0, MAX_READ).filter(readFields)).toHaveLength(MAX_READ);
+    });
+
+    it('an implied read (answer format) is not a count, so merged text is left as read', async () => {
+      const results = await run({ format: 'answer' });
+      expect(results.filter((r) => r.markdown_content)).toHaveLength(3);
     });
   });
 

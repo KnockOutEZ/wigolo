@@ -10,6 +10,7 @@ import type {
 import { createLogger } from '../../logger.js';
 import { evaluateSignals } from './signals.js';
 import { mergeResults } from './merge.js';
+import { capMergedPageReads } from '../page-read.js';
 import { withSearchStatus, engineCountsFromTelemetry } from '../status.js';
 import { LEGACY_NO_RESULTS_REASON } from '../legacy/searxng-orchestrator.js';
 
@@ -122,7 +123,7 @@ export class HybridSearchProvider implements SearchProvider {
 
     const data: SearchOutput = {
       ...coreResult.data,
-      results: merged.results,
+      results: capMergedPageReads(input, merged.results),
       engines_used: merged.engines_used,
       total_time_ms: totalTime,
       fallback_signal: signalLabel,
