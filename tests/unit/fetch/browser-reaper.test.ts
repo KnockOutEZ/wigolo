@@ -165,8 +165,13 @@ describe('browser reaper: a hard kill of wigolo leaves no browser behind', () =>
 
   // A process id is reused once its process is gone. The reaper must only
   // ever end a process that runs on the profile it was given.
+  // The stand-in leads its own process group, as a reused pid may: the group
+  // kill must still spare it, since nothing in its group runs on the profile.
   it('leaves alone a process that does not run on the guarded profile', async () => {
-    const plain = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1 << 30)'], { stdio: 'ignore' });
+    const plain = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1 << 30)'], {
+      stdio: 'ignore',
+      detached: true,
+    });
     extraPids.push(plain.pid as number);
     const dir = makeDir(`wigolo-installed-chrome-${plain.pid}-abcdef`);
     // Same text, longer path: a different profile.
