@@ -111,12 +111,25 @@ export function mapPassageHeadings(
   });
 }
 
+const WORD_RE = /[\p{L}\p{M}\p{N}]+/gu;
+const CJK_RE = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
+
+// Words in any script. CJK runs, written without spaces, become the ranking tokenizer's bigrams.
+function lexicalTerms(text: string): string[] {
+  const out: string[] = [];
+  for (const word of text.toLowerCase().match(WORD_RE) ?? []) {
+    if (CJK_RE.test(word)) out.push(...tokenizeRankingText(word));
+    else out.push(word);
+  }
+  return out;
+}
+
 // Keep the `max` passages with the highest BM25 score against the query. The sort is stable,
 // so ties (including a query that shares no word with the page) keep the earlier passage.
 function keepLexicalTop<T extends Passage>(query: string, passages: T[], max: number): T[] {
   if (passages.length <= max) return passages;
-  const terms = new Set(tokenizeRankingText(query));
-  const docs = passages.map((p) => tokenizeRankingText(p.text));
+  const terms = new Set(lexicalTerms(query));
+  const docs = passages.map((p) => lexicalTerms(p.text));
   const avgLen = docs.reduce((sum, d) => sum + d.length, 0) / docs.length;
   const tfs = docs.map((d) => {
     const tf = new Map<string, number>();

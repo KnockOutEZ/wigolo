@@ -54,7 +54,8 @@ describe('extractHighlights on a long page', () => {
     const paras = Array.from({ length: 1000 }, (_, i) => filler(i));
     paras[870] = target;
     scoreBy({ [target]: 5 });
-    const res = await extractHighlights('vector capacity', [page(paras)], 1);
+    // Title case, as page titles usually are; the passage has the words in lower case.
+    const res = await extractHighlights('Vector Capacity', [page(paras)], 1);
     expect(scoredTexts()).toContain(target);
     expect(res.highlights[0].text).toBe(target);
     expect(res.reranker_used).toBe(true);
@@ -86,6 +87,22 @@ describe('extractHighlights on a long page', () => {
     const target = 'Vector capacity explained here in a short note of moderate size.';
     paras[150] = target;
     await extractHighlights('capacity', [page(paras)], 1);
+    expect(scoredTexts()).toContain(target);
+  });
+
+  it('finds the matching passage deep in a long page written in Cyrillic', async () => {
+    const paras = Array.from({ length: 300 }, (_, i) => `Абзац ${i} рассказывает о посторонних вещах, которые к теме не относятся.`);
+    const target = 'Ёмкость вектора показывает, сколько элементов поместится без перераспределения памяти.';
+    paras[250] = target;
+    await extractHighlights('Ёмкость вектора', [page(paras)], 1);
+    expect(scoredTexts()).toContain(target);
+  });
+
+  it('finds the matching passage deep in a long Japanese page, where words have no spaces', async () => {
+    const paras = Array.from({ length: 300 }, (_, i) => `段落${i}は本題とは関係のない話題について長く説明している文章です。ここには探している内容は何も書かれていません。`);
+    const target = '東京都は日本の首都であり、二十三の特別区と多摩地域と島しょ部から成り立っている非常に大きな自治体である。';
+    paras[250] = target;
+    await extractHighlights('東京都', [page(paras)], 1);
     expect(scoredTexts()).toContain(target);
   });
 
