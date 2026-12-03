@@ -114,12 +114,17 @@ export function mapPassageHeadings(
 const WORD_RE = /[\p{L}\p{M}\p{N}]+/gu;
 const CJK_RE = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
 
-// Words in any script. CJK runs, written without spaces, become the ranking tokenizer's bigrams.
+// Words in any script. CJK runs, written without spaces, become the ranking tokenizer's bigrams
+// plus one term per character, so a one-character query such as 猫 still matches 猫が.
 function lexicalTerms(text: string): string[] {
   const out: string[] = [];
   for (const word of text.toLowerCase().match(WORD_RE) ?? []) {
-    if (CJK_RE.test(word)) out.push(...tokenizeRankingText(word));
-    else out.push(word);
+    if (!CJK_RE.test(word)) {
+      out.push(word);
+      continue;
+    }
+    out.push(...tokenizeRankingText(word));
+    for (const ch of word) if (CJK_RE.test(ch)) out.push(ch);
   }
   return out;
 }

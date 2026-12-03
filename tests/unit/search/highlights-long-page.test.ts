@@ -106,6 +106,25 @@ describe('extractHighlights on a long page', () => {
     expect(scoredTexts()).toContain(target);
   });
 
+  it('matches a one-character CJK query inside a longer run of text', async () => {
+    const paras = Array.from({ length: 300 }, (_, i) => `段落${i}は本題とは関係のない話題について長く説明している文章です。ここには探している内容は何も書かれていません。`);
+    const target = '猫が窓辺で眠っている様子を観察すると、季節ごとに選ぶ場所が少しずつ変わっていくことがはっきりと分かるようになる。';
+    paras[250] = target;
+    await extractHighlights('猫', [page(paras)], 1);
+    expect(scoredTexts()).toContain(target);
+  });
+
+  it('prefers CJK text with the query characters together over text where they are scattered', async () => {
+    // Every filler holds 東, 京 and 都, but never side by side; only the target says 東京都.
+    const paras = Array.from({ length: 300 }, (_, i) => `段落${i}では東の空と京の町と都の風について、本題とは関係のない昔の思い出を、とりとめもなく長々と語っている。`);
+    // Each of 東, 京 and 都 appears once here, and the passage is longer than the filler, so only
+    // the bigrams 東京 and 京都 can lift it.
+    const target = '東京都は日本の中心にあり、二十三の特別区と多摩地域と島しょ部から成り立っている非常に大きな自治体であることが広く知られている。';
+    paras[250] = target;
+    await extractHighlights('東京都', [page(paras)], 1);
+    expect(scoredTexts()).toContain(target);
+  });
+
   it('keeps the opening passages, in page order, when no passage shares a word with the query', async () => {
     const paras = Array.from({ length: 200 }, (_, i) => filler(i));
     await extractHighlights('https://example.com/report.pdf', [page(paras)], 1);
