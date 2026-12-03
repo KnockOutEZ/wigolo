@@ -179,11 +179,32 @@ class TestWigoloSearchToolRun:
             tool._run(query="q", include_content=False)
         mock_client.call_tool.assert_not_called()
 
+    def test_include_content_refusal_points_at_the_field_so_agent_runtimes_relay_it(self):
+        from pydantic import ValidationError
+
+        mock_client = AsyncMock(spec=WigoloMcpClient)
+        mock_client.call_tool = AsyncMock(return_value=_make_search_output())
+
+        # WHY: LangGraph's ToolNode keeps only validation errors that carry a
+        # location. A model-level error has loc=(), so the model saw an empty
+        # error and never learned to use read.
+        tool = WigoloSearchTool(client=mock_client)
+        with pytest.raises(ValidationError) as exc:
+            tool.invoke({"query": "q", "include_content": False})
+        errors = exc.value.errors()
+        assert len(errors) == 1
+        assert errors[0]["loc"] == ("include_content",)
+        assert "use read" in errors[0]["msg"]
+        mock_client.call_tool.assert_not_called()
+        # The model is never offered the removed key.
+        assert "include_content" not in tool.tool_call_schema.model_json_schema()["properties"]
+
     def test_search_input_read_defaults_to_three_and_rejects_out_of_range(self):
         from pydantic import ValidationError
 
         assert SearchInput(query="q").read == 3
-        assert "include_content" not in SearchInput.model_fields
+        assert "include_content" not in SearchInput.model_json_schema()["properties"]
+        assert "include_content" not in SearchInput(query="q").model_dump()
         # WHY: wigolo refuses read outside 0..3; the model should hear it at the
         # schema, before a call is made.
         for bad in (-1, 4, True):
