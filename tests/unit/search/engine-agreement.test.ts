@@ -661,60 +661,70 @@ describe('search call: agreement and deadline seen by the caller', () => {
     }
   });
 
-  it('still runs the low-recall retry when the deadline leaves time for it', async () => {
-    // Bing answers 'k8s pods' with nothing in 6 s: 1 s of the deadline is left.
-    const bing: EngineEntry = {
-      engine: {
-        name: 'bing',
-        search: vi.fn(
-          (q: string) => new Promise<RawSearchResult[]>((resolve) => setTimeout(() => resolve([]), q.includes('kubernetes') ? 0 : 6_000)),
-        ),
-      },
-      quality: 'medium',
-    };
+  // Each extra form of the query is another full search. A search sends the
+  // query and at most one rewrite, and never a second search after the first.
+  const sentForms = (...engines: EngineEntry[]) =>
+    new Set(
+      engines.flatMap((e) =>
+        vi.mocked(e.engine.search).mock.calls.map((c) => String(c[0]).replace(/ \(site:[^)]*\)$/, '').replace(/ site:\S+$/, '')),
+      ),
+    );
+
+  it('sends the query and one rewrite, even when it qualifies for several', async () => {
+    // Qualifies for the entity rewrite, the quoted compound-term rewrite and,
+    // finding nothing, the acronym expansion.
+    const query = 'Phoenix framework sqlite-vec k8s deployment';
+    const bing = entry('bing', [], 100);
     verticalState.general = [bing];
-    const { out } = await timed(new CoreSearchProvider().search({ query: 'k8s pods', include_content: false }, CTX));
-    const sent = vi.mocked(bing.engine.search).mock.calls.map((c) => String(c[0]));
-    expect(sent.some((q) => q.includes('kubernetes'))).toBe(true);
+    const { out } = await timed(new CoreSearchProvider().search({ query, include_content: false }, CTX));
+    expect([...sentForms(bing)].sort()).toEqual([query, '"Phoenix" framework sqlite-vec k8s deployment'].sort());
     expect(out.ok).toBe(true);
     if (!out.ok) return;
-    expect(out.data.queries_executed).toContain('k8s kubernetes pods');
+    expect(out.data.queries_executed).toHaveLength(2);
+    expect(out.data.query_understanding?.rewrites).toEqual(['"Phoenix" framework sqlite-vec k8s deployment']);
   });
 
-  it('holds a low-recall retry that does start to what is left of the deadline', async () => {
-    // The site-scoped query and its broad form (started at the hedge) answer
-    // empty at 2.75 s. Each dispatch, the retry's too, ends at its pool deadline.
+  it('runs no second search when the first finds little and time is left', async () => {
+    // Bing answers 'k8s pods' with nothing in 1 s: 6 s of the deadline is left.
+    const bing = entry('bing', [], 1_000);
+    verticalState.general = [bing];
+    const { out } = await timed(new CoreSearchProvider().search({ query: 'k8s pods', include_content: false }, CTX));
+    expect([...sentForms(bing)]).toEqual(['k8s pods']);
+    expect(bing.engine.search).toHaveBeenCalledTimes(1);
+    expect(out.ok).toBe(true);
+    if (!out.ok) return;
+    expect(out.data.queries_executed).toEqual(['k8s pods']);
+    expect(out.data.query_understanding?.rewrites ?? []).toEqual([]);
+  });
+
+  it('sends a site-scoped query in its two scopes only, with no retry after', async () => {
+    // The site-scoped form and its broad form (started at the hedge) answer
+    // empty at 2.75 s.
     const bing = entry('bing', [], 2_750);
     verticalState.general = [bing];
     const { elapsed } = await timed(
       new CoreSearchProvider().search({ query: 'k8s pods', include_domains: ['example.org'], include_content: false }, CTX),
     );
     const sent = vi.mocked(bing.engine.search).mock.calls.map((c) => String(c[0]));
-    expect(sent.some((q) => q.includes('kubernetes'))).toBe(true);
-    // Two forms of the query, then two forms of the retry: nothing asked twice.
-    expect(sent).toHaveLength(4);
-    expect(new Set(sent).size).toBe(4);
+    expect(sent).toHaveLength(2);
+    expect(sent.some((q) => q.includes('kubernetes'))).toBe(false);
     expect(elapsed).toBeLessThanOrEqual(SEARCH_ENGINE_DEADLINE_MS);
   });
 
-  it('gives the low-recall retry what is left of the same deadline, not a fresh one', async () => {
-    // 'k8s pods' finds nothing, so the search would retry as 'k8s kubernetes pods'.
-    // The papers pool and its fallback to general each hang to the 3.5 s pool
-    // deadline, which spends the whole 7 s search deadline.
+  it('holds the query and its rewrite to one deadline when every engine hangs', async () => {
+    // The papers pool and its fallback to general hang for both forms.
     const arxiv = hanging('arxiv');
     const bing = hanging('bing');
     verticalState.papers = [arxiv];
     verticalState.general = [bing];
     const { out, elapsed } = await timed(
-      new CoreSearchProvider().search({ query: 'k8s pods', category: 'papers', include_content: false }, CTX),
+      new CoreSearchProvider().search(
+        { query: 'Phoenix framework sqlite-vec k8s deployment', category: 'papers', include_content: false },
+        CTX,
+      ),
     );
-    const sent = [arxiv, bing].flatMap((e) => vi.mocked(e.engine.search).mock.calls.map((c) => String(c[0])));
-    expect(sent).toEqual(['k8s pods', 'k8s pods']);
-    // A retry that never reached an engine is not reported as run.
+    expect(sentForms(arxiv, bing).size).toBe(2);
     expect(out.ok).toBe(true);
-    if (!out.ok) return;
-    expect(out.data.queries_executed).toEqual(['k8s pods']);
-    expect(out.data.query_understanding?.rewrites ?? []).toEqual([]);
     expect(elapsed).toBeLessThanOrEqual(SEARCH_ENGINE_DEADLINE_MS);
   });
 });
