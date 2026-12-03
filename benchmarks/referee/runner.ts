@@ -31,8 +31,9 @@ export interface TaskProcess { pgid: number; started: string }
  * The task's processes in `ps -A -o pid=,ppid=,pgid=,rss=,lstart=` output, by pid, with their resident memory in KB.
  * A task is its own group plus every descendant, because a browser engine starts in a group of its own.
  * While the task's own process is not yet reaped, its pid and so its group id cannot be reused, and every member of
- * that group is the task's. After that, only processes already in `known` (same pid, group and start time) and their
- * descendants count, so neither a reused pid nor a new group that reuses the id is taken for the task's.
+ * that group is the task's. After that, processes already in `known` (same pid, group and start time) and their
+ * descendants count, and so does the rest of the group while a known member of it is alive. Neither a reused pid nor a
+ * new group that reuses the id is taken for the task's.
  */
 export function taskProcesses(psOutput: string, rootPid: number, known: ReadonlyMap<number, TaskProcess>, rootExited: boolean): { pids: Map<number, TaskProcess>; rssKb: number } {
   const rows: Array<{ pid: number; ppid: number; rss: number } & TaskProcess> = [];
@@ -46,7 +47,9 @@ export function taskProcesses(psOutput: string, rootPid: number, known: Readonly
   };
   const pids = new Map<number, TaskProcess>();
   const add = (r: (typeof rows)[number]): void => { pids.set(r.pid, { pgid: r.pgid, started: r.started }); };
-  for (const r of rows) if (same(r) || (!rootExited && r.pgid === rootPid)) add(r);
+  // A noted member still alive holds the group id, so it cannot have been reused and the group is still the task's.
+  const groupHeld = !rootExited || rows.some((r) => r.pgid === rootPid && same(r));
+  for (const r of rows) if (same(r) || (groupHeld && r.pgid === rootPid)) add(r);
   for (let grew = true; grew; ) {
     grew = false;
     for (const r of rows) if (!pids.has(r.pid) && pids.has(r.ppid)) { add(r); grew = true; }

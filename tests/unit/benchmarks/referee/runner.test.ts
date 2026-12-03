@@ -285,6 +285,8 @@ describe.runIf(process.platform !== 'win32')('referee task memory cap', () => {
     expect(taskProcesses(` 100 1 100 5000 ${L}\n 102 100 100 600 ${L}`, 100, first.pids, true).rssKb).toBe(0);
     expect(taskProcesses(` 100 1 100 5000 ${L}\n 102 100 100 600 ${L}`, 100, none, true).rssKb).toBe(0);
     expect(taskProcesses(` 101 1 100 2500 ${T}\n 103 101 100 600 ${L}`, 100, first.pids, true).rssKb).toBe(3100);
+    // While a known member of the group lives, the id is held: a member whose parent has gone is still the task's.
+    expect(taskProcesses(` 101 1 100 2500 ${T}\n 104 1 100 900 ${L}`, 100, first.pids, true).rssKb).toBe(3400);
   });
 });
 
