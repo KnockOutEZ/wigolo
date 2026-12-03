@@ -486,7 +486,8 @@ describe('HybridSearchProvider', () => {
     });
 
     it('an implied read (answer format) is not a count, so merged text is left as read', async () => {
-      const results = await run({ format: 'answer' });
+      // max_fetches caps how many pages each backend loads, not how many results keep text.
+      const results = await run({ format: 'answer', max_fetches: 1 });
       expect(results.filter((r) => r.markdown_content)).toHaveLength(3);
     });
   });
