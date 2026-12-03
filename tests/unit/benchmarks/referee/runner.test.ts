@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, 
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawn } from 'node:child_process';
-import { runSet, findUnfinishedRun, browserCachePath, groupRssKb } from '../../../../benchmarks/referee/runner.js';
+import { runSet, findUnfinishedRun, browserCachePath, taskProcesses } from '../../../../benchmarks/referee/runner.js';
 import { parseArgs } from '../../../../benchmarks/referee/args.js';
 import type { RefereeSet } from '../../../../benchmarks/referee/types.js';
 
@@ -13,9 +13,12 @@ const fs = require('fs'); const os = require('os');
 fs.appendFileSync(process.env.CALLS_FILE, process.argv[2 + 1] + '\\n');
 if (process.argv.includes('boom')) { process.stderr.write('bad'); process.exit(3); }
 if (process.argv.includes('hog')) {
-  // A descendant in the task's own process group holds the memory, as a renderer or worker would.
-  const kid = require('child_process').spawn(process.execPath, ['-e', 'const b=[];setInterval(()=>{if(b.length<40)b.push(Buffer.alloc(16<<20,1))},20)'], { stdio: 'inherit' });
+  // A descendant holds the memory, as a renderer or worker would. With 'detached' it leads a group of its own, as the
+  // browser engine does; with 'exit' the task prints its answer and exits 0 while the descendant keeps the pipes open.
+  const detached = process.argv.includes('detached');
+  const kid = require('child_process').spawn(process.execPath, ['-e', 'const b=[];setInterval(()=>{if(b.length<40)b.push(Buffer.alloc(16<<20,1))},20)'], { stdio: detached ? 'ignore' : 'inherit', detached });
   fs.writeFileSync(process.env.CALLS_FILE + '.hog', String(kid.pid));
+  if (process.argv.includes('exit')) { process.stdout.write('{}'); process.exit(0); }
   setInterval(() => {}, 1000);
 } else
 if (process.argv.includes('hang')) {
@@ -203,6 +206,28 @@ describe.runIf(process.platform !== 'win32')('referee task memory cap', () => {
     expect(alive(kid)).toBe(false);
   }, 30_000);
 
+  it('follows a descendant into a process group of its own, as the browser engine starts one, and ends it', async () => {
+    const hog: RefereeSet = { name: 'unit', tasks: [{ id: 'hog', args: () => ['hog', 'detached'] }] };
+    let kid = 0;
+    try {
+      const { report } = await runSet({ set: hog, buildDir, runsDir, taskMemoryCapKb: 200 * 1024, taskTimeoutMs: 15_000 });
+      kid = Number(readFileSync(`${calls}.hog`, 'utf8'));
+      expect(report.tasks[0]).toMatchObject({ taskId: 'hog', ok: false, killed: 'memory' });
+      for (const end = Date.now() + 3000; alive(kid) && Date.now() < end; ) await new Promise((r) => setTimeout(r, 50));
+      expect(alive(kid)).toBe(false);
+    } finally {
+      if (kid && alive(kid)) process.kill(kid, 'SIGKILL');
+    }
+  }, 30_000);
+
+  it('fails a task killed for memory even when its own process already printed an answer and exited 0', async () => {
+    // The descendant holding the pipes is what gets killed, so `close` still reports the leader's exit code 0.
+    const hog: RefereeSet = { name: 'unit', tasks: [{ id: 'hog', args: () => ['hog', 'exit'] }] };
+    const { report } = await runSet({ set: hog, buildDir, runsDir, taskMemoryCapKb: 200 * 1024, taskTimeoutMs: 15_000 });
+    expect(report.tasks[0]).toMatchObject({ taskId: 'hog', ok: false, killed: 'memory' });
+    expect(report.summary).toMatchObject({ passed: 0, failed: 1 });
+  }, 30_000);
+
   it("counts and signals only the task's own processes, never a big process the run did not start", async () => {
     // Started by the test, outside any task: it must neither push a task over the cap nor be killed.
     const bystander = spawn(process.execPath, ['-e', 'const b=[];for(let i=0;i<20;i++)b.push(Buffer.alloc(16<<20,1));setInterval(()=>{},1000)'], { stdio: 'ignore' });
@@ -229,11 +254,19 @@ describe.runIf(process.platform !== 'win32')('referee task memory cap', () => {
     }
   });
 
-  it('sums resident memory over one process group only', () => {
-    const ps = ' 100  1000\n 100  2500\n 200 99999\n1000 77777\nbad line\n 100 x\n';
-    expect(groupRssKb(ps, 100)).toBe(3500);
-    expect(groupRssKb(ps, 200)).toBe(99999);
-    expect(groupRssKb(ps, 300)).toBe(0);
+  it("sums resident memory over the task's group and descendants only", () => {
+    // pid ppid pgid rss: 100 leads the task; 101 is in its group; 300 is its child in a group of its own and 301 that
+    // child's child; 200 and 900 belong to nobody in the task.
+    const ps = [' 100 1 100 1000', ' 101 100 100 2500', ' 300 101 300 40000', ' 301 300 300 500', ' 200 1 200 99999', ' 900 1 900 7', 'bad line'].join('\n');
+    const first = taskProcesses(ps, 100);
+    expect(first.rssKb).toBe(44000);
+    expect([...first.pids.keys()].sort()).toEqual([100, 101, 300, 301]);
+    // 100 and 101 have exited, so 300 is reparented to init: it is still counted from the last sample.
+    const later = taskProcesses(' 300 1 300 40000\n 301 300 300 500\n 200 1 200 99999\n', 100, first.pids);
+    expect(later.rssKb).toBe(40500);
+    // A reused pid in another group is not the process seen before.
+    expect(taskProcesses(' 300 1 777 123\n', 100, first.pids).rssKb).toBe(0);
+    expect(taskProcesses(ps, 555).rssKb).toBe(0);
   });
 });
 
