@@ -357,6 +357,11 @@ export interface SearchCacheFilters {
   search_engines?: string[] | null;
   /** Execution mode. Only the legacy backend sets it; unset keys stay unchanged. */
   mode?: string | null;
+  /** Limits that shape stored page text. Set only by calls that read pages;
+   *  unset keys stay unchanged. */
+  content_max_chars?: number | null;
+  max_content_chars?: number | null;
+  max_total_chars?: number | null;
 }
 
 function normaliseDomainList(list?: string[] | null): string[] | null {
@@ -385,7 +390,10 @@ function hasAnyFilter(filters?: SearchCacheFilters): boolean {
     filters.search_depth != null ||
     filters.reranker != null ||
     normaliseEngineList(filters.search_engines) != null ||
-    filters.mode != null
+    filters.mode != null ||
+    filters.content_max_chars != null ||
+    filters.max_content_chars != null ||
+    filters.max_total_chars != null
   );
 }
 
@@ -412,6 +420,9 @@ export function buildSearchCacheKey(
     reranker: filters!.reranker ?? null,
     search_engines: normaliseEngineList(filters!.search_engines),
     ...(filters!.mode != null ? { mode: filters!.mode } : {}),
+    ...(filters!.content_max_chars != null ? { content_max_chars: filters!.content_max_chars } : {}),
+    ...(filters!.max_content_chars != null ? { max_content_chars: filters!.max_content_chars } : {}),
+    ...(filters!.max_total_chars != null ? { max_total_chars: filters!.max_total_chars } : {}),
   };
   return `${query} ${JSON.stringify(fingerprint)}`;
 }
