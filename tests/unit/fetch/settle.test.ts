@@ -109,12 +109,15 @@ describe('settlePage — hybrid probe + stability gate', () => {
     vi.useFakeTimers();
     const page = makeFakePage({
       // Flat for the first three ticks (the gate decides on the second stable
-      // transition), then a jump the poller must still see.
+      // transition), then a jump the poller must still see — and it KEEPS
+      // growing after that. A fixture whose last sample simply repeated would
+      // settle again after two ticks, which is a different case (see the test
+      // below) and would not distinguish the two.
       metrics: [
         { textLen: 1000, nodes: 20 },
         { textLen: 1000, nodes: 20 },
         { textLen: 1000, nodes: 20 },
-        { textLen: 9000, nodes: 90 },
+        ...Array.from({ length: 15 }, (_v, i) => ({ textLen: 9000 + i * 3000, nodes: 90 + i * 30 })),
       ],
       networkidleNeverIdles: true,
       verdict: { hasContent: true, hasSpaRoot: false, hasNavChrome: false, nearEmpty: false },
@@ -130,6 +133,39 @@ describe('settlePage — hybrid probe + stability gate', () => {
     expect(result.completeness).toEqual({
       level: 'partial',
       reason: 'never_settled',
+      settled_by: 'stability',
+    });
+  });
+
+  it('a page that grows again and then goes flat again is captured as stable content', async () => {
+    // WHY: the growth flag has to follow the content. A page that jumped and then
+    // held still was captured as partial/never_settled, because the flag set by
+    // the growth sample was never cleared — the capture held the whole, final
+    // content and was labelled as if it had been cut off mid-mount.
+    vi.useFakeTimers();
+    const page = makeFakePage({
+      // Flat for the first three ticks (the gate decides on the second stable
+      // transition), a jump, then flat again — the content stopped growing.
+      metrics: [
+        { textLen: 1000, nodes: 20 },
+        { textLen: 1000, nodes: 20 },
+        { textLen: 1000, nodes: 20 },
+        { textLen: 9000, nodes: 90 },
+        { textLen: 9000, nodes: 90 },
+        { textLen: 9000, nodes: 90 },
+      ],
+      networkidleNeverIdles: true,
+      verdict: { hasContent: true, hasSpaRoot: false, hasNavChrome: false, nearEmpty: false },
+    });
+    const p = settlePage(page, { loadTimeoutMs: 4000 });
+    await vi.advanceTimersByTimeAsync(POST_GOTO_CAP_MS + 100);
+    const result = await p;
+    expect(result.settledBy).toBe('stability');
+    // The content stopped growing before the capture, so the growth flag is clear.
+    expect(result.stillGrowing).toBe(false);
+    expect(result.completeness).toEqual({
+      level: 'full',
+      reason: 'stable_content',
       settled_by: 'stability',
     });
   });

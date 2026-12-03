@@ -174,7 +174,16 @@ export async function settlePage(
         metricsRef.last = cur;
         if (prev && isStable(prev, cur)) {
           stableTicks += 1;
-          if (stableTicks >= STABILITY_TICKS_REQUIRED) stabilitySignal.signal?.();
+          if (stableTicks >= STABILITY_TICKS_REQUIRED) {
+            // The content has been flat for the required number of ticks, so it
+            // is no longer growing. A growth sample that arrived AFTER the first
+            // stability verdict used to keep the page labelled as still growing
+            // forever, so a page that grew and then settled again was captured as
+            // partial/never_settled even though the capture held the whole,
+            // final content. Clear the flag when the stable transitions recur.
+            stillGrowing = false;
+            stabilitySignal.signal?.();
+          }
         } else {
           stableTicks = 0;
           stillGrowing = prev !== null && cur.textLen > prev.textLen;
