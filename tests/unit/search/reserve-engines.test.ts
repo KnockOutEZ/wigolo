@@ -331,6 +331,19 @@ describe('reserve engines in a search', () => {
     expect(out.pool_degraded?.total).toBe(3);
   });
 
+  it('a pool of only reserves counts them as the pool', async () => {
+    // Nothing else could answer, so a reserve that gave nothing usable is a
+    // collapsed pool of one, not an empty one.
+    const junk = ['Best lasagna recipe', 'Cheap flights to Lisbon', 'Garden furniture sale', 'Celebrity gossip'].map(
+      (title, i) => ({ title, url: `https://junk.example/${i}`, snippet: title, relevance_score: 1, engine: 'reserve' }),
+    );
+    verticalState.general = [entry('reserve', junk, 0, { reserve: true })];
+    const { out } = await timed(runV1Search({ query: QUERY }));
+    expect(out.results).toHaveLength(0);
+    expect(out.pool_degraded).toMatchObject({ healthy: 0, total: 1 });
+    expect(out.pool_degraded?.reasons).toContain('pool_collapsed');
+  });
+
   it('a general reserve stays out of the starvation backfill', async () => {
     verticalState.news = [entry('hn-algolia', onTopic('hn-algolia', 'n.example', 1))];
     const general = entry('bing', onTopic('bing', 'a.example'));

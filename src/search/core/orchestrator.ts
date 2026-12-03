@@ -749,9 +749,12 @@ export async function runV1Search(
   const primaryHealthy = outcomes.filter((o) => o.ok && o.results.length > 0).length;
   // Engines left in flight after an agreement are not part of the pool's health.
   // A reserve that gave nothing did not help, but no first engine dropped out
-  // because of it, so it does not count against the pool either.
+  // because of it, so it does not count against the pool either. With no first
+  // engines, the reserves are the pool.
   const idleReserves = new Set(
-    outcomes.filter((o, i) => i >= entries.length && !(o.ok && o.results.length > 0)),
+    entries.length === 0
+      ? []
+      : outcomes.filter((o, i) => i >= entries.length && !(o.ok && o.results.length > 0)),
   );
   const poolCount = (list: readonly EngineOutcome[]): number =>
     list.filter((o) => !o.notAwaited && !idleReserves.has(o)).length;
