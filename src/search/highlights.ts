@@ -3,12 +3,18 @@ import { getRerankProvider } from '../providers/rerank-provider.js';
 import { getConfig } from '../config.js';
 import { createLogger } from '../logger.js';
 import { parseHeadings, lineStartCharOffsets } from '../extraction/markdown.js';
+import { tokenizeRankingText } from './core/text-tokenizer.js';
 
 const log = createLogger('search');
 
 const MAX_PASSAGE_LENGTH = 500;
 const MIN_PASSAGE_LENGTH = 50;
 const DEFAULT_MAX_HIGHLIGHTS = 10;
+// The cross-encoder costs 10 to 25 ms a passage; a long reference page yields over 1,000.
+// Past this many, a lexical first pass picks which passages of a page reach the model.
+export const MAX_RERANK_PASSAGES_PER_PAGE = 64;
+const BM25_K1 = 1.2;
+const BM25_B = 0.75;
 
 export interface HighlightSynthesisResult {
   highlights: Highlight[];
@@ -105,6 +111,37 @@ export function mapPassageHeadings(
   });
 }
 
+// Keep the `max` passages with the highest BM25 score against the query. The sort is stable,
+// so ties (including a query that shares no word with the page) keep the earlier passage.
+function keepLexicalTop<T extends Passage>(query: string, passages: T[], max: number): T[] {
+  if (passages.length <= max) return passages;
+  const terms = new Set(tokenizeRankingText(query));
+  const docs = passages.map((p) => tokenizeRankingText(p.text));
+  const avgLen = docs.reduce((sum, d) => sum + d.length, 0) / docs.length;
+  const tfs = docs.map((d) => {
+    const tf = new Map<string, number>();
+    for (const t of d) if (terms.has(t)) tf.set(t, (tf.get(t) ?? 0) + 1);
+    return tf;
+  });
+  const df = new Map<string, number>();
+  for (const tf of tfs) for (const t of tf.keys()) df.set(t, (df.get(t) ?? 0) + 1);
+  const n = passages.length;
+  const scores = tfs.map((tf, i) => {
+    let s = 0;
+    for (const [t, f] of tf) {
+      const d = df.get(t) ?? 0;
+      const idf = Math.log(1 + (n - d + 0.5) / (d + 0.5));
+      s += (idf * f * (BM25_K1 + 1)) / (f + BM25_K1 * (1 - BM25_B + (BM25_B * docs[i].length) / avgLen));
+    }
+    return s;
+  });
+  return passages
+    .map((_, i) => i)
+    .sort((a, b) => scores[b] - scores[a])
+    .slice(0, max)
+    .map((i) => passages[i]);
+}
+
 // Score passages across all results and return the top N using the
 // cross-encoder rerank provider, with a graceful first-paragraph fallback
 // when reranking is disabled or fails. Each Highlight carries a
@@ -129,7 +166,7 @@ export async function extractHighlights(
     const source = r.markdown_content ?? r.snippet ?? '';
     const passages = splitIntoPassages(source);
     const annotated = mapPassageHeadings(source, passages);
-    for (const p of annotated) {
+    for (const p of keepLexicalTop(query, annotated, MAX_RERANK_PASSAGES_PER_PAGE)) {
       candidates.push({
         text: p.text,
         sourceIndex: i + 1,
