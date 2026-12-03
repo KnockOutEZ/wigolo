@@ -15,8 +15,8 @@ import type {
   SearchResultItem,
   StageResult,
 } from '../../types.js';
-import { runV1Search, type OrchestratorOutput } from './orchestrator.js';
-import type { EngineOutcome } from './engine-base.js';
+import { MIN_WAVE_MS, runV1Search, type OrchestratorOutput } from './orchestrator.js';
+import { SEARCH_ENGINE_DEADLINE_MS, type EngineOutcome } from './engine-base.js';
 import { applyContextRank } from './context-rank.js';
 import { expandQuery, LOW_RECALL_THRESHOLD } from './query-expansion.js';
 import { dedupAgainstRecentUrls } from './recent-cache-dedup.js';
@@ -203,6 +203,7 @@ function reachedAnEngine(dispatch: OrchestratorOutput): boolean {
 }
 
 function skipReason(o: EngineOutcome): NonNullable<EngineTelemetry['reason']> {
+  if (o.notAwaited) return 'not_needed';
   if (o.paced) return 'paced';
   return o.restReason ?? 'breaker_open';
 }
@@ -462,6 +463,9 @@ export class CoreSearchProvider implements SearchProvider {
       // proportional; when no max_results is set the orchestrator default
       // already over-fetches relative to a typical floor, so we leave it.
       const dispatchMaxResults = bufferedMaxResults(input.max_results);
+      // One engine deadline for this search. The dispatches below start now
+      // and default to the same one; the low-recall retry gets what is left.
+      const engineDeadlineAt = Date.now() + SEARCH_ENGINE_DEADLINE_MS;
 
       const dispatches = await Promise.all(
         dispatchQueries.map((q) =>
@@ -519,7 +523,8 @@ export class CoreSearchProvider implements SearchProvider {
         fused.length <= LOW_RECALL_THRESHOLD
       ) {
         const rewrite = expandQuery(queries[0]);
-        if (rewrite && rewrite.trim() !== queries[0].trim()) {
+        // No retry once the deadline leaves too little for an engine to answer.
+        if (rewrite && rewrite.trim() !== queries[0].trim() && engineDeadlineAt - Date.now() >= MIN_WAVE_MS) {
           log.debug('low-recall expansion firing', {
             original: queries[0],
             rewrite,
@@ -539,6 +544,7 @@ export class CoreSearchProvider implements SearchProvider {
             timeRange: input.time_range,
             exactMatch: input.exact_match,
             engineFilter: input.search_engines,
+            deadlineAt: engineDeadlineAt,
           });
           // RRF-merge the retry results on top of the initial dispatch so
           // we keep ranking signal from both passes.
@@ -586,7 +592,8 @@ export class CoreSearchProvider implements SearchProvider {
       for (const d of dispatches) {
         for (const o of d.outcomes ?? []) {
           const existing = telemetryByEngine.get(o.engine);
-          const outcome: EngineTelemetry['outcome'] = o.skipped
+          const skipped = o.skipped || o.notAwaited;
+          const outcome: EngineTelemetry['outcome'] = skipped
             ? 'skipped'
             : o.ok
               ? 'ok'
@@ -599,9 +606,17 @@ export class CoreSearchProvider implements SearchProvider {
             existing.latency_ms += o.latencyMs;
             existing.result_count += o.results.length;
             existing.dedup_kept += kept;
+            // A query that stopped waiting for this engine says nothing about
+            // it: any real attempt from another query decides the row.
+            if (o.notAwaited) continue;
+            if (existing.reason === 'not_needed') {
+              existing.outcome = outcome;
+              delete existing.reason;
+              delete existing.error;
+            }
             if (outcome !== 'ok' && existing.outcome === 'ok') existing.outcome = outcome;
             if (o.error && !existing.error) existing.error = o.error;
-            if (o.skipped && !existing.reason) existing.reason = skipReason(o);
+            if (skipped && !existing.reason) existing.reason = skipReason(o);
             if (o.cooldownRemainingMs !== undefined && existing.cooldown_remaining_ms === undefined) {
               existing.cooldown_remaining_ms = o.cooldownRemainingMs;
             }
@@ -614,7 +629,7 @@ export class CoreSearchProvider implements SearchProvider {
               outcome,
               dedup_kept: kept,
               ...(o.error ? { error: o.error } : {}),
-              ...(o.skipped ? { reason: skipReason(o) } : {}),
+              ...(skipped ? { reason: skipReason(o) } : {}),
               ...(o.cooldownRemainingMs !== undefined
                 ? { cooldown_remaining_ms: o.cooldownRemainingMs }
                 : {}),
@@ -885,11 +900,13 @@ export class CoreSearchProvider implements SearchProvider {
     // Pool health: total = engines dispatched, healthy = engines that returned
     // ≥1 result. Degraded when any didn't contribute OR a dispatch flagged a
     // degrade reason (e.g. starvation re-dispatch). Single "pool degraded to N
-    // engines" surface. Cache hits omit it (no telemetry to source from).
+    // engines" surface. Cache hits omit it (no telemetry to source from). An
+    // engine the search stopped waiting for on agreement is in neither count.
     const enginePool = engineTelemetry
       ? (() => {
-          const total = engineTelemetry.length;
-          const healthy = engineTelemetry.filter((t) => t.result_count > 0).length;
+          const counted = engineTelemetry.filter((t) => t.reason !== 'not_needed');
+          const total = counted.length;
+          const healthy = counted.filter((t) => t.result_count > 0).length;
           const reasons = [...poolReasons];
           const degraded = healthy < total || reasons.length > 0;
           return {
