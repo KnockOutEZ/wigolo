@@ -4,7 +4,8 @@ import { getConfig } from '../config.js';
 import { createLogger } from '../logger.js';
 import { BrowserSelector, type SelectionStrategy } from './browser-selector.js';
 import { executeActions } from './action-executor.js';
-import { abortRejection } from '../util/abort.js';
+import { abortRejection, anySignal } from '../util/abort.js';
+import { isShuttingDown, shutdownSignal } from '../util/shutdown.js';
 import { settlePage, toCompleteness } from './settle.js';
 import { DOM_VERDICT_SOURCE, type DomVerdict } from './hydration-probe.js';
 import type { ContentCompleteness } from '../types.js';
@@ -377,6 +378,7 @@ export class MultiBrowserPool {
     const typePool = this.pools.get(type)!;
     if (typePool.browser) return Promise.resolve(typePool.browser);
     if (this.shutdownCalled) return Promise.reject(new Error('browser pool is shut down'));
+    if (isShuttingDown()) return Promise.reject(shutdownSignal().reason);
     typePool.launching ??= this.startBrowser(type, typePool).finally(() => {
       typePool.launching = null;
     });
@@ -688,6 +690,19 @@ export class MultiBrowserPool {
   }
 
   async fetchWithBrowser(url: string, options: BrowserFetchOptions = {}): Promise<RawFetchResult> {
+    // No browser of any kind (pooled, dedicated stealth, raw-CDP) starts once
+    // the pool is closed. A server shutdown cancels a browser fetch, in flight
+    // or new, through the same signal check as the caller's own deadline.
+    if (this.shutdownCalled) throw new Error('browser pool is shut down');
+    const scope = anySignal(options.signal ? [options.signal, shutdownSignal()] : [shutdownSignal()]);
+    try {
+      return await this.fetchWithBrowserNow(url, { ...options, signal: scope.signal });
+    } finally {
+      scope.cleanup();
+    }
+  }
+
+  private async fetchWithBrowserNow(url: string, options: BrowserFetchOptions): Promise<RawFetchResult> {
     // Bail out immediately if the caller's budget is already exhausted.
     if (options.signal?.aborted) throw options.signal.reason;
 

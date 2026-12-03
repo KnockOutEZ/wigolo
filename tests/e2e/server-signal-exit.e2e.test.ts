@@ -18,6 +18,7 @@ import { describe, it, expect, beforeAll, afterAll, afterEach } from 'vitest';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { cpSync, existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { createServer } from 'node:net';
+import { createServer as createHttpServer, type Server } from 'node:http';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -25,6 +26,7 @@ const projectRoot = join(import.meta.dirname, '..', '..');
 const distDir = join(projectRoot, 'dist');
 const fixture = join(import.meta.dirname, 'fixtures', 'signal-exit-server.mjs');
 const cachedModels = join(homedir(), '.wigolo', 'transformers');
+const cachedEmbedModels = join(homedir(), '.wigolo', 'fastembed');
 
 // A clean stop measures ~20 ms. The limit sits below the 2 s search-engine
 // bootstrap wait in shutdown, whose timer once held the loop open after the
@@ -93,6 +95,128 @@ async function runAndStop(dataDir: string, mode: 'mcp' | 'serve', load: 'rerank'
   });
 }
 
+interface CrawlStopResult extends StopResult {
+  pagesServed: number;
+  /** Page requests that arrived after the stop began. */
+  requestsAfterStop: number;
+  /** Page answers written after the stop to a request the server had not cancelled. */
+  answeredAfterStop: number;
+  crawlAnswered: boolean;
+}
+
+interface EndlessSite {
+  server: Server;
+  port: number;
+  hits: number[];
+  stopAt: number;
+  answeredAfterStop: number;
+}
+
+// An endless local site: every page answers after PAGE_DELAY_MS and links to
+// ten new pages, so a crawl of it is still running when the signal arrives.
+// Local, so the test never sends a crawl's worth of requests to a real site.
+const PAGE_DELAY_MS = 600;
+
+function startEndlessSite(onHit: (hits: number) => void): Promise<EndlessSite> {
+  const site: EndlessSite = { server: undefined as unknown as Server, port: 0, hits: [], stopAt: 0, answeredAfterStop: 0 };
+  site.server = createHttpServer((req, res) => {
+    const m = /^\/p\/(\d+)$/.exec(req.url ?? '');
+    if (!m) {
+      res.writeHead(404).end();
+      return;
+    }
+    site.hits.push(Date.now());
+    const n = Number(m[1]);
+    const links = Array.from({ length: 10 }, (_, i) => `<li><a href="/p/${n * 10 + i + 1}">page ${n * 10 + i + 1}</a></li>`).join('');
+    setTimeout(() => {
+      // A cancelled fetch has closed its connection by now.
+      if (req.destroyed || res.destroyed) return;
+      if (site.stopAt) site.answeredAfterStop++;
+      res.writeHead(200, { 'content-type': 'text/html' });
+      res.end(`<html><head><title>Page ${n}</title></head><body><main><h1>Page ${n}</h1>`
+        + `<p>${'This page is part of a long local crawl used by the shutdown test. '.repeat(20)}</p>`
+        + `<ul>${links}</ul></main></body></html>`);
+    }, PAGE_DELAY_MS);
+    onHit(site.hits.length);
+  });
+  return new Promise((resolve) => {
+    site.server.listen(0, '127.0.0.1', () => {
+      const addr = site.server.address();
+      site.port = typeof addr === 'object' && addr ? addr.port : 0;
+      resolve(site);
+    });
+  });
+}
+
+/**
+ * MCP over stdio: start a long crawl, and send SIGTERM the moment its third
+ * page request arrives, so a request is in flight when the stop begins.
+ */
+async function crawlAndStop(dataDir: string): Promise<CrawlStopResult> {
+  let child: ChildProcess | undefined;
+  let signalledAt = 0;
+  const site = await startEndlessSite((hits) => {
+    if (hits === 3 && child && !signalledAt) {
+      signalledAt = Date.now();
+      site.stopAt = signalledAt;
+      child.kill('SIGTERM');
+    }
+  });
+  try {
+    return await new Promise((resolve, reject) => {
+      const proc = spawn(process.execPath, [fixture, distDir, 'mcp', '0', 'crawl'], {
+        env: {
+          ...process.env,
+          WIGOLO_DATA_DIR: dataDir,
+          LOG_LEVEL: 'warn',
+          WIGOLO_FETCH_ALLOW_PRIVATE: 'true',
+        },
+        stdio: ['pipe', 'pipe', 'pipe'],
+      });
+      child = proc;
+      live.add(proc);
+      const send = (msg: object) => proc.stdin.write(`${JSON.stringify(msg)}\n`);
+      let stderr = '';
+      let stdout = '';
+      let ranked: string[] = [];
+      let crawlSent = false;
+      proc.stdout.on('data', (chunk: Buffer) => { stdout += chunk.toString(); });
+      proc.stderr.on('data', (chunk: Buffer) => {
+        stderr += chunk.toString();
+        const ready = /READY (\[.*\])/.exec(stderr);
+        if (ready && !crawlSent) {
+          crawlSent = true;
+          ranked = JSON.parse(ready[1]) as string[];
+          send({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'signal-exit-test', version: '0' } } });
+          send({ jsonrpc: '2.0', method: 'notifications/initialized' });
+          send({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'crawl', arguments: { url: `http://127.0.0.1:${site.port}/p/0`, strategy: 'bfs', max_pages: 500, max_depth: 6 } } });
+        }
+      });
+      proc.on('error', reject);
+      proc.on('close', (code, signal) => {
+        live.delete(proc);
+        resolve({
+          code,
+          signal,
+          stopMs: signalledAt ? Date.now() - signalledAt : -1,
+          ranked,
+          drained: stderr.includes('DRAINED'),
+          stderr,
+          pagesServed: site.hits.length,
+          requestsAfterStop: signalledAt ? site.hits.filter((t) => t > signalledAt).length : -1,
+          answeredAfterStop: site.answeredAfterStop,
+          crawlAnswered: /"id":2\b/.test(stdout),
+        });
+      });
+    });
+  } finally {
+    // Let a pending page timer fire so an uncancelled request is counted.
+    await new Promise((r) => setTimeout(r, PAGE_DELAY_MS + 100));
+    site.server.closeAllConnections();
+    await new Promise((r) => site.server.close(r));
+  }
+}
+
 describe('server stop on SIGTERM (E2E)', () => {
   let dataDir: string;
 
@@ -102,6 +226,7 @@ describe('server stop on SIGTERM (E2E)', () => {
     }
     dataDir = mkdtempSync(join(tmpdir(), 'wigolo-signal-exit-'));
     if (existsSync(cachedModels)) cpSync(cachedModels, join(dataDir, 'transformers'), { recursive: true });
+    if (existsSync(cachedEmbedModels)) cpSync(cachedEmbedModels, join(dataDir, 'fastembed'), { recursive: true });
   });
 
   afterEach(() => {
@@ -120,6 +245,25 @@ describe('server stop on SIGTERM (E2E)', () => {
     expect(r.stopMs).toBeLessThan(EXIT_LIMIT_MS);
     expect(r.stderr).not.toContain('mutex lock failed');
   }
+
+  // A crawl still running at stop time used to keep fetching for the whole 10 s
+  // grace against a closed database, then the forced exit aborted. Now the stop
+  // cancels it: the crawl answers with what it has, and the process drains.
+  it('mcp: a long crawl in flight is cancelled; exits 0 well inside the grace, no requests after the stop', async () => {
+    const r = await crawlAndStop(dataDir);
+    expect(r.ranked, r.stderr).toEqual(['on-topic', 'off-topic']);
+    expect(r.pagesServed).toBeGreaterThanOrEqual(3);
+    expect(r.signal, r.stderr).toBeNull();
+    expect(r.code, r.stderr).toBe(0);
+    expect(r.stopMs).toBeGreaterThanOrEqual(0);
+    expect(r.stopMs, r.stderr.slice(-6000)).toBeLessThan(3000);
+    expect(r.requestsAfterStop).toBe(0);
+    expect(r.answeredAfterStop).toBe(0);
+    expect(r.crawlAnswered, r.stderr).toBe(true);
+    expect(r.stderr).not.toContain('Database not initialized');
+    expect(r.stderr).not.toContain('mutex lock failed');
+    expect(r.drained, r.stderr).toBe(true);
+  }, 180_000);
 
   for (const mode of ['mcp', 'serve'] as const) {
     it(`${mode}: after a reranker inference, exits 0 by draining`, async () => {

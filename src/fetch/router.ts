@@ -46,6 +46,7 @@ import { classifyChallenge } from './challenge-classify.js';
 import { BrowserAcquirer, BROWSER_INSTALLING_NOTE, BROWSER_UNAVAILABLE_ERROR } from './browser-acquire.js';
 import { BrowserLaunchError, BROWSER_ENGINE_UNAVAILABLE, PLAYWRIGHT_NOT_INSTALLED } from './machine-failure.js';
 import { anySignal } from '../util/abort.js';
+import { throwIfShuttingDown } from '../util/shutdown.js';
 import { guardFetchUrl, guardResolvedHost } from '../watch/ssrf.js';
 import {
   isRedditUrl,
@@ -970,6 +971,9 @@ export class SmartRouter {
     url: string,
     options: RouterFetchOptions = {},
   ): Promise<RawFetchResult | StageError> {
+    // A server shutdown refuses new fetches. The fetch tiers cancel the ones
+    // in flight themselves, so the caller's signal is passed on unchanged.
+    throwIfShuttingDown();
     const { renderJs = 'auto', useAuth = false, headers, screenshot, actions, mode, conditionalHeaders, signal } = options;
     const config = getConfig();
     const logger = createLogger('fetch');

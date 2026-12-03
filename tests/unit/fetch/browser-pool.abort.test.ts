@@ -64,6 +64,7 @@ vi.mock('playwright', () => {
 });
 
 import { MultiBrowserPool } from '../../../src/fetch/browser-pool.js';
+import { beginShutdown, _resetShutdownForTest } from '../../../src/util/shutdown.js';
 
 describe('browser-pool abort signal handling', () => {
   beforeEach(() => {
@@ -77,6 +78,24 @@ describe('browser-pool abort signal handling', () => {
   });
   afterEach(() => {
     resetConfig();
+  });
+
+  // WHY: a browser fetch still running when the server stops must end at once,
+  // even when its caller passed no signal, so the shutdown is not held open by
+  // a navigation that will never finish.
+  it('a server shutdown closes the page mid-goto, like the caller signal does', async () => {
+    const pool = new MultiBrowserPool();
+    const fetching = pool.fetchWithBrowser('https://example.com');
+    fetching.catch(() => {});
+    await vi.waitFor(() => expect(_pageRef).not.toBeNull());
+    try {
+      beginShutdown();
+      await expect(fetching).rejects.toMatchObject({ name: 'AbortError' });
+      expect(state.pageCloseCalls).toBeGreaterThanOrEqual(1);
+    } finally {
+      _resetShutdownForTest();
+      await pool.shutdown();
+    }
   });
 
   it('closes the page (only) when the signal aborts mid-goto, freeing the slot', async () => {

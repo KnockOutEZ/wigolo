@@ -1,6 +1,7 @@
 import { getConfig } from '../config.js';
 import { createLogger } from '../logger.js';
 import { anySignal } from '../util/abort.js';
+import { shutdownSignal } from '../util/shutdown.js';
 import { guardFetchUrl, guardResolvedHost } from '../watch/ssrf.js';
 import { createPinnedAgent } from './pinned-dispatcher.js';
 import { shouldProxyHop } from './proxy-dispatcher.js';
@@ -93,6 +94,16 @@ function sleep(ms: number, signal?: AbortSignal): Promise<void> {
 }
 
 export async function httpFetch(url: string, options: HttpFetchOptions = {}): Promise<HttpFetchResult> {
+  // A server shutdown cancels every request, including retries and redirects.
+  const scope = anySignal(options.signal ? [options.signal, shutdownSignal()] : [shutdownSignal()]);
+  try {
+    return await fetchWithRetries(url, { ...options, signal: scope.signal });
+  } finally {
+    scope.cleanup();
+  }
+}
+
+async function fetchWithRetries(url: string, options: HttpFetchOptions): Promise<HttpFetchResult> {
   const config = getConfig();
   const logger = createLogger('fetch');
   const maxRetries = config.fetchMaxRetries;

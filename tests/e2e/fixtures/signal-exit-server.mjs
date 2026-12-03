@@ -1,7 +1,10 @@
 // Starts a real wigolo server from the built dist, then prints READY and waits
 // for a signal.
-//   node signal-exit-server.mjs <distDir> mcp|serve <port> rerank|busy
+//   node signal-exit-server.mjs <distDir> mcp|serve <port> rerank|crawl|busy
 // rerank: run one reranker inference in this process first.
+// crawl:  as rerank, and load the embedding model too, as a warm server has it:
+//         crawled pages are embedded in the background, and a first-run model
+//         download started there would hold the stop open on its own.
 // busy:   load no model, and keep a timer running, standing in for work still in
 //         flight at stop time (a first-run model download).
 // DRAINED is printed only when the process ends by an event-loop drain:
@@ -23,7 +26,7 @@ if (mode === 'mcp') {
 }
 
 let ready = [];
-if (load === 'rerank') {
+if (load === 'rerank' || load === 'crawl') {
   const { getRerankProvider } = await importDist('providers/rerank-provider.js');
   const reranker = await getRerankProvider();
   const scored = await reranker.rerank('how does the node.js event loop work', [
@@ -31,6 +34,10 @@ if (load === 'rerank') {
     { id: 'off-topic', text: 'Bananas are a good source of potassium.' },
   ]);
   ready = scored.map((s) => s.id);
+  if (load === 'crawl') {
+    const { getEmbeddingService } = await importDist('embedding/embed.js');
+    await getEmbeddingService().ensureProviderReady();
+  }
 } else {
   setInterval(() => {}, 1000);
 }

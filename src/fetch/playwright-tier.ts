@@ -1,7 +1,8 @@
 import { chromium, type Browser, type BrowserContext } from 'playwright';
 import { existsSync } from 'node:fs';
 import { createLogger } from '../logger.js';
-import { abortRejection } from '../util/abort.js';
+import { abortRejection, anySignal } from '../util/abort.js';
+import { isShuttingDown, shutdownSignal, throwIfShuttingDown } from '../util/shutdown.js';
 import { settlePage, POST_GOTO_CAP_MS } from './settle.js';
 import type { ContentCompleteness } from '../types.js';
 import { BrowserLaunchError, PLAYWRIGHT_NOT_INSTALLED } from './machine-failure.js';
@@ -35,6 +36,8 @@ let _ctx: BrowserContext | null = null;
 let _launching: Promise<{ browser: Browser; context: BrowserContext }> | null = null;
 
 export async function getDaemonBrowser(): Promise<{ browser: Browser; context: BrowserContext }> {
+  // A server shutdown never starts the shared browser again.
+  throwIfShuttingDown();
   if (_browser && _ctx) return { browser: _browser, context: _ctx };
   if (_launching) return _launching;
   _launching = (async () => {
@@ -48,6 +51,10 @@ export async function getDaemonBrowser(): Promise<{ browser: Browser; context: B
       const browser = await chromium.launch({ headless: true }).catch((err: unknown) => {
         throw new BrowserLaunchError(err);
       });
+      if (isShuttingDown()) {
+        await browser.close().catch(() => {});
+        throwIfShuttingDown();
+      }
       const context = await browser.newContext();
       _browser = browser;
       _ctx = context;
@@ -61,12 +68,23 @@ export async function getDaemonBrowser(): Promise<{ browser: Browser; context: B
 }
 
 export async function closeDaemonBrowser(): Promise<void> {
-  _launching = null;
+  // A launch still in flight must finish first, or its browser outlives the close.
+  if (_launching) await _launching.catch(() => {});
   if (_ctx) { await _ctx.close(); _ctx = null; }
   if (_browser) { await _browser.close(); _browser = null; }
 }
 
 export async function fetchWithPlaywright(url: string, opts: { timeoutMs?: number; signal?: AbortSignal } = {}): Promise<{ html: string; text: string; completeness: ContentCompleteness }> {
+  // A server shutdown cancels the page like the caller's own signal does.
+  const scope = anySignal(opts.signal ? [opts.signal, shutdownSignal()] : [shutdownSignal()]);
+  try {
+    return await fetchPage(url, { ...opts, signal: scope.signal });
+  } finally {
+    scope.cleanup();
+  }
+}
+
+async function fetchPage(url: string, opts: { timeoutMs?: number; signal?: AbortSignal }): Promise<{ html: string; text: string; completeness: ContentCompleteness }> {
   // Bail out immediately if the caller's budget is already exhausted.
   if (opts.signal?.aborted) throw opts.signal.reason;
 
