@@ -27,6 +27,11 @@ const log = createLogger('reranker');
 type Tokenizer = Awaited<ReturnType<typeof AutoTokenizer.from_pretrained>>;
 type Model = Awaited<ReturnType<typeof AutoModelForSequenceClassification.from_pretrained>>;
 
+// Pairs per model forward pass. Peak memory grows with this (measured on a
+// 977-passage page: 8 -> 0.63 GB, 32 -> 0.95 GB, all at once -> killed past
+// 3.8 GB) while throughput stays flat, so the batch is kept small.
+export const RERANK_BATCH_SIZE = 8;
+
 interface LogitsTensor {
   data: ArrayLike<number>;
   dims: number[];
@@ -105,9 +110,26 @@ export class TransformersRerankProvider implements RerankProvider {
 
     const { tokenizer, model } = await this.load();
 
-    // Build batch: query repeated against each document.
-    const queries = candidates.map(() => query);
-    const docs = candidates.map((c) => c.text);
+    // Each pair is scored independently, so slicing the forward pass does not
+    // change any score; it caps model memory at one batch instead of the
+    // whole candidate list (a long page yields 1,000+ passages).
+    const scored: RerankResult[] = [];
+    for (let start = 0; start < candidates.length; start += RERANK_BATCH_SIZE) {
+      const batch = candidates.slice(start, start + RERANK_BATCH_SIZE);
+      const scores = await this.scoreBatch(tokenizer, model, query, batch.map((c) => c.text));
+      batch.forEach((c, i) => scored.push({ id: c.id, score: scores[i] }));
+    }
+
+    return scored.sort((a, b) => b.score - a.score).slice(0, topK);
+  }
+
+  private async scoreBatch(
+    tokenizer: Tokenizer,
+    model: Model,
+    query: string,
+    docs: string[],
+  ): Promise<number[]> {
+    const queries = docs.map(() => query);
 
     // Without `max_length` the tokenizer pads to the longest pair and truncates
     // at the model's own limit (512). With `max_length` it pads every pair to
@@ -126,13 +148,7 @@ export class TransformersRerankProvider implements RerankProvider {
     // value as the relevance score.
     const stride = logits.dims.length >= 2 ? logits.dims[1] : 1;
     const data = logits.data;
-
-    const scored: RerankResult[] = candidates.map((c, i) => ({
-      id: c.id,
-      score: Number(data[i * stride]),
-    }));
-
-    return scored.sort((a, b) => b.score - a.score).slice(0, topK);
+    return docs.map((_, i) => Number(data[i * stride]));
   }
 
   // Release the underlying ONNX session before process exit. Without this,
