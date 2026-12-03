@@ -103,17 +103,17 @@ export const MIN_WAVE_MS = 1_000;
 /** Once engines from two index families return on-topic sets, stragglers get
  * this long before the wave stops waiting for them. */
 export const AGREEMENT_GRACE_MS = 300;
+/** Reserve engines start once the first engines have had this long without
+ * agreeing. Healthy engines settle in under a second. */
+export const RESERVE_HEDGE_MS = 1_500;
 // A non-general vertical returning fewer than this after fusion is starved:
 // its engine pool is too thin for the query. We backfill from the general
 // pool rather than shipping a near-empty set.
 const STARVATION_FLOOR = 3;
-// Burst-load pool-collapse floor: when fewer than HALF of the DISPATCHED
-// primary engines returned results (rounded up), the pool has degraded under
-// burst — breakers tripped mid-burst, or engines returned empty on this query
-// class. Below this floor the orchestrator runs ONE recovery wave that
-// retries any breaker-open primary engine so the pool can recover WITHIN the
-// burst instead of waiting out the full cooldown. Half is the natural collapse signal: a
-// 5-engine pool down to 2 healthy is limping, down to 1 is collapsed.
+// Pool-collapse floor: when fewer than HALF of the dispatched engines returned
+// results (rounded up), the pool has collapsed — engines resting, refused, or
+// empty on this query class. Half is the natural collapse signal: a 5-engine
+// pool down to 2 healthy is limping, down to 1 is collapsed.
 function poolHealthFloor(dispatchedCount: number): number {
   return Math.ceil(dispatchedCount / 2);
 }
@@ -455,10 +455,12 @@ export async function runV1Search(
   // Fall back to the default roster ONLY when the filter matches no configured
   // engine anywhere (caller typo or unknown engine name).
   const engineAllowlist = normaliseEngineList(input.engineFilter);
+  let named = false;
   if (engineAllowlist && engineAllowlist.length > 0) {
     const allowlisted = applyEngineAllowlist(allEntries, engineAllowlist);
     if (allowlisted.length > 0) {
       entries = allowlisted;
+      named = true;
     } else if (isEngineFilterRecognisedAnywhere(engineAllowlist)) {
       log.warn(
         'engineFilter matches configured engines in other verticals but none here — dispatching nothing to keep the selection restricted',
@@ -515,7 +517,7 @@ export async function runV1Search(
   // Every dispatch wave waits at most the pool budget and never past the call
   // deadline; a chronically-tripped engine gets the tighter budget. A wave also
   // stops waiting once two independent engines agree (plus a short grace).
-  const runOptions = (): RunEnginesOptions => ({
+  const runOptions = (reserves: EngineEntry[] = []): RunEnginesOptions => ({
     softDeadlineMs: Math.min(ENGINE_POOL_SOFT_DEADLINE_MS, timeLeft()),
     chronicSoftDeadlineMs: ENGINE_POOL_CHRONIC_SOFT_DEADLINE_MS,
     enough: (settled) => {
@@ -523,6 +525,8 @@ export async function runV1Search(
       return keptCount(kept) >= requestedMax && independentAgreement(query, kept);
     },
     graceMs: AGREEMENT_GRACE_MS,
+    reserves,
+    hedgeMs: RESERVE_HEDGE_MS,
   });
   const waveFits = () => timeLeft() >= MIN_WAVE_MS;
 
@@ -537,9 +541,15 @@ export async function runV1Search(
   // so engines that honour it narrow at the source; applyDomainFilters below is
   // still the hard post-filter safety net.
   const primaryDispatchQuery = engineQuery + siteScopeSuffix(input.includeDomains);
-  const runGuarded = async (waveEntries: EngineEntry[], waveQuery: string) =>
-    guardOffQuery(query, await runEnginesParallel(waveEntries, waveQuery, options, runOptions()));
-  const outcomes = await runGuarded(entries, primaryDispatchQuery);
+  const runGuarded = async (waveEntries: EngineEntry[], waveQuery: string, reserves?: EngineEntry[]) =>
+    guardOffQuery(query, await runEnginesParallel(waveEntries, waveQuery, options, runOptions(reserves)));
+  // Reserves wait out the start of the first dispatch and join it only when
+  // its engines are slow or failing. An engine the caller named runs at once.
+  const reserveEntries = named ? [] : entries.filter((e) => e.reserve);
+  entries = entries.filter((e) => !reserveEntries.includes(e));
+  const outcomes = await runGuarded(entries, primaryDispatchQuery, reserveEntries);
+  // Started reserves' outcomes follow the first engines' in roster order.
+  const dispatchedEntries = [...entries, ...reserveEntries.slice(0, outcomes.length - entries.length)];
 
   const wantsRecency =
     vertical === 'news' || hasDateBound || hasTemporalIntent(query);
@@ -693,7 +703,7 @@ export async function runV1Search(
   // Accumulate outcomes + their aligned entries across dispatch waves so the
   // score map fuses every wave per-result rather than concatenating.
   const allOutcomes: EngineOutcome[] = [...outcomes];
-  const wavedEntries: EngineEntry[] = [...entries];
+  const wavedEntries: EngineEntry[] = [...dispatchedEntries];
 
   // Dispatch-level domain scoping starves the on-domain set (site: narrows
   // recall). When the primary wave used a site-scoped query and the post-filter
@@ -736,60 +746,9 @@ export async function runV1Search(
 
   let poolDegraded: EnginePoolHealth | undefined;
 
-  // Degraded-dispatch recovery wave (burst-load resilience). When the primary
-  // wave leaves fewer than half the DISPATCHED primary engines healthy — the
-  // burst-collapse signal — run ONE recovery wave that retries any primary
-  // engine whose breaker tripped mid-burst (recorded as skipped). This
-  // lets the pool recover within the burst rather than being hostage to a full
-  // breaker cooldown. Gated PER-DISPATCH on the observed healthy count of THIS
-  // wave (never a query-wide boolean, never an engine name); a healthy pool
-  // never enters here so good results are never re-dispatched away. Runs once
-  // per dispatch (guarded by `_isFallback` staying false on this path — the
-  // recovery wave itself does not recurse). Skipped for empty verticals, which
-  // the query-wide degraded fallback handles.
   const primaryHealthy = outcomes.filter((o) => o.ok && o.results.length > 0).length;
   // Engines left in flight after an agreement are not part of the pool's health.
   const primaryCounted = outcomes.filter((o) => !o.notAwaited).length;
-  // A paced skip is not a breaker trip: asking that engine again would only
-  // send the request later than this search's time budget allows.
-  const skippedPrimary = new Set(
-    outcomes.filter((o) => o.skipped && !o.paced).map((o) => o.engine),
-  );
-  const recoveryEntries = entries.filter((e) => skippedPrimary.has(e.engine.name));
-  if (
-    primaryCounted > 0 &&
-    primaryHealthy < poolHealthFloor(primaryCounted) &&
-    recoveryEntries.length > 0 &&
-    waveFits()
-  ) {
-    log.info('pool degraded below floor, running recovery wave', {
-      vertical,
-      primaryHealthy,
-      dispatched: outcomes.length,
-      recoveryEngines: recoveryEntries.map((e) => e.engine.name),
-    });
-    const recoveryOutcomes = await runGuarded(recoveryEntries, primaryDispatchQuery);
-    allOutcomes.push(...recoveryOutcomes);
-    wavedEntries.push(...recoveryEntries);
-    merged = scoreOutcomes(allOutcomes, wavedEntries);
-    merged = applyDomainFilters(merged, input.includeDomains, input.excludeDomains);
-    merged = applyFreshnessWindow(merged, effectiveFromDate, effectiveToDate);
-    if (exactPhrase) {
-      merged = merged.filter((r) => {
-        const key = canonKey(r.url);
-        if (urlExactMatchHit.has(key)) return true;
-        const hay = `${r.title} ${r.snippet}`.toLowerCase();
-        return hay.includes(exactPhrase);
-      });
-    }
-    const healthy = allOutcomes.filter((o) => o.ok && o.results.length > 0).length;
-    poolDegraded = {
-      healthy,
-      total: allOutcomes.filter((o) => !o.notAwaited).length,
-      degraded: true,
-      reasons: ['degraded_recovery'],
-    };
-  }
 
   // Per-result starvation re-dispatch: a non-general/non-images vertical that
   // fused fewer than STARVATION_FLOOR (and below the requested max) has a pool

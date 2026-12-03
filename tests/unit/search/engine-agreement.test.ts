@@ -351,19 +351,17 @@ describe('runV1Search early return on agreement', () => {
       expect(out.pool_degraded).toMatchObject({ healthy: 2, total: 5, reasons: ['pool_collapsed'] });
     });
 
-    it('after a recovery wave', async () => {
+    it('with resting engines, each asked and counted once', async () => {
+      const rested = [resting('resting-a'), resting('resting-b'), resting('resting-c')];
       verticalState.general = [
         entry('bing', onTopic('bing', 'a.example'), 200),
         entry('wikipedia', onTopic('wikipedia', 'b.example'), 300),
-        resting('resting-a'),
-        resting('resting-b'),
-        resting('resting-c'),
+        ...rested,
         hanging('slow-own-index'),
       ];
       const { out } = await timed(runV1Search({ query: QUERY }));
-      // 5 counted in the first wave plus the 3 resting engines asked again.
-      expect(out.pool_degraded).toMatchObject({ healthy: 2, total: 8 });
-      expect(out.pool_degraded?.reasons).toContain('degraded_recovery');
+      expect(out.pool_degraded).toMatchObject({ healthy: 2, total: 5, reasons: ['pool_collapsed'] });
+      for (const r of rested) expect(r.engine.search).toHaveBeenCalledTimes(1);
     });
   });
 
@@ -572,19 +570,6 @@ describe('runV1Search hard deadline', () => {
     expect(bing.engine.search).not.toHaveBeenCalled();
     expect(elapsed).toBeLessThan(100);
     expect(out.degraded).toBe(true);
-  });
-
-  it('starts no recovery wave with too little time left to answer', async () => {
-    const tripped = {
-      engine: {
-        name: 'bing',
-        search: vi.fn(async () => onTopic('bing', 'a.example')).mockRejectedValueOnce(new BreakerOpenError('bing', 1_000)),
-      },
-      quality: 'medium' as const,
-    };
-    verticalState.general = [tripped, hanging('wikipedia')];
-    await timed(runV1Search({ query: QUERY, deadlineAt: Date.now() + 4_000 }));
-    expect(tripped.engine.search).toHaveBeenCalledTimes(1);
   });
 
   it('starts no starvation backfill with too little time left to answer', async () => {

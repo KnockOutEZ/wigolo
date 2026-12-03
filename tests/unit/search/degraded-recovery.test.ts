@@ -1,9 +1,7 @@
-// Degraded-dispatch recovery wave and opt-in engines.
+// Degraded pools and opt-in engines.
 //
-// WHY: when the PRIMARY dispatch wave leaves the pool degraded below a floor
-// (healthy engines < half the roster), the orchestrator runs ONE recovery wave
-// that retries primary engines whose breaker was open (skipped) — recovery
-// happens WITHIN the burst instead of waiting out the full cooldown.
+// WHY: a pool with fewer than half its engines returning results is flagged
+// (pool_collapsed / thin_pool) so callers and the junk-floor gates can act.
 //
 // Opt-in engines (an engine that refuses most keyless calls) must never join
 // a default search: not in the primary wave and not in any retry wave. The
@@ -66,7 +64,7 @@ vi.mock('../../../src/search/core/verticals/images.js', () => ({
 }));
 
 const { runV1Search } = await import('../../../src/search/core/orchestrator.js');
-const { _resetBreakersForTest, BreakerOpenError } = await import('../../../src/search/core/engine-base.js');
+const { _resetBreakersForTest } = await import('../../../src/search/core/engine-base.js');
 
 function makeResult(engineName: string, url: string): RawSearchResult {
   return { title: `T ${url}`, url, snippet: 'S', relevance_score: 1, engine: engineName };
@@ -93,15 +91,8 @@ function optInEntry(name: string, results: RawSearchResult[]): EngineEntry {
   return { engine: { name, search: spy }, quality: 'low', secondary: true, optIn: true };
 }
 
-// Breaker open on the first (primary) call, healthy on the retry.
-function trippedThenHealthyEntry(name: string, results: RawSearchResult[]): EngineEntry {
-  const search = vi
-    .fn(async (_q: string, _o?: SearchEngineOptions) => results)
-    .mockRejectedValueOnce(new BreakerOpenError(name, 1000));
-  return { engine: { name, search }, quality: 'medium' };
-}
 
-describe('degraded-dispatch recovery wave', () => {
+describe('degraded pools and opt-in engines', () => {
   beforeEach(() => {
     verticalState.general = [];
     verticalState.news = [];
@@ -109,8 +100,7 @@ describe('degraded-dispatch recovery wave', () => {
   });
 
   it('does NOT dispatch an opt-in engine in the primary wave when the pool is healthy', async () => {
-    // NEGATIVE / must-not-fire: a healthy pool (>= half the roster returning
-    // results) must never trigger recovery, and the opt-in engine's search()
+    // NEGATIVE / must-not-fire: on a healthy pool the opt-in engine's search()
     // is never called.
     const bing = healthyEntry('bing', [
       makeResult('bing', 'https://a.com/1'),
@@ -150,23 +140,6 @@ describe('degraded-dispatch recovery wave', () => {
     expect(marginalia.engine.search).not.toHaveBeenCalled();
     expect(out.outcomes.map((o) => o.engine)).not.toContain('mojeek');
     expect(out.outcomes.map((o) => o.engine)).not.toContain('marginalia');
-  });
-
-  it('recovers a collapsed pool within the burst by retrying a breaker-skipped engine, not an opt-in one', async () => {
-    // Primary: bing healthy, ddg skipped (breaker open), wikipedia empty —
-    // 1 of 3 healthy, below the floor. The recovery wave retries ddg only.
-    const bing = healthyEntry('bing', [makeResult('bing', 'https://one.com/1')]);
-    const ddg = trippedThenHealthyEntry('ddg', [makeResult('ddg', 'https://two.com/1')]);
-    const wikiEmpty = emptyEntry('wikipedia');
-    const mojeek = optInEntry('mojeek', [makeResult('mojeek', 'https://mojeek.com/1')]);
-    verticalState.general = [bing, ddg, wikiEmpty, mojeek];
-
-    const out = await runV1Search({ query: 'burst recovery', maxResults: 10 });
-
-    expect(ddg.engine.search).toHaveBeenCalledTimes(2);
-    expect(mojeek.engine.search).not.toHaveBeenCalled();
-    expect(out.pool_degraded?.reasons).toContain('degraded_recovery');
-    expect(out.results.some((r) => r.url === 'https://two.com/1')).toBe(true);
   });
 
   it('never dispatches an opt-in engine in the domain backfill wave', async () => {
@@ -330,8 +303,8 @@ describe('degraded-dispatch recovery wave', () => {
 
   it('does NOT re-dispatch good results away when the primary pool is healthy but thin on count', async () => {
     // NEGATIVE: two of two primary engines return results (healthy = 2/2 =
-    // 100%). Even though max_results is high, the pool is NOT degraded, so no
-    // recovery wave — the opt-in engine stays dark and the good results stand.
+    // 100%). Even though max_results is high, the pool is NOT degraded: the
+    // opt-in engine stays dark and the good results stand.
     const bing = healthyEntry('bing', [makeResult('bing', 'https://good.com/1')]);
     const ddg = healthyEntry('ddg', [makeResult('ddg', 'https://good.com/2')]);
     const probe = optInEntry('mojeek', [makeResult('mojeek', 'https://noise.com/1')]);

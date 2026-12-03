@@ -66,6 +66,10 @@ export interface EngineEntry {
    * default dispatch only adds latency. Generic — the dispatch logic never
    * inspects an engine name; the roster decides via this flag. */
   optIn?: boolean;
+  /** When true, a default search holds the engine back from its first dispatch
+   * and starts it only when the first engines are slow or failing (see
+   * {@link RunEnginesOptions.reserves}). Naming it in search_engines runs it at once. */
+  reserve?: boolean;
 }
 
 export interface EngineOutcome {
@@ -116,6 +120,12 @@ export interface RunEnginesOptions {
    * as `notAwaited` and stops waiting for them. */
   enough?: (settled: readonly EngineOutcome[]) => boolean;
   graceMs?: number;
+  /** Engines held back from the first dispatch. They all start, once, when the
+   * first engines are slow (`hedgeMs` passed and `enough` has not held) or
+   * failing (fewer than half of them can still return results), and never once
+   * `enough` holds. They get only what is left of the soft deadline. */
+  reserves?: EngineEntry[];
+  hedgeMs?: number;
 }
 
 export interface BreakerConfig {
@@ -515,16 +525,18 @@ export async function runEnginesParallel(
     }
   };
 
-  const promises = entries.map((entry): Promise<EngineOutcome> => {
+  // `poolLeftMs` is what is left of the soft deadline when the engine starts:
+  // all of it for the first engines, the rest of it for a reserve.
+  const launch = (entry: EngineEntry, poolLeftMs: number | undefined): Promise<EngineOutcome> => {
     const name = entry.engine.name;
     const start = Date.now();
     // A chronically-unhealthy engine gets the tighter budget; everyone else
     // gets the full pool deadline. Data-driven — no engine name is inspected.
     const budget =
-      softDeadlineMs && softDeadlineMs > 0
+      poolLeftMs !== undefined
         ? chronicSoftDeadlineMs !== undefined && isEngineChronicallyUnhealthy(name)
-          ? Math.min(chronicSoftDeadlineMs, softDeadlineMs)
-          : softDeadlineMs
+          ? Math.min(chronicSoftDeadlineMs, poolLeftMs)
+          : poolLeftMs
         : undefined;
     // A paced request that cannot start early enough to answer inside this
     // engine's budget is skipped.
@@ -538,8 +550,9 @@ export async function runEnginesParallel(
         : { deadlineAt: start + budget - Math.min(ENGINE_PACE_SEND_MARGIN_MS, budget / 2) }),
       ...(stop ? { signal: stop.signal } : {}),
     };
-    const settled = entry.engine
-      .search(query, engineOptions)
+    // A reserve starts from a timer callback, where an engine that throws
+    // before returning its promise would otherwise go uncaught.
+    const settled = new Promise<RawSearchResult[]>((resolve) => resolve(entry.engine.search(query, engineOptions)))
       .then(
         (results): EngineOutcome => ({
           engine: name,
@@ -625,11 +638,49 @@ export async function runEnginesParallel(
           }
         : (r as EngineOutcome);
     });
-  });
+  };
+
+  const poolStart = Date.now();
+  const fullBudget = softDeadlineMs && softDeadlineMs > 0 ? softDeadlineMs : undefined;
+
+  const reserves = runOptions?.reserves ?? [];
+  const reservePromises: Promise<EngineOutcome>[] = [];
+  let reservesClosed = reserves.length === 0;
+  let hedgeTimer: ReturnType<typeof setTimeout> | undefined;
+  const startReserves = (why: 'slow' | 'failing' | 'no-first'): void => {
+    if (reservesClosed) return;
+    reservesClosed = true;
+    if (cutFired || graceTimer !== undefined) return;
+    const left = fullBudget === undefined ? undefined : fullBudget - (Date.now() - poolStart);
+    if (left !== undefined && left <= 0) return;
+    log.info('starting reserve engines', { why, reserves: reserves.map((r) => r.engine.name), poolLeftMs: left });
+    for (const r of reserves) reservePromises.push(launch(r, left));
+  };
+
+  // Failing: fewer than half the first engines can still return results.
+  const needed = Math.ceil(entries.length / 2);
+  let failed = 0;
+  const promises = entries.map((entry) =>
+    launch(entry, fullBudget).then((o) => {
+      if (!o.ok || o.results.length === 0) {
+        failed++;
+        if (entries.length - failed < needed) startReserves('failing');
+      }
+      return o;
+    }),
+  );
+  if (entries.length === 0) startReserves('no-first');
+  else if (!reservesClosed && runOptions?.hedgeMs !== undefined) {
+    hedgeTimer = setTimeout(() => startReserves('slow'), Math.max(0, runOptions.hedgeMs));
+  }
 
   try {
-    return await Promise.all(promises);
+    const outcomes = await Promise.all(promises);
+    // Every first engine is in, so nothing starts reserves from here on.
+    // Started reserves follow the first engines, in roster order.
+    return reservePromises.length === 0 ? outcomes : [...outcomes, ...(await Promise.all(reservePromises))];
   } finally {
     clearTimeout(graceTimer);
+    clearTimeout(hedgeTimer);
   }
 }

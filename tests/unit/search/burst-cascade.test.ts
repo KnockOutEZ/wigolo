@@ -1,19 +1,13 @@
-// Burst-load engine-pool resilience: failure-class breaker cooldowns +
-// degraded-dispatch recovery.
+// Burst-load engine-pool resilience: failure-class breaker cooldowns.
 //
 // WHY: round-3 blind benchmark exposed engine-pool collapse under burst.
 // mojeek 403s (reputational, persistent) and marginalia 429s (rate-limit,
 // transient) tripped breakers with IDENTICAL 60s cooldowns that CASCADED
 // across consecutive searches — within a burst the pool degraded to
-// bing-only and result quality cratered. Two independent teeth here:
-//
-//   (c) A 429 that says how long to wait (Retry-After) rests exactly that
-//       long, so it recovers FASTER than a 403 (reputational) block on the
-//       ledger's ladder — keyed on the response, never on an engine name.
-//   (a) When a dispatch wave degrades below the pool floor AND some engines
-//       were skipped (breaker open) or are probe-only, the orchestrator runs
-//       ONE recovery wave that force-probes those engines so recovery happens
-//       WITHIN the burst instead of being hostage to the full cooldown.
+// bing-only and result quality cratered. A 429 that says how long to wait
+// (Retry-After) rests exactly that long, so it recovers FASTER than a 403
+// (reputational) block on the ledger's ladder — keyed on the response, never
+// on an engine name.
 //
 // Deterministic — engines are scripted mocks; no live network.
 
