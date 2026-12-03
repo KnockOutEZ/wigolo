@@ -1,7 +1,7 @@
 import { parseHTML } from 'linkedom';
 import type { SearchEngine, SearchEngineOptions, RawSearchResult } from '../../types.js';
 import { createLogger } from '../../logger.js';
-import { engineHttpError } from '../core/engine-base.js';
+import { engineHttpError, engineText } from '../core/engine-base.js';
 
 const log = createLogger('search');
 
@@ -29,7 +29,7 @@ export class ArxivEngine implements SearchEngine {
     const response = await fetch(url, { signal: AbortSignal.timeout(timeoutMs) });
     if (!response.ok) throw engineHttpError('arXiv', response);
 
-    const xml = await response.text();
+    const xml = await engineText(response);
     const mapped = this.parseAtom(xml);
     return applyDateFilter(mapped, options);
   }

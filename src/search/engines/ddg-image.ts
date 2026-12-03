@@ -1,6 +1,6 @@
 import type { SearchEngine, SearchEngineOptions, RawSearchResult } from '../../types.js';
 import { createLogger } from '../../logger.js';
-import { EngineChallengeError, engineHttpError } from '../core/engine-base.js';
+import { EngineChallengeError, engineHttpError, engineJson, engineText } from '../core/engine-base.js';
 
 const log = createLogger('search');
 
@@ -49,7 +49,7 @@ export class DdgImageEngine implements SearchEngine {
       headers: { 'Accept': 'text/html' },
     });
     if (!bootstrap.ok) throw engineHttpError('DDG image bootstrap', bootstrap);
-    const html = await bootstrap.text();
+    const html = await engineText(bootstrap);
     const vqd = this.extractVqd(html);
     if (!vqd) throw new Error('DDG image bootstrap missing vqd token');
 
@@ -76,7 +76,7 @@ export class DdgImageEngine implements SearchEngine {
     if (response.status === 202) throw new EngineChallengeError('DDG image returned 202 challenge');
     if (!response.ok) throw engineHttpError('DDG image', response);
 
-    const body = (await response.json()) as DdgImageBody;
+    const body = (await engineJson(response)) as DdgImageBody;
     return this.parseResults(body, maxResults);
   }
 

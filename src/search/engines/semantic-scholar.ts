@@ -1,6 +1,6 @@
 import type { SearchEngine, SearchEngineOptions, RawSearchResult } from '../../types.js';
 import { createLogger } from '../../logger.js';
-import { engineHttpError } from '../core/engine-base.js';
+import { engineHttpError, engineJson } from '../core/engine-base.js';
 
 const log = createLogger('search');
 
@@ -64,7 +64,7 @@ export class SemanticScholarEngine implements SearchEngine {
     const response = await fetch(url, { signal: AbortSignal.timeout(timeoutMs) });
     if (!response.ok) throw engineHttpError('Semantic Scholar', response);
 
-    const data = (await response.json()) as S2Response;
+    const data = (await engineJson(response)) as S2Response;
     return this.parsePapers(data.data ?? []);
   }
 

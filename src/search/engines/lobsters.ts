@@ -1,6 +1,6 @@
 import type { SearchEngine, SearchEngineOptions, RawSearchResult } from '../../types.js';
 import { createLogger } from '../../logger.js';
-import { engineHttpError } from '../core/engine-base.js';
+import { engineHttpError, engineJson } from '../core/engine-base.js';
 
 const log = createLogger('search');
 
@@ -61,7 +61,7 @@ export class LobstersEngine implements SearchEngine {
     });
     if (!response.ok) throw engineHttpError('Lobsters', response);
 
-    const data = (await response.json()) as unknown;
+    const data = (await engineJson(response)) as unknown;
     const hits = extractHits(data);
     const mapped = this.parseHits(hits);
     const filtered = applyDateFilter(mapped, options);

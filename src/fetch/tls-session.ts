@@ -30,9 +30,12 @@ export const ENGINE_MAX_RESPONSE_BYTES = 5 * 1024 * 1024;
 // Decodes as `Response.text()` does: UTF-8, byte-order mark dropped.
 const UTF8 = new TextDecoder();
 
-/** The body as text. Throws ResponseTooLargeError past ENGINE_MAX_RESPONSE_BYTES. */
-async function readEngineBody(resp: CappableResponse, headers: Record<string, string>): Promise<string> {
-  const body = await readCapped(resp, ENGINE_MAX_RESPONSE_BYTES, { contentLength: headers['content-length'] });
+/**
+ * An engine response body as text, for session and plain requests alike.
+ * Throws ResponseTooLargeError past ENGINE_MAX_RESPONSE_BYTES decoded bytes.
+ */
+export async function readEngineBody(resp: CappableResponse, contentLength?: string | null): Promise<string> {
+  const body = await readCapped(resp, ENGINE_MAX_RESPONSE_BYTES, { contentLength });
   return UTF8.decode(body);
 }
 
@@ -226,7 +229,7 @@ export class EngineSession {
         status: resp.status,
         url: resp.url ?? url,
         headers: respHeaders,
-        text: await raceAbort(readEngineBody(resp, respHeaders), combined.signal),
+        text: await raceAbort(readEngineBody(resp, respHeaders['content-length']), combined.signal),
         transport: 'session',
       };
     } finally {
@@ -294,7 +297,7 @@ export class EngineSession {
     if (this.opts.warmupUrl) {
       try {
         const warm = await session.fetch(this.opts.warmupUrl, { headers: neutralHeaders(this.opts.headers), signal });
-        await raceAbort(readEngineBody(warm, headersToRecord(warm.headers)), signal);
+        await raceAbort(readEngineBody(warm, headersToRecord(warm.headers)['content-length']), signal);
         // A refused warm-up set no usable cookies: fail this mint so the next request retries.
         if (warm.status < 200 || warm.status >= 400) {
           throw new Error(`engine session warm-up returned HTTP ${warm.status}`);
@@ -320,6 +323,6 @@ export class EngineSession {
     resp.headers.forEach((v, k) => {
       out[k] = v;
     });
-    return { status: resp.status, url: resp.url || url, headers: out, text: await readEngineBody(resp, out), transport: 'plain' };
+    return { status: resp.status, url: resp.url || url, headers: out, text: await readEngineBody(resp, out['content-length']), transport: 'plain' };
   }
 }

@@ -1,6 +1,6 @@
 import type { SearchEngine, SearchEngineOptions, RawSearchResult } from '../../types.js';
 import { createLogger } from '../../logger.js';
-import { engineHttpError } from '../core/engine-base.js';
+import { engineHttpError, engineJson } from '../core/engine-base.js';
 
 const log = createLogger('search');
 
@@ -54,7 +54,7 @@ export class OpenReviewEngine implements SearchEngine {
 
     if (!response.ok) throw engineHttpError('OpenReview', response);
 
-    const data = (await response.json()) as OrResponse;
+    const data = (await engineJson(response)) as OrResponse;
     return this.parseNotes(data.notes ?? []);
   }
 
