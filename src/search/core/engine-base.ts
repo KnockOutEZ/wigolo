@@ -4,7 +4,8 @@ import type {
   RawSearchResult,
 } from '../../types.js';
 import { createLogger } from '../../logger.js';
-import { getEngineTransport } from '../../fetch/tls-session.js';
+import { getEngineTransport, readEngineBody } from '../../fetch/tls-session.js';
+import type { CappableResponse } from '../../fetch/read-capped.js';
 import {
   readEngineRecord,
   recordEngineFailure,
@@ -232,6 +233,19 @@ function retryAfterHeader(headers: ResponseHeaders | undefined): string | null {
   if (!headers) return null;
   if (typeof headers.get === 'function') return (headers as Pick<Headers, 'get'>).get('retry-after');
   return (headers as Record<string, string>)['retry-after'] ?? null;
+}
+
+/** A plain fetch response, or a test double of one, as engines read it. */
+type EngineResponse = CappableResponse & { headers?: Pick<Headers, 'get'> };
+
+/** A plain-request engine's response body as text, under the engine body cap. */
+export function engineText(response: EngineResponse): Promise<string> {
+  return readEngineBody(response, response.headers?.get('content-length'));
+}
+
+/** A plain-request engine's response body parsed as JSON, under the engine body cap. */
+export async function engineJson(response: EngineResponse): Promise<unknown> {
+  return JSON.parse(await engineText(response));
 }
 
 /** The error an engine throws for a non-OK response. It carries the response's

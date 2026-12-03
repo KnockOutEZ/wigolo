@@ -1,6 +1,6 @@
 import type { SearchEngine, SearchEngineOptions, RawSearchResult } from '../../types.js';
 import { createLogger } from '../../logger.js';
-import { engineHttpError } from '../core/engine-base.js';
+import { engineHttpError, engineJson } from '../core/engine-base.js';
 
 const log = createLogger('search');
 
@@ -69,7 +69,7 @@ export class StackOverflowEngine implements SearchEngine {
     const response = await fetch(url, { signal: AbortSignal.timeout(timeoutMs) });
     if (!response.ok) throw engineHttpError('StackOverflow', response);
 
-    const data = (await response.json()) as SoResponse;
+    const data = (await engineJson(response)) as SoResponse;
     return this.parseItems(data.items ?? []);
   }
 
