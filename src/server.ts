@@ -36,7 +36,7 @@ import { searxngConfigured, searxngBackendAvailable } from './searxng/enabled.js
 import { SearxngProcess } from './searxng/process.js';
 import { DockerSearxng } from './searxng/docker.js';
 import { BackendStatus } from './server/backend-status.js';
-import { maybeEagerWarmup, warmEngines } from './server/warmup-on-start.js';
+import { maybeEagerWarmup, stopEngineWarm, warmEngines } from './server/warmup-on-start.js';
 import { sweepStaleProfilesOnce } from './fetch/browser-reaper.js';
 import { getEmbeddingService, resetEmbeddingService } from './embedding/embed.js';
 import { getConfig } from './config.js';
@@ -667,6 +667,7 @@ export async function startServer(): Promise<void> {
   });
 
   const shutdown = createDrainShutdown(async () => {
+    stopEngineWarm();
     await subs.shutdown();
     await server.close();
   });

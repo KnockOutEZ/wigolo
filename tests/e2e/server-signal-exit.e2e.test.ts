@@ -11,13 +11,19 @@
 // Without a session the servers still exit at once: draining would let work in
 // flight (a first-run model download) hold the stop open for the grace period.
 //
+// A drain waits for every live connection, and an outbound connect that has not
+// finished cannot be aborted: it holds the loop until its 10 s connect timeout,
+// the length of the grace. The start-up engine warm-up opens such connects, so
+// from a loaded machine a slow engine host made the stop take ~10 s. The stall
+// case keeps a warm-up connecting at stop time to check the stop ends it.
+//
 // Needs the built dist (`npm run build`). The reranker model is copied from
 // ~/.wigolo/transformers when present, otherwise downloaded on first load.
 
 import { describe, it, expect, beforeAll, afterAll, afterEach } from 'vitest';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { cpSync, existsSync, mkdtempSync, rmSync } from 'node:fs';
-import { createServer } from 'node:net';
+import { createServer, type Server, type Socket } from 'node:net';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -52,30 +58,77 @@ function freePort(): Promise<number> {
   });
 }
 
+// Accepts connections and never answers, so a TLS handshake against it never ends.
+interface StallServer {
+  port: number;
+  sockets: Set<Socket>;
+  connected: Promise<void>;
+  server: Server;
+}
+
+function stallServer(): Promise<StallServer> {
+  return new Promise((resolve, reject) => {
+    const sockets = new Set<Socket>();
+    let onConnected!: () => void;
+    const connected = new Promise<void>((r) => { onConnected = r; });
+    const server = createServer((socket) => {
+      sockets.add(socket);
+      socket.resume(); // read, so the client's close is seen
+      socket.on('error', () => {});
+      socket.on('close', () => sockets.delete(socket));
+      onConnected();
+    });
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', () => {
+      const addr = server.address();
+      resolve({ port: typeof addr === 'object' && addr ? addr.port : 0, sockets, connected, server });
+    });
+  });
+}
+
 // A test that times out must not leave its server running.
 const live = new Set<ChildProcess>();
 
-async function runAndStop(dataDir: string, mode: 'mcp' | 'serve', load: 'rerank' | 'busy'): Promise<StopResult> {
+async function runAndStop(
+  dataDir: string,
+  mode: 'mcp' | 'serve',
+  load: 'rerank' | 'busy',
+  stall?: StallServer,
+): Promise<StopResult> {
   const port = String(await freePort());
   return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, [fixture, distDir, mode, port, load], {
-      env: { ...process.env, WIGOLO_DATA_DIR: dataDir, LOG_LEVEL: 'warn', WIGOLO_API_TOKEN: 'signal-exit-test' },
+    const args = [fixture, distDir, mode, port, load, ...(stall ? [String(stall.port)] : [])];
+    const child = spawn(process.execPath, args, {
+      env: {
+        ...process.env,
+        WIGOLO_DATA_DIR: dataDir,
+        LOG_LEVEL: 'warn',
+        WIGOLO_API_TOKEN: 'signal-exit-test',
+        // The stall case waits for the warm-up to connect, so it must not be switched off.
+        ...(stall ? { WIGOLO_WARM_ENGINES: '1' } : {}),
+      },
       stdio: ['pipe', 'pipe', 'pipe'],
     });
     live.add(child);
     let stderr = '';
     let ranked: string[] = [];
     let signalledAt = 0;
-    child.stdout.resume();
-    child.stderr.on('data', (chunk: Buffer) => {
-      stderr += chunk.toString();
+    let stallConnected = !stall;
+    // Stop once the server is up and, with a stall, once the warm-up is connecting to it.
+    const maybeStop = () => {
       const ready = /READY (\[.*\])/.exec(stderr);
       const listening = mode === 'mcp' || stderr.includes('Daemon running at');
-      if (ready && listening && !signalledAt) {
+      if (ready && listening && stallConnected && !signalledAt) {
         ranked = JSON.parse(ready[1]) as string[];
         signalledAt = Date.now();
         child.kill('SIGTERM');
       }
+    };
+    void stall?.connected.then(() => { stallConnected = true; maybeStop(); });
+    child.stdout.resume();
+    child.stderr.on('data', (chunk: Buffer) => {
+      stderr += chunk.toString();
+      maybeStop();
     });
     child.on('error', reject);
     // 'close', not 'exit': stderr must be fully read before DRAINED is checked.
@@ -117,7 +170,7 @@ describe('server stop on SIGTERM (E2E)', () => {
     expect(r.signal, r.stderr).toBeNull();
     expect(r.code, r.stderr).toBe(0);
     expect(r.stopMs).toBeGreaterThanOrEqual(0);
-    expect(r.stopMs).toBeLessThan(EXIT_LIMIT_MS);
+    expect(r.stopMs, r.stderr).toBeLessThan(EXIT_LIMIT_MS);
     expect(r.stderr).not.toContain('mutex lock failed');
   }
 
@@ -136,4 +189,18 @@ describe('server stop on SIGTERM (E2E)', () => {
       expect(r.drained, r.stderr).toBe(false);
     }, 60_000);
   }
+
+  // Only the MCP server runs the engine warm-up.
+  it('mcp: after a reranker inference, exits 0 by draining with an engine warm-up still connecting', async () => {
+    const stall = await stallServer();
+    try {
+      const r = await runAndStop(dataDir, 'mcp', 'rerank', stall);
+      expect(r.ranked, r.stderr).toEqual(['on-topic', 'off-topic']);
+      expectExit0Promptly(r);
+      expect(r.drained, r.stderr).toBe(true);
+    } finally {
+      for (const socket of stall.sockets) socket.destroy();
+      stall.server.close();
+    }
+  }, 180_000);
 });
