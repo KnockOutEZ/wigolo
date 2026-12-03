@@ -1,6 +1,8 @@
 import { createLogger } from '../logger.js';
 import { getEmbeddingService } from '../embedding/embed.js';
 import { getConfig } from '../config.js';
+import { anySignal } from '../util/abort.js';
+import { isShuttingDown, shutdownSignal } from '../util/shutdown.js';
 
 const log = createLogger('server');
 
@@ -42,15 +44,18 @@ export function isEngineWarmEnabled(): boolean {
  * gets the full engine pool instead of a cold-handshake-truncated subset.
  */
 export function warmEngines(): void {
-  if (!isEngineWarmEnabled()) return;
+  if (!isEngineWarmEnabled() || isShuttingDown()) return;
   const start = Date.now();
   enginePending = Promise.allSettled(
-    ENGINE_WARM_ORIGINS.map((origin) =>
-      fetch(origin, { signal: AbortSignal.timeout(ENGINE_WARM_TIMEOUT_MS) })
+    ENGINE_WARM_ORIGINS.map((origin) => {
+      // A server stop ends the request: an open one holds the event loop.
+      const scope = anySignal([AbortSignal.timeout(ENGINE_WARM_TIMEOUT_MS), shutdownSignal()]);
+      return fetch(origin, { signal: scope.signal })
         // Consume/discard the body so undici returns the socket to the pool.
         .then((r) => r.body?.cancel?.())
-        .catch(() => {}),
-    ),
+        .catch(() => {})
+        .finally(scope.cleanup);
+    }),
   )
     .then((settled) => {
       const ok = settled.filter((s) => s.status === 'fulfilled').length;
