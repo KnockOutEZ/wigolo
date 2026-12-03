@@ -312,6 +312,54 @@ describe('runV1Search early return on agreement', () => {
     expect(out.results.some((r) => r.url.includes('c.example'))).toBe(true);
   });
 
+  // An engine left behind on agreement is in no pool-health total.
+  describe('pool totals leave out an engine left behind', () => {
+    const empty = (name: string): EngineEntry => entry(name, [], 50);
+    const resting = (name: string): EngineEntry => ({
+      engine: { name, search: vi.fn(async () => { throw new BreakerOpenError(name, 60_000); }) },
+      quality: 'medium',
+    });
+
+    it('in a thin pool', async () => {
+      verticalState.general = [
+        entry('bing', onTopic('bing', 'a.example'), 200),
+        entry('wikipedia', onTopic('wikipedia', 'b.example'), 300),
+        empty('empty-own-index'),
+        hanging('slow-own-index'),
+      ];
+      const { out } = await timed(runV1Search({ query: QUERY }));
+      expect(out.pool_degraded).toMatchObject({ healthy: 2, total: 3, reasons: ['thin_pool'] });
+    });
+
+    it('in a collapsed pool', async () => {
+      verticalState.general = [
+        entry('bing', onTopic('bing', 'a.example'), 200),
+        entry('wikipedia', onTopic('wikipedia', 'b.example'), 300),
+        empty('empty-a'),
+        empty('empty-b'),
+        empty('empty-c'),
+        hanging('slow-own-index'),
+      ];
+      const { out } = await timed(runV1Search({ query: QUERY }));
+      expect(out.pool_degraded).toMatchObject({ healthy: 2, total: 5, reasons: ['pool_collapsed'] });
+    });
+
+    it('after a recovery wave', async () => {
+      verticalState.general = [
+        entry('bing', onTopic('bing', 'a.example'), 200),
+        entry('wikipedia', onTopic('wikipedia', 'b.example'), 300),
+        resting('resting-a'),
+        resting('resting-b'),
+        resting('resting-c'),
+        hanging('slow-own-index'),
+      ];
+      const { out } = await timed(runV1Search({ query: QUERY }));
+      // 5 counted in the first wave plus the 3 resting engines asked again.
+      expect(out.pool_degraded).toMatchObject({ healthy: 2, total: 8 });
+      expect(out.pool_degraded?.reasons).toContain('degraded_recovery');
+    });
+  });
+
   it('does not count a set the off-query guard drops before the domain filter runs', async () => {
     // 3 on-topic results inside 16 (under a fifth), led by junk from a site the
     // caller excludes. The guard drops the whole set; filtered, it would agree.

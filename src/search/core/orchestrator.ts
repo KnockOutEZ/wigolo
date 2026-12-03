@@ -774,7 +774,7 @@ export async function runV1Search(
     const healthy = allOutcomes.filter((o) => o.ok && o.results.length > 0).length;
     poolDegraded = {
       healthy,
-      total: allOutcomes.length,
+      total: allOutcomes.filter((o) => !o.notAwaited).length,
       degraded: true,
       reasons: ['degraded_recovery'],
     };
@@ -850,7 +850,7 @@ export async function runV1Search(
     const reasons = poolDegraded?.reasons ?? [];
     poolDegraded = {
       healthy: poolDegraded?.healthy ?? primaryHealthy,
-      total: poolDegraded?.total ?? outcomes.length,
+      total: poolDegraded?.total ?? primaryCounted,
       degraded: true,
       reasons: reasons.includes('pool_collapsed') ? reasons : [...reasons, 'pool_collapsed'],
     };
@@ -879,7 +879,7 @@ export async function runV1Search(
     const reasons = poolDegraded?.reasons ?? [];
     poolDegraded = {
       healthy: poolDegraded?.healthy ?? primaryHealthy,
-      total: poolDegraded?.total ?? outcomes.length,
+      total: poolDegraded?.total ?? primaryCounted,
       degraded: true,
       reasons: reasons.includes('thin_pool') ? reasons : [...reasons, 'thin_pool'],
     };
