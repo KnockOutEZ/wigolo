@@ -7,9 +7,9 @@
 // across consecutive searches — within a burst the pool degraded to
 // bing-only and result quality cratered. Two independent teeth here:
 //
-//   (c) A 429 (transient) breaker must recover FASTER than a 403
-//       (reputational) breaker — the cooldown is failure-class-aware, keyed
-//       on error class, never on an engine name.
+//   (c) A 429 that says how long to wait (Retry-After) rests exactly that
+//       long, so it recovers FASTER than a 403 (reputational) block on the
+//       ledger's ladder — keyed on the response, never on an engine name.
 //   (a) When a dispatch wave degrades below the pool floor AND some engines
 //       were skipped (breaker open) or are probe-only, the orchestrator runs
 //       ONE recovery wave that force-probes those engines so recovery happens
@@ -24,10 +24,11 @@ import type {
   RawSearchResult,
 } from '../../../src/types.js';
 import {
+  engineHttpError,
   wrapWithRetryAndBreaker,
-  getBreakerSnapshot,
   _resetBreakersForTest,
 } from '../../../src/search/core/engine-base.js';
+import { restRemainingMs } from '../../../src/search/core/engine-ledger.js';
 
 function makeResult(engine: string, url: string): RawSearchResult {
   return { title: 'T', url, snippet: '', relevance_score: 1, engine };
@@ -47,7 +48,7 @@ async function settleCall(wrapped: SearchEngine): Promise<RawSearchResult[] | un
   return p;
 }
 
-describe('failure-class-aware breaker cooldown', () => {
+describe('failure-aware engine rests', () => {
   beforeEach(() => {
     vi.useFakeTimers();
     _resetBreakersForTest();
@@ -57,80 +58,48 @@ describe('failure-class-aware breaker cooldown', () => {
     _resetBreakersForTest();
   });
 
-  it('a 429 (rate-limit) breaker recovers faster than a 403 (reputational) breaker', async () => {
-    // Two engines trip at the same failure threshold + base cooldown. The
-    // 429 engine (transient) must get a SHORTER cooldown than the 403 engine
-    // (persistent) — so it is recoverable sooner within the same burst.
+  const limited = (name: string) =>
+    engineHttpError(name, new Response('', { status: 429, headers: { 'Retry-After': '5' } }));
+
+  it('a 429 that names its wait recovers faster than a 403 block', async () => {
     const rateLimited = wrapWithRetryAndBreaker(
       makeEngine('rl', async () => {
-        throw new Error('Upstream returned 429');
+        throw limited('rl');
       }),
-      { failureThreshold: 1, cooldownMs: 60_000, retryAttempts: 1 },
+      { retryAttempts: 1 },
     );
     const forbidden = wrapWithRetryAndBreaker(
       makeEngine('fb', async () => {
         throw new Error('Upstream returned 403');
       }),
-      { failureThreshold: 1, cooldownMs: 60_000, retryAttempts: 1 },
+      { retryAttempts: 1 },
     );
 
-    await settleCall(rateLimited); // trips
-    await settleCall(forbidden); // trips
+    // Each rest is read right after its own calls: pacing moves the fake clock
+    // between requests to one engine.
+    for (let i = 0; i < 3; i++) await settleCall(rateLimited);
+    expect(restRemainingMs('rl')).toBe(5_000);
+    for (let i = 0; i < 3; i++) await settleCall(forbidden);
+    expect(restRemainingMs('fb')).toBe(60_000);
 
-    const rl = getBreakerSnapshot().find((s) => s.engine === 'rl')!;
-    const fb = getBreakerSnapshot().find((s) => s.engine === 'fb')!;
-    expect(rl.state).toBe('open');
-    expect(fb.state).toBe('open');
-    // The 429 cooldown must be strictly shorter than the 403 cooldown.
-    expect(rl.cooldownRemainingMs).toBeGreaterThan(0);
-    expect(rl.cooldownRemainingMs).toBeLessThan(fb.cooldownRemainingMs);
+    // Past the 429's wait but not the 403's: one is callable, the other still dark.
+    vi.advanceTimersByTime(restRemainingMs('rl') + 1);
+    expect(restRemainingMs('rl')).toBe(0);
+    expect(restRemainingMs('fb')).toBeGreaterThan(0);
   });
 
-  it('a 429 breaker goes half-open before a 403 breaker does', async () => {
-    // Concrete recovery-window proof: after advancing time past the SHORT
-    // (429) cooldown but before the LONG (403) cooldown, the 429 engine is
-    // half-open (recoverable) while the 403 engine is still open (dark).
-    const rateLimited = wrapWithRetryAndBreaker(
-      makeEngine('rl2', async () => {
-        throw new Error('rl2 got 429 too many requests');
-      }),
-      { failureThreshold: 1, cooldownMs: 60_000, retryAttempts: 1 },
-    );
-    const forbidden = wrapWithRetryAndBreaker(
-      makeEngine('fb2', async () => {
-        throw new Error('fb2 got 403 forbidden');
-      }),
-      { failureThreshold: 1, cooldownMs: 60_000, retryAttempts: 1 },
-    );
-
-    await settleCall(rateLimited);
-    await settleCall(forbidden);
-
-    const rlCooldown = getBreakerSnapshot().find((s) => s.engine === 'rl2')!.cooldownRemainingMs;
-    // Advance past the 429 cooldown but not past the 403 one.
-    vi.advanceTimersByTime(rlCooldown + 1);
-
-    const rl = getBreakerSnapshot().find((s) => s.engine === 'rl2')!;
-    const fb = getBreakerSnapshot().find((s) => s.engine === 'fb2')!;
-    expect(rl.state).toBe('half-open'); // cooldown elapsed, probe available
-    expect(fb.state).toBe('open'); // still dark
-  });
-
-  it('an ordinary (non-classified) failure keeps the default cooldown', async () => {
-    // NEGATIVE: a generic error that is neither 403 nor 429 must not get the
-    // short transient cooldown — it keeps the caller-supplied default so the
-    // existing breaker-trip contract is unchanged.
+  it('an ordinary failure earns no rest until it repeats', async () => {
+    // NEGATIVE: one connection reset is a blip; resting on it would empty the pool.
     const plain = wrapWithRetryAndBreaker(
       makeEngine('plain', async () => {
         throw new Error('ECONNRESET socket hang up');
       }),
-      { failureThreshold: 1, cooldownMs: 60_000, retryAttempts: 1 },
+      { retryAttempts: 1 },
     );
     await settleCall(plain);
-    const snap = getBreakerSnapshot().find((s) => s.engine === 'plain')!;
-    expect(snap.state).toBe('open');
-    // Default cooldown, not the shortened transient one.
-    expect(snap.cooldownRemainingMs).toBeGreaterThan(30_000);
-    expect(snap.cooldownRemainingMs).toBeLessThanOrEqual(60_000);
+    await settleCall(plain);
+    expect(restRemainingMs('plain')).toBe(0);
+    await settleCall(plain);
+    expect(restRemainingMs('plain')).toBe(60_000);
   });
 });

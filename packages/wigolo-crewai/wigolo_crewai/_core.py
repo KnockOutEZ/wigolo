@@ -48,7 +48,7 @@ def run_search(
     query: str,
     *,
     max_results: int = 5,
-    include_content: bool = True,
+    read: int = 3,
     time_range: Optional[str] = None,
     include_domains: Optional[list[str]] = None,
     exclude_domains: Optional[list[str]] = None,
@@ -56,11 +56,13 @@ def run_search(
     **kwargs: Any,
 ) -> str:
     """Search the web and return results as a JSON string."""
+    if "include_content" in kwargs:
+        raise TypeError("include_content was removed; use read (0 to 3, 0 for snippets only)")
     params = _drop_none(
         {
             "query": query,
             "max_results": max_results,
-            "include_content": include_content,
+            "read": read,
             "time_range": time_range,
             "include_domains": include_domains,
             "exclude_domains": exclude_domains,

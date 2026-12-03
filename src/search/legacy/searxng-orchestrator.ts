@@ -19,8 +19,9 @@ import { normalizeQueries, fanOutSearch, synthesizeIntent, expandIfSingle } from
 import { withSearchStatus, type EngineCounts } from '../status.js';
 import { filterByLanguageWithFallback } from '../language-filter.js';
 import { hasRecencyIntent } from '../reranker/recency.js';
-import { cacheSearchResults, getCachedSearchResults } from '../../cache/store.js';
+import { buildSearchCacheKey, cacheSearchResults, getCachedSearchResults } from '../../cache/store.js';
 import { fetchContentForResults } from '../content-fetch.js';
+import { pageReadPlan } from '../page-read.js';
 import { getConfig } from '../../config.js';
 import { resolveMode } from '../../util/mode.js';
 import { createLogger } from '../../logger.js';
@@ -95,6 +96,28 @@ function legacyEngineCounts(attempted: number, errors: string[]): EngineCounts {
   return { total: Math.max(attempted, failed), failed };
 }
 
+// Stored sets are filtered and capped, so the key carries every option that
+// shapes the set; a narrower request's set never answers a broader one, and a
+// hit needs no re-filtering.
+function legacyCacheKey(query: string, input: SearchInput): string {
+  return buildSearchCacheKey(query, {
+    category: input.category,
+    include_domains: input.include_domains,
+    exclude_domains: input.exclude_domains,
+    max_results: input.max_results,
+    from_date: input.from_date,
+    to_date: input.to_date,
+    language: input.language,
+    time_range: input.time_range,
+    exact_match: input.exact_match,
+  });
+}
+
+// A call that does not read pages must not get page text an earlier call stored.
+function withoutPageText(results: SearchResultItem[]): SearchResultItem[] {
+  return results.map(({ markdown_content, fetch_failed, content_truncated, content_from_snippet, ...rest }) => rest);
+}
+
 export async function runSearxngSearch(
   input: SearchInput,
   ctx: SearchContext,
@@ -113,7 +136,7 @@ export async function runSearxngSearch(
       return {
         ok: false,
         error: 'invalid_format',
-        error_reason: `format renamed; pass 'evidence' (default — omit) or 'answer'/'stream_answer' for synthesis`,
+        error_reason: `format renamed; omit it (evidence needs read: 1-3) or pass 'answer'/'stream_answer' for synthesis`,
         stage: 'search',
       };
     }
@@ -121,14 +144,16 @@ export async function runSearxngSearch(
       return {
         ok: false,
         error: 'invalid_format',
-        error_reason: `unknown format='${fmt}'. Valid: omit (evidence), 'answer', 'stream_answer'`,
+        error_reason: `unknown format='${fmt}'. Valid: omit (result list), 'answer', 'stream_answer'`,
         stage: 'search',
       };
     }
   }
 
   const maxResults = Math.min(input.max_results ?? DEFAULT_MAX_RESULTS, MAX_RESULTS_CAP);
-  const includeContent = input.include_content ?? true;
+  // An image result's url is its source page, not the asset; never read it.
+  const readPlan = pageReadPlan(input);
+  const includeContent = readPlan.read && input.category !== 'images';
   const contentMaxChars = input.content_max_chars ?? DEFAULT_CONTENT_MAX_CHARS;
   const maxContentChars = input.max_content_chars;
   const maxTotalChars = input.max_total_chars ?? DEFAULT_MAX_TOTAL_CHARS;
@@ -206,7 +231,7 @@ export async function runSearxngSearch(
     const displayQuery = autoExpanded && typeof input.query === 'string'
       ? input.query
       : normalizedQueries[0];
-    const cacheKey = normalizedQueries.join(' | ');
+    const cacheKey = legacyCacheKey(normalizedQueries.join(' | '), input);
 
     const staleMaxSeconds = mode === 'cache' ? config.fastStaleMaxHours * 3600 : 0;
     const cached = input.force_refresh
@@ -217,7 +242,7 @@ export async function runSearxngSearch(
         queries: normalizedQueries,
         stale: cached.stale ?? false,
       });
-      const stamped: SearchResultItem[] = cached.results.slice(0, maxResults).map(r => ({
+      const stamped: SearchResultItem[] = withoutPageText(cached.results).slice(0, maxResults).map(r => ({
         ...r,
         cached: true,
         cached_at: cached.searched_at,
@@ -255,7 +280,7 @@ export async function runSearxngSearch(
           }
         }
         stripMarkdownBodiesForAnswerMode(input, output.results);
-      } else if (output.results.length > 0 && mode !== 'cache') {
+      } else if (includeContent && output.results.length > 0 && mode !== 'cache') {
         await applyEvidenceDefault(input, output, output.results, displayQuery);
       }
       return withSearchStatus({ ok: true, data: output });
@@ -347,14 +372,14 @@ export async function runSearxngSearch(
     if (includeContent && results.length > 0) {
       await emit(3, 5, `Fetching content from ${results.length} sources...`);
       const fetchStart = Date.now();
-      await fetchContentForResults(results, router, {
+      await fetchContentForResults(readPlan.exact ? results.slice(0, readPlan.limit) : results, router, {
         contentMaxChars,
         maxContentChars,
         maxTotalChars,
         fetchTimeoutMs,
         totalDeadline: start + totalTimeoutMs,
         forceRefresh: input.force_refresh ?? false,
-        maxFetches: input.max_fetches,
+        maxFetches: readPlan.limit,
       });
       fetchElapsed = Date.now() - fetchStart;
     }
@@ -406,7 +431,7 @@ export async function runSearxngSearch(
         }
       }
       stripMarkdownBodiesForAnswerMode(input, results);
-    } else if (results.length > 0 && mode !== 'cache') {
+    } else if (includeContent && results.length > 0 && mode !== 'cache') {
       await applyEvidenceDefault(input, output, results, displayQuery);
     }
     return withSearchStatus({ ok: true, data: output }, legacyEngineCounts(attempted, errors));
@@ -420,13 +445,13 @@ export async function runSearxngSearch(
   const staleMaxSeconds = mode === 'cache' ? config.fastStaleMaxHours * 3600 : 0;
   const cached = input.force_refresh
     ? null
-    : getCachedSearchResults(queryStr, { staleMaxSeconds });
+    : getCachedSearchResults(legacyCacheKey(queryStr, input), { staleMaxSeconds });
   if (cached && !includeContent) {
     log.info('serving search results from cache', {
       query: queryStr,
       stale: cached.stale ?? false,
     });
-    const stamped: SearchResultItem[] = cached.results.slice(0, maxResults).map(r => ({
+    const stamped: SearchResultItem[] = withoutPageText(cached.results).slice(0, maxResults).map(r => ({
       ...r,
       cached: true,
       cached_at: cached.searched_at,
@@ -463,7 +488,7 @@ export async function runSearxngSearch(
         }
       }
       stripMarkdownBodiesForAnswerMode(input, output.results);
-    } else if (output.results.length > 0 && mode !== 'cache') {
+    } else if (includeContent && output.results.length > 0 && mode !== 'cache') {
       await applyEvidenceDefault(input, output, output.results, queryStr);
     }
     return withSearchStatus({ ok: true, data: output });
@@ -579,21 +604,21 @@ export async function runSearxngSearch(
   if (includeContent && results.length > 0) {
     await emit(3, 5, `Fetching content from ${results.length} sources...`);
     const fetchStart = Date.now();
-    await fetchContentForResults(results, router, {
+    await fetchContentForResults(readPlan.exact ? results.slice(0, readPlan.limit) : results, router, {
       contentMaxChars,
       maxContentChars,
       maxTotalChars,
       fetchTimeoutMs,
       totalDeadline: start + totalTimeoutMs,
       forceRefresh: input.force_refresh ?? false,
-      maxFetches: input.max_fetches,
+      maxFetches: readPlan.limit,
     });
     fetchElapsed = Date.now() - fetchStart;
   }
 
   if (results.length > 0) {
     try {
-      cacheSearchResults(queryStr, results, [...enginesUsed]);
+      cacheSearchResults(legacyCacheKey(queryStr, input), results, [...enginesUsed]);
     } catch (err) {
       log.warn('failed to cache search results', { error: String(err) });
     }
@@ -636,7 +661,7 @@ export async function runSearxngSearch(
       }
     }
     stripMarkdownBodiesForAnswerMode(input, results);
-  } else if (results.length > 0 && mode !== 'cache') {
+  } else if (includeContent && results.length > 0 && mode !== 'cache') {
     await applyEvidenceDefault(input, output, results, queryStr);
   }
   return withSearchStatus({ ok: true, data: output }, legacyEngineCounts(effectiveEngines.length, errors));

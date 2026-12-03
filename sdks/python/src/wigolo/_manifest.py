@@ -31,6 +31,7 @@ MANIFEST: dict[str, ToolSpec] = {
         "params": [
             "query",
             "max_results",
+            "read",
             "max_fetches",
             "include_content",
             "content_max_chars",

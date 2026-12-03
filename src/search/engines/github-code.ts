@@ -1,6 +1,7 @@
 import type { SearchEngine, SearchEngineOptions, RawSearchResult } from '../../types.js';
 import { createLogger } from '../../logger.js';
 import { getConfig } from '../../config.js';
+import { engineHttpError } from '../core/engine-base.js';
 
 const log = createLogger('search');
 
@@ -60,7 +61,7 @@ export class GithubCodeEngine implements SearchEngine {
       throw new Error(`GitHub code rate-limited (${response.status})`);
     }
     if (!response.ok) {
-      throw new Error(`GitHub code returned ${response.status}`);
+      throw engineHttpError('GitHub code', response);
     }
 
     const data = (await response.json()) as GhResponse;

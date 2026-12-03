@@ -17,6 +17,18 @@ export const SEARCH_ARGS = 'each search sends only { query } (the question text)
 export const WARNINGS_RULE = 'surface.search.engineWarnings counts searches that returned results while at least one search engine failed or refused (non-empty engine_warnings); they stay in the median and p95, and their replies tend to be smaller';
 export const STATS_RULE = 'median (mean of the middle two for an even count) and nearest-rank p95 over the searches that returned results; refused, failed and empty searches are counted apart';
 
+export const STDERR_CAP = 1_000_000;
+export const SERVER_STDERR = 'server-stderr.log';
+
+/** Keep the last `STDERR_CAP` bytes, starting on a character boundary. */
+export function tailBytes(s: string): string {
+  if (Buffer.byteLength(s, 'utf8') <= STDERR_CAP) return s;
+  const b = Buffer.from(s, 'utf8');
+  let i = b.length - STDERR_CAP;
+  while (i < b.length && (b[i] & 0xc0) === 0x80) i++;
+  return b.subarray(i).toString('utf8');
+}
+
 export const resultBytes = (result: unknown): number => Buffer.byteLength(JSON.stringify(result), 'utf8');
 export const estimateTokens = (bytes: number): number => Math.ceil(bytes / 4);
 
@@ -43,6 +55,9 @@ export function hasEngineWarnings(result: unknown): boolean {
 export const loadQueries = (): Array<{ id: string; query: string }> =>
   (JSON.parse(readFileSync(DATA_FILE, 'utf8')) as QuestionFile).questions.map((q) => ({ id: q.id, query: q.question }));
 
+const EXITED = 'server exited';
+const EXITED_BEFORE = 'server already exited';
+
 /** `noReply`: the server timed out or exited, as opposed to answering with a JSON-RPC error. */
 type Reply = { result?: unknown; error?: { message?: string }; noReply?: true };
 
@@ -53,17 +68,26 @@ export class McpClient {
   private nextId = 1;
   private gone = false;
   private buf = '';
+  private closing = false;
   readonly closed: Promise<void>;
+  /** Set when the server ended without being asked to. */
+  exit?: { code: number | null; signal: NodeJS.Signals | null };
+
+  /** The tail of the server's stderr, capped at `STDERR_CAP` bytes so a noisy run cannot grow without bound. */
+  stderr = '';
 
   constructor(buildDir: string, env: NodeJS.ProcessEnv) {
-    this.child = spawn(process.execPath, [join(buildDir, 'index.js'), 'mcp'], { env, stdio: ['pipe', 'pipe', 'ignore'], detached: process.platform !== 'win32' });
+    this.child = spawn(process.execPath, [join(buildDir, 'index.js'), 'mcp'], { env, stdio: ['pipe', 'pipe', 'pipe'], detached: process.platform !== 'win32' });
     this.closed = new Promise((ok) => this.child.once('close', () => ok()));
+    this.child.stderr?.setEncoding('utf8');
+    this.child.stderr?.on('data', (d: string) => { this.stderr = tailBytes(this.stderr + d); });
     this.child.stdin?.on('error', () => {});
     // Decode as a stream so a character split across two reads is not replaced and the byte count stays exact.
     this.child.stdout?.setEncoding('utf8');
     this.child.stdout?.on('data', (d: string) => this.onData(d));
-    const fail = () => { this.gone = true; for (const done of this.pending.values()) done({ error: { message: 'server exited' }, noReply: true }); this.pending.clear(); };
-    this.child.once('exit', fail);
+    // Only requests pending at this moment were cut off by the exit; later ones are never sent (see `request`).
+    const fail = () => { this.gone = true; for (const done of this.pending.values()) done({ error: { message: EXITED }, noReply: true }); this.pending.clear(); };
+    this.child.once('exit', (code, signal) => { if (!this.closing) this.exit = { code, signal }; fail(); });
     this.child.once('error', fail);
   }
 
@@ -84,7 +108,7 @@ export class McpClient {
   notify(method: string): void { this.send({ jsonrpc: '2.0', method }); }
 
   request(method: string, params: object, timeoutMs: number): Promise<Reply> {
-    if (this.gone) return Promise.resolve({ error: { message: 'server exited' }, noReply: true });
+    if (this.gone) return Promise.resolve({ error: { message: EXITED_BEFORE }, noReply: true });
     const id = this.nextId++;
     return new Promise((done) => {
       const timer = setTimeout(() => { this.pending.delete(id); done({ error: { message: `no reply in ${timeoutMs} ms` }, noReply: true }); }, timeoutMs);
@@ -94,6 +118,7 @@ export class McpClient {
   }
 
   async close(): Promise<void> {
+    this.closing = true;
     killGroup(this.child);
     await Promise.race([this.closed, new Promise((ok) => setTimeout(ok, 3000))]);
   }
@@ -112,7 +137,8 @@ export async function cleanup(): Promise<void> {
   if (tempRoot) rmSync(tempRoot, { recursive: true, force: true, maxRetries: 5 });
 }
 
-export interface SurfaceResult { toolsList: Call & { toolCount: number }; searches: Call[] }
+export interface ServerExit { code: number | null; signal: NodeJS.Signals | null; /** The search in flight when it ended; absent if it ended between searches or at startup. */ queryId?: string; /** No search had been sent yet. */ atStartup?: true }
+export interface SurfaceResult { toolsList: Call & { toolCount: number }; searches: Call[]; serverExit?: ServerExit; serverStderr?: string }
 
 const sleep = (ms: number) => new Promise((ok) => setTimeout(ok, ms));
 
@@ -149,7 +175,16 @@ export async function measureSurface(
       const s = await call(q.id, 'tools/call', { name: 'search', arguments: { query: q.query } });
       searches.push(s.result === undefined ? s.call : { ...s.call, outcome: searchOutcome(s.result), ...(hasEngineWarnings(s.result) ? { engineWarnings: true } : {}) });
     }
-    return { toolsList: { ...list.call, ...(init.result === undefined ? { outcome: 'error', error: `initialize failed: ${init.call.error}` } : {}), toolCount }, searches };
+    // The close event follows the last stderr byte, so waiting for it keeps the tail of a dying server's output.
+    if (client.exit) await Promise.race([client.closed, sleep(3000)]);
+    // Only a search that was pending when the server ended is blamed; searches attempted afterwards were never sent.
+    const queryId = searches.find((s) => s.error === EXITED)?.id;
+    const sentAny = searches.some((s) => s.error !== EXITED_BEFORE);
+    return {
+      toolsList: { ...list.call, ...(init.result === undefined ? { outcome: 'error', error: `initialize failed: ${init.call.error}` } : {}), toolCount }, searches,
+      ...(client.stderr ? { serverStderr: client.stderr } : {}),
+      ...(client.exit ? { serverExit: { ...client.exit, ...(queryId ? { queryId } : sentAny ? {} : { atStartup: true as const }) } } : {}),
+    };
   } finally {
     await client.close();
     current = undefined;
@@ -173,22 +208,27 @@ export function buildSurfaceReport(runId: string, buildDir: string, r: SurfaceRe
     'surface.search.failed': r.searches.filter((s) => s.outcome === 'error' || s.outcome === 'no-response').length,
   };
   const calls = [r.toolsList, ...r.searches];
+  const x = r.serverExit;
+  const code = x?.code == null ? 'none' : x.code > 0xFFFF ? `${x.code} (0x${x.code.toString(16).toUpperCase()})` : String(x.code);
+  const exitText = x && `Server exited ${x.queryId ? `during ${x.queryId}` : x.atStartup ? 'at startup' : 'between searches'}: exit code ${code}, signal ${x.signal ?? 'none'}${r.serverStderr ? `; the server's stderr is in ${SERVER_STDERR}` : ''}`;
   const passed = calls.filter((c) => c.outcome === 'ok').length;
   return {
     runId, set: 'surface', date: new Date().toISOString(), version: buildVersion(buildDir), build: resolve(buildDir),
     machine: { os: `${platform()} ${release()}`, arch: arch(), node: process.version, cpus: cpus().length },
+    ...(exitText ? { serverExit: exitText } : {}),
     summary: { total: calls.length, passed, failed: calls.length - passed, durationMs: calls.reduce((n, c) => n + c.durationMs, 0), ...m },
     tasks: calls.map((c) => ({
       taskId: c.id, ok: c.outcome === 'ok', exitCode: c.outcome === 'no-response' ? null : c.outcome === 'error' ? 1 : 0, durationMs: c.durationMs, outcome: c.outcome,
-      detail: c.error ? `failed: ${c.error.slice(0, 200)}` : `${c.bytes} bytes, ~${estimateTokens(c.bytes)} tokens${c.engineWarnings ? '; engine warnings' : ''}`,
+      detail: c.id === r.serverExit?.queryId ? `failed: ${exitText}` : c.error ? `failed: ${c.error.slice(0, 200)}` : `${c.bytes} bytes, ~${estimateTokens(c.bytes)} tokens${c.engineWarnings ? '; engine warnings' : ''}`,
     })),
   };
 }
 
 /** Same layout as a referee run so `npm run referee:compare` diffs two surface runs; report.md also states the method. */
-export function writeSurfaceReport(runsDir: string, report: Report): string {
+export function writeSurfaceReport(runsDir: string, report: Report, serverStderr?: string): string {
   const dir = join(runsDir, report.runId);
   mkdirSync(dir, { recursive: true });
+  if (serverStderr) writeFileSync(join(dir, SERVER_STDERR), serverStderr);
   const method = ['## Method', '', `- Size: UTF-8 bytes of the JSON-RPC result as compact JSON, from the stdio MCP server`, `- Tokens: ${TOKEN_RULE}`, `- Search: ${SEARCH_ARGS}`, `- Stats: ${STATS_RULE}`, `- Engine warnings: ${WARNINGS_RULE}`, ''];
   for (const [name, data] of [['report.md', `${renderMarkdown(report)}\n${method.join('\n')}`], ['report.json', JSON.stringify(report, null, 2)]]) {
     writeFileSync(join(dir, `${name}.tmp`), data);

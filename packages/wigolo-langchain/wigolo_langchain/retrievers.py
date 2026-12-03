@@ -9,7 +9,7 @@ from typing import Any, Optional
 from langchain_core.callbacks import CallbackManagerForRetrieverRun
 from langchain_core.documents import Document
 from langchain_core.retrievers import BaseRetriever
-from pydantic import ConfigDict, Field
+from pydantic import ConfigDict, Field, model_validator
 
 from wigolo_langchain.client import WigoloMcpClient
 
@@ -25,7 +25,10 @@ class WigoloSearchRetriever(BaseRetriever):
 
     client: Any = Field(description="WigoloMcpClient instance")
     max_results: int = Field(default=5, description="Maximum search results")
-    include_content: bool = Field(default=True, description="Fetch full content")
+    read: int = Field(
+        default=3, ge=0, le=3, strict=True,
+        description="How many top result pages wigolo reads for evidence, 0-3 (0 reads none); Documents hold snippets either way (#858)",
+    )
     include_domains: Optional[list[str]] = Field(default=None, description="Domain whitelist")
     exclude_domains: Optional[list[str]] = Field(default=None, description="Domain blacklist")
     category: Optional[str] = Field(default=None, description="Search category")
@@ -34,6 +37,14 @@ class WigoloSearchRetriever(BaseRetriever):
     to_date: Optional[str] = Field(default=None, description="Results before this ISO date")
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _refuse_include_content(cls, data: Any) -> Any:
+        # Unknown fields are ignored, so include_content=False would read three pages.
+        if isinstance(data, dict) and "include_content" in data:
+            raise ValueError("include_content was removed; use read (0 to 3, 0 for snippets only)")
+        return data
 
     def _get_relevant_documents(
         self,
@@ -65,7 +76,7 @@ class WigoloSearchRetriever(BaseRetriever):
         search_params: dict[str, Any] = {
             "query": query,
             "max_results": self.max_results,
-            "include_content": self.include_content,
+            "read": self.read,
         }
 
         if self.include_domains:

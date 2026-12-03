@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { getConfig } from '../config.js';
 import { createLogger } from '../logger.js';
+import { withDownloadLimit } from '../fetch/body-flow.js';
 import { isProcessAlive } from './process.js';
 import { resolvePythonExe, venvBinPath, checkVenvModule, isMissingVenvModuleError, venvInstallHint } from '../python-env.js';
 import { resolveContainerCli } from './docker.js';
@@ -350,15 +351,18 @@ export async function bootstrapNativeSearxng(dataDir: string): Promise<void> {
     const tarPath = join(searxngDir, 'searxng.tar.gz');
 
     log.info('downloading SearXNG source');
-    const response = await fetch('https://github.com/searxng/searxng/archive/refs/heads/master.tar.gz');
-    if (!response.ok) {
-      throw new BootstrapError({
-        stderr: `SearXNG download failed: ${response.status} ${response.statusText}`,
-        exitCode: response.status,
-        command: 'fetch searxng.tar.gz',
-      });
-    }
-    writeFileSync(tarPath, Buffer.from(await response.arrayBuffer()));
+    const tarball = await withDownloadLimit(async () => {
+      const response = await fetch('https://github.com/searxng/searxng/archive/refs/heads/master.tar.gz');
+      if (!response.ok) {
+        throw new BootstrapError({
+          stderr: `SearXNG download failed: ${response.status} ${response.statusText}`,
+          exitCode: response.status,
+          command: 'fetch searxng.tar.gz',
+        });
+      }
+      return Buffer.from(await response.arrayBuffer());
+    });
+    writeFileSync(tarPath, tarball);
     runStep('tar', ['xzf', tarPath, '--strip-components=1', '-C', repoDir], { timeout: 60_000 });
 
     runStep(pip, ['install', '-r', join(repoDir, 'requirements.txt')], { timeout: 300_000 });

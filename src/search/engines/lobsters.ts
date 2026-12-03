@@ -1,5 +1,6 @@
 import type { SearchEngine, SearchEngineOptions, RawSearchResult } from '../../types.js';
 import { createLogger } from '../../logger.js';
+import { engineHttpError } from '../core/engine-base.js';
 
 const log = createLogger('search');
 
@@ -58,7 +59,7 @@ export class LobstersEngine implements SearchEngine {
         'User-Agent': 'wigolo/0.1 (https://github.com/KnockOutEZ/wigolo)',
       },
     });
-    if (!response.ok) throw new Error(`Lobsters returned ${response.status}`);
+    if (!response.ok) throw engineHttpError('Lobsters', response);
 
     const data = (await response.json()) as unknown;
     const hits = extractHits(data);

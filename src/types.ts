@@ -426,6 +426,9 @@ export interface AgentContext {
 export interface SearchInput {
   query: string | string[];
   max_results?: number;
+  /** Read the top N result pages (0-3). */
+  read?: number;
+  /** @deprecated Use `read`. true reads as read: 3, false as read: 0. */
   include_content?: boolean;
   content_max_chars?: number;
   max_content_chars?: number;
@@ -468,7 +471,7 @@ export interface SearchInput {
    *  - 'ultra-fast': cache-only, no engine dispatch (targets ≤ 300ms)
    *  - 'fast': direct engines, no fetch / no rerank / no enrichment (≤ 1s)
    *  - 'balanced' (default): current core behaviour
-   *  - 'deep': balanced + full enrichment (slower, more accurate) */
+   *  - 'deep': balanced + deeper rerank, and reads result pages (slower) */
   search_depth?: 'ultra-fast' | 'fast' | 'balanced' | 'deep';
 }
 
@@ -524,11 +527,17 @@ export interface EngineTelemetry {
    * landed in the final fused list. */
   dedup_kept: number;
   error?: string;
-  /** Why the engine was skipped. Only emitted when the circuit breaker
-   * rejected dispatch. */
-  reason?: 'breaker_open';
-  /** Remaining breaker cooldown in ms when reason === 'breaker_open'. */
+  /** Why the engine was skipped: the engine health ledger's reason for its
+   * rest ('challenge' | 'rate-limit' | 'timeout' | 'error'), 'paced' when a
+   * request was not sent because the engine's next paced slot came too late
+   * in the search's time budget (the engine did not fail), or 'breaker_open'
+   * for a rest with no recorded reason. Only set when skipped. */
+  reason?: 'breaker_open' | 'paced' | 'challenge' | 'rate-limit' | 'timeout' | 'error';
+  /** Rest (or time until the next paced slot) in ms. Only set when skipped. */
   cooldown_remaining_ms?: number;
+  /** 'degraded' when the engine's browser-identity session was unavailable
+   * and its request went out as a plain request. */
+  transport?: 'degraded';
 }
 
 /**
@@ -678,8 +687,8 @@ export interface SearchOutput {
    * `"include_domains_over_filter+top1_high_score_low_overlap"`); the
    * result merges core + searxng via RRF. Absent on `core`/`searxng` paths. */
   fallback_signal?: string | null;
-  /** Set by search_depth=ultra-fast on a cache miss; tells the caller to
-   * retry with a higher depth. */
+  /** Advice for the caller: an ultra-fast cache miss, page text missing
+   * from the cache, or a deprecated parameter. */
   notice?: string;
   /** Emitted only when the query collides with a brand domain in the
    * top-3 results. Carries reason + disambiguation suggestions so callers
@@ -1014,6 +1023,10 @@ export interface SearchEngineOptions {
   /** ISO 3166-1 alpha-2 country code. Passed to engines that support a
    * geographic boost (Bing `cc=`, DDG `kl=`, Brave `country=`). Lower-case. */
   country?: string;
+  /** Epoch ms by which a request must start. Set by the engine pool from its
+   * soft deadline, less a margin for the answer; a paced request whose slot
+   * falls later is skipped. */
+  deadlineAt?: number;
 }
 
 export interface SearchEngine {

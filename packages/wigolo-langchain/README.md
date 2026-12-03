@@ -73,6 +73,7 @@ LangChain `BaseRetriever` that searches via wigolo.
 
 - `client` — `WigoloMcpClient` instance
 - `max_results` — max search results (default: 5)
+- `read` — how many top result pages wigolo reads for evidence, 0-3 (default: 3; 0 reads none). The Documents hold result snippets either way; returning page text is tracked in [#858](https://github.com/KnockOutEZ/wigolo/issues/858).
 - `include_domains` — domain whitelist
 - `category` — "general", "code", "docs", "news", "papers"
 

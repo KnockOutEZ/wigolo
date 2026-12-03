@@ -62,6 +62,8 @@ export interface Report {
   machine: { os: string; arch: string; node: string; cpus: number };
   /** The scorer's method notes, printed at the top of report.md. */
   notes?: string[];
+  /** Set when the server under test ended without being asked to; printed in its own section of report.md. */
+  serverExit?: string;
   /** Scorer metrics (e.g. `fetch.correct`) sit beside the base counts so compare reads them like any other number. */
   summary: { total: number; passed: number; failed: number; durationMs: number } & Record<string, number>;
   tasks: Array<Pick<Trace, 'taskId' | 'ok' | 'exitCode' | 'durationMs'> & { outcome?: string; detail?: string }>;

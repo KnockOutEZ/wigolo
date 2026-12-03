@@ -60,6 +60,14 @@ describe('coerceFlags — coercion matrix', () => {
     expect(explicitFalse.input.include_content).toBe(false);
   });
 
+  // WHY: the CLI reaches every search argument through the schema; --read must
+  // arrive as a number so the search can bound its page loads.
+  it('number: --read 2 sets read to 2', () => {
+    const r = coerceFlags('search', { read: '2' });
+    expect(r.errors).toEqual([]);
+    expect(r.input.read).toBe(2);
+  });
+
   it('boolean: --no-<x> sets the schema boolean false', () => {
     const negated = coerceFlags('search', { 'no-include-content': 'true' });
     expect(negated.input.include_content).toBe(false);
@@ -184,13 +192,19 @@ describe('coerceFlags — curated aliases win', () => {
     expect(r.input.include_domains).toEqual(['a.com', 'b.com']);
   });
 
-  it('--no-cache / --no-web / --no-content are boolean-false curated aliases', () => {
+  it('--no-cache / --no-web are boolean-false curated aliases', () => {
     const nc = coerceFlags('find-similar', { 'no-cache': 'true' });
     expect(nc.input.include_cache).toBe(false);
     const nw = coerceFlags('find-similar', { 'no-web': 'true' });
     expect(nw.input.include_web).toBe(false);
-    const ncontent = coerceFlags('search', { 'no-content': 'true' });
-    expect(ncontent.input.include_content).toBe(false);
+  });
+
+  // WHY: --no-content is meant to keep working. Mapped to the deprecated
+  // include_content it drew a deprecation notice on every use.
+  it('--no-content sends read: 0 and not the deprecated include_content', () => {
+    const r = coerceFlags('search', { 'no-content': 'true' });
+    expect(r.errors).toEqual([]);
+    expect(r.input).toEqual({ read: 0 });
   });
 });
 
