@@ -97,28 +97,32 @@ async function runAndStop(dataDir: string, mode: 'mcp' | 'serve', load: 'rerank'
 
 interface CrawlStopResult extends StopResult {
   pagesServed: number;
-  /** Page requests that arrived after the stop began. */
+  /** Page requests that arrived after the server began its stop. */
   requestsAfterStop: number;
-  /** Page answers written after the stop to a request the server had not cancelled. */
+  /** Page answers written after the server began its stop, to a request it had not cancelled. */
   answeredAfterStop: number;
   crawlAnswered: boolean;
+  /** Timings, for the failure message. */
+  timeline: string;
 }
 
 interface EndlessSite {
   server: Server;
   port: number;
   hits: number[];
-  stopAt: number;
-  answeredAfterStop: number;
+  answers: number[];
 }
 
 // An endless local site: every page answers after PAGE_DELAY_MS and links to
 // ten new pages, so a crawl of it is still running when the signal arrives.
 // Local, so the test never sends a crawl's worth of requests to a real site.
 const PAGE_DELAY_MS = 600;
+// A request or answer this soon after the server began its stop is still a
+// race with the cancel reaching the site, not one the server let through.
+const CANCEL_MARGIN_MS = 250;
 
 function startEndlessSite(onHit: (hits: number) => void): Promise<EndlessSite> {
-  const site: EndlessSite = { server: undefined as unknown as Server, port: 0, hits: [], stopAt: 0, answeredAfterStop: 0 };
+  const site: EndlessSite = { server: undefined as unknown as Server, port: 0, hits: [], answers: [] };
   site.server = createHttpServer((req, res) => {
     const m = /^\/p\/(\d+)$/.exec(req.url ?? '');
     if (!m) {
@@ -131,7 +135,7 @@ function startEndlessSite(onHit: (hits: number) => void): Promise<EndlessSite> {
     setTimeout(() => {
       // A cancelled fetch has closed its connection by now.
       if (req.destroyed || res.destroyed) return;
-      if (site.stopAt) site.answeredAfterStop++;
+      site.answers.push(Date.now());
       res.writeHead(200, { 'content-type': 'text/html' });
       res.end(`<html><head><title>Page ${n}</title></head><body><main><h1>Page ${n}</h1>`
         + `<p>${'This page is part of a long local crawl used by the shutdown test. '.repeat(20)}</p>`
@@ -158,7 +162,6 @@ async function crawlAndStop(dataDir: string): Promise<CrawlStopResult> {
   const site = await startEndlessSite((hits) => {
     if (hits === 3 && child && !signalledAt) {
       signalledAt = Date.now();
-      site.stopAt = signalledAt;
       child.kill('SIGTERM');
     }
   });
@@ -193,25 +196,37 @@ async function crawlAndStop(dataDir: string): Promise<CrawlStopResult> {
         }
       });
       proc.on('error', reject);
-      proc.on('close', (code, signal) => {
+      proc.on('close', async (code, signal) => {
         live.delete(proc);
+        const closedAt = Date.now();
+        // Let a pending page timer fire so an uncancelled request is counted.
+        await new Promise((r) => setTimeout(r, PAGE_DELAY_MS + 100));
+        // The server's own stamp: the moment it started handling the signal.
+        const stamp = /STOPPING (\d+)/.exec(stderr);
+        const stoppingAt = stamp ? Number(stamp[1]) : 0;
+        const after = (times: number[]) => (stoppingAt ? times.filter((t) => t > stoppingAt + CANCEL_MARGIN_MS).length : -1);
         resolve({
           code,
           signal,
-          stopMs: signalledAt ? Date.now() - signalledAt : -1,
+          stopMs: signalledAt ? closedAt - signalledAt : -1,
           ranked,
           drained: stderr.includes('DRAINED'),
           stderr,
           pagesServed: site.hits.length,
-          requestsAfterStop: signalledAt ? site.hits.filter((t) => t > signalledAt).length : -1,
-          answeredAfterStop: site.answeredAfterStop,
+          requestsAfterStop: after(site.hits),
+          answeredAfterStop: after(site.answers),
           crawlAnswered: /"id":2\b/.test(stdout),
+          timeline: JSON.stringify({
+            signalledAt,
+            stoppingAt,
+            closedAt,
+            hits: site.hits.map((t) => t - signalledAt),
+            answers: site.answers.map((t) => t - signalledAt),
+          }),
         });
       });
     });
   } finally {
-    // Let a pending page timer fire so an uncancelled request is counted.
-    await new Promise((r) => setTimeout(r, PAGE_DELAY_MS + 100));
     site.server.closeAllConnections();
     await new Promise((r) => site.server.close(r));
   }
@@ -257,8 +272,8 @@ describe('server stop on SIGTERM (E2E)', () => {
     expect(r.code, r.stderr).toBe(0);
     expect(r.stopMs).toBeGreaterThanOrEqual(0);
     expect(r.stopMs, r.stderr.slice(-6000)).toBeLessThan(3000);
-    expect(r.requestsAfterStop).toBe(0);
-    expect(r.answeredAfterStop).toBe(0);
+    expect(r.requestsAfterStop, r.timeline).toBe(0);
+    expect(r.answeredAfterStop, r.timeline).toBe(0);
     expect(r.crawlAnswered, r.stderr).toBe(true);
     expect(r.stderr).not.toContain('Database not initialized');
     expect(r.stderr).not.toContain('mutex lock failed');

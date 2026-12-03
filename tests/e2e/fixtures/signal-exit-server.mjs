@@ -24,6 +24,10 @@ if (mode === 'mcp') {
   const { runDaemon } = await importDist('cli/daemon.js');
   runDaemon(['--port', port]);
 }
+// STOPPING <ms> marks when this process starts handling the signal, just before
+// the server's own handler. On a loaded machine that can be well after the test
+// sent it.
+process.prependListener('SIGTERM', () => process.stderr.write(`STOPPING ${Date.now()}\n`));
 
 let ready = [];
 if (load === 'rerank' || load === 'crawl') {
