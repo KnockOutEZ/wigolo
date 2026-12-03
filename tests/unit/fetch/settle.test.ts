@@ -4,6 +4,7 @@ import {
   toCompleteness,
   POST_GOTO_CAP_MS,
   STABILITY_TICK_MS,
+  NETWORKIDLE_SLICE_MS,
 } from '../../../src/fetch/settle.js';
 import { CONTENT_METRICS_SOURCE, DOM_VERDICT_SOURCE, type DomVerdict } from '../../../src/fetch/hydration-probe.js';
 
@@ -17,6 +18,7 @@ function makeFakePage(script: {
   probeResolvesAtMs?: number;
   metrics: Array<{ textLen: number; nodes: number }>;
   networkidleRejects?: boolean;
+  networkidleNeverIdles?: boolean;
   verdict?: DomVerdict;
 }) {
   let evalCalls = 0;
@@ -24,9 +26,18 @@ function makeFakePage(script: {
     // Count only the metrics (stability-poller) evaluate calls — the single
     // final DOM_VERDICT_SOURCE read must not inflate the poller-sample count.
     evalCallCount: () => evalCalls,
-    waitForLoadState: vi.fn().mockImplementation(() => {
+    waitForLoadState: vi.fn().mockImplementation((_state: string, opts: { timeout: number }) => {
       if (script.networkidleRejects) {
         return Promise.reject(Object.assign(new Error('networkidle timeout'), { name: 'TimeoutError' }));
+      }
+      if (script.networkidleNeverIdles) {
+        // Playwright rejects with a TimeoutError once the wait times out.
+        return new Promise((_res, rej) =>
+          setTimeout(
+            () => rej(Object.assign(new Error('networkidle timeout'), { name: 'TimeoutError' })),
+            opts.timeout,
+          ),
+        );
       }
       return Promise.resolve(undefined);
     }),
@@ -87,6 +98,76 @@ describe('settlePage — hybrid probe + stability gate', () => {
     expect(result.settledBy).toBe('stability');
     expect(result.lastMetrics?.textLen).toBe(1000);
     expect(result.stillGrowing).toBe(false);
+  });
+
+  it('a page that grows again while it settles to idle is not captured as stable content', async () => {
+    // WHY: the stability verdict is reached BEFORE the networkidle wait ends.
+    // A page that was flat when the gate decided and starts growing again
+    // while we wait for it to go idle used to be captured as stable content,
+    // because the poller stopped at the first stability verdict and the
+    // growth during the wait was never sampled.
+    vi.useFakeTimers();
+    const page = makeFakePage({
+      // Flat for the first three ticks (the gate decides on the second stable
+      // transition), then a jump the poller must still see — and it KEEPS
+      // growing after that. A fixture whose last sample simply repeated would
+      // settle again after two ticks, which is a different case (see the test
+      // below) and would not distinguish the two.
+      metrics: [
+        { textLen: 1000, nodes: 20 },
+        { textLen: 1000, nodes: 20 },
+        { textLen: 1000, nodes: 20 },
+        ...Array.from({ length: 15 }, (_v, i) => ({ textLen: 9000 + i * 3000, nodes: 90 + i * 30 })),
+      ],
+      networkidleNeverIdles: true,
+      verdict: { hasContent: true, hasSpaRoot: false, hasNavChrome: false, nearEmpty: false },
+    });
+    const p = settlePage(page, { loadTimeoutMs: 4000 });
+    await vi.advanceTimersByTimeAsync(POST_GOTO_CAP_MS + 100);
+    const result = await p;
+    // The gate still decided on stability — the flat ticks were real.
+    expect(result.settledBy).toBe('stability');
+    // But the content grew while the page was settling down to idle, so it was
+    // NOT stable when it was captured.
+    expect(result.stillGrowing).toBe(true);
+    expect(result.completeness).toEqual({
+      level: 'partial',
+      reason: 'never_settled',
+      settled_by: 'stability',
+    });
+  });
+
+  it('a page that grows again and then goes flat again is captured as stable content', async () => {
+    // WHY: the growth flag has to follow the content. A page that jumped and then
+    // held still was captured as partial/never_settled, because the flag set by
+    // the growth sample was never cleared — the capture held the whole, final
+    // content and was labelled as if it had been cut off mid-mount.
+    vi.useFakeTimers();
+    const page = makeFakePage({
+      // Flat for the first three ticks (the gate decides on the second stable
+      // transition), a jump, then flat again — the content stopped growing.
+      metrics: [
+        { textLen: 1000, nodes: 20 },
+        { textLen: 1000, nodes: 20 },
+        { textLen: 1000, nodes: 20 },
+        { textLen: 9000, nodes: 90 },
+        { textLen: 9000, nodes: 90 },
+        { textLen: 9000, nodes: 90 },
+      ],
+      networkidleNeverIdles: true,
+      verdict: { hasContent: true, hasSpaRoot: false, hasNavChrome: false, nearEmpty: false },
+    });
+    const p = settlePage(page, { loadTimeoutMs: 4000 });
+    await vi.advanceTimersByTimeAsync(POST_GOTO_CAP_MS + 100);
+    const result = await p;
+    expect(result.settledBy).toBe('stability');
+    // The content stopped growing before the capture, so the growth flag is clear.
+    expect(result.stillGrowing).toBe(false);
+    expect(result.completeness).toEqual({
+      level: 'full',
+      reason: 'stable_content',
+      settled_by: 'stability',
+    });
   });
 
   it('probe never resolves, metrics grow forever → returns at deadline via budget', async () => {
@@ -266,23 +347,20 @@ describe('settlePage — hybrid probe + stability gate', () => {
     });
   });
 
-  it('abort DURING the networkidle slice rejects with the reason, before the gate', async () => {
-    // Deferred Task-3 coverage: the networkidle wait (before the gate phase)
-    // must honor abort. The fake networkidle never resolves; abort fires during
-    // it → settlePage rejects with the reason and never enters the gate.
+  it('abort DURING the networkidle wait rejects with the reason and tears the gate down', async () => {
+    // The networkidle wait and the hydration gate now run ALONGSIDE each
+    // other, so the gate is already running when the abort lands. What must
+    // still hold: settlePage rejects with the abort reason, and the gate
+    // stops sampling the moment the abort wins — it must not keep calling
+    // evaluate against a page the caller is closing.
     vi.useFakeTimers();
-    let gateEntered = false;
     const controller = new AbortController();
     const reason = new Error('caller budget exhausted mid-networkidle');
     const page = {
       waitForLoadState: vi.fn().mockImplementation(() => new Promise(() => {})), // never resolves
-      waitForFunction: vi.fn().mockImplementation(() => {
-        gateEntered = true;
-        return new Promise(() => {});
-      }),
+      waitForFunction: vi.fn().mockImplementation(() => new Promise(() => {})),
       evaluate: vi.fn().mockImplementation((src: string) => {
         if (src === DOM_VERDICT_SOURCE) return Promise.resolve({ hasContent: false, hasSpaRoot: false, hasNavChrome: false, nearEmpty: true });
-        gateEntered = true;
         return Promise.resolve({ textLen: 0, nodes: 0 });
       }),
     };
@@ -291,14 +369,97 @@ describe('settlePage — hybrid probe + stability gate', () => {
       (r) => ({ resolved: true as const, r }),
       (e) => ({ resolved: false as const, e }),
     );
-    await vi.advanceTimersByTimeAsync(5);
+    await vi.advanceTimersByTimeAsync(STABILITY_TICK_MS * 2 + 10);
+    const callsAtAbort = page.evaluate.mock.calls.length;
     controller.abort(reason);
-    await vi.advanceTimersByTimeAsync(5);
     const o = await outcome;
     expect(o.resolved).toBe(false);
     if (!o.resolved) expect(o.e).toBe(reason);
-    // The abort during networkidle short-circuited before any gate work.
-    expect(gateEntered).toBe(false);
+    // The poller stopped sampling the moment abort won the race.
+    await vi.advanceTimersByTimeAsync(STABILITY_TICK_MS * 5);
+    expect(page.evaluate.mock.calls.length).toBe(callsAtAbort);
+  });
+});
+
+describe('settlePage — load timeout wiring (playwrightLoadTimeoutMs)', () => {
+  // WHY: `playwrightLoadTimeoutMs` was consumed by browser-pool until commit
+  // f87fd9a replaced that wait with the shared settle, which hard-coded a
+  // 2s networkidle slice. The setting had no consumer since. These cases pin
+  // the wiring back: the configured load timeout bounds the networkidle wait,
+  // and the settle budget still caps it.
+  it('the networkidle wait uses the configured load timeout when one is given', async () => {
+    vi.useFakeTimers();
+    const page = makeFakePage({ probeResolvesAtMs: 0, metrics: [{ textLen: 1000, nodes: 20 }] });
+    const p = settlePage(page, { loadTimeoutMs: 5000 });
+    await vi.advanceTimersByTimeAsync(10);
+    await p;
+    expect(page.waitForLoadState).toHaveBeenCalledWith('networkidle', { timeout: 5000 });
+  });
+
+  it('falls back to the shared slice when no load timeout is given', async () => {
+    vi.useFakeTimers();
+    const page = makeFakePage({ probeResolvesAtMs: 0, metrics: [{ textLen: 1000, nodes: 20 }] });
+    const p = settlePage(page, {});
+    await vi.advanceTimersByTimeAsync(10);
+    await p;
+    expect(page.waitForLoadState).toHaveBeenCalledWith('networkidle', { timeout: NETWORKIDLE_SLICE_MS });
+  });
+
+  it('a non-positive load timeout falls back to the shared slice', async () => {
+    vi.useFakeTimers();
+    const page = makeFakePage({ probeResolvesAtMs: 0, metrics: [{ textLen: 1000, nodes: 20 }] });
+    const p = settlePage(page, { loadTimeoutMs: 0 });
+    await vi.advanceTimersByTimeAsync(10);
+    await p;
+    expect(page.waitForLoadState).toHaveBeenCalledWith('networkidle', { timeout: NETWORKIDLE_SLICE_MS });
+  });
+
+  it('the settle budget still caps the networkidle wait', async () => {
+    vi.useFakeTimers();
+    const page = makeFakePage({ probeResolvesAtMs: 0, metrics: [{ textLen: 1000, nodes: 20 }] });
+    const p = settlePage(page, { budgetMs: 1200, loadTimeoutMs: 5000 });
+    await vi.advanceTimersByTimeAsync(10);
+    await p;
+    // min(caller budget, load timeout) — a load timeout can lengthen the wait
+    // but never push it past the settle budget.
+    expect(page.waitForLoadState).toHaveBeenCalledWith('networkidle', { timeout: 1200 });
+  });
+
+  it('a long load timeout is still capped by the shared post-goto cap', async () => {
+    vi.useFakeTimers();
+    const page = makeFakePage({ probeResolvesAtMs: 0, metrics: [{ textLen: 1000, nodes: 20 }] });
+    const p = settlePage(page, { loadTimeoutMs: 600000 });
+    await vi.advanceTimersByTimeAsync(10);
+    await p;
+    expect(page.waitForLoadState).toHaveBeenCalledWith('networkidle', { timeout: POST_GOTO_CAP_MS });
+  });
+
+  it('the gate keeps sampling content growth while the networkidle wait runs', async () => {
+    // WHY: the networkidle wait used to run BEFORE the gate, so a page that
+    // never reached network idle spent the whole settle budget on that one
+    // wait — with the default 15 s load timeout that is the entire 6 s window.
+    // The gate then found no time left, took no growth sample at all, and a
+    // page that was still mounting was labelled as stable content. The wait
+    // and the gate now share the deadline, so growth is sampled either way.
+    vi.useFakeTimers();
+    const grow = Array.from({ length: 50 }, (_v, i) => ({ textLen: 500 + i * 500, nodes: 10 + i }));
+    const page = makeFakePage({
+      metrics: grow,
+      networkidleNeverIdles: true,
+      verdict: { hasContent: true, hasSpaRoot: false, hasNavChrome: false, nearEmpty: false },
+    });
+    const p = settlePage(page, { loadTimeoutMs: 15000 });
+    await vi.advanceTimersByTimeAsync(POST_GOTO_CAP_MS + 100);
+    const result = await p;
+    expect(result.settledBy).toBe('budget');
+    // Growth was sampled during the idle wait, so the verdict is honest:
+    // content that was still mounting is NOT labelled as stable.
+    expect(result.stillGrowing).toBe(true);
+    expect(result.completeness).toEqual({
+      level: 'partial',
+      reason: 'never_settled',
+      settled_by: 'budget',
+    });
   });
 });
 
@@ -348,6 +509,17 @@ describe('toCompleteness — closed reason mapping (challenge_shell is browser-p
       level: 'full',
       reason: 'stable_content',
       settled_by: 'budget',
+    });
+  });
+
+  it('content + stability-with-growth → partial/never_settled (growth overtook the verdict)', () => {
+    // The stability verdict can be overtaken: the content was flat when the
+    // gate decided and grew again while the page settled down to idle. The
+    // verdict said "stable", the growth says otherwise, and the growth wins.
+    expect(toCompleteness('stability', V({ hasContent: true }), true)).toEqual({
+      level: 'partial',
+      reason: 'never_settled',
+      settled_by: 'stability',
     });
   });
 

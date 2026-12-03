@@ -4,12 +4,13 @@ import { searchCategory } from '../../../../../src/cli/tui/schema/search.js';
 describe('searchCategory', () => {
   it('has id search and the expected fields', () => {
     expect(searchCategory.id).toBe('search');
-    expect(searchCategory.fields.length).toBe(6);
+    expect(searchCategory.fields.length).toBe(7);
     const keys = searchCategory.fields.map((f) => f.key);
     expect(keys).toEqual([
       'WIGOLO_SEARCH',
       'WIGOLO_RERANKER',
       'WIGOLO_RERANKER_MODEL',
+      'WIGOLO_RERANKER_READY_TIMEOUT_MS',
       'WIGOLO_RERANK_API_BASE',
       'WIGOLO_EMBEDDING_MODEL',
       'WIGOLO_EMBEDDING_API_BASE',
@@ -34,6 +35,19 @@ describe('searchCategory', () => {
     const f = searchCategory.fields.find((x) => x.key === 'WIGOLO_RERANKER_MODEL');
     expect(f?.kind).toBe('text');
     expect(f?.default).toBe('bge-reranker-v2-m3');
+  });
+
+  it('WIGOLO_RERANKER_READY_TIMEOUT_MS defaults to 60000', () => {
+    const f = searchCategory.fields.find((x) => x.key === 'WIGOLO_RERANKER_READY_TIMEOUT_MS');
+    expect(f?.kind).toBe('number');
+    expect(f?.default).toBe(60000);
+  });
+
+  it('WIGOLO_RERANKER_READY_TIMEOUT_MS accepts 0, the documented disable value', () => {
+    // The docs say 0 disables the bound, so the TUI must be able to enter it:
+    // with min 1000 the number editor silently discarded 0.
+    const f = searchCategory.fields.find((x) => x.key === 'WIGOLO_RERANKER_READY_TIMEOUT_MS');
+    expect(f?.min).toBe(0);
   });
 
   it('WIGOLO_EMBEDDING_MODEL defaults to BAAI/bge-small-en-v1.5', () => {

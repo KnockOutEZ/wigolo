@@ -129,6 +129,24 @@ describe('fetchWithPlaywright gates capture on the hydration probe', () => {
     expect(result.html).toContain('Real Article');
   }, 20000);
 
+  it('gives the settle the REMAINING fetch budget, not the whole of it', async () => {
+    // WHY: the settle used to be handed the full fetch timeout, so a
+    // navigation that already spent most of the budget still got a fresh
+    // full budget for settling — the fetch ran past its own timeout. The
+    // settle must draw from what navigation left.
+    vi.useFakeTimers();
+    // Navigation eats 800 ms of a 1000 ms budget.
+    fakePage.goto = vi.fn().mockImplementation(
+      () => new Promise((resolve) => setTimeout(() => resolve(undefined), 800)),
+    );
+    const { fetchWithPlaywright } = await import('../../../src/fetch/playwright-tier.js');
+    const promise = fetchWithPlaywright('https://example.com', { timeoutMs: 1000 });
+    await vi.runAllTimersAsync();
+    await promise;
+    // The networkidle wait may only use what navigation left: 1000 - 800.
+    expect(fakePage.waitForLoadState.mock.calls[0]?.[1]).toEqual({ timeout: 200 });
+  });
+
   it('aborts promptly when the signal fires during the post-goto settle', async () => {
     // The caller's signal aborts WHILE the settle wait is pending. The tier
     // must reject with the abort reason promptly, not swallow it into a

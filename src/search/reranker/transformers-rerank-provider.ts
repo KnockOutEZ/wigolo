@@ -52,7 +52,19 @@ function wrapLoadError(err: unknown): Error {
 export class TransformersRerankProvider implements RerankProvider {
   private tokenizer: Tokenizer | null = null;
   private model: Model | null = null;
+  /**
+   * A model whose download finished while the tokenizer load was still
+   * pending. The load only completes when BOTH are ready, so without this the
+   * weights would sit resident with nobody able to release them.
+   */
+  private acquiredModel: Model | null = null;
+  /** Models already released, so a second release is a no-op. */
+  private released = new WeakSet<object>();
   private loadPromise: Promise<{ tokenizer: Tokenizer; model: Model }> | null = null;
+  /** Bumped by `dispose()`; a load that resolves late must not store weights. */
+  private loadGeneration = 0;
+  /** Generation of the in-flight load in `loadPromise`. */
+  private loadPromiseGeneration = -1;
   readonly modelId: string;
   /** Token cap per (query, document) pair, from `rerankerMaxLength`. */
   private readonly maxLength: number;
@@ -67,6 +79,24 @@ export class TransformersRerankProvider implements RerankProvider {
     await this.load();
   }
 
+  /**
+   * Release the ONNX session behind a loaded model. Best-effort: a failed
+   * release is logged and never thrown.
+   */
+  private async releaseModel(model: Model | null): Promise<void> {
+    if (!model) return;
+    // Releasing twice is a no-op: the stale-load path and dispose() can both
+    // reach the same model, and the ONNX session must be torn down once.
+    if (this.released.has(model as object)) return;
+    this.released.add(model as object);
+    try {
+      const m = model as unknown as { dispose?: () => Promise<unknown> };
+      if (typeof m.dispose === 'function') await m.dispose();
+    } catch (err) {
+      log.debug('reranker dispose failed', { error: err instanceof Error ? err.message : String(err) });
+    }
+  }
+
   private load(): Promise<{ tokenizer: Tokenizer; model: Model }> {
     if (this.tokenizer && this.model) {
       return Promise.resolve({ tokenizer: this.tokenizer, model: this.model });
@@ -79,20 +109,81 @@ export class TransformersRerankProvider implements RerankProvider {
     // models don't end up in a user home cache the daemon can't manage.
     env.cacheDir = cacheDir;
 
-    this.loadPromise = withDownloadLimit(() => Promise.all([
-      AutoTokenizer.from_pretrained(this.modelId),
-      AutoModelForSequenceClassification.from_pretrained(this.modelId),
-    ]))
-      .then(([tokenizer, model]) => {
+    const generation = this.loadGeneration;
+    // The model THIS attempt acquired. Tracked per attempt so a failed attempt
+    // can release exactly what it acquired: `acquiredModel` alone is not enough,
+    // because a retry overwrites it and the failed attempt's model would be
+    // left resident with no owner to release it.
+    let attemptModel: Model | null = null;
+    // Set once this attempt has failed. A model still downloading at that
+    // moment has no owner left to release it — the catch below has already
+    // run and never saw it — so its own callback has to release it.
+    let attemptFailed = false;
+    // Both downloads stay inside the limited context: the download cap has to
+    // apply to the model fetch too, so the fetch cannot start before the limit.
+    this.loadPromise = withDownloadLimit(() => {
+      // The two halves are tracked separately: the model can finish downloading
+      // while the tokenizer is still loading, and a dispose in that window must
+      // release the model even though the load never completes.
+      const modelPromise = AutoModelForSequenceClassification.from_pretrained(this.modelId).then(async (model) => {
+        if (attemptFailed) {
+          // This attempt already failed, so the catch below has run and never
+          // saw this model. Nothing else points at it either — release it
+          // here or it stays resident for the life of the process.
+          await this.releaseModel(model);
+          throw new Error('load attempt failed before its model resolved');
+        }
+        if (generation !== this.loadGeneration) {
+          // A dispose landed while the model was downloading. Nobody else will
+          // release it, so do it here.
+          await this.releaseModel(model);
+          throw new Error('reranker disposed during initialization');
+        }
+        attemptModel = model;
+        this.acquiredModel = model;
+        return model;
+      });
+      return Promise.all([AutoTokenizer.from_pretrained(this.modelId), modelPromise]);
+    })
+      .then(async ([tokenizer, model]) => {
+        if (generation !== this.loadGeneration) {
+          // A dispose landed while this load was in flight — the readiness
+          // timeout, most often. Publishing the model now would leave the
+          // weights resident with no owner to release them, so release them
+          // here instead and report the load as abandoned.
+          await this.releaseModel(model);
+          throw new Error('reranker disposed during initialization');
+        }
         this.tokenizer = tokenizer;
         this.model = model;
+        this.acquiredModel = null;
         return { tokenizer, model };
       })
-      .catch((err: unknown) => {
-        this.loadPromise = null;
+      .catch(async (err: unknown) => {
+        // This attempt has failed. A model that is still downloading now has
+        // no owner: the catch below never saw it, and the attempt is over.
+        // Flag it so the model's own callback releases it when it resolves.
+        attemptFailed = true;
+        // Release what THIS attempt acquired. A tokenizer failure after the
+        // model resolved would otherwise leak the weights: the catch clears
+        // `loadPromise`, the retry overwrites `acquiredModel`, and the failed
+        // attempt's model is then resident with nothing left pointing at it.
+        if (attemptModel) {
+          await this.releaseModel(attemptModel);
+          // Only clear the shared reference if it still points at this
+          // attempt's model — a newer attempt may have replaced it already.
+          if (this.acquiredModel === attemptModel) this.acquiredModel = null;
+        }
+        // Only clear the promise this load owns: a newer load may have
+        // replaced it while this one was in flight.
+        if (this.loadPromiseGeneration === generation) {
+          this.loadPromise = null;
+          this.loadPromiseGeneration = -1;
+        }
         throw wrapLoadError(err);
       });
 
+    this.loadPromiseGeneration = generation;
     return this.loadPromise;
   }
 
@@ -139,16 +230,18 @@ export class TransformersRerankProvider implements RerankProvider {
   // the runtime's worker threads race during C++ destructor teardown and
   // surface as `mutex lock failed: Invalid argument` on macOS.
   async dispose(): Promise<void> {
-    const model = this.model;
+    // Bump the generation first: a load that is still in flight must not
+    // publish its model after this release.
+    this.loadGeneration += 1;
+    // Release the published model, or the one whose download finished while
+    // the tokenizer was still pending — the load never completed in that
+    // case, so `this.model` is still null and the weights would leak.
+    const model = this.model ?? this.acquiredModel;
     this.model = null;
+    this.acquiredModel = null;
     this.tokenizer = null;
     this.loadPromise = null;
-    if (!model) return;
-    try {
-      const m = model as unknown as { dispose?: () => Promise<unknown> };
-      if (typeof m.dispose === 'function') await m.dispose();
-    } catch (err) {
-      log.debug('reranker dispose failed', { error: err instanceof Error ? err.message : String(err) });
-    }
+    this.loadPromiseGeneration = -1;
+    await this.releaseModel(model);
   }
 }

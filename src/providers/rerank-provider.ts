@@ -63,6 +63,56 @@ export interface FetchRetryOptions {
   attempts?: number;
   delayMs?: number;
   sleep?: (ms: number) => Promise<void>;
+  /**
+   * Cancels the retry loop between attempts. Used by the readiness bound: once
+   * the budget expires the provider is released, and a retry that started
+   * afterwards would warm a provider nobody can unload any more.
+   */
+  signal?: AbortSignal;
+}
+
+/**
+ * The bundled reranker did not finish loading inside its readiness budget.
+ */
+export class ReadyTimeoutError extends Error {
+  constructor(timeoutMs: number) {
+    super(
+      `Reranker did not become ready within ${timeoutMs}ms (WIGOLO_RERANKER_READY_TIMEOUT_MS). ` +
+        `The model download or the ONNX session did not finish — check the network and the model cache, ` +
+        `or raise WIGOLO_RERANKER_READY_TIMEOUT_MS.`,
+    );
+    this.name = 'ReadyTimeoutError';
+  }
+}
+
+/**
+ * Bound how long the bundled reranker may take to become ready.
+ *
+ * The cross-encoder model is downloaded and its ONNX session opened on the
+ * first search. A download that HANGS (a blackholed network rather than a
+ * refused one) never rejects, so the warmup would wait forever and every
+ * search would hang with it. `rerankerReadyTimeoutMs` is the ceiling on that
+ * wait: past it the factory fails with an actionable error instead of hanging.
+ *
+ * A non-positive timeout disables the bound, matching the idle-unload
+ * convention. The timer is unref'd, so a pending readiness check can never keep
+ * the process alive.
+ */
+export function withReadyTimeout<T>(op: () => Promise<T>, timeoutMs: number): Promise<T> {
+  if (!(timeoutMs > 0)) return op();
+  let timer: NodeJS.Timeout | null = null;
+  const expiry = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => reject(new ReadyTimeoutError(timeoutMs)), timeoutMs);
+    timer.unref?.();
+  });
+  // The race attaches a handler to `op` as well, so a rejection that lands
+  // after the timeout won is never an unhandled rejection.
+  return Promise.race([op(), expiry]).finally(() => {
+    if (timer) {
+      clearTimeout(timer);
+      timer = null;
+    }
+  });
 }
 
 /**
@@ -79,6 +129,13 @@ export async function withFetchRetry<T>(
   const sleep = opts.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
   let lastErr: unknown;
   for (let i = 1; i <= attempts; i++) {
+    // A cancelled budget must not START another attempt. The caller releases
+    // the provider when its budget expires, so a retry that ran afterwards
+    // would warm up an already-released provider and load a model that no
+    // owner is left to unload.
+    if (opts.signal?.aborted) {
+      throw opts.signal.reason instanceof Error ? opts.signal.reason : new Error('operation aborted');
+    }
     try {
       return await op();
     } catch (err) {
@@ -109,7 +166,26 @@ export function getRerankProvider(): Promise<RerankProvider> {
     } else {
       const { TransformersRerankProvider } = await import('../search/reranker/transformers-rerank-provider.js');
       provider = new TransformersRerankProvider();
-      await withFetchRetry(() => (provider as unknown as { warmup(): Promise<void> }).warmup());
+      // The readiness bound owns a controller of its own: when it expires the
+      // retry loop must stop BEFORE the provider is released, so no further
+      // warmup attempt starts against a provider that is about to be unloaded.
+      const readiness = new AbortController();
+      try {
+        await withReadyTimeout(
+          () =>
+            withFetchRetry(() => (provider as unknown as { warmup(): Promise<void> }).warmup(), {
+              signal: readiness.signal,
+            }),
+          config.rerankerReadyTimeoutMs,
+        );
+      } catch (err) {
+        // Stop any pending retry first, then release the provider so a warmup
+        // still in flight cannot leave the model resident with nobody to
+        // unload it.
+        readiness.abort(err);
+        await releaseRerankProvider(provider);
+        throw err;
+      }
       log.info('rerank provider ready', {
         provider: 'rerank',
         impl: 'transformers',
