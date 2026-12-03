@@ -99,7 +99,7 @@ const ENGINE_POOL_SOFT_DEADLINE_MS = 3_500;
 const ENGINE_POOL_CHRONIC_SOFT_DEADLINE_MS = 1_200;
 /** A wave that cannot wait this long for its engines is not started: their
  * requests would be cut off before they could answer. */
-const MIN_WAVE_MS = 1_000;
+export const MIN_WAVE_MS = 1_000;
 /** Once engines from two index families return on-topic sets, stragglers get
  * this long before the wave stops waiting for them. */
 export const AGREEMENT_GRACE_MS = 300;
@@ -487,11 +487,15 @@ export async function runV1Search(
   const runOptions = (): RunEnginesOptions => ({
     softDeadlineMs: Math.min(ENGINE_POOL_SOFT_DEADLINE_MS, timeLeft()),
     chronicSoftDeadlineMs: ENGINE_POOL_CHRONIC_SOFT_DEADLINE_MS,
-    // Only results the domain filters keep can end the wait.
+    // Only results the search keeps can end the wait: the off-query guard
+    // reads the raw set, then the domain filters run, in the search's order.
     enough: (settled) =>
       independentAgreement(
         query,
-        settled.map((o) => ({ ...o, results: applyDomainFilters(o.results, input.includeDomains, input.excludeDomains) })),
+        guardOffQuery(query, [...settled]).map((o) => ({
+          ...o,
+          results: applyDomainFilters(o.results, input.includeDomains, input.excludeDomains),
+        })),
       ),
     graceMs: AGREEMENT_GRACE_MS,
   });

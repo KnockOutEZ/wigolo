@@ -280,6 +280,26 @@ describe('runV1Search early return on agreement', () => {
     expect(out.results.length).toBeGreaterThan(0);
     expect(out.results.every((r) => r.url.includes('c.example'))).toBe(true);
   });
+
+  it('does not count a set the off-query guard drops before the domain filter runs', async () => {
+    // 3 on-topic results inside 16 (under a fifth), led by junk from a site the
+    // caller excludes. The guard drops the whole set; filtered, it would agree.
+    const buried = (engine: string, host: string): RawSearchResult[] => {
+      const junk = (i: number) => ({
+        title: `Cheap flights deal ${i}`, url: `https://junk.example/deal/${i}`, snippet: 'Book now.', relevance_score: 1, engine,
+      });
+      return [junk(1), junk(2), junk(3), ...onTopic(engine, host), ...Array.from({ length: 10 }, (_, i) => junk(i + 4))];
+    };
+    verticalState.general = [
+      entry('bing', buried('bing', 'a.example'), 200),
+      entry('wikipedia', buried('wikipedia', 'b.example'), 300),
+      entry('slow-own-index', onTopic('slow-own-index', 'c.example'), 2_000),
+    ];
+    const { out } = await timed(runV1Search({ query: QUERY, excludeDomains: ['junk.example'] }));
+
+    expect(out.outcomes.find((o) => o.engine === 'slow-own-index')).toMatchObject({ ok: true });
+    expect(out.results.some((r) => r.url.includes('c.example'))).toBe(true);
+  });
 });
 
 describe('runEnginesParallel agreement', () => {
@@ -459,17 +479,42 @@ describe('search call: agreement and deadline seen by the caller', () => {
     }
   });
 
+  it('still runs the low-recall retry when the deadline leaves time for it', async () => {
+    // Bing answers 'k8s pods' with nothing in 6 s: 1 s of the deadline is left.
+    const bing: EngineEntry = {
+      engine: {
+        name: 'bing',
+        search: vi.fn(
+          (q: string) => new Promise<RawSearchResult[]>((resolve) => setTimeout(() => resolve([]), q.includes('kubernetes') ? 0 : 6_000)),
+        ),
+      },
+      quality: 'medium',
+    };
+    verticalState.general = [bing];
+    const { out } = await timed(new CoreSearchProvider().search({ query: 'k8s pods', include_content: false }, CTX));
+    const sent = vi.mocked(bing.engine.search).mock.calls.map((c) => String(c[0]));
+    expect(sent.some((q) => q.includes('kubernetes'))).toBe(true);
+    expect(out.ok).toBe(true);
+    if (!out.ok) return;
+    expect(out.data.queries_executed).toContain('k8s kubernetes pods');
+  });
+
   it('gives the low-recall retry what is left of the same deadline, not a fresh one', async () => {
-    // 'k8s pods' finds nothing, so the search retries as 'kubernetes pods'. The
+    // 'k8s pods' finds nothing, so the search would retry as 'k8s kubernetes pods'. The
     // site-scoped first dispatch already spent the whole deadline on two waves.
     const bing = hanging('bing');
     verticalState.general = [bing];
-    const { elapsed } = await timed(
+    const { out, elapsed } = await timed(
       new CoreSearchProvider().search({ query: 'k8s pods', include_domains: ['example.org'], include_content: false }, CTX),
     );
     const sent = vi.mocked(bing.engine.search).mock.calls.map((c) => String(c[0]));
     expect(sent.length).toBeGreaterThan(0);
-    expect(sent.some((q) => q.startsWith('kubernetes'))).toBe(false);
+    expect(sent.some((q) => q.includes('kubernetes'))).toBe(false);
     expect(elapsed).toBeLessThanOrEqual(SEARCH_ENGINE_DEADLINE_MS);
+    // A retry that never reached an engine is not reported as run.
+    expect(out.ok).toBe(true);
+    if (!out.ok) return;
+    expect(out.data.queries_executed).toEqual(['k8s pods']);
+    expect(out.data.query_understanding?.rewrites ?? []).toEqual([]);
   });
 });

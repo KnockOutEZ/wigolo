@@ -15,7 +15,7 @@ import type {
   SearchResultItem,
   StageResult,
 } from '../../types.js';
-import { runV1Search, type OrchestratorOutput } from './orchestrator.js';
+import { MIN_WAVE_MS, runV1Search, type OrchestratorOutput } from './orchestrator.js';
 import { SEARCH_ENGINE_DEADLINE_MS, type EngineOutcome } from './engine-base.js';
 import { applyContextRank } from './context-rank.js';
 import { expandQuery, LOW_RECALL_THRESHOLD } from './query-expansion.js';
@@ -523,7 +523,8 @@ export class CoreSearchProvider implements SearchProvider {
         fused.length <= LOW_RECALL_THRESHOLD
       ) {
         const rewrite = expandQuery(queries[0]);
-        if (rewrite && rewrite.trim() !== queries[0].trim()) {
+        // No retry once the deadline leaves too little for an engine to answer.
+        if (rewrite && rewrite.trim() !== queries[0].trim() && engineDeadlineAt - Date.now() >= MIN_WAVE_MS) {
           log.debug('low-recall expansion firing', {
             original: queries[0],
             rewrite,
