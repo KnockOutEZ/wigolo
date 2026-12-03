@@ -127,18 +127,29 @@ class WigoloSearchReader(BaseReader):
         self,
         client: WigoloMcpClient | Any,
         max_results: int = 5,
-        include_content: bool = True,
+        read: int = 3,
         include_domains: Optional[list[str]] = None,
         exclude_domains: Optional[list[str]] = None,
         category: Optional[str] = None,
         time_range: Optional[str] = None,
         from_date: Optional[str] = None,
         to_date: Optional[str] = None,
+        **kwargs: Any,
     ) -> None:
+        if "include_content" in kwargs:
+            raise TypeError("include_content was removed; use read (0 to 3, 0 for snippets only)")
+        if kwargs:
+            raise TypeError(
+                f"{type(self).__name__}.__init__() got an unexpected keyword argument "
+                f"{next(iter(kwargs))!r}"
+            )
+        # bool is an int in Python; read=True must not pass as 1 page.
+        if isinstance(read, bool) or not isinstance(read, int) or not 0 <= read <= 3:
+            raise ValueError(f"read must be a whole number from 0 to 3; got {read!r}")
         super().__init__()
         self.client = client
         self.max_results = max_results
-        self.include_content = include_content
+        self.read = read
         self.include_domains = include_domains
         self.exclude_domains = exclude_domains
         self.category = category
@@ -165,7 +176,7 @@ class WigoloSearchReader(BaseReader):
         search_params: dict[str, Any] = {
             "query": query,
             "max_results": self.max_results,
-            "include_content": self.include_content,
+            "read": self.read,
         }
 
         if self.include_domains:

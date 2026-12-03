@@ -17,6 +17,7 @@ export function createWebSearchTool(client: WigoloMcpClient) {
     parameters: z.object({
       query: z.string().describe('Search query — use keywords, not natural language questions'),
       max_results: z.number().int().min(1).max(20).optional().describe('Max results (default 5)'),
+      read: z.number().int().min(0).max(3).optional().describe('Read the top N result pages for evidence, 0-3 (default 3; 0 returns snippets only)'),
       include_domains: z.array(z.string()).optional().describe('Only return results from these domains'),
       exclude_domains: z.array(z.string()).optional().describe('Exclude results from these domains'),
       category: z.enum(['general', 'news', 'code', 'docs', 'papers', 'images']).optional().describe('Search category'),
@@ -29,7 +30,7 @@ export function createWebSearchTool(client: WigoloMcpClient) {
       try {
         // wigolo search reads no result pages unless asked; this tool returns
         // evidence from the pages, so it asks.
-        const params: Record<string, unknown> = { query: args.query, include_content: true };
+        const params: Record<string, unknown> = { query: args.query, read: args.read ?? 3 };
         if (args.max_results !== undefined) params.max_results = args.max_results;
         if (args.include_domains) params.include_domains = args.include_domains;
         if (args.exclude_domains) params.exclude_domains = args.exclude_domains;

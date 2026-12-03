@@ -42,7 +42,7 @@ class WigoloSearchTool(BaseTool):
         self,
         query: str = "",
         max_results: int = 5,
-        include_content: bool = True,
+        read: int = 3,
         content_max_chars: int = 30000,
         max_total_chars: int = 50000,
         time_range: Optional[str] = None,
@@ -64,7 +64,7 @@ class WigoloSearchTool(BaseTool):
             loop = None
 
         params = self._build_params(
-            query=query, max_results=max_results, include_content=include_content,
+            query=query, max_results=max_results, read=read,
             content_max_chars=content_max_chars, max_total_chars=max_total_chars,
             time_range=time_range, include_domains=include_domains,
             exclude_domains=exclude_domains, from_date=from_date, to_date=to_date,
@@ -82,7 +82,7 @@ class WigoloSearchTool(BaseTool):
         self,
         query: str = "",
         max_results: int = 5,
-        include_content: bool = True,
+        read: int = 3,
         content_max_chars: int = 30000,
         max_total_chars: int = 50000,
         time_range: Optional[str] = None,
@@ -97,7 +97,7 @@ class WigoloSearchTool(BaseTool):
     ) -> str:
         """Async search execution."""
         params = self._build_params(
-            query=query, max_results=max_results, include_content=include_content,
+            query=query, max_results=max_results, read=read,
             content_max_chars=content_max_chars, max_total_chars=max_total_chars,
             time_range=time_range, include_domains=include_domains,
             exclude_domains=exclude_domains, from_date=from_date, to_date=to_date,

@@ -1,15 +1,8 @@
 import type { SearchEngine, SearchEngineOptions, RawSearchResult } from '../../types.js';
 import { createLogger } from '../../logger.js';
+import { EngineChallengeError, engineHttpError } from '../core/engine-base.js';
 
 const log = createLogger('search');
-
-// User-agent rotation matches the legacy DuckDuckGoEngine — DDG serves an
-// older, more parseable HTML page when a desktop browser UA is set.
-const USER_AGENTS = [
-  'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
-  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
-  'Mozilla/5.0 (X11; Linux x86_64; rv:128.0) Gecko/20100101 Firefox/128.0',
-];
 
 // DDG embeds the vqd token in two shapes depending on the page variant.
 // `vqd='3-12345abcdef'` is the most common bootstrap shape; the alternate
@@ -30,8 +23,13 @@ interface DdgImageBody {
   results?: DdgImageRawResult[];
 }
 
-// DuckDuckGo image search. Zero-key path: the i.js JSON endpoint needs a
-// `vqd` token bootstrapped from a regular DDG search page. The flow is:
+// DuckDuckGo image search. Plain requests that name no browser: measured from
+// a developer machine, the token page and i.js answered 4 of 4 queries this
+// way (as with a fixed Chrome name), while every browser identity tried on an
+// engine session got a 202 challenge from i.js.
+//
+// Zero-key path: the i.js JSON endpoint needs a `vqd` token bootstrapped from
+// a regular DDG search page. The flow is:
 //   1. GET https://duckduckgo.com/?q=<query>  → scrape vqd token from HTML
 //   2. GET https://duckduckgo.com/i.js?q=<query>&vqd=<token>&o=json → JSON
 // We surface the asset URL on `image_url`, the preview on `thumbnail_url`,
@@ -44,15 +42,13 @@ export class DdgImageEngine implements SearchEngine {
     const timeoutMs = options.timeoutMs ?? 10000;
     const maxResults = options.maxResults ?? 10;
 
-    const ua = USER_AGENTS[Math.floor(Math.random() * USER_AGENTS.length)];
-
     log.debug('ddg-image: bootstrapping vqd token', { query });
     const bootstrapUrl = `https://duckduckgo.com/?q=${encodeURIComponent(query)}&iax=images&ia=images`;
     const bootstrap = await fetch(bootstrapUrl, {
       signal: AbortSignal.timeout(timeoutMs),
-      headers: { 'User-Agent': ua, 'Accept': 'text/html' },
+      headers: { 'Accept': 'text/html' },
     });
-    if (!bootstrap.ok) throw new Error(`DDG image bootstrap returned ${bootstrap.status}`);
+    if (!bootstrap.ok) throw engineHttpError('DDG image bootstrap', bootstrap);
     const html = await bootstrap.text();
     const vqd = this.extractVqd(html);
     if (!vqd) throw new Error('DDG image bootstrap missing vqd token');
@@ -69,14 +65,16 @@ export class DdgImageEngine implements SearchEngine {
     const response = await fetch(ijsUrl, {
       signal: AbortSignal.timeout(timeoutMs),
       headers: {
-        'User-Agent': ua,
         'Accept': 'application/json',
         // DDG sets a strict referer check on i.js; without it the endpoint
         // returns an HTML error page that breaks JSON parsing.
         'Referer': 'https://duckduckgo.com/',
       },
     });
-    if (!response.ok) throw new Error(`DDG image returned ${response.status}`);
+    // i.js answers a bot check with 202 and a JSON challenge body, which would
+    // otherwise parse as a page with no results.
+    if (response.status === 202) throw new EngineChallengeError('DDG image returned 202 challenge');
+    if (!response.ok) throw engineHttpError('DDG image', response);
 
     const body = (await response.json()) as DdgImageBody;
     return this.parseResults(body, maxResults);

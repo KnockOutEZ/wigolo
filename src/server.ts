@@ -37,6 +37,7 @@ import { SearxngProcess } from './searxng/process.js';
 import { DockerSearxng } from './searxng/docker.js';
 import { BackendStatus } from './server/backend-status.js';
 import { maybeEagerWarmup, warmEngines } from './server/warmup-on-start.js';
+import { sweepStaleProfilesOnce } from './fetch/browser-reaper.js';
 import { getEmbeddingService, resetEmbeddingService } from './embedding/embed.js';
 import { getConfig } from './config.js';
 import { createLogger } from './logger.js';
@@ -95,6 +96,8 @@ export async function initSubsystems(): Promise<Subsystems> {
 
   mkdirSync(config.dataDir, { recursive: true });
   initDatabase(join(config.dataDir, 'wigolo.db'));
+  // Browser profiles a crashed run left behind; never blocks start.
+  void sweepStaleProfilesOnce();
 
   // Initialize embedding service: provisions the vector store, runs the
   // legacy-embedding migration, and surfaces sqlite-vec failures. It does NOT

@@ -393,7 +393,7 @@ export async function defaultPdfProbe(url: string, signal?: AbortSignal): Promis
 }
 
 /** A fetch outcome is a StageError (not content) when it carries a string `error`. */
-function isStageError(x: RawFetchResult | StageError): x is StageError {
+export function isStageError(x: RawFetchResult | StageError): x is StageError {
   return 'error' in x && typeof (x as { error?: unknown }).error === 'string';
 }
 
