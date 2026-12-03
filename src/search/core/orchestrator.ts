@@ -750,9 +750,12 @@ export async function runV1Search(
   // Engines left in flight after an agreement are not part of the pool's health.
   // A reserve that gave nothing did not help, but no first engine dropped out
   // because of it, so it does not count against the pool either.
-  const primaryCounted = outcomes.filter(
-    (o, i) => !o.notAwaited && (i < entries.length || (o.ok && o.results.length > 0)),
-  ).length;
+  const idleReserves = new Set(
+    outcomes.filter((o, i) => i >= entries.length && !(o.ok && o.results.length > 0)),
+  );
+  const poolCount = (list: readonly EngineOutcome[]): number =>
+    list.filter((o) => !o.notAwaited && !idleReserves.has(o)).length;
+  const primaryCounted = poolCount(outcomes);
 
   // Per-result starvation re-dispatch: a non-general/non-images vertical that
   // fused fewer than STARVATION_FLOOR (and below the requested max) has a pool
@@ -801,7 +804,7 @@ export async function runV1Search(
       const reasons = poolDegraded?.reasons ?? [];
       poolDegraded = {
         healthy,
-        total: allOutcomes.filter((o) => !o.notAwaited).length,
+        total: poolCount(allOutcomes),
         degraded: true,
         reasons: [...reasons, 'starvation_redispatch'],
       };
@@ -941,7 +944,7 @@ export async function runV1Search(
       const kept = allOutcomes;
       const outcomes = [...kept, ...fb.outcomes];
       const counted = fb.pool_degraded
-        ? { ...fb.pool_degraded, total: fb.pool_degraded.total + kept.filter((o) => !o.notAwaited).length }
+        ? { ...fb.pool_degraded, total: fb.pool_degraded.total + poolCount(kept) }
         : undefined;
       const pool = withOffQueryReason(fb.results, outcomes, counted);
       return { ...fb, outcomes, ...(pool ? { pool_degraded: pool } : {}) };

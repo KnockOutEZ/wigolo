@@ -305,6 +305,32 @@ describe('reserve engines in a search', () => {
     expect(out.pool_degraded?.total).toBe(2);
   });
 
+  it('a reserve that gives nothing stays out of the total after a starvation backfill', async () => {
+    // hn answers with one result, lobsters hangs, the reserve starts at the
+    // hedge and fails; the general backfill adds bing. Three engines count.
+    verticalState.news = [
+      entry('hn-algolia', onTopic('hn-algolia', 'n.example', 1)),
+      hanging('lobsters'),
+      { ...failing('news-reserve', 50), reserve: true },
+    ];
+    verticalState.general = [entry('bing', onTopic('bing', 'a.example'))];
+    const { out } = await timed(runV1Search({ query: QUERY, category: 'news' }));
+    expect(out.outcomes.map((o: EngineOutcome) => o.engine)).toContain('news-reserve');
+    expect(out.pool_degraded?.reasons).toContain('starvation_redispatch');
+    expect(out.pool_degraded?.total).toBe(3);
+  });
+
+  it('a reserve that gives nothing stays out of the total after the general fallback', async () => {
+    // The news pool returns nothing, so the search falls back to general,
+    // whose own total is 2. Only hn is added from the news pool.
+    verticalState.news = [entry('hn-algolia', [], 20), { ...failing('news-reserve', 20), reserve: true }];
+    verticalState.general = [entry('bing', onTopic('bing', 'a.example')), entry('wikipedia', [])];
+    const { out } = await timed(runV1Search({ query: QUERY, category: 'news' }));
+    expect(out.vertical).toBe('general');
+    expect(out.outcomes.map((o: EngineOutcome) => o.engine)).toContain('news-reserve');
+    expect(out.pool_degraded?.total).toBe(3);
+  });
+
   it('a general reserve stays out of the starvation backfill', async () => {
     verticalState.news = [entry('hn-algolia', onTopic('hn-algolia', 'n.example', 1))];
     const general = entry('bing', onTopic('bing', 'a.example'));
