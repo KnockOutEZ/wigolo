@@ -1,15 +1,19 @@
 // Starts a real wigolo server from the built dist, then prints READY and waits
 // for a signal.
-//   node signal-exit-server.mjs <distDir> mcp|serve <port> rerank|busy
+//   node signal-exit-server.mjs <distDir> mcp|serve <port> rerank|busy [stallPort]
 // rerank: run one reranker inference in this process first.
 // busy:   load no model, and keep a timer running, standing in for work still in
 //         flight at stop time (a first-run model download).
+// stallPort: also start an engine warm-up against a local server that accepts
+//         the connection and never answers the TLS handshake, so the warm-up is
+//         still connecting at stop time, as when an engine host is slow to
+//         answer from a loaded machine.
 // DRAINED is printed only when the process ends by an event-loop drain:
 // `beforeExit` never fires on process.exit().
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-const [, , distDir, mode, port, load] = process.argv;
+const [, , distDir, mode, port, load, stallPort] = process.argv;
 const importDist = (rel) => import(pathToFileURL(join(distDir, rel)).href);
 
 process.once('beforeExit', () => process.stderr.write('DRAINED\n'));
@@ -33,5 +37,14 @@ if (load === 'rerank') {
   ready = scored.map((s) => s.id);
 } else {
   setInterval(() => {}, 1000);
+}
+// Started last, so its connect is fresh at stop time and its 10 s connect
+// timeout would outlast the stop.
+if (stallPort) {
+  const { warmEngines } = await importDist('server/warmup-on-start.js');
+  // Taken before the call: the warm-up's own timeout starts inside it.
+  const warmStarted = Date.now();
+  warmEngines([`https://127.0.0.1:${stallPort}`]);
+  process.stderr.write(`WARM_STARTED ${warmStarted}\n`);
 }
 process.stderr.write(`READY ${JSON.stringify(ready)}\n`);
