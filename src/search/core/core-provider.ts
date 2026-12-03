@@ -463,8 +463,8 @@ export class CoreSearchProvider implements SearchProvider {
       // proportional; when no max_results is set the orchestrator default
       // already over-fetches relative to a typical floor, so we leave it.
       const dispatchMaxResults = bufferedMaxResults(input.max_results);
-      // One engine deadline for this search: its parallel dispatches and the
-      // low-recall retry below all share it.
+      // One engine deadline for this search. The dispatches below start now
+      // and default to the same one; the low-recall retry gets what is left.
       const engineDeadlineAt = Date.now() + SEARCH_ENGINE_DEADLINE_MS;
 
       const dispatches = await Promise.all(
@@ -483,7 +483,6 @@ export class CoreSearchProvider implements SearchProvider {
             timeRange: input.time_range,
             exactMatch: input.exact_match,
             engineFilter: input.search_engines,
-            deadlineAt: engineDeadlineAt,
           }),
         ),
       );

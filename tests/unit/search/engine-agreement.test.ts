@@ -214,7 +214,9 @@ describe('runV1Search early return on agreement', () => {
     ];
     const { out, elapsed } = await timed(runV1Search({ query: QUERY }));
 
-    expect(elapsed).toBeLessThan(300 + AGREEMENT_GRACE_MS + 100);
+    // Agreement lands at 300 ms; the grace for stragglers is short, so the
+    // call ends well before the slow engine would have answered.
+    expect(elapsed).toBeLessThan(700);
     const slow = out.outcomes.find((o) => o.engine === 'slow-own-index');
     expect(slow).toMatchObject({ ok: false, notAwaited: true, results: [] });
     expect(slow?.timedOut).toBeUndefined();
@@ -228,7 +230,8 @@ describe('runV1Search early return on agreement', () => {
     verticalState.general = [
       entry('bing', onTopic('bing', 'a.example'), 200),
       entry('wikipedia', onTopic('wikipedia', 'b.example'), 300),
-      entry('quick-straggler', onTopic('quick-straggler', 'c.example'), 300 + AGREEMENT_GRACE_MS - 100),
+      // Answers 200 ms after the two agreeing engines: inside the grace period.
+      entry('quick-straggler', onTopic('quick-straggler', 'c.example'), 500),
     ];
     const { out } = await timed(runV1Search({ query: QUERY }));
     expect(out.outcomes.find((o) => o.engine === 'quick-straggler')).toMatchObject({ ok: true });
