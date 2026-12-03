@@ -23,6 +23,8 @@ const TASK_MEMORY_CAP_KB = 4 * 1024 * 1024;
 const MEMORY_SAMPLE_MS = 500;
 
 const PS_ARGS = ['-A', '-o', 'pid=,ppid=,pgid=,rss=,lstart='];
+// Start times are read back with Date.parse, which needs the C locale's date format.
+const psEnv = (): NodeJS.ProcessEnv => ({ ...process.env, LC_ALL: 'C' });
 
 /** Where a process sits and when it started; the start time tells a process apart from a later one that reuses its pid. */
 export interface TaskProcess { pgid: number; started: string }
@@ -32,10 +34,11 @@ export interface TaskProcess { pgid: number; started: string }
  * A task is its own group plus every descendant, because a browser engine starts in a group of its own.
  * `known` carries the previous sample, so a descendant orphaned since then is still counted; it is kept only while
  * its pid has the same group and start time, so a reused pid of an unrelated process is not.
- * The task's group id cannot be reused while any member of the group lives, so the group is still the task's as long
- * as a member already seen is present. Once it has emptied, a new group with that id belongs to someone else.
+ * The task's pid and group id cannot be reused until its own process has exited and every member of the group has
+ * too, so a process in that group is the task's unless it started after `rootExitedAt`. `ps` gives start times to the
+ * second, hence the one second of slack.
  */
-export function taskProcesses(psOutput: string, rootPid: number, known: ReadonlyMap<number, TaskProcess> = new Map()): { pids: Map<number, TaskProcess>; rssKb: number } {
+export function taskProcesses(psOutput: string, rootPid: number, known: ReadonlyMap<number, TaskProcess> = new Map(), rootExitedAt?: number): { pids: Map<number, TaskProcess>; rssKb: number } {
   const rows: Array<{ pid: number; ppid: number; rss: number } & TaskProcess> = [];
   for (const line of psOutput.split('\n')) {
     const m = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\S.*?)\s*$/.exec(line);
@@ -45,10 +48,11 @@ export function taskProcesses(psOutput: string, rootPid: number, known: Readonly
     const was = known.get(r.pid);
     return was?.pgid === r.pgid && was.started === r.started;
   };
-  const ownGroup = known.size === 0 || rows.some((r) => r.pgid === rootPid && same(r));
+  const inOwnGroup = (r: (typeof rows)[number]): boolean =>
+    r.pgid === rootPid && (rootExitedAt === undefined || Date.parse(r.started) <= rootExitedAt + 1000);
   const pids = new Map<number, TaskProcess>();
   const add = (r: (typeof rows)[number]): void => { pids.set(r.pid, { pgid: r.pgid, started: r.started }); };
-  for (const r of rows) if (same(r) || (ownGroup && r.pgid === rootPid)) add(r);
+  for (const r of rows) if (same(r) || inOwnGroup(r)) add(r);
   for (let grew = true; grew; ) {
     grew = false;
     for (const r of rows) if (!pids.has(r.pid) && pids.has(r.ppid)) { add(r); grew = true; }
@@ -194,6 +198,8 @@ function runTask(buildDir: string, runDir: string, taskId: string, args: string[
     const tracked = process.platform !== 'win32' && child.pid !== undefined;
     // The task's processes as of the last memory sample, including any it started outside its own group.
     let tree = new Map<number, TaskProcess>();
+    let rootExitedAt: number | undefined;
+    child.on('exit', () => { rootExitedAt = Date.now(); });
     // A descendant holding the pipes open can keep `close` from firing; give up on it shortly after the kill.
     const end = (why: NonNullable<Trace['killed']>): void => {
       if (killed || settled) return;
@@ -205,7 +211,7 @@ function runTask(buildDir: string, runDir: string, taskId: string, args: string[
       let looked = false;
       if (tracked) {
         try {
-          now = taskProcesses(execFileSync('ps', PS_ARGS, { encoding: 'utf8', maxBuffer: 16 << 20 }), root, tree).pids;
+          now = taskProcesses(execFileSync('ps', PS_ARGS, { encoding: 'utf8', maxBuffer: 16 << 20, env: psEnv() }), root, tree, rootExitedAt).pids;
           looked = true;
         } catch { /* keep the last sample */ }
       }
@@ -223,13 +229,13 @@ function runTask(buildDir: string, runDir: string, taskId: string, args: string[
     // start, so only processes the task started are counted or signalled. Windows has no `ps` and no groups, so the cap
     // is not enforced there.
     const sample = (pgid: number): void => {
-      sampler = setTimeout(() => execFile('ps', PS_ARGS, { maxBuffer: 16 << 20 }, (e, stdout) => {
+      sampler = setTimeout(() => execFile('ps', PS_ARGS, { maxBuffer: 16 << 20, env: psEnv() }, (e, stdout) => {
         if (settled || killed) return;
         if (e) {
           note = `\nreferee: could not read memory with ps (${e.message}); no memory cap for this task\n`;
           return;
         }
-        const seen = taskProcesses(stdout, pgid, tree);
+        const seen = taskProcesses(stdout, pgid, tree, rootExitedAt);
         tree = seen.pids;
         if (seen.rssKb <= memoryCapKb) return sample(pgid);
         note = `\nreferee: ended after its processes used ${Math.round(seen.rssKb / 1024)} MB, over the ${Math.round(memoryCapKb / 1024)} MB memory cap\n`;

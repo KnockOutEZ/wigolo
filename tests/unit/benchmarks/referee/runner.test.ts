@@ -269,11 +269,13 @@ describe.runIf(process.platform !== 'win32')('referee task memory cap', () => {
     expect(taskProcesses(` 300 1 777 123 ${T}`, 100, first.pids).rssKb).toBe(0);
     expect(taskProcesses(' 300 1 300 123 Thu Dec  3 01:40:00 2026', 100, first.pids).rssKb).toBe(0);
     expect(taskProcesses(ps, 555).rssKb).toBe(0);
-    // The task's own pid reused after its group emptied: that process and its group are someone else's.
+    // Once the task's own process has exited, its pid and group id can be reused by a process started later: not ours.
     const L = 'Thu Dec  3 01:40:00 2026';
-    expect(taskProcesses(` 100 1 100 5000 ${L}\n 102 100 100 600 ${L}\n 300 1 300 40000 ${T}`, 100, first.pids).rssKb).toBe(40000);
-    // While a member already seen is alive the group is still the task's, so a new member of it is counted.
-    expect(taskProcesses(` 101 1 100 2500 ${T}\n 102 101 100 600 ${L}`, 100, first.pids).rssKb).toBe(3100);
+    const exited = Date.parse(T) + 5000;
+    expect(taskProcesses(` 100 1 100 5000 ${L}\n 102 100 100 600 ${L}\n 300 1 300 40000 ${T}`, 100, first.pids, exited).rssKb).toBe(40000);
+    // A member of the task's group started before that exit is still the task's, even when every member seen before is gone.
+    expect(taskProcesses(` 102 1 100 600 ${T}`, 100, first.pids, exited).rssKb).toBe(600);
+    expect(taskProcesses(` 102 1 100 600 ${L}`, 100, first.pids).rssKb).toBe(600);
   });
 });
 
