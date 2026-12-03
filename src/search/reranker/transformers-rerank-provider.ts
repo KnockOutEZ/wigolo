@@ -12,6 +12,7 @@ import type {
 import { createLogger } from '../../logger.js';
 import { getConfig } from '../../config.js';
 import { withDownloadLimit } from '../../fetch/body-flow.js';
+import { markNativeSessionCreated } from '../../util/native-exit.js';
 
 const log = createLogger('reranker');
 
@@ -86,7 +87,11 @@ export class TransformersRerankProvider implements RerankProvider {
 
     this.loadPromise = withDownloadLimit(() => Promise.all([
       AutoTokenizer.from_pretrained(this.modelId),
-      AutoModelForSequenceClassification.from_pretrained(this.modelId),
+      // The session exists once the model resolves, even if the tokenizer fails.
+      AutoModelForSequenceClassification.from_pretrained(this.modelId).then((model) => {
+        markNativeSessionCreated();
+        return model;
+      }),
     ]))
       .then(([tokenizer, model]) => {
         this.tokenizer = tokenizer;

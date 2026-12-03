@@ -9,6 +9,7 @@ import type { EmbedProvider } from '../providers/embed-provider.js';
 import { getConfig } from '../config.js';
 import { createLogger } from '../logger.js';
 import { withDownloadLimit } from '../fetch/body-flow.js';
+import { markNativeSessionCreated } from '../util/native-exit.js';
 
 const log = createLogger('embedding');
 
@@ -164,6 +165,7 @@ export class FastembedEmbedProvider implements EmbedProvider {
         ),
       )
       .then(async m => {
+      markNativeSessionCreated();
       if (generation !== this.loadGeneration) {
         // A resolve that landed after the release is never published. If no
         // embed is in flight, release it now. The count covers the whole
