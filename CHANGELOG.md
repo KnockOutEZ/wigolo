@@ -22,6 +22,14 @@
 - On the legacy search backend, a cached result set now answers only a search that would have built the same set. A `mode: "cache"` search, which asks one engine, and a search limited by `search_engines` no longer answer a broader search; a list of queries no longer shares an entry with the same queries joined by ` | ` in one string; and a set built while an engine failed is not cached, so the next search tries that engine again and reports the failure if it recurs. Entries cached by earlier releases are not read and expire with their cache lifetime. (#832)
 - A browser wigolo starts no longer outlives wigolo. If wigolo is killed or crashes, a small guard process it started ends that browser, helper processes included, and removes its temporary profile. Temporary browser profiles left by an earlier crash are removed the next time wigolo starts, once no process runs under the crashed wigolo's process id; a profile whose wigolo is still running is kept. Profile copies from the sign-in import path, and profiles from earlier releases, which carry no owner, are removed once they are an hour old. (#836)
 
+## v0.3.6 — 2026-12-04
+
+A patch on 0.3.5 with two fixes, released from the `release/0.3.x` branch. The changes under Unreleased above are not in it.
+
+### Fixed
+- On the browser path, a product page whose structured summary was short is no longer marked as full content with the page body dropped: the body is kept after the summary. (#825)
+- The server no longer exits during a search when a peer closes a connection while a response body is paused, seen on Windows. Response bodies keep flowing until they are read or discarded. (#826)
+
 ## v0.3.5 — 2026-11-30
 
 Search says when it failed: responses carry `status` and `reason`, a failed search is an error on the CLI, REST, MCP and the SDKs, and `wigolo warmup` exits 1 when a component fails. Search now refuses result sets that share almost no words with the query instead of returning them as success; sets that match the query only by chance can still come back (#788).
