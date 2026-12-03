@@ -1,5 +1,5 @@
 import type { EngineOutcome } from './engine-base.js';
-import { isStrictOnTopicSet } from './off-query.js';
+import { isOffQuerySet, isStrictOnTopicSet } from './off-query.js';
 
 // Engines that serve results from another engine's upstream index. Two of them
 // agreeing is one index agreeing with itself. Every engine not listed,
@@ -19,11 +19,14 @@ export function engineFamily(engine: string): string {
 }
 
 /** True when engines from at least two index families returned strictly
- * on-topic sets for the query. */
+ * on-topic sets for the query. A set the off-query guard will drop never
+ * counts, so agreement only rests on results the search keeps. */
 export function independentAgreement(query: string, settled: readonly EngineOutcome[]): boolean {
   const families = new Set<string>();
   for (const o of settled) {
-    if (o.ok && isStrictOnTopicSet(query, o.results)) families.add(engineFamily(o.engine));
+    if (o.ok && isStrictOnTopicSet(query, o.results) && !isOffQuerySet(query, o.results)) {
+      families.add(engineFamily(o.engine));
+    }
   }
   return families.size >= 2;
 }

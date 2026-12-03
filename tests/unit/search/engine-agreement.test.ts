@@ -55,7 +55,7 @@ const { runV1Search, AGREEMENT_GRACE_MS } = await import(
 const { _resetBreakersForTest, BreakerOpenError, SEARCH_ENGINE_DEADLINE_MS, runEnginesParallel, wrapWithRetryAndBreaker, isEngineChronicallyUnhealthy } =
   await import('../../../src/search/core/engine-base.js');
 const { engineFamily, independentAgreement } = await import('../../../src/search/core/engine-families.js');
-const { isStrictOnTopicSet } = await import('../../../src/search/core/off-query.js');
+const { isOffQuerySet, isStrictOnTopicSet } = await import('../../../src/search/core/off-query.js');
 const { CoreSearchProvider } = await import('../../../src/search/core/core-provider.js');
 const { computeSearchStatus } = await import('../../../src/search/status.js');
 
@@ -154,6 +154,16 @@ describe('strict on-topic set reading', () => {
     expect(isStrictOnTopicSet(QUERY, [miss[0], miss[1], hit, hit])).toBe(false);
   });
 
+  it('needs two query words per result when the query has two or more', () => {
+    // Three Postgres install pages share one word with 'postgres jsonb'; none
+    // is about jsonb, so they must not end the wait.
+    const install = [1, 2, 3].map((i) => ({
+      title: `Install Postgres ${i}`, url: `https://pg${i}.example/install-postgres`, snippet: '', relevance_score: 1, engine: 'x',
+    }));
+    expect(isStrictOnTopicSet('postgres jsonb', install)).toBe(false);
+    expect(isStrictOnTopicSet('postgres', install)).toBe(true);
+  });
+
   it('does not judge a set too small to read', () => {
     expect(isStrictOnTopicSet(QUERY, onTopic('x', 'a.example').slice(0, 2))).toBe(false);
   });
@@ -164,6 +174,24 @@ describe('strict on-topic set reading', () => {
     expect(independentAgreement(QUERY, [ok('bing', onTopic('bing', 'a.example')), ok('duckduckgo', onTopic('duckduckgo', 'b.example'))])).toBe(false);
     expect(independentAgreement(QUERY, [ok('bing', onTopic('bing', 'a.example')), ok('wikipedia', oneWordSet('wikipedia'))])).toBe(false);
     expect(independentAgreement(QUERY, [ok('bing', onTopic('bing', 'a.example')), { ...ok('wikipedia', onTopic('wikipedia', 'b.example')), ok: false }])).toBe(false);
+  });
+
+  it('does not count a set the off-query guard will drop', () => {
+    // The query words sit only in the URLs; titles and snippets are in another
+    // script. The strict reading passes, the off-query guard drops the set, so
+    // agreeing on it would cut an engine for results the search throws away.
+    const q = 'доставка цветов москва';
+    const set = (engine: string, host: string) => [1, 2, 3].map((i) => ({
+      title: `Flower delivery Moscow ${i}`,
+      url: `https://${host}/${i}/доставка-цветов-москва`,
+      snippet: 'Order flowers online.',
+      relevance_score: 1,
+      engine,
+    }));
+    const ok = (engine: string, results: RawSearchResult[]) => ({ engine, ok: true, results, latencyMs: 1 });
+    expect(isStrictOnTopicSet(q, set('bing', 'a.example'))).toBe(true);
+    expect(isOffQuerySet(q, set('bing', 'a.example'))).toBe(true);
+    expect(independentAgreement(q, [ok('bing', set('bing', 'a.example')), ok('wikipedia', set('wikipedia', 'b.example'))])).toBe(false);
   });
 });
 
@@ -374,6 +402,38 @@ describe('search call: agreement and deadline seen by the caller', () => {
     expect(row).toMatchObject({ outcome: 'skipped', reason: 'not_needed' });
     expect(out.data.engine_warnings).toEqual([]);
     expect(computeSearchStatus(out.data)).toEqual({ status: 'ok' });
+  });
+
+  it('lets a real failure in one query outweigh an engine left behind in another', async () => {
+    // Query A: two families agree and 'flaky' is left behind. Query B: no
+    // agreement, and 'flaky' fails. The engine failed this search, whichever
+    // query is merged first, so it must read as failed and warn.
+    const B = 'redis stream consumer group';
+    const looseB = (engine: string) => B.split(' ').map((w, i) => ({
+      title: `${w} overview`, url: `https://loose.example/${i}/${w}`, snippet: '', relevance_score: 1, engine,
+    }));
+    const byQuery = (name: string, forA: () => Promise<RawSearchResult[]>, forB: () => Promise<RawSearchResult[]>): EngineEntry => ({
+      engine: { name, search: vi.fn((q: string) => (q.includes('redis') ? forB() : forA())) },
+      quality: 'medium',
+    });
+    const after = <T,>(ms: number, v: () => T) => new Promise<T>((res) => setTimeout(() => res(v()), ms));
+    for (const order of [[QUERY, B], [B, QUERY]]) {
+      _resetBreakersForTest();
+      verticalState.general = [
+        byQuery('bing', () => after(100, () => onTopic('bing', 'a.example')), () => after(100, () => looseB('bing'))),
+        byQuery('wikipedia', () => after(150, () => onTopic('wikipedia', 'b.example')), () => after(150, () => looseB('wikipedia'))),
+        byQuery('flaky', () => new Promise(() => {}), () => new Promise((_, rej) => setTimeout(() => rej(new Error('HTTP 500')), 200))),
+      ];
+      const { out } = await timed(new CoreSearchProvider().search({ query: order, include_content: false }, CTX));
+      expect(out.ok).toBe(true);
+      if (!out.ok) return;
+      const row = out.data.engine_telemetry!.find((e) => e.name === 'flaky');
+      expect(row?.outcome, `order ${order.join(' | ')}`).toBe('error');
+      expect(row?.reason).toBeUndefined();
+      expect(row?.error ?? '').not.toMatch(/not awaited/);
+      expect(out.data.engine_warnings?.some((w) => w.engine === 'flaky')).toBe(true);
+      expect(computeSearchStatus(out.data).status).toBe('partial');
+    }
   });
 
   it('gives the low-recall retry what is left of the same deadline, not a fresh one', async () => {

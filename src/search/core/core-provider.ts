@@ -606,6 +606,14 @@ export class CoreSearchProvider implements SearchProvider {
             existing.latency_ms += o.latencyMs;
             existing.result_count += o.results.length;
             existing.dedup_kept += kept;
+            // A query that stopped waiting for this engine says nothing about
+            // it: any real attempt from another query decides the row.
+            if (o.notAwaited) continue;
+            if (existing.reason === 'not_needed') {
+              existing.outcome = outcome;
+              delete existing.reason;
+              delete existing.error;
+            }
             if (outcome !== 'ok' && existing.outcome === 'ok') existing.outcome = outcome;
             if (o.error && !existing.error) existing.error = o.error;
             if (skipped && !existing.reason) existing.reason = skipReason(o);
