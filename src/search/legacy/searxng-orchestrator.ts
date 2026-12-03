@@ -21,6 +21,7 @@ import { withSearchStatus, type EngineCounts } from '../status.js';
 import { filterByLanguageWithFallback } from '../language-filter.js';
 import { hasRecencyIntent } from '../reranker/recency.js';
 import { buildSearchCacheKey, cacheSearchResults, getCachedSearchResults } from '../../cache/store.js';
+import { normaliseEngineList } from '../../util/engine-list.js';
 import { fetchContentForResults } from '../content-fetch.js';
 import { pageReadPlan } from '../page-read.js';
 import { getConfig } from '../../config.js';
@@ -294,7 +295,8 @@ export async function runSearxngSearch(
 
     let activeEngines = engines;
     if (input.search_engines && input.search_engines.length > 0) {
-      activeEngines = engines.filter(e => input.search_engines!.includes(e.name));
+      const wanted = normaliseEngineList(input.search_engines) ?? [];
+      activeEngines = engines.filter(e => wanted.includes(e.name.toLowerCase()));
       if (activeEngines.length === 0) {
         log.warn('no engines matched search_engines filter, using all', { requested: input.search_engines });
         activeEngines = engines;
@@ -504,7 +506,8 @@ export async function runSearxngSearch(
 
   let activeEngines = engines;
   if (input.search_engines && input.search_engines.length > 0) {
-    activeEngines = engines.filter(e => input.search_engines!.includes(e.name));
+    const wanted = normaliseEngineList(input.search_engines) ?? [];
+    activeEngines = engines.filter(e => wanted.includes(e.name.toLowerCase()));
     if (activeEngines.length === 0) {
       log.warn('no engines matched search_engines filter, using all', { requested: input.search_engines });
       activeEngines = engines;

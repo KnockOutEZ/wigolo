@@ -103,6 +103,19 @@ describe('legacy search cache key', () => {
     expect(again.ok && again.data.results.every((x) => x.cached)).toBe(true);
   });
 
+  // The key lowercases engine names, so dispatch must too. Otherwise a
+  // mixed-case name matches no engine, every engine runs, and that full set is
+  // stored under the key a later restricted request reads.
+  it.each([
+    ['multi query', ['rust ownership'], undefined],
+    ['single query, mode "cache"', 'rust ownership', 'cache'],
+  ] as Array<[string, string | string[], 'cache' | undefined]>)('search_engines names match engines in any case (%s)', async (_label, query, mode) => {
+    const first = [engine('bing'), engine('duckduckgo'), engine('brave')];
+    const r = await runSearxngSearch({ query, mode, search_engines: [' DuckDuckGo'] }, { engines: first, router });
+    expect(first.filter((e) => e.search.mock.calls.length > 0).map((e) => e.name)).toEqual(['duckduckgo']);
+    expect(hosts(r)).toEqual(['duckduckgo1.example.com']);
+  });
+
   // A list of queries and one string that happens to contain " | " are
   // different requests; the joined text must not make them share an entry.
   it.each([
