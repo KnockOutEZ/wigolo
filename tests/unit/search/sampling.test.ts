@@ -4,6 +4,7 @@ import {
   requestSampling,
   extractTextFromSamplingResponse,
 } from '../../../src/search/sampling.js';
+import { _resetShutdownForTest, beginShutdown, shutdownSignal } from '../../../src/util/shutdown.js';
 
 function createMockServer(opts: {
   samplingSupported?: boolean;
@@ -86,7 +87,7 @@ describe('requestSampling', () => {
         },
       ],
       maxTokens: 1500,
-    });
+    }, { signal: shutdownSignal() });
     expect(response).toBeDefined();
   });
 
@@ -146,6 +147,7 @@ describe('requestSampling', () => {
 
     expect(server.createMessage).toHaveBeenCalledWith(
       expect.objectContaining({ maxTokens: 2000 }),
+      expect.anything(),
     );
   });
 
@@ -156,7 +158,28 @@ describe('requestSampling', () => {
 
     expect(server.createMessage).toHaveBeenCalledWith(
       expect.objectContaining({ messages: [] }),
+      expect.anything(),
     );
+  });
+
+  // A request to the client's model holds the call open; a server stop must
+  // end it rather than leave the stop waiting on the client's answer.
+  it('a server stop cancels a request still waiting on the client', async () => {
+    _resetShutdownForTest();
+    try {
+      const server = {
+        getClientCapabilities: () => ({ sampling: {} }),
+        createMessage: (_p: unknown, options?: { signal?: AbortSignal }) =>
+          new Promise<never>((_, reject) => {
+            options?.signal?.addEventListener('abort', () => reject(options.signal!.reason), { once: true });
+          }),
+      };
+      const pending = requestSampling(server, [{ role: 'user', content: { type: 'text', text: 'q' } }], 100);
+      beginShutdown();
+      await expect(pending).rejects.toThrow('server is shutting down');
+    } finally {
+      _resetShutdownForTest();
+    }
   });
 });
 

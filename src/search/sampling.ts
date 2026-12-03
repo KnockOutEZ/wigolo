@@ -1,4 +1,5 @@
 import { createLogger } from '../logger.js';
+import { shutdownSignal } from '../util/shutdown.js';
 
 const log = createLogger('search');
 
@@ -14,10 +15,13 @@ export interface SamplingResponse {
 
 export interface SamplingCapableServer {
   getClientCapabilities: () => Record<string, unknown> | null | undefined;
-  createMessage: (params: {
-    messages: SamplingMessage[];
-    maxTokens: number;
-  }) => Promise<SamplingResponse>;
+  createMessage: (
+    params: {
+      messages: SamplingMessage[];
+      maxTokens: number;
+    },
+    options?: { signal?: AbortSignal },
+  ) => Promise<SamplingResponse>;
 }
 
 export function checkSamplingSupport(server: SamplingCapableServer): boolean {
@@ -45,10 +49,8 @@ export async function requestSampling(
     maxTokens,
   });
 
-  const response = await server.createMessage({
-    messages,
-    maxTokens,
-  });
+  // A server stop cancels the request to the client's model.
+  const response = await server.createMessage({ messages, maxTokens }, { signal: shutdownSignal() });
 
   log.debug('sampling response received', {
     model: response?.model,

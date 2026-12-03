@@ -232,6 +232,125 @@ async function crawlAndStop(dataDir: string): Promise<CrawlStopResult> {
   }
 }
 
+interface ModelStopResult extends StopResult {
+  modelRequests: number;
+  /** When the server closed the model request, ms after the stop began; -1 if it never did. */
+  modelClosedAfterStopMs: number;
+  /** The extract call's reply, or null when the client never got one. */
+  reply: { isError?: boolean; content?: Array<{ text?: string }> } | null;
+}
+
+/**
+ * MCP over stdio: an extract with mode "schema" routed to a local model whose
+ * completion never answers. SIGTERM 300 ms after the model request arrives, so
+ * the call is waiting on the model when the stop begins.
+ */
+async function modelExtractAndStop(dataDir: string): Promise<ModelStopResult> {
+  let child: ChildProcess | undefined;
+  let signalledAt = 0;
+  let modelRequests = 0;
+  let modelClosedAt = 0;
+  const model = createHttpServer((req, res) => {
+    if (req.url === '/api/tags') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ models: [{ name: 'silent' }] }));
+      return;
+    }
+    if (req.method === 'POST' && req.url === '/v1/chat/completions') {
+      modelRequests += 1;
+      res.on('close', () => { modelClosedAt = Date.now(); });
+      setTimeout(() => {
+        if (child && !signalledAt) {
+          signalledAt = Date.now();
+          child.kill('SIGTERM');
+        }
+      }, 300);
+      return;
+    }
+    res.writeHead(404).end();
+  });
+  const page = createHttpServer((_req, res) => {
+    res.writeHead(200, { 'content-type': 'text/html' });
+    res.end('<html><head><title>Acme</title></head><body><main><h1>Acme Anvils</h1>'
+      + `<p>${'Acme makes anvils for the shutdown test. '.repeat(20)}</p></main></body></html>`);
+  });
+  const listen = (srv: Server) => new Promise<number>((resolve) => {
+    srv.listen(0, '127.0.0.1', () => {
+      const addr = srv.address();
+      resolve(typeof addr === 'object' && addr ? addr.port : 0);
+    });
+  });
+  const modelPort = await listen(model);
+  const pagePort = await listen(page);
+  try {
+    return await new Promise((resolve, reject) => {
+      const proc = spawn(process.execPath, [fixture, distDir, 'mcp', '0', 'rerank'], {
+        env: {
+          ...process.env,
+          WIGOLO_DATA_DIR: dataDir,
+          LOG_LEVEL: 'warn',
+          WIGOLO_FETCH_ALLOW_PRIVATE: 'true',
+          WIGOLO_LOCAL_LLM: `http://127.0.0.1:${modelPort}`,
+          WIGOLO_LOCAL_LLM_MODEL: 'silent',
+        },
+        stdio: ['pipe', 'pipe', 'pipe'],
+      });
+      child = proc;
+      live.add(proc);
+      const send = (msg: object) => proc.stdin.write(`${JSON.stringify(msg)}\n`);
+      let stderr = '';
+      let stdout = '';
+      let ranked: string[] = [];
+      let sent = false;
+      proc.stdout.on('data', (chunk: Buffer) => { stdout += chunk.toString(); });
+      proc.stderr.on('data', (chunk: Buffer) => {
+        stderr += chunk.toString();
+        const ready = /READY (\[.*\])/.exec(stderr);
+        if (ready && !sent) {
+          sent = true;
+          ranked = JSON.parse(ready[1]) as string[];
+          send({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'signal-exit-test', version: '0' } } });
+          send({ jsonrpc: '2.0', method: 'notifications/initialized' });
+          send({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'extract', arguments: {
+            url: `http://127.0.0.1:${pagePort}/`,
+            mode: 'schema',
+            schema: { type: 'object', properties: { founder_birthday: { type: 'string' } } },
+          } } });
+        }
+      });
+      proc.on('error', reject);
+      proc.on('close', (code, signal) => {
+        live.delete(proc);
+        const closedAt = Date.now();
+        const stamp = /STOPPING (\d+)/.exec(stderr);
+        const stoppingAt = stamp ? Number(stamp[1]) : 0;
+        let reply: ModelStopResult['reply'] = null;
+        for (const line of stdout.split('\n')) {
+          if (!line.trim()) continue;
+          const msg = JSON.parse(line) as { id?: number; result?: ModelStopResult['reply'] };
+          if (msg.id === 2) reply = msg.result ?? null;
+        }
+        resolve({
+          code,
+          signal,
+          stopMs: signalledAt ? closedAt - signalledAt : -1,
+          ranked,
+          drained: stderr.includes('DRAINED'),
+          stderr,
+          modelRequests,
+          modelClosedAfterStopMs: modelClosedAt && stoppingAt ? modelClosedAt - stoppingAt : -1,
+          reply,
+        });
+      });
+    });
+  } finally {
+    for (const srv of [model, page]) {
+      srv.closeAllConnections();
+      await new Promise((r) => srv.close(r));
+    }
+  }
+}
+
 describe('server stop on SIGTERM (E2E)', () => {
   let dataDir: string;
 
@@ -275,6 +394,29 @@ describe('server stop on SIGTERM (E2E)', () => {
     expect(r.requestsAfterStop, r.timeline).toBe(0);
     expect(r.answeredAfterStop, r.timeline).toBe(0);
     expect(r.crawlAnswered, r.stderr).toBe(true);
+    expect(r.stderr).not.toContain('Database not initialized');
+    expect(r.stderr).not.toContain('mutex lock failed');
+    expect(r.drained, r.stderr).toBe(true);
+  }, 180_000);
+
+  // A call waiting on a language model used to ignore the stop: the server
+  // waited out the 10 s grace with the model request open, then the forced exit
+  // aborted with the database closed under the call. Now the stop cancels the
+  // model request and the call reports the stop.
+  it('mcp: an extract waiting on a local model is cancelled; exits 0 well inside the grace, the client gets an error reply', async () => {
+    const r = await modelExtractAndStop(dataDir);
+    expect(r.ranked, r.stderr).toEqual(['on-topic', 'off-topic']);
+    expect(r.modelRequests, r.stderr).toBe(1);
+    expect(r.signal, r.stderr).toBeNull();
+    expect(r.code, r.stderr).toBe(0);
+    expect(r.stopMs).toBeGreaterThanOrEqual(0);
+    expect(r.stopMs, r.stderr.slice(-6000)).toBeLessThan(3000);
+    expect(r.modelClosedAfterStopMs, r.stderr).toBeGreaterThanOrEqual(0);
+    expect(r.modelClosedAfterStopMs, r.stderr).toBeLessThan(1000);
+    expect(r.reply, r.stderr).not.toBeNull();
+    expect(r.reply?.isError).toBe(true);
+    expect(JSON.stringify(r.reply?.content)).toContain('server is shutting down');
+    expect(r.stderr).not.toContain('tool calls still running at shutdown');
     expect(r.stderr).not.toContain('Database not initialized');
     expect(r.stderr).not.toContain('mutex lock failed');
     expect(r.drained, r.stderr).toBe(true);
