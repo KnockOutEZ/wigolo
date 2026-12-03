@@ -547,9 +547,9 @@ describe('runV1Search hard deadline', () => {
   });
 
   it('never runs past one deadline, however many waves the search would start', async () => {
-    // Every engine hangs. A site-scoped papers search starts a primary wave, a
-    // broad backfill wave, then falls back to general, which starts two more.
-    // Each wave alone may wait for the pool budget; together they used to stack.
+    // Every engine hangs. A site-scoped papers search starts its engines and
+    // their broad forms, then falls back to general, which does the same.
+    // Each dispatch alone may wait for the pool budget; together they used to stack.
     verticalState.papers = [hanging('arxiv'), hanging('openalex')];
     verticalState.general = [hanging('bing'), hanging('wikipedia')];
     const { out, elapsed } = await timed(
@@ -580,10 +580,11 @@ describe('runV1Search hard deadline', () => {
     expect(bing.engine.search).not.toHaveBeenCalled();
   });
 
-  it('starts no site-scope backfill with too little time left to answer', async () => {
-    const bing = entry('bing', [], 3_200);
+  it('starts no broad site-scope engine with too little time left to answer', async () => {
+    // At the hedge 0.9 s of the 2.4 s deadline is left, and less once bing is in.
+    const bing = entry('bing', [], 2_300);
     verticalState.general = [bing];
-    await timed(runV1Search({ query: QUERY, includeDomains: ['example.org'], deadlineAt: Date.now() + 4_000 }));
+    await timed(runV1Search({ query: QUERY, includeDomains: ['example.org'], deadlineAt: Date.now() + 2_400 }));
     expect(bing.engine.search).toHaveBeenCalledTimes(1);
   });
 
@@ -681,8 +682,8 @@ describe('search call: agreement and deadline seen by the caller', () => {
   });
 
   it('holds a low-recall retry that does start to what is left of the deadline', async () => {
-    // Both waves of the site-scoped first dispatch answer empty at 2.75 s,
-    // leaving 1.5 s: enough to start the retry, not for its own two waves.
+    // The site-scoped query and its broad form (started at the hedge) answer
+    // empty at 2.75 s. Each dispatch, the retry's too, ends at its pool deadline.
     const bing = entry('bing', [], 2_750);
     verticalState.general = [bing];
     const { elapsed } = await timed(
@@ -690,27 +691,30 @@ describe('search call: agreement and deadline seen by the caller', () => {
     );
     const sent = vi.mocked(bing.engine.search).mock.calls.map((c) => String(c[0]));
     expect(sent.some((q) => q.includes('kubernetes'))).toBe(true);
-    // Two first-dispatch waves and one retry wave; no backfill wave after it.
-    expect(sent).toHaveLength(3);
+    // Two forms of the query, then two forms of the retry: nothing asked twice.
+    expect(sent).toHaveLength(4);
+    expect(new Set(sent).size).toBe(4);
     expect(elapsed).toBeLessThanOrEqual(SEARCH_ENGINE_DEADLINE_MS);
   });
 
   it('gives the low-recall retry what is left of the same deadline, not a fresh one', async () => {
-    // 'k8s pods' finds nothing, so the search would retry as 'k8s kubernetes pods'. The
-    // site-scoped first dispatch already spent the whole deadline on two waves.
+    // 'k8s pods' finds nothing, so the search would retry as 'k8s kubernetes pods'.
+    // The papers pool and its fallback to general each hang to the 3.5 s pool
+    // deadline, which spends the whole 7 s search deadline.
+    const arxiv = hanging('arxiv');
     const bing = hanging('bing');
+    verticalState.papers = [arxiv];
     verticalState.general = [bing];
     const { out, elapsed } = await timed(
-      new CoreSearchProvider().search({ query: 'k8s pods', include_domains: ['example.org'], include_content: false }, CTX),
+      new CoreSearchProvider().search({ query: 'k8s pods', category: 'papers', include_content: false }, CTX),
     );
-    const sent = vi.mocked(bing.engine.search).mock.calls.map((c) => String(c[0]));
-    expect(sent.length).toBeGreaterThan(0);
-    expect(sent.some((q) => q.includes('kubernetes'))).toBe(false);
-    expect(elapsed).toBeLessThanOrEqual(SEARCH_ENGINE_DEADLINE_MS);
+    const sent = [arxiv, bing].flatMap((e) => vi.mocked(e.engine.search).mock.calls.map((c) => String(c[0])));
+    expect(sent).toEqual(['k8s pods', 'k8s pods']);
     // A retry that never reached an engine is not reported as run.
     expect(out.ok).toBe(true);
     if (!out.ok) return;
     expect(out.data.queries_executed).toEqual(['k8s pods']);
     expect(out.data.query_understanding?.rewrites ?? []).toEqual([]);
+    expect(elapsed).toBeLessThanOrEqual(SEARCH_ENGINE_DEADLINE_MS);
   });
 });

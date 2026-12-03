@@ -355,6 +355,24 @@ describe('reserve engines in a search', () => {
     expect(reserve.engine.search).not.toHaveBeenCalled();
   });
 
+  it('a reserve that never started is not scored as an engine that ran', async () => {
+    // The broad form of bing runs as a fill; the roster reserve never starts.
+    // The page bing returns in both forms is still one engine's vote. Scored
+    // under the unstarted reserve's name, it would count as two engines.
+    const page = 'https://docs.example.org/q/1/postgres-jsonb-set-nested-key';
+    const bing: EngineEntry = {
+      engine: {
+        name: 'bing',
+        search: vi.fn(async (q: string) => (q.includes('site:') ? onTopic('bing', 'docs.example.org', 1) : onTopic('bing', 'docs.example.org', 4))),
+      },
+      quality: 'medium',
+    };
+    verticalState.general = [bing, entry('reserve', onTopic('reserve', 'docs.example.org'), 0, { reserve: true })];
+    const { out } = await timed(runV1Search({ query: QUERY, includeDomains: ['example.org'] }));
+    expect(verticalState.general[1].engine.search).not.toHaveBeenCalled();
+    expect(out.results.find((r) => r.url === page)?.evidence_score?.components.engine_consensus).toBe(1);
+  });
+
   it('a reserve the caller names runs in the first dispatch', async () => {
     const reserve = recordAsk(entry('reserve', onTopic('reserve', 'r.example'), 0, { reserve: true }));
     const bing = entry('bing', onTopic('bing', 'a.example'));
@@ -363,5 +381,203 @@ describe('reserve engines in a search', () => {
     await timed(runV1Search({ query: QUERY, engineFilter: ['bing', 'reserve'] }));
     expect(bing.engine.search).toHaveBeenCalledTimes(1);
     expect(startedAt(reserve, t0)).toBe(0);
+  });
+});
+
+describe('the pool runner after its first engines are in', () => {
+  it('keeps the first answers when the fill check throws, at the hedge or at the end', async () => {
+    // WHY: the hedge check runs in a timer callback, where a throw would be
+    // uncaught and take the process down.
+    const fill = vi.fn(() => {
+      throw new Error('bad fill');
+    });
+    const { out } = await timed(
+      runEnginesParallel([entry('a', onTopic('a', 'a.example'), 800)], QUERY, undefined, { softDeadlineMs: 2_000, hedgeMs: 500, fill }),
+    );
+    expect(fill).toHaveBeenCalledTimes(2);
+    expect(out.map((o: EngineOutcome) => [o.engine, o.ok])).toEqual([['a', true]]);
+  });
+
+  it('starts no reserve once every first engine has answered', async () => {
+    // WHY: an engine started after the pool returned is a request nobody reads.
+    const reserve = entry('reserve', onTopic('reserve', 'r.example'));
+    await timed(
+      runEnginesParallel([entry('a', onTopic('a', 'a.example'), 100)], QUERY, undefined, {
+        softDeadlineMs: 2_000,
+        reserves: [reserve],
+        hedgeMs: 500,
+      }),
+    );
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(reserve.engine.search).not.toHaveBeenCalled();
+  });
+});
+
+// The broad and general-pool engines that used to run in waves after the first
+// one now start inside it, as fill engines, and share its one deadline.
+//
+// WHY: a site-scoped search that fell short, or a topic search with too few
+// results, waited for the first wave to end and then ran a second wave under
+// its own budget. A first engine that hung to the pool deadline made the
+// search pay for both waves back to back.
+describe('fill engines in a search', () => {
+  const POOL_DEADLINE_MS = 3_500;
+  const SITE_QUERY = { query: QUERY, includeDomains: ['example.org'] };
+
+  const broadAskedAt = new Map<string, number>();
+  beforeEach(() => broadAskedAt.clear());
+  function siteAware(name: string, scoped: number, broad: number, scopedDelayMs = 0): EngineEntry {
+    return recordAsk({
+      engine: {
+        name,
+        search: vi.fn((q: string) => {
+          if (q.includes('site:')) {
+            return new Promise<RawSearchResult[]>((resolve) =>
+              setTimeout(() => resolve(onTopic(name, `${name}.example.org`, scoped)), scopedDelayMs),
+            );
+          }
+          broadAskedAt.set(name, Date.now());
+          return Promise.resolve(onTopic(name, `${name}.example.org`, broad).map((r) => ({ ...r, url: `${r.url}/broad` })));
+        }),
+      },
+      quality: 'medium',
+    });
+  }
+  const broadAsks = (e: EngineEntry): number =>
+    (e.engine.search as ReturnType<typeof vi.fn>).mock.calls.filter(([q]) => !String(q).includes('site:')).length;
+
+  it('a site-scoped search that falls short gets the broad engines inside the deadline', async () => {
+    const bing = siteAware('bing', 1, 4);
+    verticalState.general = [bing, hanging('wikipedia')];
+    const { out, elapsed } = await timed(runV1Search(SITE_QUERY));
+    expect(broadAsks(bing)).toBe(1);
+    expect(out.results.filter((r) => r.url.endsWith('/broad'))).toHaveLength(4);
+    // Old shape: the broad wave started only once wikipedia timed out at the
+    // pool deadline, then ran under a budget of its own.
+    expect(elapsed).toBeLessThanOrEqual(POOL_DEADLINE_MS + 20);
+  });
+
+  it('a site-scoped search whose engines all answered short gets the broad engines at once', async () => {
+    const bing = siteAware('bing', 1, 4, 100);
+    verticalState.general = [bing];
+    const { out, elapsed } = await timed(runV1Search(SITE_QUERY));
+    expect(broadAsks(bing)).toBe(1);
+    expect(out.results).toHaveLength(5);
+    expect(elapsed).toBeLessThan(RESERVE_HEDGE_MS);
+  });
+
+  it('a site-scoped search that fills its page asks no broad engine', async () => {
+    const bing = siteAware('bing', 10, 4, 100);
+    verticalState.general = [bing];
+    await timed(runV1Search(SITE_QUERY));
+    expect(broadAsks(bing)).toBe(0);
+  });
+
+  it('a topic search with too few results gets the general pool inside the deadline', async () => {
+    verticalState.news = [entry('hn-algolia', onTopic('hn-algolia', 'n.example', 1)), hanging('lobsters')];
+    const bing = recordAsk(entry('bing', onTopic('bing', 'a.example')));
+    verticalState.general = [bing];
+    const t0 = Date.now();
+    const { out, elapsed } = await timed(runV1Search({ query: QUERY, category: 'news' }));
+    expect(startedAt(bing, t0)).toBe(RESERVE_HEDGE_MS);
+    expect(out.vertical).toBe('news');
+    expect(out.enginesUsed).toContain('bing');
+    expect(out.pool_degraded?.reasons).toContain('starvation_redispatch');
+    expect(elapsed).toBeLessThanOrEqual(POOL_DEADLINE_MS + 20);
+  });
+
+  it('a topic search whose engines all answered short gets the general pool at once', async () => {
+    verticalState.news = [entry('hn-algolia', onTopic('hn-algolia', 'n.example', 1), 100)];
+    const bing = recordAsk(entry('bing', onTopic('bing', 'a.example')));
+    verticalState.general = [bing];
+    const t0 = Date.now();
+    const { out } = await timed(runV1Search({ query: QUERY, category: 'news' }));
+    expect(startedAt(bing, t0)).toBe(100);
+    expect(out.enginesUsed).toEqual(['hn-algolia', 'bing']);
+  });
+
+  it('a broad form that finds nothing more is not an engine dropping out of the pool', async () => {
+    verticalState.general = [siteAware('bing', 1, 0), siteAware('wikipedia', 1, 0)];
+    const { out } = await timed(runV1Search(SITE_QUERY));
+    expect(out.results).toHaveLength(2);
+    expect(out.pool_degraded).toBeUndefined();
+  });
+
+  it('a site-scoped pool of only reserves gets their broad forms', async () => {
+    const reserve = siteAware('reserve', 1, 4);
+    verticalState.general = [{ ...reserve, reserve: true }];
+    const { out } = await timed(runV1Search(SITE_QUERY));
+    expect(broadAsks(reserve)).toBe(1);
+    expect(out.results).toHaveLength(5);
+  });
+
+  it('an image search with too few results asks no general engine', async () => {
+    // A caller who asked for images must not get web pages mixed in.
+    verticalState.images = [entry('images-a', onTopic('images-a', 'i.example', 1))];
+    const bing = entry('bing', onTopic('bing', 'a.example'));
+    verticalState.general = [bing];
+    await timed(runV1Search({ query: QUERY, category: 'images' }));
+    expect(bing.engine.search).not.toHaveBeenCalled();
+  });
+
+  it('general answers do not hide a topic pool whose own engines went dark', async () => {
+    // WHY: the collapse signal says the topic's engines failed; the general
+    // pool filling in does not make them healthy again.
+    verticalState.news = [entry('hn-algolia', onTopic('hn-algolia', 'n.example', 1)), failing('lobsters', 50), failing('devto', 50)];
+    verticalState.general = [entry('bing', onTopic('bing', 'a.example'))];
+    const { out } = await timed(runV1Search({ query: QUERY, category: 'news' }));
+    expect(out.enginesUsed).toContain('bing');
+    expect(out.pool_degraded?.reasons).toEqual(['starvation_redispatch', 'pool_collapsed']);
+  });
+
+  it('a topic search with enough results asks no general engine', async () => {
+    verticalState.news = [entry('hn-algolia', onTopic('hn-algolia', 'n.example', 3), 100)];
+    const bing = entry('bing', onTopic('bing', 'a.example'));
+    verticalState.general = [bing];
+    await timed(runV1Search({ query: QUERY, category: 'news', maxResults: 3 }));
+    expect(bing.engine.search).not.toHaveBeenCalled();
+  });
+
+  it('a general engine the topic pool already asked is not asked again', async () => {
+    // WHY: the same query to the same engine returns the same page; asking
+    // twice only spends a request against that engine's rate limit.
+    const ddg = entry('duckduckgo', onTopic('duckduckgo', 'd.example', 1));
+    verticalState.news = [ddg];
+    const bing = entry('bing', onTopic('bing', 'a.example'));
+    verticalState.general = [{ ...entry('duckduckgo', onTopic('duckduckgo', 'd.example')) }, bing];
+    await timed(runV1Search({ query: QUERY, category: 'news' }));
+    expect(ddg.engine.search).toHaveBeenCalledTimes(1);
+    expect(verticalState.general[0].engine.search).not.toHaveBeenCalled();
+    expect(bing.engine.search).toHaveBeenCalledTimes(1);
+  });
+
+  it('asks each broad form once, however often the pool looks short', async () => {
+    // Short at the hedge, and short again once wikipedia answers empty at 2 s
+    // with 1.5 s still left.
+    const bing = siteAware('bing', 1, 4);
+    verticalState.general = [bing, entry('wikipedia', [], 2_000)];
+    await timed(runV1Search(SITE_QUERY));
+    expect(broadAsks(bing)).toBe(1);
+  });
+
+  it('a failing site-scoped pool gets the broad engines before the hedge', async () => {
+    const bing = siteAware('bing', 1, 4);
+    // Three of five refuse at 50 ms: fewer than half can still answer, while
+    // mojeek is still out, so neither the hedge nor the last answer started it.
+    verticalState.general = [bing, failing('wikipedia', 50), failing('brave', 50), failing('qwant', 50), hanging('mojeek')];
+    const t0 = Date.now();
+    await timed(runV1Search(SITE_QUERY));
+    expect(broadAsks(bing)).toBe(1);
+    expect(broadAskedAt.get('bing')! - t0).toBe(50);
+  });
+
+  it('starts no fill engine with too little of the pool deadline left to answer', async () => {
+    // hn answers at 2.7 s: short, with 0.8 s of the pool deadline left. A
+    // fill request then would be cut off before it could answer.
+    verticalState.news = [entry('hn-algolia', onTopic('hn-algolia', 'n.example', 1), 2_700)];
+    const bing = entry('bing', onTopic('bing', 'a.example'));
+    verticalState.general = [bing];
+    await timed(runV1Search({ query: QUERY, category: 'news' }));
+    expect(bing.engine.search).not.toHaveBeenCalled();
   });
 });

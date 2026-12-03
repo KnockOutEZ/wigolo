@@ -267,6 +267,24 @@ describe('engine_telemetry (sub-ticket 3.13)', () => {
     expect(out.data.queries_executed).toEqual(['q1', 'q2']);
   });
 
+  it('asks an engine that was only paced once per search', async () => {
+    // WHY: a paced engine has no free slot in this search. Asking it again,
+    // as a reserve or a fill, only sends the request later than the search's
+    // time budget allows.
+    const { ThrottledError } = await import('../../../src/search/core/engine-base.js');
+    const paced = vi.fn(async () => {
+      throw new ThrottledError('mojeek', 500);
+    });
+    verticalState.general = [{ engine: { name: 'mojeek', search: paced } }];
+    const provider = new CoreSearchProvider();
+    const out = await provider.search(
+      { query: 'q1', include_content: false },
+      { router: undefined as never, samplingServer: undefined as never, engines: [], backendStatus: undefined as never },
+    );
+    expect(out.ok).toBe(true);
+    expect(paced).toHaveBeenCalledTimes(1);
+  });
+
   it('marks failing engine outcome=error', async () => {
     verticalState.general = [
       makeEntry('bing', [makeResult('bing', 'https://a.com/x')]),
