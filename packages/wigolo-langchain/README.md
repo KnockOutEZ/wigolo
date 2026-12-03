@@ -73,7 +73,8 @@ LangChain `BaseRetriever` that searches via wigolo.
 
 - `client` — `WigoloMcpClient` instance
 - `max_results` — max search results (default: 5)
-- `read` — how many top result pages wigolo reads, 0-3 (default: 3). Each read page's Document holds the page text; the other Documents hold the result snippet, as does a page past wigolo's total page-text budget (50,000 characters by default). `0` reads no pages and returns snippets only.
+- `read` — how many top result pages wigolo reads, 0-3 (default: 3). Each read page's Document holds up to 16,000 characters of the page text, cut on a paragraph where it can and ended with `[... content truncated]` when the page is longer, so three long pages fit wigolo's 50,000-character page-text budget. The other Documents hold the result snippet. `0` reads no pages and returns snippets only.
+- Document metadata — `content` is `"page"` for a Document that holds page text and `"snippet"` for one that holds the result snippet. wigolo's flags come through when set: `fetch_failed` (the page could not be read; on a timeout the snippet stands in and `content_from_snippet` is `true`) and `content_truncated` (the page text was cut, or dropped, by the page-text budget).
 - `include_domains` — domain whitelist
 - `category` — "general", "code", "docs", "news", "papers"
 

@@ -16,6 +16,15 @@ from wigolo_langchain.types import INCLUDE_CONTENT_REMOVED
 
 logger = logging.getLogger(__name__)
 
+# Per-page cap on page text. wigolo shares 50,000 characters of page text
+# across the pages it reads; three pages of 16,000 (each cut on a paragraph
+# with a marker) fit, so a long first page cannot starve the others.
+PAGE_TEXT_MAX_CHARS = 16_000
+
+# Flags wigolo sets on a result whose page text was cut, not read, or
+# replaced by the snippet.
+_PAGE_FLAGS = ("content_truncated", "fetch_failed", "content_from_snippet")
+
 
 class WigoloSearchRetriever(BaseRetriever):
     """Retriever that uses wigolo's search tool to find relevant documents.
@@ -82,6 +91,7 @@ class WigoloSearchRetriever(BaseRetriever):
         # wigolo returns the text of the pages it read only when asked for it.
         if self.read > 0:
             search_params["include_full_markdown"] = True
+            search_params["max_content_chars"] = PAGE_TEXT_MAX_CHARS
 
         if self.include_domains:
             search_params["include_domains"] = self.include_domains
@@ -108,15 +118,20 @@ class WigoloSearchRetriever(BaseRetriever):
 
         documents: list[Document] = []
         for result in results:
-            page_content = result.get("markdown_content") or result.get("snippet", "")
+            page_text = result.get("markdown_content")
+            page_content = page_text or result.get("snippet", "")
             metadata = {
                 "title": result.get("title", ""),
                 "url": result.get("url", ""),
                 "relevance_score": result.get("relevance_score", 0.0),
                 "source": "wigolo",
+                "content": "page" if page_text and not result.get("content_from_snippet") else "snippet",
             }
             if result.get("snippet"):
                 metadata["snippet"] = result["snippet"]
+            for flag in _PAGE_FLAGS:
+                if result.get(flag):
+                    metadata[flag] = result[flag]
 
             documents.append(Document(page_content=page_content, metadata=metadata))
 
