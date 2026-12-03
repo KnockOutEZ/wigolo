@@ -594,10 +594,14 @@ export class MultiBrowserPool {
      * point there is nothing left to fall back to.
      */
     const launchWithFallback = async (opts: Record<string, unknown>): Promise<Browser> => {
+      // Every launch here, fallbacks included, bypasses launchBrowser's check;
+      // a stop that began during an earlier attempt starts no further browser.
+      throwIfShuttingDown();
       if (!usingHardened) return standard.launch(opts);
       try {
         return await hardened.launch(opts);
       } catch (err) {
+        throwIfShuttingDown();
         this.resolvedStealthDriver = 'standard';
         log.warn('hardened stealth driver could not launch, using the standard browser driver', {
           type,
@@ -1043,6 +1047,10 @@ export class MultiBrowserPool {
           }
         }
       }
+      // The signal may have fired while the page was opening, before its
+      // listener above existed. Checked outside the try below, which would take
+      // a caller's TimeoutError for a navigation timeout.
+      if (options.signal?.aborted) throw options.signal.reason;
       try {
         // Race the navigation against the caller's abort signal so the fetch
         // rejects promptly instead of waiting for the full nav timeout.

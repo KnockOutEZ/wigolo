@@ -165,6 +165,14 @@ describe('browser starts refused once a shutdown began', () => {
     expect(starts).toHaveLength(0);
   });
 
+  it('the shared browser is not launched when the stop begins during its install check', async () => {
+    const launching = getDaemonBrowser();
+    beginShutdown();
+
+    await expect(launching).rejects.toThrow(/shutting down/);
+    expect(starts).toHaveLength(0);
+  });
+
   it('the shared browser is not started again', async () => {
     beginShutdown();
 
@@ -182,6 +190,20 @@ describe('a shared-browser page still loading at shutdown', () => {
     beginShutdown();
 
     await expect(fetching).rejects.toMatchObject({ name: 'AbortError' });
+    expect(pages[0].close).toHaveBeenCalled();
+  });
+});
+
+describe('a shared-browser page opened while the stop began', () => {
+  it('never starts its navigation', async () => {
+    await getDaemonBrowser();
+    const fetching = fetchWithPlaywright('https://spa.test/page', { timeoutMs: 30_000 });
+    fetching.catch(() => {});
+    beginShutdown();
+
+    await expect(fetching).rejects.toMatchObject({ name: 'AbortError' });
+    expect(pages).toHaveLength(1);
+    expect(pages[0].goto).not.toHaveBeenCalled();
     expect(pages[0].close).toHaveBeenCalled();
   });
 });

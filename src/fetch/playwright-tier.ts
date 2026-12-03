@@ -48,6 +48,7 @@ export async function getDaemonBrowser(): Promise<{ browser: Browser; context: B
         err.hint = status.hint;
         throw err;
       }
+      throwIfShuttingDown();
       const browser = await chromium.launch({ headless: true }).catch((err: unknown) => {
         throw new BrowserLaunchError(err);
       });
@@ -97,6 +98,8 @@ async function fetchPage(url: string, opts: { timeoutMs?: number; signal?: Abort
   opts.signal?.addEventListener('abort', onAbort, { once: true });
 
   try {
+    // The signal may have fired while the page was opening: its listener above came too late.
+    if (opts.signal?.aborted) throw opts.signal.reason;
     const overall = opts.timeoutMs ?? 30000;
     // Race the navigation against the caller's abort signal.
     // abortRejection never settles when no signal is given (safe loser in race).
