@@ -1,6 +1,5 @@
-import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
+import { execFile, execFileSync, spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { createServer } from 'node:http';
-import { execFileSync } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, symlinkSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs';
 import { cpus, arch, platform, release, homedir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -13,6 +12,24 @@ export interface RunOptions {
   runsDir: string;
   runId?: string;
   taskTimeoutMs?: number;
+  taskMemoryCapKb?: number;
+}
+
+/**
+ * One fetch of a very large page once grew past 15 GB and took a 16 GB CI runner down with it, so no report was written.
+ * A task whose processes together pass this is ended alone and recorded as killed for memory; the run goes on.
+ */
+const TASK_MEMORY_CAP_KB = 4 * 1024 * 1024;
+const MEMORY_SAMPLE_MS = 500;
+
+/** Resident memory in KB of the processes in one group, from `ps -A -o pgid=,rss=` output. */
+export function groupRssKb(psOutput: string, pgid: number): number {
+  let total = 0;
+  for (const line of psOutput.split('\n')) {
+    const m = /^\s*(\d+)\s+(\d+)\s*$/.exec(line);
+    if (m && Number(m[1]) === pgid) total += Number(m[2]);
+  }
+  return total;
 }
 
 const tracePath = (runDir: string, taskId: string): string => join(runDir, 'traces', `${taskId}.json`);
@@ -106,7 +123,7 @@ export function buildVersion(buildDir: string): string {
 }
 
 /** One fresh process per task. HOME and the data dir point inside the run, never at the user's real data. */
-function runTask(buildDir: string, runDir: string, taskId: string, args: string[], timeoutMs: number): Promise<Trace> {
+function runTask(buildDir: string, runDir: string, taskId: string, args: string[], timeoutMs: number, memoryCapKb: number): Promise<Trace> {
   const home = join(runDir, 'sandbox', taskId);
   mkdirSync(join(home, '.wigolo'), { recursive: true });
   for (const name of MODEL_DIRS) {
@@ -127,25 +144,53 @@ function runTask(buildDir: string, runDir: string, taskId: string, args: string[
     child.stdout.on('data', (c) => { out += c; });
     child.stderr.on('data', (c) => { err += c; });
     let settled = false;
-    let timer: NodeJS.Timeout;
+    let deadline: NodeJS.Timeout | undefined;
+    let grace: NodeJS.Timeout | undefined;
+    let sampler: NodeJS.Timeout | undefined;
+    let killed: Trace['killed'];
+    let note = '';
     const finish = (exitCode: number | null): void => {
       if (settled) return;
       settled = true;
-      clearTimeout(timer);
+      clearTimeout(deadline);
+      clearTimeout(grace);
+      clearTimeout(sampler);
       inFlight = undefined;
       let result: unknown = null;
       try { result = JSON.parse(out); } catch { /* non-JSON output counts as a failed task */ }
       done({
         taskId, args, exitCode, startedAt, durationMs: Date.now() - t0,
-        ok: exitCode === 0 && result !== null, result, stderrTail: err.slice(-1000),
+        ok: exitCode === 0 && result !== null, result, stderrTail: (err + note).slice(-1000),
+        ...(killed ? { killed } : {}),
       });
     };
-    child.on('close', (exitCode) => finish(exitCode));
     // A descendant holding the pipes open can keep `close` from firing; give up on it shortly after the kill.
-    timer = setTimeout(() => {
+    const end = (why: NonNullable<Trace['killed']>): void => {
+      if (killed || settled) return;
+      killed = why;
+      clearTimeout(sampler);
       killGroup(child);
-      timer = setTimeout(() => finish(null), 3000);
-    }, timeoutMs);
+      grace = setTimeout(() => finish(null), 3000);
+    };
+    child.on('close', (exitCode) => finish(exitCode));
+    deadline = setTimeout(() => end('timeout'), timeoutMs);
+    // The child leads its own process group (detached), so its pid is the group id: only processes it started are counted
+    // or signalled. A pid is never reused while a group of that id has members, so sampling past the child's own exit
+    // still sees only its leftovers. Windows has no `ps` and no groups, so the cap is not enforced there.
+    const sample = (pgid: number): void => {
+      sampler = setTimeout(() => execFile('ps', ['-A', '-o', 'pgid=,rss='], { maxBuffer: 16 << 20 }, (e, stdout) => {
+        if (settled || killed) return;
+        if (e) {
+          note = `\nreferee: could not read memory with ps (${e.message}); no memory cap for this task\n`;
+          return;
+        }
+        const kb = groupRssKb(stdout, pgid);
+        if (kb <= memoryCapKb) return sample(pgid);
+        note = `\nreferee: ended after its processes used ${Math.round(kb / 1024)} MB, over the ${Math.round(memoryCapKb / 1024)} MB memory cap\n`;
+        end('memory');
+      }), MEMORY_SAMPLE_MS);
+    };
+    if (process.platform !== 'win32' && child.pid) sample(child.pid);
   });
 }
 
@@ -197,8 +242,8 @@ async function summarize(runId: string, set: RefereeSet, buildDir: string, trace
     machine: { os: `${platform()} ${release()}`, arch: arch(), node: process.version, cpus: cpus().length },
     ...(set.scorer?.notes ? { notes: set.scorer.notes } : {}),
     summary: { total: traces.length, passed: traces.length - failed, failed, durationMs: traces.reduce((s, t) => s + t.durationMs, 0), ...scores },
-    tasks: traces.map(({ taskId, ok, exitCode, durationMs }) => ({
-      taskId, ok, exitCode, durationMs,
+    tasks: traces.map(({ taskId, ok, exitCode, durationMs, killed }) => ({
+      taskId, ok, exitCode, durationMs, ...(killed ? { killed } : {}),
       ...(outcomes.has(taskId) ? { outcome: outcomes.get(taskId) } : {}),
       ...(details.has(taskId) ? { detail: details.get(taskId) } : {}),
     })),
@@ -213,7 +258,7 @@ export function deadWarning(r: Report): string | undefined {
 
 export function renderMarkdown(r: Report): string {
   const scored = r.tasks.some((t) => t.outcome !== undefined);
-  const rows = r.tasks.map((t) => `| ${t.taskId} | ${t.ok ? 'pass' : 'FAIL'} | ${t.exitCode ?? 'killed'} | ${t.durationMs} |${scored ? ` ${t.outcome} |` : ''}`);
+  const rows = r.tasks.map((t) => `| ${t.taskId} | ${t.ok ? 'pass' : 'FAIL'} | ${t.exitCode ?? (t.killed ? `killed (${t.killed})` : 'killed')} | ${t.durationMs} |${scored ? ` ${t.outcome} |` : ''}`);
   const scores = Object.entries(r.summary).filter(([k]) => k.includes('.')).map(([k, v]) => `- ${k}: ${v}`);
   const details = r.tasks.filter((t) => t.detail).map((t) => `- ${t.taskId}: ${t.detail}`);
   return [
@@ -279,7 +324,7 @@ export async function runSet(opts: RunOptions): Promise<{ runDir: string; report
         continue;
       }
       const dead = task.url ? await probeDead(task.url({ baseUrl })) : undefined;
-      const trace = await runTask(buildDir, runDir, task.id, task.args({ baseUrl }), opts.taskTimeoutMs ?? 120_000);
+      const trace = await runTask(buildDir, runDir, task.id, task.args({ baseUrl }), opts.taskTimeoutMs ?? 120_000, opts.taskMemoryCapKb ?? TASK_MEMORY_CAP_KB);
       if (dead) trace.dead = true;
       writeAtomic(file, JSON.stringify(trace, null, 2));
       traces.push(trace);

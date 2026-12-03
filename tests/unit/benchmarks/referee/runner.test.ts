@@ -2,7 +2,8 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { runSet, findUnfinishedRun, browserCachePath } from '../../../../benchmarks/referee/runner.js';
+import { spawn } from 'node:child_process';
+import { runSet, findUnfinishedRun, browserCachePath, groupRssKb } from '../../../../benchmarks/referee/runner.js';
 import { parseArgs } from '../../../../benchmarks/referee/args.js';
 import type { RefereeSet } from '../../../../benchmarks/referee/types.js';
 
@@ -11,9 +12,18 @@ const FAKE_BUILD = `
 const fs = require('fs'); const os = require('os');
 fs.appendFileSync(process.env.CALLS_FILE, process.argv[2 + 1] + '\\n');
 if (process.argv.includes('boom')) { process.stderr.write('bad'); process.exit(3); }
+if (process.argv.includes('hog')) {
+  // A descendant in the task's own process group holds the memory, as a renderer or worker would.
+  const kid = require('child_process').spawn(process.execPath, ['-e', 'const b=[];setInterval(()=>{if(b.length<40)b.push(Buffer.alloc(16<<20,1))},20)'], { stdio: 'inherit' });
+  fs.writeFileSync(process.env.CALLS_FILE + '.hog', String(kid.pid));
+  setInterval(() => {}, 1000);
+} else
 if (process.argv.includes('hang')) {
   require('child_process').spawn(process.execPath, ['-e', 'setInterval(()=>{},1000)'], { stdio: 'inherit' });
   setInterval(() => {}, 1000);
+} else if (process.argv.includes('slow')) {
+  // Lives across several memory samples, so a test can rely on the sampler having looked.
+  setTimeout(() => process.stdout.write('{}'), 1500);
 } else
 process.stdout.write(JSON.stringify({ plugins: process.env.WIGOLO_PLUGINS_DIR, auth: process.env.WIGOLO_AUTH_STATE_PATH, pw: process.env.PLAYWRIGHT_BROWSERS_PATH, home: os.homedir(), dataDir: process.env.WIGOLO_DATA_DIR, config: process.env.WIGOLO_CONFIG_PATH }));
 `;
@@ -149,7 +159,7 @@ describe('referee runner', () => {
     const t0 = Date.now();
     const { report } = await runSet({ set: hang, buildDir, runsDir, taskTimeoutMs: 800 });
     expect(Date.now() - t0).toBeLessThan(10_000);
-    expect(report.tasks[0].ok).toBe(false);
+    expect(report.tasks[0]).toMatchObject({ ok: false, killed: 'timeout' });
   });
 
   it('rejects task ids that are not safe file names', async () => {
@@ -168,6 +178,62 @@ describe('referee runner', () => {
     expect(invoked()).toEqual([]);
     const again = await runSet({ set, buildDir, runsDir, runId: 'unit-id' });
     expect(again.skipped).toEqual(['a', 'b', 'c']);
+  });
+});
+
+const slow: RefereeSet = { name: 'unit', tasks: ['s1', 's2'].map((id) => ({ id, args: () => ['slow', id] })) };
+const alive = (pid: number): boolean => { try { process.kill(pid, 0); return true; } catch { return false; } };
+
+// Memory is read from `ps` per process group, which Windows lacks; there the cap is not enforced.
+describe.runIf(process.platform !== 'win32')('referee task memory cap', () => {
+  it('ends a task whose process group passes the cap, records why, and carries on with the next task', async () => {
+    // On a 16 GB CI runner one runaway fetch took the whole runner down and no report was written.
+    const hog: RefereeSet = { name: 'unit', tasks: [{ id: 'hog', args: () => ['hog'] }, { id: 'ok', args: () => ['fetch', 'ok'] }] };
+    const t0 = Date.now();
+    const { runDir, report } = await runSet({ set: hog, buildDir, runsDir, taskMemoryCapKb: 200 * 1024, taskTimeoutMs: 30_000 });
+    expect(Date.now() - t0).toBeLessThan(20_000);
+    expect(report.tasks[0]).toMatchObject({ taskId: 'hog', ok: false, exitCode: null, killed: 'memory' });
+    expect(report.tasks[1]).toMatchObject({ taskId: 'ok', ok: true });
+    const trace = JSON.parse(readFileSync(join(runDir, 'traces', 'hog.json'), 'utf8'));
+    expect(trace.killed).toBe('memory');
+    expect(trace.stderrTail).toMatch(/memory cap/);
+    expect(readFileSync(join(runDir, 'report.md'), 'utf8')).toContain('| hog | FAIL | killed (memory) |');
+    const kid = Number(readFileSync(`${calls}.hog`, 'utf8'));
+    for (const end = Date.now() + 3000; alive(kid) && Date.now() < end; ) await new Promise((r) => setTimeout(r, 50));
+    expect(alive(kid)).toBe(false);
+  }, 30_000);
+
+  it("counts and signals only the task's own processes, never a big process the run did not start", async () => {
+    // Started by the test, outside any task: it must neither push a task over the cap nor be killed.
+    const bystander = spawn(process.execPath, ['-e', 'const b=[];for(let i=0;i<20;i++)b.push(Buffer.alloc(16<<20,1));setInterval(()=>{},1000)'], { stdio: 'ignore' });
+    try {
+      await new Promise((r) => setTimeout(r, 1500));
+      const { report } = await runSet({ set: slow, buildDir, runsDir, taskMemoryCapKb: 200 * 1024 });
+      expect(report.summary).toMatchObject({ total: 2, passed: 2, failed: 0 });
+      expect(report.tasks.every((t) => t.killed === undefined)).toBe(true);
+      expect(alive(bystander.pid!)).toBe(true);
+    } finally {
+      bystander.kill('SIGKILL');
+    }
+  });
+
+  it('says so in the trace when memory cannot be read, instead of running uncapped in silence', async () => {
+    const savedPath = process.env.PATH;
+    process.env.PATH = join(root, 'no-ps-here');
+    try {
+      const { runDir, report } = await runSet({ set: slow, buildDir, runsDir });
+      expect(report.summary).toMatchObject({ total: 2, passed: 2 });
+      expect(JSON.parse(readFileSync(join(runDir, 'traces', 's1.json'), 'utf8')).stderrTail).toMatch(/no memory cap for this task/);
+    } finally {
+      process.env.PATH = savedPath;
+    }
+  });
+
+  it('sums resident memory over one process group only', () => {
+    const ps = ' 100  1000\n 100  2500\n 200 99999\n1000 77777\nbad line\n 100 x\n';
+    expect(groupRssKb(ps, 100)).toBe(3500);
+    expect(groupRssKb(ps, 200)).toBe(99999);
+    expect(groupRssKb(ps, 300)).toBe(0);
   });
 });
 
