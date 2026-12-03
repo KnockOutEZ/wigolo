@@ -178,10 +178,10 @@ describe('isBlockPageAfterPass', () => {
   });
 
   it('measures the whole page, so a long article behind 31KB of head markup is not a block page', () => {
-    // The headline sits inside the first 32KB and the article body runs past it.
+    // The headline and a Ray ID sit inside the first 32KB and the article body runs past it.
     const head = '<link rel="preload" href="/assets/chunk-0123456789abcdef.js" as="script">'.repeat(420);
     const article =
-      `<html><head>${head}</head><body><article><h1>Why you've been blocked by a firewall</h1>` +
+      `<html><head>${head}</head><body><article><h1>You've been blocked</h1><p>Ray ID: 8f9e7d6c</p>` +
       '<p>Firewalls block traffic for many reasons, and this long guide explains each one in turn. </p>'.repeat(40) +
       '</article></body></html>';
     expect(article.indexOf('<h1>')).toBeLessThan(32768);
@@ -216,17 +216,17 @@ describe('isBlockPageAfterPass', () => {
   });
 
   it('still drops script text when a later script tag is left open', () => {
-    const html = `<html><body><h1>Request Blocked</h1><script>${'var a = 1; '.repeat(300)}</script><script>x</body></html>`;
+    const html = `<html><body><h1>Request Blocked</h1><p>Ray ID: 8f9e7d6c</p><script>${'var a = 1; '.repeat(300)}</script><script>x</body></html>`;
     expect(isBlockPageAfterPass(html)).toBe(true);
   });
 
   it('reads a style tag inside a script as script text, not as an element', () => {
-    const html = '<html><body><script>var s = "<style>";</script><h1>Request Blocked</h1><style>h1{}</style></body></html>';
+    const html = '<html><body><script>var s = "<style>";</script><h1>Request Blocked</h1><p>Ray ID: 8f9e7d6c</p><style>h1{}</style></body></html>';
     expect(isBlockPageAfterPass(html)).toBe(true);
   });
 
   it('leaves a word break where a script element was removed', () => {
-    expect(isBlockPageAfterPass('<html><body><h1>Request<script>x()</script>blocked</h1></body></html>')).toBe(true);
+    expect(isBlockPageAfterPass('<html><body><h1>Request<script>x()</script>blocked</h1><p>Ray ID: 8f9e7d6c</p></body></html>')).toBe(true);
   });
 
   it('does not flag a short article whose long quotation contains block wording', () => {
@@ -234,6 +234,39 @@ describe('isBlockPageAfterPass', () => {
     const html = `<html><body><article><h1>Incident review</h1><p>The status page read: "${quote}" Service was restored within the hour.</p></article></body></html>`;
     expect(quote.length).toBeGreaterThan(200);
     expect(isBlockPageAfterPass(html)).toBe(false);
+  });
+
+  // A real pass can land on a short page that talks about blocking. None of these is a block page:
+  // the block wording sits in prose, a quotation block or a code block, never as a headline on its own.
+  it.each([
+    ['after-pass-help-article.html', 'a help article titled "How do I resolve the 403 Request blocked error"'],
+    ['after-pass-cdn-troubleshooting.html', 'a troubleshooting page that mentions the headline, a Ray ID and "unable to access"'],
+    ['after-pass-security-blog.html', 'a short security blog post'],
+    ['after-pass-news-brief.html', 'a news brief about blocked accounts'],
+    ['after-pass-social-profile.html', 'a social profile that says "You\'ve been blocked by @someone"'],
+    ['after-pass-bot-docs.html', 'bot-protection docs that show the block page text'],
+  ])('does not flag %s (%s)', (fixture) => {
+    expect(isBlockPageAfterPass(blockPage(fixture))).toBe(false);
+  });
+
+  it('does not flag a headline on its own when nothing else on the page is a block-page sign', () => {
+    expect(isBlockPageAfterPass('<html><body><h1>Request blocked</h1><p>Your order was held for review. We will email you.</p></body></html>')).toBe(false);
+  });
+
+  it('does not flag a block headline that sits in a quotation block, even next to a Ray ID', () => {
+    expect(isBlockPageAfterPass('<html><body><h1>Support</h1><blockquote>Sorry, you have been blocked</blockquote><p>Ray ID: 8f9e7d6c</p></body></html>')).toBe(false);
+  });
+
+  it('does not let stray quotation marks in other elements hide the headline', () => {
+    expect(isBlockPageAfterPass('<html><body><p>"Ref</p><h1>Request Blocked</h1><p>ID"</p><p>Ray ID: 8f9e7d6c5b4a</p></body></html>')).toBe(true);
+  });
+
+  it('does not flag a block headline inside an inline quotation, even next to a Ray ID', () => {
+    expect(isBlockPageAfterPass('<html><body><p>The page said <q>Request blocked</q> and showed a Ray ID.</p></body></html>')).toBe(false);
+  });
+
+  it('flags a headline split by inline markup and a non-breaking space', () => {
+    expect(isBlockPageAfterPass('<html><body><h1><span>Sorry,</span>&nbsp;you have been <b>blocked</b></h1><p>Ray ID: 8f9e7d6c</p></body></html>')).toBe(true);
   });
 
   it('does not flag an empty body', () => {
