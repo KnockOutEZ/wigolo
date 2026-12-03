@@ -1029,6 +1029,9 @@ export interface SearchEngineOptions {
    * soft deadline, less a margin for the answer; a paced request whose slot
    * falls later is skipped. */
   deadlineAt?: number;
+  /** Aborted once the engine pool stops waiting for this engine. A request
+   * still waiting for its paced slot is then not sent and the slot is freed. */
+  signal?: AbortSignal;
 }
 
 export interface SearchEngine {

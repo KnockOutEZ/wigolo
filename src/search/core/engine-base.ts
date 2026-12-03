@@ -354,7 +354,18 @@ export class ThrottledError extends BreakerOpenError {
   }
 }
 
-const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+/** Waits `ms`, or less when `signal` aborts first. */
+const sleep = (ms: number, signal?: AbortSignal) =>
+  new Promise<void>((resolve) => {
+    if (signal?.aborted) return resolve();
+    const done = (): void => {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', done);
+      resolve();
+    };
+    const timer = setTimeout(done, ms);
+    signal?.addEventListener('abort', done, { once: true });
+  });
 
 export function wrapWithRetryAndBreaker(
   engine: SearchEngine,
@@ -372,6 +383,7 @@ export function wrapWithRetryAndBreaker(
       if (restMs > 0) throw new BreakerOpenError(engine.name, restMs, readEngineRecord(engine.name)?.reason);
 
       const deadlineAt = options?.deadlineAt;
+      const signal = options?.signal;
       let firstSentAt: number | undefined;
       let lastErr: unknown;
       for (let attempt = 1; attempt <= retryAttempts; attempt++) {
@@ -386,14 +398,15 @@ export function wrapWithRetryAndBreaker(
           if (attempt === 1) throw new ThrottledError(engine.name, nextSlotWaitMs(engine.name, now));
           break;
         }
-        if (taken.waitMs > 0) await sleep(taken.waitMs);
+        if (taken.waitMs > 0) await sleep(taken.waitMs, signal);
         // Timers fire late under load, several in one tick. Send only once the
         // minimum gap from the last request actually sent has passed, checked
         // with no await between the last check and the send.
         let sendAt = Date.now();
         let late = false;
         for (;;) {
-          if (deadlineAt !== undefined && sendAt >= deadlineAt) {
+          // The pool stopped waiting for this engine: its request is not sent.
+          if (signal?.aborted || (deadlineAt !== undefined && sendAt >= deadlineAt)) {
             late = true;
             break;
           }
@@ -404,7 +417,11 @@ export function wrapWithRetryAndBreaker(
             late = true;
             break;
           }
-          await sleep(shortMs);
+          await sleep(shortMs, signal);
+          if (signal?.aborted) {
+            late = true;
+            break;
+          }
           const woke = Date.now();
           // A clock that does not move (or steps back) would wait forever.
           if (woke <= sendAt) break;
@@ -511,10 +528,16 @@ export async function runEnginesParallel(
         : undefined;
     // A paced request that cannot start early enough to answer inside this
     // engine's budget is skipped.
-    const engineOptions =
-      budget === undefined
-        ? options
-        : { ...options, deadlineAt: start + budget - Math.min(ENGINE_PACE_SEND_MARGIN_MS, budget / 2) };
+    // Aborted on a cut, so a request still waiting for its paced slot is not
+    // sent after the search stopped waiting for it.
+    const stop = enough ? new AbortController() : undefined;
+    const engineOptions = budget === undefined && !stop ? options : {
+      ...options,
+      ...(budget === undefined
+        ? {}
+        : { deadlineAt: start + budget - Math.min(ENGINE_PACE_SEND_MARGIN_MS, budget / 2) }),
+      ...(stop ? { signal: stop.signal } : {}),
+    };
     const settled = entry.engine
       .search(query, engineOptions)
       .then(
@@ -577,6 +600,7 @@ export async function runEnginesParallel(
       clearTimeout(deadlineTimer);
       if (r === ENOUGH) {
         abandoned = true;
+        stop?.abort();
         return {
           engine: name,
           ok: false,

@@ -481,6 +481,14 @@ export async function runV1Search(
     category: vertical === 'general' ? undefined : vertical,
   };
 
+  const canonKey = (url: string): string => {
+    try {
+      return canonicalizeUrl(url);
+    } catch {
+      return url;
+    }
+  };
+
   // What the search keeps of one engine's raw set: the off-query guard, then
   // the domain, date-window and exact-phrase filters the merged list goes
   // through below. Agreement reads sets this way, so it never rests on results
@@ -495,13 +503,25 @@ export async function runV1Search(
       ),
     }));
 
+  // Agreement alone does not end a wave while the kept answers are still short
+  // of what the caller asked for: the engines still out are what would fill it.
+  const requestedMax = input.maxResults ?? DEFAULT_MAX_RESULTS;
+  const keptCount = (kept: readonly EngineOutcome[]): number => {
+    const urls = new Set<string>();
+    for (const o of kept) if (o.ok) for (const r of o.results) urls.add(canonKey(r.url));
+    return urls.size;
+  };
+
   // Every dispatch wave waits at most the pool budget and never past the call
   // deadline; a chronically-tripped engine gets the tighter budget. A wave also
   // stops waiting once two independent engines agree (plus a short grace).
   const runOptions = (): RunEnginesOptions => ({
     softDeadlineMs: Math.min(ENGINE_POOL_SOFT_DEADLINE_MS, timeLeft()),
     chronicSoftDeadlineMs: ENGINE_POOL_CHRONIC_SOFT_DEADLINE_MS,
-    enough: (settled) => independentAgreement(query, keptForAgreement(settled)),
+    enough: (settled) => {
+      const kept = keptForAgreement(settled);
+      return keptCount(kept) >= requestedMax && independentAgreement(query, kept);
+    },
     graceMs: AGREEMENT_GRACE_MS,
   });
   const waveFits = () => timeLeft() >= MIN_WAVE_MS;
@@ -528,14 +548,6 @@ export async function runV1Search(
   // date bound / temporal-intent query. Keeps recall while letting dated
   // in-window pages win the top slots.
   const demoteUndated = hasDateBound && wantsRecency;
-
-  const canonKey = (url: string): string => {
-    try {
-      return canonicalizeUrl(url);
-    } catch {
-      return url;
-    }
-  };
 
   const rare = detectRareTerms(query);
   const hasRareTerms = rare.compoundTokens.length > 0 || rare.conceptPhrase !== null;
@@ -688,7 +700,6 @@ export async function runV1Search(
   // survivors fall short of maxResults, run one broad backfill wave (no site:
   // scoping) and re-apply the hard filter — refilling with on-domain survivors
   // the narrow wave missed.
-  const requestedMax = input.maxResults ?? DEFAULT_MAX_RESULTS;
   const siteScoped = siteScopeSuffix(input.includeDomains) !== '';
   if (siteScoped) {
     const preBackfill = applyDomainFilters(
@@ -827,7 +838,7 @@ export async function runV1Search(
       const reasons = poolDegraded?.reasons ?? [];
       poolDegraded = {
         healthy,
-        total: allOutcomes.length,
+        total: allOutcomes.filter((o) => !o.notAwaited).length,
         degraded: true,
         reasons: [...reasons, 'starvation_redispatch'],
       };

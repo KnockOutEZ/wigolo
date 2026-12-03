@@ -63,8 +63,10 @@ const CTX = { router: undefined as never, samplingServer: undefined as never, en
 
 const QUERY = 'postgres jsonb_set nested key';
 
-function onTopic(engine: string, host: string): RawSearchResult[] {
-  return [1, 2, 3].map((i) => ({
+// Five per engine: two agreeing engines fill the default ten results, so
+// agreement alone decides whether a wave ends early.
+function onTopic(engine: string, host: string, count = 5): RawSearchResult[] {
+  return Array.from({ length: count }, (_, k) => k + 1).map((i) => ({
     title: `Postgres jsonb_set nested key update ${i}`,
     url: `https://${host}/q/${i}/postgres-jsonb-set-nested-key`,
     snippet: 'How to update a nested key with jsonb_set in Postgres.',
@@ -244,7 +246,9 @@ describe('runV1Search early return on agreement', () => {
       entry('wikipedia', oneWordSet('wikipedia'), 300),
       entry('slow-own-index', onTopic('slow-own-index', 'c.example'), 3_000),
     ];
-    const { out, elapsed } = await timed(runV1Search({ query: QUERY }));
+    // Eight results are already in hand, more than asked for: only the missing
+    // agreement keeps the wave waiting.
+    const { out, elapsed } = await timed(runV1Search({ query: QUERY, maxResults: 5 }));
 
     expect(elapsed).toBeGreaterThanOrEqual(3_000);
     expect(out.outcomes.find((o) => o.engine === 'slow-own-index')).toMatchObject({ ok: true });
@@ -292,7 +296,9 @@ describe('runV1Search early return on agreement', () => {
       entry('wikipedia', wordsOnly('wikipedia', 'b.example'), 300),
       entry('slow-own-index', onTopic('slow-own-index', 'c.example'), 2_000),
     ];
-    const { out } = await timed(runV1Search({ query: QUERY, exactMatch: true }));
+    // Six word-matching results cover the five asked for: only the phrase test
+    // keeps them from agreeing.
+    const { out } = await timed(runV1Search({ query: QUERY, exactMatch: true, maxResults: 5 }));
 
     expect(out.outcomes.find((o) => o.engine === 'slow-own-index')).toMatchObject({ ok: true });
     expect(out.results.some((r) => r.url.includes('c.example'))).toBe(true);
@@ -360,6 +366,66 @@ describe('runV1Search early return on agreement', () => {
     });
   });
 
+  // Agreement says the sets are on-topic, not that there are enough of them.
+  // Engines still out are what would fill the rest of the list.
+  describe('waits while the kept results fall short of what was asked for', () => {
+    const codePool = (): EngineEntry[] => [
+      entry('stackoverflow', onTopic('stackoverflow', 'so.example', 3), 200),
+      entry('crates-io', onTopic('crates-io', 'crates.example', 3), 300),
+      entry('github-code', onTopic('github-code', 'gh.example', 10), 1_500),
+    ];
+
+    it.each([
+      [20, 16],
+      [undefined, 10],
+    ])('max results %s', async (maxResults, expected) => {
+      verticalState.code = codePool();
+      const { out, elapsed } = await timed(runV1Search({ query: QUERY, category: 'code', maxResults }));
+
+      expect(out.outcomes.find((o) => o.engine === 'github-code')).toMatchObject({ ok: true });
+      expect(out.results).toHaveLength(expected);
+      expect(elapsed).toBeGreaterThanOrEqual(1_500);
+    });
+
+    it('still returns early once the agreeing engines cover it', async () => {
+      verticalState.code = codePool();
+      const { out, elapsed } = await timed(runV1Search({ query: QUERY, category: 'code', maxResults: 6 }));
+
+      expect(out.outcomes.find((o) => o.engine === 'github-code')).toMatchObject({ notAwaited: true });
+      expect(out.results).toHaveLength(6);
+      expect(elapsed).toBeLessThan(1_500);
+    });
+  });
+
+  // The pool's health is judged on the engines the wave waited for.
+  it('does not call the pool collapsed when the engines left behind outnumber the agreeing ones', async () => {
+    verticalState.general = [
+      entry('bing', onTopic('bing', 'a.example'), 200),
+      entry('wikipedia', onTopic('wikipedia', 'b.example'), 300),
+      hanging('slow-a'),
+      hanging('slow-b'),
+      hanging('slow-c'),
+    ];
+    const { out } = await timed(runV1Search({ query: QUERY }));
+
+    expect(out.outcomes.filter((o) => o.notAwaited)).toHaveLength(3);
+    expect(out.pool_degraded).toBeUndefined();
+  });
+
+  it('leaves an engine cut in the starvation backfill out of the pool total', async () => {
+    verticalState.news = [entry('hn-algolia', onTopic('hn-algolia', 'n.example', 1), 100)];
+    verticalState.general = [
+      entry('bing', onTopic('bing', 'a.example'), 200),
+      entry('wikipedia', onTopic('wikipedia', 'b.example'), 300),
+      hanging('slow-own-index'),
+    ];
+    const { out } = await timed(runV1Search({ query: QUERY, category: 'news' }));
+
+    expect(out.outcomes.find((o) => o.engine === 'slow-own-index')).toMatchObject({ notAwaited: true });
+    expect(out.pool_degraded).toMatchObject({ healthy: 3, total: 3 });
+    expect(out.pool_degraded?.reasons).toContain('starvation_redispatch');
+  });
+
   it('does not count a set the off-query guard drops before the domain filter runs', async () => {
     // 3 on-topic results inside 16 (under a fifth), led by junk from a site the
     // caller excludes. The guard drops the whole set; filtered, it would agree.
@@ -367,14 +433,14 @@ describe('runV1Search early return on agreement', () => {
       const junk = (i: number) => ({
         title: `Cheap flights deal ${i}`, url: `https://junk.example/deal/${i}`, snippet: 'Book now.', relevance_score: 1, engine,
       });
-      return [junk(1), junk(2), junk(3), ...onTopic(engine, host), ...Array.from({ length: 10 }, (_, i) => junk(i + 4))];
+      return [junk(1), junk(2), junk(3), ...onTopic(engine, host, 3), ...Array.from({ length: 10 }, (_, i) => junk(i + 4))];
     };
     verticalState.general = [
       entry('bing', buried('bing', 'a.example'), 200),
       entry('wikipedia', buried('wikipedia', 'b.example'), 300),
       entry('slow-own-index', onTopic('slow-own-index', 'c.example'), 2_000),
     ];
-    const { out } = await timed(runV1Search({ query: QUERY, excludeDomains: ['junk.example'] }));
+    const { out } = await timed(runV1Search({ query: QUERY, excludeDomains: ['junk.example'], maxResults: 5 }));
 
     expect(out.outcomes.find((o) => o.engine === 'slow-own-index')).toMatchObject({ ok: true });
     expect(out.results.some((r) => r.url.includes('c.example'))).toBe(true);
@@ -417,6 +483,33 @@ describe('runEnginesParallel agreement', () => {
     const { out } = await timed(run);
     expect(out.find((o) => o.engine === chronic)).toMatchObject({ timedOut: true });
     expect(out.find((o) => o.engine === 'slow-own-index')).toMatchObject({ ok: true });
+  });
+
+  it('does not send a request still waiting for its paced slot once the pool stops waiting', async () => {
+    // The engine's last request went out just now, so its next slot is 2 s
+    // away. The pool stops waiting at about 0.5 s; sending at 2 s would put a
+    // request on the engine for a search that has already returned.
+    const inner = vi.fn(async () => onTopic('paced-own-index', 'p.example'));
+    const paced = wrapWithRetryAndBreaker({ name: 'paced-own-index', search: inner }, { minIntervalMs: 2_000 });
+    await paced.search(QUERY);
+    expect(inner).toHaveBeenCalledTimes(1);
+
+    const run = runEnginesParallel(
+      [
+        entry('bing', onTopic('bing', 'a.example'), 100),
+        entry('wikipedia', onTopic('wikipedia', 'b.example'), 200),
+        { engine: paced, quality: 'medium' },
+      ],
+      QUERY,
+      {},
+      { softDeadlineMs: 5_000, enough: (s) => independentAgreement(QUERY, s), graceMs: AGREEMENT_GRACE_MS },
+    );
+    const { out, elapsed } = await timed(run);
+    expect(elapsed).toBeLessThan(1_000);
+    expect(out.find((o) => o.engine === 'paced-own-index')).toMatchObject({ notAwaited: true });
+
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(inner).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -576,6 +669,21 @@ describe('search call: agreement and deadline seen by the caller', () => {
     expect(out.ok).toBe(true);
     if (!out.ok) return;
     expect(out.data.queries_executed).toContain('k8s kubernetes pods');
+  });
+
+  it('holds a low-recall retry that does start to what is left of the deadline', async () => {
+    // Both waves of the site-scoped first dispatch answer empty at 2.75 s,
+    // leaving 1.5 s: enough to start the retry, not for its own two waves.
+    const bing = entry('bing', [], 2_750);
+    verticalState.general = [bing];
+    const { elapsed } = await timed(
+      new CoreSearchProvider().search({ query: 'k8s pods', include_domains: ['example.org'], include_content: false }, CTX),
+    );
+    const sent = vi.mocked(bing.engine.search).mock.calls.map((c) => String(c[0]));
+    expect(sent.some((q) => q.includes('kubernetes'))).toBe(true);
+    // Two first-dispatch waves and one retry wave; no backfill wave after it.
+    expect(sent).toHaveLength(3);
+    expect(elapsed).toBeLessThanOrEqual(SEARCH_ENGINE_DEADLINE_MS);
   });
 
   it('gives the low-recall retry what is left of the same deadline, not a fresh one', async () => {
