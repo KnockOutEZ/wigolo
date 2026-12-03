@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+## v0.3.6 — 2026-12-04
+
+A patch on 0.3.5 with two fixes. It carries none of the changes listed under Unreleased on the main branch.
+
+### Fixed
+- On the browser path, a product page whose structured summary was short is no longer marked as full content with the page body dropped: the body is kept after the summary. (#825)
+- The server no longer exits during a search when a peer closes a connection while a response body is paused, seen on Windows. Response bodies keep flowing until they are read or discarded. (#826)
+
 ## v0.3.5 — 2026-11-30
 
 Search says when it failed: responses carry `status` and `reason`, a failed search is an error on the CLI, REST, MCP and the SDKs, and `wigolo warmup` exits 1 when a component fails. Search now refuses result sets that share almost no words with the query instead of returning them as success; sets that match the query only by chance can still come back (#788).
