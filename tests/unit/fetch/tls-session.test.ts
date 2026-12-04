@@ -327,6 +327,12 @@ describe('EngineSession through the impersonation tier', () => {
   });
 });
 
+/** Block the thread, as a loaded CI machine does between two turns of the event loop. */
+function stallEventLoop(ms: number): void {
+  const until = Date.now() + ms;
+  while (Date.now() < until) { /* busy */ }
+}
+
 describe('EngineSession waiting and teardown', () => {
   function gatedBackend(opts: { hangBody?: boolean } = {}) {
     let release!: () => void;
@@ -405,9 +411,13 @@ describe('EngineSession waiting and teardown', () => {
     const s = new EngineSession({ engine: 'eng', browser: 'chrome_142', warmupUrl: HOME });
 
     const starter = s.fetch(SEARCH, { timeoutMs: 20 });
-    await new Promise((r) => setTimeout(r, 5));
+    // Handled from the start: on a loaded machine the event loop can stall past
+    // the starter's 20 ms before this test runs again, and a rejection with no
+    // handler yet is reported as unhandled even if one is attached later.
+    const starterGaveUp = expect(starter).rejects.toBeDefined();
+    stallEventLoop(30);
     const waiter = s.fetch(SEARCH, { timeoutMs: 5_000 });
-    await expect(starter).rejects.toBeDefined();
+    await starterGaveUp;
     await new Promise((r) => setTimeout(r, 20));
     release();
 

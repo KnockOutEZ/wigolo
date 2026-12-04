@@ -8,11 +8,12 @@ export interface EngineCounts {
 }
 
 // An engine answered only when its telemetry outcome is ok; errors, off-query
-// drops and breaker skips all count as failed. A response without telemetry
+// drops and breaker skips all count as failed. An engine the search stopped
+// waiting for once independent engines agreed did not fail. A response without telemetry
 // and without counts (cache hit, cache-only miss) has no failed engine.
 export function engineCountsFromTelemetry(data: Pick<SearchOutput, 'engine_telemetry'>): EngineCounts {
   const telemetry = data.engine_telemetry ?? [];
-  return { total: telemetry.length, failed: telemetry.filter((t) => t.outcome !== 'ok').length };
+  return { total: telemetry.length, failed: telemetry.filter((t) => t.outcome !== 'ok' && t.reason !== 'not_needed').length };
 }
 
 // ok: results, no engine failed. partial: results, some engine failed.

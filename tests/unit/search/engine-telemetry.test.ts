@@ -267,10 +267,10 @@ describe('engine_telemetry (sub-ticket 3.13)', () => {
     expect(out.data.queries_executed).toEqual(['q1', 'q2']);
   });
 
-  it('does not run the recovery wave for an engine that was only paced', async () => {
-    // WHY: the recovery wave re-asks engines whose breaker tripped. A paced
-    // engine has no free slot in this search; asking it again only sends the
-    // request later than the search's time budget allows.
+  it('asks an engine that was only paced once per search', async () => {
+    // WHY: a paced engine has no free slot in this search. Asking it again,
+    // as a reserve or a fill, only sends the request later than the search's
+    // time budget allows.
     const { ThrottledError } = await import('../../../src/search/core/engine-base.js');
     const paced = vi.fn(async () => {
       throw new ThrottledError('mojeek', 500);

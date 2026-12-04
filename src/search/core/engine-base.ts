@@ -69,6 +69,10 @@ export interface EngineEntry {
   /** When true, the engine is dispatched only after every other engine in the
    * search failed, rested or gave no usable set. Never part of a first wave. */
   lastResort?: boolean;
+  /** When true, a default search holds the engine back from its first dispatch
+   * and starts it only when the first engines are slow or failing (see
+   * {@link RunEnginesOptions.reserves}). Naming it in search_engines runs it at once. */
+  reserve?: boolean;
 }
 
 export interface EngineOutcome {
@@ -92,6 +96,10 @@ export interface EngineOutcome {
    * its own abort timeout still fires; a late result may populate cache but
    * is not awaited. */
   timedOut?: boolean;
+  /** True when the engine was still in flight once the pool had enough (see
+   * {@link RunEnginesOptions.enough}) and its grace period ended. Not a
+   * failure: its request keeps running, but the search did not wait for it. */
+  notAwaited?: boolean;
   /** True when the engine's results were dropped by the off-query set check. */
   offQuery?: boolean;
   /** Set when the engine's session fell back to a plain request. */
@@ -110,6 +118,26 @@ export interface RunEnginesOptions {
    * healthy or transiently-slow-once engine keeps the full pool deadline.
    * Generic and data-driven — keyed on the ledger, never an engine name. */
   chronicSoftDeadlineMs?: number;
+  /** Checked each time an engine answers, with every answer so far. Once it
+   * holds, the pool waits `graceMs` more, then records engines still in flight
+   * as `notAwaited` and stops waiting for them. */
+  enough?: (settled: readonly EngineOutcome[]) => boolean;
+  graceMs?: number;
+  /** Engines held back from the first dispatch. They all start, once, when the
+   * first engines are slow (`hedgeMs` passed and `enough` has not held) or
+   * failing (fewer than half of them can still return results), and never once
+   * `enough` holds. They get only what is left of the soft deadline. */
+  reserves?: EngineEntry[];
+  hedgeMs?: number;
+  /** Asked for more engines to start when the first engines are slow or
+   * failing, as reserves are, and once more when every first engine is in.
+   * Gets the first engines' answers so far and the ms left of the soft
+   * deadline. Never asked once `enough` holds or the deadline has passed. An
+   * engine it returns again is not started twice. */
+  fill?: (settled: readonly EngineOutcome[], poolLeftMs: number | undefined) => EngineEntry[];
+  /** Called with each reserve or fill engine as it starts, in the order their
+   * outcomes follow the first engines' outcomes. */
+  onStart?: (entry: EngineEntry) => void;
 }
 
 export interface BreakerConfig {
@@ -141,6 +169,12 @@ export const ENGINE_PACE_JITTER_MS = 500;
 /** A paced request must leave at least this long before the pool deadline (at
  * most half the budget), so it has time to answer instead of being cut off. */
 export const ENGINE_PACE_SEND_MARGIN_MS = 1_000;
+
+/** One deadline for a whole search call: every dispatch wave, the fallback to
+ * the general pool and the caller's own retries share it, so waves cannot stack
+ * their pool budgets. Room for a first wave at the orchestrator's 3.5s pool
+ * budget and one more. */
+export const SEARCH_ENGINE_DEADLINE_MS = 7_000;
 
 /** Marginalia's minimum gap. It rate-limits (429) aggressively under a burst.
  * Registered against the engine name, not special-cased in the dispatch logic. */
@@ -342,7 +376,18 @@ export class ThrottledError extends BreakerOpenError {
   }
 }
 
-const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+/** Waits `ms`, or less when `signal` aborts first. */
+const sleep = (ms: number, signal?: AbortSignal) =>
+  new Promise<void>((resolve) => {
+    if (signal?.aborted) return resolve();
+    const done = (): void => {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', done);
+      resolve();
+    };
+    const timer = setTimeout(done, ms);
+    signal?.addEventListener('abort', done, { once: true });
+  });
 
 export function wrapWithRetryAndBreaker(
   engine: SearchEngine,
@@ -360,6 +405,7 @@ export function wrapWithRetryAndBreaker(
       if (restMs > 0) throw new BreakerOpenError(engine.name, restMs, readEngineRecord(engine.name)?.reason);
 
       const deadlineAt = options?.deadlineAt;
+      const signal = options?.signal;
       let firstSentAt: number | undefined;
       let lastErr: unknown;
       for (let attempt = 1; attempt <= retryAttempts; attempt++) {
@@ -374,14 +420,15 @@ export function wrapWithRetryAndBreaker(
           if (attempt === 1) throw new ThrottledError(engine.name, nextSlotWaitMs(engine.name, now));
           break;
         }
-        if (taken.waitMs > 0) await sleep(taken.waitMs);
+        if (taken.waitMs > 0) await sleep(taken.waitMs, signal);
         // Timers fire late under load, several in one tick. Send only once the
         // minimum gap from the last request actually sent has passed, checked
         // with no await between the last check and the send.
         let sendAt = Date.now();
         let late = false;
         for (;;) {
-          if (deadlineAt !== undefined && sendAt >= deadlineAt) {
+          // The pool stopped waiting for this engine: its request is not sent.
+          if (signal?.aborted || (deadlineAt !== undefined && sendAt >= deadlineAt)) {
             late = true;
             break;
           }
@@ -392,7 +439,11 @@ export function wrapWithRetryAndBreaker(
             late = true;
             break;
           }
-          await sleep(shortMs);
+          await sleep(shortMs, signal);
+          if (signal?.aborted) {
+            late = true;
+            break;
+          }
           const woke = Date.now();
           // A clock that does not move (or steps back) would wait forever.
           if (woke <= sendAt) break;
@@ -447,6 +498,7 @@ export function wrapWithRetryAndBreaker(
 /** Unique sentinel so a soft-deadline win is distinguishable from a real
  * engine result — a plain value could collide with an engine's payload. */
 const SOFT_DEADLINE = Symbol('soft-deadline');
+const ENOUGH = Symbol('enough');
 
 export async function runEnginesParallel(
   entries: EngineEntry[],
@@ -457,25 +509,62 @@ export async function runEnginesParallel(
   const softDeadlineMs = runOptions?.softDeadlineMs;
   const chronicSoftDeadlineMs = runOptions?.chronicSoftDeadlineMs;
 
-  const promises = entries.map((entry): Promise<EngineOutcome> => {
+  // Once `enough` holds, a grace timer resolves `cut` and every engine still in
+  // flight loses its race. Answers that arrive after their own race was lost
+  // (soft deadline or cut) were not used, so they never count toward enough.
+  const enough = runOptions?.enough;
+  const answered: EngineOutcome[] = [];
+  let graceTimer: ReturnType<typeof setTimeout> | undefined;
+  let cutFired = false;
+  let fireCut: () => void = () => {};
+  const cut = new Promise<typeof ENOUGH>((resolve) => {
+    fireCut = () => resolve(ENOUGH);
+  });
+  const noteAnswer = (outcome: EngineOutcome): void => {
+    if (!enough || cutFired || graceTimer !== undefined) return;
+    answered.push(outcome);
+    let met = false;
+    try {
+      met = enough(answered);
+    } catch (err) {
+      log.warn('pool agreement check failed; waiting for every engine', { error: String(err) });
+    }
+    if (met) {
+      graceTimer = setTimeout(() => {
+        cutFired = true;
+        fireCut();
+      }, Math.max(0, runOptions?.graceMs ?? 0));
+    }
+  };
+
+  // `poolLeftMs` is what is left of the soft deadline when the engine starts:
+  // all of it for the first engines, the rest of it for a reserve.
+  const launch = (entry: EngineEntry, poolLeftMs: number | undefined): Promise<EngineOutcome> => {
     const name = entry.engine.name;
     const start = Date.now();
     // A chronically-unhealthy engine gets the tighter budget; everyone else
     // gets the full pool deadline. Data-driven — no engine name is inspected.
     const budget =
-      softDeadlineMs && softDeadlineMs > 0
+      poolLeftMs !== undefined
         ? chronicSoftDeadlineMs !== undefined && isEngineChronicallyUnhealthy(name)
-          ? Math.min(chronicSoftDeadlineMs, softDeadlineMs)
-          : softDeadlineMs
+          ? Math.min(chronicSoftDeadlineMs, poolLeftMs)
+          : poolLeftMs
         : undefined;
     // A paced request that cannot start early enough to answer inside this
     // engine's budget is skipped.
-    const engineOptions =
-      budget === undefined
-        ? options
-        : { ...options, deadlineAt: start + budget - Math.min(ENGINE_PACE_SEND_MARGIN_MS, budget / 2) };
-    const settled = entry.engine
-      .search(query, engineOptions)
+    // Aborted on a cut, so a request still waiting for its paced slot is not
+    // sent after the search stopped waiting for it.
+    const stop = enough ? new AbortController() : undefined;
+    const engineOptions = budget === undefined && !stop ? options : {
+      ...options,
+      ...(budget === undefined
+        ? {}
+        : { deadlineAt: start + budget - Math.min(ENGINE_PACE_SEND_MARGIN_MS, budget / 2) }),
+      ...(stop ? { signal: stop.signal } : {}),
+    };
+    // A reserve starts from a timer callback, where an engine that throws
+    // before returning its promise would otherwise go uncaught.
+    const settled = new Promise<RawSearchResult[]>((resolve) => resolve(entry.engine.search(query, engineOptions)))
       .then(
         (results): EngineOutcome => ({
           engine: name,
@@ -506,26 +595,46 @@ export async function runEnginesParallel(
         },
       );
 
-    // No soft deadline (or a zero/negative one): legacy behaviour — await the
-    // engine directly so we wait for the slowest.
-    if (budget === undefined) return settled;
-
-    // Prevent the abandoned engine promise from becoming an unhandled
-    // rejection: its late error is swallowed here (the outcome is already
-    // recorded as timedOut). A late SUCCESS still resolves and any cache
+    // An abandoned engine's late answer resolves unseen, after any cache
     // side-effects in the adapter already ran.
-    settled.catch(() => {});
+    let abandoned = false;
+    // A rejection would also reach the race below, so this side chain drops it.
+    settled.then((o) => {
+      if (!abandoned) noteAnswer(o);
+    }, () => {});
 
-    let deadlineTimer: ReturnType<typeof setTimeout>;
-    const deadline = new Promise<typeof SOFT_DEADLINE>((resolve) => {
-      deadlineTimer = setTimeout(() => resolve(SOFT_DEADLINE), budget);
-    });
+    // No soft deadline (or a zero/negative one) and no early stop: legacy
+    // behaviour — await the engine directly so we wait for the slowest.
+    if (budget === undefined && !enough) return settled;
 
-    return Promise.race([settled, deadline]).then((r): EngineOutcome => {
+    let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
+    const deadline =
+      budget === undefined
+        ? undefined
+        : new Promise<typeof SOFT_DEADLINE>((resolve) => {
+            deadlineTimer = setTimeout(() => {
+              abandoned = true;
+              resolve(SOFT_DEADLINE);
+            }, budget);
+          });
+
+    return Promise.race(deadline ? [settled, deadline, cut] : [settled, cut]).then((r): EngineOutcome => {
       // Clear the deadline timer when the engine wins the race so a fast pool
       // doesn't leave dangling timers keeping the event loop (and a short-
       // lived CLI process) alive to the budget.
       clearTimeout(deadlineTimer);
+      if (r === ENOUGH) {
+        abandoned = true;
+        stop?.abort();
+        return {
+          engine: name,
+          ok: false,
+          results: [],
+          error: 'not awaited: independent engines already agreed',
+          latencyMs: Date.now() - start,
+          notAwaited: true,
+        };
+      }
       return r === SOFT_DEADLINE
         ? {
             engine: name,
@@ -541,7 +650,93 @@ export async function runEnginesParallel(
           }
         : (r as EngineOutcome);
     });
-  });
+  };
 
-  return Promise.all(promises);
+  const poolStart = Date.now();
+  const fullBudget = softDeadlineMs && softDeadlineMs > 0 ? softDeadlineMs : undefined;
+
+  const reserves = runOptions?.reserves ?? [];
+  const fill = runOptions?.fill;
+  // Reserve and fill engines, in the order they started.
+  const extraPromises: Promise<EngineOutcome>[] = [];
+  const poolLeft = (): number | undefined =>
+    fullBudget === undefined ? undefined : fullBudget - (Date.now() - poolStart);
+  const canStart = (left: number | undefined): boolean =>
+    !cutFired && graceTimer === undefined && (left === undefined || left > 0);
+  const startExtra = (entry: EngineEntry, left: number | undefined): void => {
+    runOptions?.onStart?.(entry);
+    extraPromises.push(launch(entry, left));
+  };
+
+  let reservesClosed = reserves.length === 0;
+  let hedgeTimer: ReturnType<typeof setTimeout> | undefined;
+  const startReserves = (why: 'slow' | 'failing' | 'no-first'): void => {
+    if (reservesClosed) return;
+    reservesClosed = true;
+    const left = poolLeft();
+    if (!canStart(left)) return;
+    log.info('starting reserve engines', { why, reserves: reserves.map((r) => r.engine.name), poolLeftMs: left });
+    for (const r of reserves) startExtra(r, left);
+  };
+
+  const firstAnswers: EngineOutcome[] = [];
+  const filled = new Set<EngineEntry>();
+  const startFill = (why: 'slow' | 'failing' | 'answer' | 'first-in'): void => {
+    const left = poolLeft();
+    if (!fill || !canStart(left)) return;
+    let wanted: EngineEntry[] = [];
+    try {
+      wanted = fill(firstAnswers, left).filter((e) => !filled.has(e));
+    } catch (err) {
+      log.warn('pool fill check failed; starting no fill engines', { error: String(err) });
+    }
+    if (wanted.length === 0) return;
+    log.info('starting fill engines', { why, engines: wanted.map((e) => e.engine.name), poolLeftMs: left });
+    for (const e of wanted) {
+      filled.add(e);
+      startExtra(e, left);
+    }
+  };
+
+  // Once the first engines are slow or failing, every later answer gets the
+  // fill another look: it may be the first sign the pool is short.
+  let fillArmed = false;
+  const armFill = (why: 'slow' | 'failing'): void => {
+    fillArmed = true;
+    startFill(why);
+  };
+
+  // Failing: fewer than half the first engines can still return results.
+  const needed = Math.ceil(entries.length / 2);
+  let failed = 0;
+  const promises = entries.map((entry) =>
+    launch(entry, fullBudget).then((o) => {
+      firstAnswers.push(o);
+      if ((!o.ok || o.results.length === 0) && entries.length - ++failed < needed) {
+        startReserves('failing');
+        armFill('failing');
+      } else if (fillArmed) {
+        startFill('answer');
+      }
+      return o;
+    }),
+  );
+  if (entries.length === 0) startReserves('no-first');
+  else if ((!reservesClosed || fill) && runOptions?.hedgeMs !== undefined) {
+    hedgeTimer = setTimeout(() => {
+      startReserves('slow');
+      armFill('slow');
+    }, Math.max(0, runOptions.hedgeMs));
+  }
+
+  try {
+    const outcomes = await Promise.all(promises);
+    // Every first engine is in: nothing starts a reserve from here on, and the
+    // fill gets its last look. Started engines follow, in the order they started.
+    clearTimeout(hedgeTimer);
+    startFill('first-in');
+    return extraPromises.length === 0 ? outcomes : [...outcomes, ...(await Promise.all(extraPromises))];
+  } finally {
+    clearTimeout(graceTimer);
+  }
 }

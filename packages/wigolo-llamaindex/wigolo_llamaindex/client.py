@@ -9,6 +9,10 @@ from typing import Any, Optional
 
 logger = logging.getLogger(__name__)
 
+# Each reply is one stdout line; search results with page text and crawls run
+# far past asyncio's 64 KiB default.
+_STDOUT_LINE_LIMIT = 64 * 1024 * 1024
+
 
 class WigoloClientError(Exception):
     """Raised when the MCP client encounters an error."""
@@ -57,6 +61,7 @@ class WigoloMcpClient:
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
                 env=self.env,
+                limit=_STDOUT_LINE_LIMIT,
             )
         except FileNotFoundError as exc:
             raise WigoloClientError(f"command not found: {self.command}") from exc

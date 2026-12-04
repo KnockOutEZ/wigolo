@@ -4,6 +4,7 @@ import { createLogger } from '../logger.js';
 import { abortRejection } from '../util/abort.js';
 import { settlePage, POST_GOTO_CAP_MS } from './settle.js';
 import type { ContentCompleteness } from '../types.js';
+import { BrowserLaunchError, PLAYWRIGHT_NOT_INSTALLED } from './machine-failure.js';
 
 const log = createLogger('playwright-tier');
 
@@ -40,11 +41,13 @@ export async function getDaemonBrowser(): Promise<{ browser: Browser; context: B
     try {
       const status = await detectPlaywrightInstall();
       if (!status.installed) {
-        const err = new Error('playwright_not_installed') as Error & { hint?: string };
+        const err = new Error(PLAYWRIGHT_NOT_INSTALLED) as Error & { hint?: string };
         err.hint = status.hint;
         throw err;
       }
-      const browser = await chromium.launch({ headless: true });
+      const browser = await chromium.launch({ headless: true }).catch((err: unknown) => {
+        throw new BrowserLaunchError(err);
+      });
       const context = await browser.newContext();
       _browser = browser;
       _ctx = context;

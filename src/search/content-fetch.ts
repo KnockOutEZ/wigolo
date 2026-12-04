@@ -1,5 +1,6 @@
 import type { SearchResultItem, RawFetchResult, StageError } from '../types.js';
 import { type SmartRouter, isAntiBotTlsFirstUrl, isStageError } from '../fetch/router.js';
+import { BrowserLaunchError } from '../fetch/machine-failure.js';
 import { getConfig } from '../config.js';
 import { getExtractProvider } from '../providers/extract-provider.js';
 import { cacheContent } from '../cache/store.js';
@@ -141,6 +142,7 @@ export const TIMEOUT_FLAGS: ReadonlySet<string> = new Set(['timeout', 'stage_tim
 
 /** Map an abort/error reason to the fetch_failed flag value. */
 function reasonToFlag(reason: unknown): string {
+  if (reason instanceof BrowserLaunchError) return reason.code;
   if (reason instanceof DOMException) {
     if (reason.message === 'stage_timeout') return 'stage_timeout';
     if (reason.message === 'timeout' || reason.name === 'TimeoutError') return 'timeout';

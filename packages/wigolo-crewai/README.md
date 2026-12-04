@@ -17,13 +17,14 @@ pip install 'wigolo-crewai[crewai]'
 This pulls in the `wigolo` SDK. `crewai` is an optional extra so the core
 helpers can be imported without it.
 
-This package needs the `wigolo` SDK 0.3.6 or later, which ships with the next
+This package needs the `wigolo` SDK 0.4.0 or later, which ships with the next
 release. Until then, pip cannot resolve it. From a source checkout, the
 repository's SDK already takes `read` but still carries version 0.3.5, so
-install this package without its dependency check:
+install this package without its dependency check, and install its
+dependencies, `crewai` included, yourself. Run these from the repository root:
 
 ```bash
-pip install -e sdks/python 'pydantic>=2'
+pip install -e sdks/python 'pydantic>=2' 'crewai>=0.70.0'
 pip install --no-deps -e packages/wigolo-crewai
 ```
 

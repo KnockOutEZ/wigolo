@@ -16,9 +16,8 @@ import type {
   StageResult,
 } from '../../types.js';
 import { runV1Search, type OrchestratorOutput } from './orchestrator.js';
-import type { EngineOutcome } from './engine-base.js';
+import { SEARCH_ENGINE_DEADLINE_MS, type EngineOutcome } from './engine-base.js';
 import { applyContextRank } from './context-rank.js';
-import { expandQuery, LOW_RECALL_THRESHOLD } from './query-expansion.js';
 import { dedupAgainstRecentUrls } from './recent-cache-dedup.js';
 import { foldRerankIntoOrdering } from './rerank-fold.js';
 import { applyScoreFloor, DEFAULT_SEARCH_SCORE_FLOOR } from './score-floor.js';
@@ -39,6 +38,7 @@ import { faviconUrlFor } from './favicon.js';
 import { runSynthesis } from '../answer-synthesis.js';
 import { applyEvidenceDefault, renderCitationsXml } from '../evidence.js';
 import { fetchContentForResults, TIMEOUT_FLAGS } from '../content-fetch.js';
+import { MACHINE_FAILURE_CODES } from '../../fetch/machine-failure.js';
 import { noteIncludeContentDeprecated, pageReadPlan, readRefusal } from '../page-read.js';
 import {
   buildSearchCacheKey,
@@ -92,9 +92,12 @@ function hasPageText(item: SearchResultItem): boolean {
 // when the page loaded and the extractor found none), a body dropped by the
 // char budget, or a failure of the page itself. A page the fetch router reports
 // as blocked carries that error in fetch_failed, never empty text. A timeout
-// belongs to the call that hit it, not the page, so the page counts as unread.
+// belongs to the call that hit it, and a missing browser engine to this
+// machine, not the page, so in both cases the page counts as unread.
 function pageReadSettled(item: SearchResultItem): boolean {
-  if (item.fetch_failed) return !TIMEOUT_FLAGS.has(item.fetch_failed);
+  if (item.fetch_failed) {
+    return !TIMEOUT_FLAGS.has(item.fetch_failed) && !MACHINE_FAILURE_CODES.has(item.fetch_failed);
+  }
   return typeof item.markdown_content === 'string' || item.content_truncated === true;
 }
 
@@ -192,6 +195,27 @@ function buildRareTermVariant(query: string): string | null {
   return v !== query ? v : null;
 }
 
+const sameQuery = (a: string, b: string): boolean => a.trim().toLowerCase() === b.trim().toLowerCase();
+
+// The one rewrite a single-query search may add, chosen before dispatch and
+// run beside the query inside the same deadline. An error query gets its bare
+// error token(s) or nothing: engines that miss the long form often answer the
+// token alone, and the other rewrites anchor the wrong head. Otherwise the
+// entity or collision rewrite comes before the compound quote: a wrong-entity
+// set is off-topic, while ranking still demotes results that miss a compound.
+function chooseRewrite(query: string): string | null {
+  const errorTokens = extractErrorTokens(query);
+  const candidates =
+    errorTokens.length > 0
+      ? [errorTokens.join(' ')]
+      : [
+          detectEntityCollision(query) !== null ? entityQualifiedRewrite(query) : null,
+          topCollisionRewrite(query),
+          buildRareTermVariant(query),
+        ];
+  return candidates.find((c): c is string => c !== null && !sameQuery(c, query)) ?? null;
+}
+
 /** True unless every engine skipped the query: a request went to at least one. */
 function reachedAnEngine(dispatch: OrchestratorOutput): boolean {
   const outcomes = dispatch.outcomes ?? [];
@@ -199,6 +223,7 @@ function reachedAnEngine(dispatch: OrchestratorOutput): boolean {
 }
 
 function skipReason(o: EngineOutcome): NonNullable<EngineTelemetry['reason']> {
+  if (o.notAwaited) return 'not_needed';
   if (o.paced) return 'paced';
   return o.restReason ?? 'breaker_open';
 }
@@ -264,6 +289,12 @@ export class CoreSearchProvider implements SearchProvider {
       search_depth: depth,
       reranker: getConfig().reranker,
       search_engines: input.search_engines,
+      // The row stores page text already cut to these limits.
+      ...(readPages && {
+        content_max_chars: input.content_max_chars,
+        max_content_chars: input.max_content_chars,
+        max_total_chars: input.max_total_chars,
+      }),
     });
 
     let items: SearchResultItem[] = [];
@@ -331,122 +362,19 @@ export class CoreSearchProvider implements SearchProvider {
       ultraFastMiss = true;
     }
 
-    // S11c sub-area 3: when the initial dispatch produces few results, fire
-    // ONE auto-rewrite from the static synonym map (acronyms, multi-word
-    // identifier joins, last-resort pluralization). The rewrite is reported
-    // back to the caller via query_understanding.rewrites so the auto-fired
-    // variant is not mistaken for user-supplied input. Only fires on a
-    // single-query call (multi-query callers already supplied their own
-    // variants — we trust them).
+    // The rewrite this search ran, if any. Reported in
+    // query_understanding.rewrites so it is not mistaken for caller input.
     const autoRewrites: string[] = [];
-    // Every query actually dispatched to the orchestrator (user query/queries
-    // plus any concurrent auto-variant — rare-term, entity-qualified,
-    // low-recall expansion). Surfaced as SearchOutput.queries_executed so the
-    // dual-dispatch fan-out is auditable. Defaults to the user queries so cache
-    // hits / ultra-fast misses still report what was asked.
+    // Every query actually dispatched: the caller's queries plus the rewrite.
+    // Surfaced as SearchOutput.queries_executed. Defaults to the caller's
+    // queries so cache hits and ultra-fast misses still report what was asked.
     const queriesExecuted: string[] = [...queries];
 
     if (!servedFromCache && !ultraFastMiss) {
-      // For a single-query call carrying a compound token
-      // (sqlite-vec, vec0, snake_case), add ONE quoted-phrase variant to the
-      // initial fan-out so engines that honour phrase quotes surface exact-match
-      // pages they'd otherwise drop by stripping the hyphen. The variant is
-      // dispatched CONCURRENTLY in the same Promise.all (not a serial second
-      // sweep), so it adds engine load but no extra wall-clock latency. Bounded
-      // to one extra concurrent dispatch; `queries` stays the user-supplied list
-      // (the low-recall block below still keys its single-query gate off it).
-      // Error-intent bare-token variant: when a single query carries an atomic
-      // error token (ERR_MODULE_NOT_FOUND, error[E0499], ...), engines that
-      // return ZERO for the long natural-language form often return on-target
-      // fix pages for the token ALONE. Dispatch the bare token(s) concurrently
-      // so those results enter the fused pool. Joined with a space when a query
-      // carries several tokens; skipped when the token(s) already equal the
-      // whole query (no new signal to gain).
-      const errorTokens =
-        category !== 'images' && queries.length === 1
-          ? extractErrorTokens(queries[0])
-          : [];
-      const errorTokenVariant =
-        errorTokens.length > 0 ? errorTokens.join(' ') : null;
-
-      // The rare-term quoted variant, the entity-qualified variant and the
-      // error-token variant each add ONE concurrent dispatch. When error-intent
-      // fires, the bare-token variant is the recall lever that works (engines
-      // ignore the phrase quote on error strings, and the entity rewrite anchors
-      // the wrong head — both verified); the other two add only wasted engine
-      // load. Prefer the error-token variant and suppress the rare-term + entity
-      // variants in that case so an error query stays at exactly two dispatches.
-      const rareVariant =
-        category !== 'images' && queries.length === 1 && errorTokens.length === 0
-          ? buildRareTermVariant(queries[0])
-          : null;
-      // Brand-collision dual-dispatch: when a single-query call is an
-      // "Entity + generic tail" collision (e.g. "Phoenix framework deployment"),
-      // run an entity-qualified variant CONCURRENTLY so the entity head is
-      // anchored and its results RRF-merge with the plain query. Gated on the
-      // SAME predicate the warning uses (detectEntityCollision) so an ordinary
-      // capitalized-head query with no collision ("React hooks useEffect
-      // cleanup", "Amazon rainforest deforestation") pays no extra dispatch.
-      // Multi-query callers author their own variants — single-query path only.
-      // Suppressed when error-intent fires: the bare-token variant is the right
-      // recall lever there and the entity rewrite would anchor the wrong head.
-      const entityVariant =
-        category !== 'images' &&
-        queries.length === 1 &&
-        errorTokens.length === 0 &&
-        detectEntityCollision(queries[0]) !== null
-          ? entityQualifiedRewrite(queries[0])
-          : null;
-      // Brand/lexical-collision dual-dispatch: a QUERY-ONLY collision the
-      // entity path does NOT already handle — a short common-noun brand
-      // collision ("next", "apple mint") or a single-token dev-term lexical
-      // collision ("useState"). Anchors the top disambiguating rewrite from
-      // detectBrandCollision/detectLexicalCollision so the correct-entity
-      // results RRF-merge with the plain query rather than being crowded out.
-      // Same concurrent one-extra-dispatch budget the entityVariant uses;
-      // suppressed when the entity variant already fired (no triple dispatch),
-      // when error-intent owns the query, and on multi-query/image callers.
-      const collisionVariant =
-        category !== 'images' &&
-        queries.length === 1 &&
-        errorTokens.length === 0 &&
-        entityVariant === null
-          ? topCollisionRewrite(queries[0])
-          : null;
-      const dispatchQueries = [...queries];
-      if (rareVariant && rareVariant.trim() !== queries[0]?.trim()) {
-        dispatchQueries.push(rareVariant);
-      }
-      if (
-        entityVariant &&
-        entityVariant.trim() !== queries[0]?.trim() &&
-        !dispatchQueries.includes(entityVariant)
-      ) {
-        dispatchQueries.push(entityVariant);
-        log.debug('entity-collision variant firing', { original: queries[0], variant: entityVariant });
-      }
-      if (
-        collisionVariant &&
-        collisionVariant.trim().toLowerCase() !== queries[0]?.trim().toLowerCase() &&
-        !dispatchQueries.some((q) => q.trim().toLowerCase() === collisionVariant.trim().toLowerCase())
-      ) {
-        dispatchQueries.push(collisionVariant);
-        log.debug('brand/lexical-collision variant firing', { original: queries[0], variant: collisionVariant });
-      }
-      // Error-token bare-token variant: recovers the on-target results engines
-      // return for the atomic token alone but miss on the long natural-language
-      // form. Concurrent, one extra dispatch; captured in queriesExecuted below.
-      if (
-        errorTokenVariant &&
-        errorTokenVariant.trim().toLowerCase() !== queries[0].trim().toLowerCase() &&
-        !dispatchQueries.some((q) => q.trim().toLowerCase() === errorTokenVariant.trim().toLowerCase())
-      ) {
-        dispatchQueries.push(errorTokenVariant);
-        log.debug('error-token variant firing', { original: queries[0], variant: errorTokenVariant });
-      }
-      if (rareVariant && dispatchQueries.includes(rareVariant)) {
-        log.debug('rare-term variant firing', { original: queries[0], variant: rareVariant });
-      }
+      // A caller who passes several queries supplied their own variants.
+      const rewrite = category !== 'images' && queries.length === 1 ? chooseRewrite(queries[0]) : null;
+      const dispatchQueries = rewrite ? [...queries, rewrite] : [...queries];
+      if (rewrite) log.debug('query rewrite firing', { original: queries[0], rewrite });
 
       // Recall backfill: the orchestrator slices to the
       // maxResults it is handed, so the downstream score-floor + stale
@@ -458,6 +386,8 @@ export class CoreSearchProvider implements SearchProvider {
       // proportional; when no max_results is set the orchestrator default
       // already over-fetches relative to a typical floor, so we leave it.
       const dispatchMaxResults = bufferedMaxResults(input.max_results);
+      // One engine deadline for this search, shared by every dispatch.
+      const engineDeadlineAt = Date.now() + SEARCH_ENGINE_DEADLINE_MS;
 
       const dispatches = await Promise.all(
         dispatchQueries.map((q) =>
@@ -475,79 +405,22 @@ export class CoreSearchProvider implements SearchProvider {
             timeRange: input.time_range,
             exactMatch: input.exact_match,
             engineFilter: input.search_engines,
+            deadlineAt: engineDeadlineAt,
             skipLastResort: ctx.skipLastResort,
           }),
         ),
       );
 
-      if (rareVariant && dispatchQueries.includes(rareVariant)) {
-        autoRewrites.push(rareVariant);
-      }
-      if (
-        errorTokenVariant &&
-        dispatchQueries.some((q) => q.trim().toLowerCase() === errorTokenVariant.trim().toLowerCase())
-      ) {
-        autoRewrites.push(errorTokenVariant);
-      }
-      if (entityVariant && dispatchQueries.includes(entityVariant)) {
-        autoRewrites.push(entityVariant);
-      }
-      if (collisionVariant && dispatchQueries.includes(collisionVariant)) {
-        autoRewrites.push(collisionVariant);
-      }
+      if (rewrite) autoRewrites.push(rewrite);
       // A variant every engine skipped (paced out of the time budget, or
       // resting) reached no engine, so it is not reported as run.
       queriesExecuted.length = 0;
       queriesExecuted.push(...dispatchQueries.filter((_, i) => reachedAnEngine(dispatches[i])));
 
-      let fused =
+      const fused =
         dispatches.length === 1
           ? dispatches[0].results
           : fuseRankedLists(dispatches.map((d) => d.results));
-
-      // Low-recall expansion (S11c): only fire when single-query, result
-      // count is at or below threshold, and category is not 'images'. Image
-      // search uses entirely different snippets so the static synonym map
-      // would mostly noise. expandQuery returns null when no synonym
-      // applies, so the rewrite is silent on terminal stop-word queries.
-      if (
-        category !== 'images' &&
-        queries.length === 1 &&
-        fused.length <= LOW_RECALL_THRESHOLD
-      ) {
-        const rewrite = expandQuery(queries[0]);
-        if (rewrite && rewrite.trim() !== queries[0].trim()) {
-          log.debug('low-recall expansion firing', {
-            original: queries[0],
-            rewrite,
-            initialResultCount: fused.length,
-          });
-          const retry = await runV1Search({
-            query: rewrite,
-            category,
-            fromDate: input.from_date,
-            toDate: input.to_date,
-            maxResults: dispatchMaxResults,
-            language: input.language,
-            includeDomains: input.include_domains,
-            excludeDomains: input.exclude_domains,
-            includeScoreBreakdown: input.include_engine_outcomes,
-            country: input.country,
-            timeRange: input.time_range,
-            exactMatch: input.exact_match,
-            engineFilter: input.search_engines,
-            skipLastResort: ctx.skipLastResort,
-          });
-          // RRF-merge the retry results on top of the initial dispatch so
-          // we keep ranking signal from both passes.
-          fused = fuseRankedLists([fused, retry.results]);
-          autoRewrites.push(rewrite);
-          if (reachedAnEngine(retry)) queriesExecuted.push(rewrite);
-          // Merge enginesUsed + outcomes from the retry into the in-scope
-          // accumulators so the response telemetry reflects the full work.
-          dispatches.push(retry);
-        }
-      }
 
       const enginesUsedSet = new Set<string>();
       for (const d of dispatches) {
@@ -584,7 +457,8 @@ export class CoreSearchProvider implements SearchProvider {
       for (const d of dispatches) {
         for (const o of d.outcomes ?? []) {
           const existing = telemetryByEngine.get(o.engine);
-          const outcome: EngineTelemetry['outcome'] = o.skipped
+          const skipped = o.skipped || o.notAwaited;
+          const outcome: EngineTelemetry['outcome'] = skipped
             ? 'skipped'
             : o.ok
               ? 'ok'
@@ -597,9 +471,17 @@ export class CoreSearchProvider implements SearchProvider {
             existing.latency_ms += o.latencyMs;
             existing.result_count += o.results.length;
             existing.dedup_kept += kept;
+            // A query that stopped waiting for this engine says nothing about
+            // it: any real attempt from another query decides the row.
+            if (o.notAwaited) continue;
+            if (existing.reason === 'not_needed') {
+              existing.outcome = outcome;
+              delete existing.reason;
+              delete existing.error;
+            }
             if (outcome !== 'ok' && existing.outcome === 'ok') existing.outcome = outcome;
             if (o.error && !existing.error) existing.error = o.error;
-            if (o.skipped && !existing.reason) existing.reason = skipReason(o);
+            if (skipped && !existing.reason) existing.reason = skipReason(o);
             if (o.cooldownRemainingMs !== undefined && existing.cooldown_remaining_ms === undefined) {
               existing.cooldown_remaining_ms = o.cooldownRemainingMs;
             }
@@ -612,7 +494,7 @@ export class CoreSearchProvider implements SearchProvider {
               outcome,
               dedup_kept: kept,
               ...(o.error ? { error: o.error } : {}),
-              ...(o.skipped ? { reason: skipReason(o) } : {}),
+              ...(skipped ? { reason: skipReason(o) } : {}),
               ...(o.cooldownRemainingMs !== undefined
                 ? { cooldown_remaining_ms: o.cooldownRemainingMs }
                 : {}),
@@ -856,12 +738,8 @@ export class CoreSearchProvider implements SearchProvider {
 
     // category 'images' is rejected above, so by this point `category` is
     // either undefined or a vertical the orchestrator accepts.
-    // `rewrites` reports query expansions. When the
-    // caller hands us an array, they ARE the rewriter so echoing their own
-    // input back is misleading — we omit caller-supplied alternates. We DO
-    // surface S11c auto-rewrites (low-recall expansion fired by us) so
-    // callers can audit what wigolo actually searched for. queries_executed
-    // still carries the full dispatched-query list.
+    // `rewrites` reports the rewrite wigolo added, never the caller's own
+    // alternates. queries_executed carries the full dispatched-query list.
     const queryUnderstanding = buildQueryUnderstanding(displayQuery, {
       category,
       language: input.language,
@@ -883,11 +761,13 @@ export class CoreSearchProvider implements SearchProvider {
     // Pool health: total = engines dispatched, healthy = engines that returned
     // ≥1 result. Degraded when any didn't contribute OR a dispatch flagged a
     // degrade reason (e.g. starvation re-dispatch). Single "pool degraded to N
-    // engines" surface. Cache hits omit it (no telemetry to source from).
+    // engines" surface. Cache hits omit it (no telemetry to source from). An
+    // engine the search stopped waiting for on agreement is in neither count.
     const enginePool = engineTelemetry
       ? (() => {
-          const total = engineTelemetry.length;
-          const healthy = engineTelemetry.filter((t) => t.result_count > 0).length;
+          const counted = engineTelemetry.filter((t) => t.reason !== 'not_needed');
+          const total = counted.length;
+          const healthy = counted.filter((t) => t.result_count > 0).length;
           const reasons = [...poolReasons];
           const degraded = healthy < total || reasons.length > 0;
           return {

@@ -13,6 +13,7 @@ import { playwrightProxyOption } from './proxy-credentials.js';
 import { redactUrl } from '../util/redact-url.js';
 import { isAntiBotStatus, hasBrowserChallengeBody, isChallengeShell, isChallengeResponse, stillShowingChallenge, hasChallengeHeader, isNearEmptyBody } from './tls-tier.js';
 import { pollUntilCleared, type ClearanceCookie } from './challenge-completion.js';
+import { isBlockPageAfterPass } from './blocked-page.js';
 import { classifyChallenge, classifyImageSubType } from './challenge-classify.js';
 import { runSolveLadder, type SolveLadderResult } from './solve-ladder.js';
 import { autoPassChallenge } from './auto-pass.js';
@@ -26,6 +27,7 @@ import { humanizePage } from './behavior.js';
 import { recordDomainClearance, clearDomainClearance } from '../cache/store.js';
 import { CLEARANCE_COOKIE_NAME, clearanceExpiresIso } from './clearance-reuse.js';
 import { guardResolvedHost } from '../watch/ssrf.js';
+import { BrowserLaunchError } from './machine-failure.js';
 import type { RawFetchResult, BrowserType, ActionResult, BrowserAction, ChallengeClass, SolveMethod } from '../types.js';
 
 /**
@@ -278,7 +280,7 @@ interface TypePool {
   launching: Promise<Browser> | null;
   pool: BrowserContext[];
   activeCount: number;
-  waitQueue: Array<(ctx: BrowserContext) => void>;
+  waitQueue: Array<{ resolve: (ctx: BrowserContext) => void; reject: (err: unknown) => void }>;
   idleTimers: Map<BrowserContext, ReturnType<typeof setTimeout>>;
 }
 
@@ -386,11 +388,16 @@ export class MultiBrowserPool {
     const cfg = getConfig();
     const proxy = playwrightProxyOption(cfg.proxyUrl, cfg.useProxy);
     log.debug('launching browser', { type, proxied: proxy !== undefined });
-    const browser = await launcher.launch({
-      headless: true,
-      env: sanitizedChildEnv({ stripProxy: true }),
-      ...(proxy ? { proxy } : {}),
-    });
+    let browser: Browser;
+    try {
+      browser = await launcher.launch({
+        headless: true,
+        env: sanitizedChildEnv({ stripProxy: true }),
+        ...(proxy ? { proxy } : {}),
+      });
+    } catch (err) {
+      throw new BrowserLaunchError(err);
+    }
     typePool.browser = browser;
     return browser;
   }
@@ -435,15 +442,25 @@ export class MultiBrowserPool {
 
     if (typePool.activeCount < maxBrowsers) {
       typePool.activeCount++;
-      const browser = await this.launchBrowser(type);
-      // acceptDownloads lets a PDF (or other binary) response be captured as a
-      // download rather than triggering an unhandled navigation error. Harmless
-      // for normal navigations — no download event fires.
-      return browser.newContext({ acceptDownloads: true });
+      try {
+        const browser = await this.launchBrowser(type);
+        // acceptDownloads lets a PDF (or other binary) response be captured as a
+        // download rather than triggering an unhandled navigation error. Harmless
+        // for normal navigations — no download event fires.
+        return await browser.newContext({ acceptDownloads: true });
+      } catch (err) {
+        // A failed start holds no context: free the slot, and give a fetch
+        // queued behind it its own attempt rather than leaving it waiting for
+        // a release that will never come.
+        typePool.activeCount--;
+        const next = typePool.waitQueue.shift();
+        if (next) this.acquireForType(type).then(next.resolve, next.reject);
+        throw err;
+      }
     }
 
-    return new Promise<BrowserContext>((resolve) => {
-      typePool.waitQueue.push(resolve);
+    return new Promise<BrowserContext>((resolve, reject) => {
+      typePool.waitQueue.push({ resolve, reject });
     });
   }
 
@@ -453,8 +470,7 @@ export class MultiBrowserPool {
     const typePool = this.pools.get(type)!;
 
     if (typePool.waitQueue.length > 0) {
-      const resolve = typePool.waitQueue.shift()!;
-      resolve(ctx);
+      typePool.waitQueue.shift()!.resolve(ctx);
       return;
     }
 
@@ -843,7 +859,8 @@ export class MultiBrowserPool {
       // success path the catch never runs, so the finally below stays the sole
       // releaser — no double-release.
       try {
-        dedicatedBrowser = await this.launchDedicatedStealthBrowser(resolvedType, options.forceNoProxy, forceBundled);
+        dedicatedBrowser = await this.launchDedicatedStealthBrowser(resolvedType, options.forceNoProxy, forceBundled)
+          .catch((err: unknown) => { throw new BrowserLaunchError(err); });
         // UA/platform coherence (T1-C). The advertised UA MUST match the actual
         // runtime: its platform token reflects the real OS (process.platform)
         // and its Chrome major reflects the ACTUAL launched browser's version
@@ -1352,8 +1369,10 @@ export class MultiBrowserPool {
       // clear-check reads as a pass. Label it a block instead of leaking the
       // stub. Runs AFTER networkidle + the hydration probe, so a genuinely
       // cleared page (slow SPA included) has real content and is unaffected.
-      if (enteredChallengePoll && isNearEmptyBody(html)) {
-        log.warn('challenge auto-passed but hydrated body is near-empty — labeling blocked', { url });
+      // A block page ("Request Blocked … you have been blocked") also has no
+      // marker but too much text for the near-empty gate, so it is checked too.
+      if (enteredChallengePoll && (isNearEmptyBody(html) || isBlockPageAfterPass(html))) {
+        log.warn('challenge auto-passed but the hydrated body is a near-empty stub or a block page — labeling blocked', { url });
         throw new ChallengeBlockedError(
           url, undefined, undefined, undefined,
           // A "pass" that hydrated to a near-empty stub never really cleared —
