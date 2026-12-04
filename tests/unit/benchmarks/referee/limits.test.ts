@@ -73,11 +73,17 @@ describe('checkLimits', () => {
     expect(c).toEqual({ rows: [], failed: false });
   });
 
-  it('fails every committed 0.3.4 search-qa report: 0.3.4 searches were slower than the limit on every CI machine', () => {
-    for (const machine of ['ci-ubuntu-x64', 'ci-macos-arm64', 'ci-windows-x64']) {
+  it('fails every committed 0.3.4 search-qa report: 0.3.4 searches were slower than the limit on every machine', () => {
+    for (const machine of ['ci-ubuntu-x64', 'ci-macos-arm64', 'ci-windows-x64', 'macos-arm64-dev']) {
       const r = loadReport(join(repoRoot, 'benchmarks', 'referee', 'reports', '0.3.4', machine, 'search-qa.report.json'));
       expect(checkLimits(r).failed, machine).toBe(true);
     }
+  });
+
+  it('passes the committed developer-Mac report of a recent source build, so the limits do not fail current search code', () => {
+    const r = loadReport(join(repoRoot, 'benchmarks', 'referee', 'reports', 'source-37fa0f29', 'macos-arm64-dev', 'search-qa.report.json'));
+    expect(checkLimits(r)).toMatchObject({ failed: false });
+    expect(checkLimits(r).rows).toHaveLength(2);
   });
 });
 
@@ -124,13 +130,96 @@ describe('referee:limits CLI', () => {
 });
 
 describe('the manual CI workflow', () => {
-  it('checks the limits after every referee run, on every machine, even when a task failed', () => {
-    const yml = readFileSync(join(repoRoot, '.github', 'workflows', 'search-benchmark.yml'), 'utf8');
-    const start = yml.indexOf('- name: Check limits');
+  const yml = readFileSync(join(repoRoot, '.github', 'workflows', 'search-benchmark.yml'), 'utf8');
+  const start = yml.indexOf('- name: Check limits');
+  const step = yml.slice(start, yml.indexOf('- name:', start + 1));
+
+  /** The step's `run: |` block, dedented, with the matrix value filled in as Actions does. */
+  const stepScript = () => {
+    const lines = step.split('\n');
+    const at = lines.findIndex((l) => /^\s*run: \|\s*$/.test(l));
+    expect(at).toBeGreaterThan(-1);
+    const body = lines.slice(at + 1).filter((l) => l.trim() !== '');
+    const indent = Math.min(...body.map((l) => l.match(/^ */)![0].length));
+    return body.map((l) => l.slice(indent)).join('\n').replaceAll('${{ matrix.os }}', 'ubuntu-latest');
+  };
+
+  /**
+   * Runs the step in a fake checkout holding the given run folders. `npm` is a stand-in that accepts only the exact
+   * `npm run --silent referee:limits -- <report>` call and runs the real CLI on that report.
+   */
+  const runStep = (runs: Record<string, unknown>) => {
+    const dir = mkdtempSync(join(root, 'step-'));
+    for (const [id, r] of Object.entries(runs)) {
+      mkdirSync(join(dir, 'benchmarks', 'referee', 'runs', id), { recursive: true });
+      writeFileSync(join(dir, 'benchmarks', 'referee', 'runs', id, 'report.json'), JSON.stringify(r));
+    }
+    const bin = join(dir, 'bin');
+    mkdirSync(bin);
+    writeFileSync(
+      join(bin, 'npm'),
+      [
+        '#!/bin/sh',
+        '[ "$1 $2 $3 $4" = "run --silent referee:limits --" ] || { echo "unexpected npm call: $*" >&2; exit 99; }',
+        'f="$(cd "$(dirname "$5")" && pwd)/$(basename "$5")"',
+        'cd "$REPO_ROOT" && exec "$NODE_BIN" --import tsx benchmarks/referee/limits-cli.ts "$f"',
+        '',
+      ].join('\n'),
+      { mode: 0o755 },
+    );
+    const script = join(dir, 'step.sh');
+    writeFileSync(script, stepScript());
+    const summary = join(dir, 'summary.md');
+    // Actions runs a `shell: bash` step as `bash --noprofile --norc -eo pipefail {0}`.
+    const r = spawnSync('bash', ['--noprofile', '--norc', '-eo', 'pipefail', script], {
+      cwd: dir,
+      encoding: 'utf8',
+      timeout: 120000,
+      env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, REPO_ROOT: repoRoot, NODE_BIN: process.execPath, GITHUB_STEP_SUMMARY: summary },
+    });
+    let written = '';
+    try { written = readFileSync(summary, 'utf8'); } catch { /* the step wrote no summary */ }
+    return { ...r, summary: written };
+  };
+
+  const slow034 = JSON.parse(readFileSync(join(repoRoot, 'benchmarks', 'referee', 'reports', '0.3.4', 'ci-ubuntu-x64', 'search-qa.report.json'), 'utf8'));
+
+  it('runs after the referee on every machine, even when a task failed, and nothing lets a failed check pass', () => {
     expect(start).toBeGreaterThan(yml.indexOf('- name: Run referee'));
-    const step = yml.slice(start, yml.indexOf('- name:', start + 1));
     expect(step).toMatch(/if: \$\{\{ !cancelled\(\) \}\}/);
-    expect(step).toMatch(/npm run --silent referee:limits -- "\$f"\)" \|\| status=1/);
-    expect(step).toContain('exit "$status"');
+    expect(yml).not.toMatch(/continue-on-error/);
+    expect(stepScript()).not.toMatch(/set \+e|\|\| true/);
+  });
+
+  it.runIf(process.platform !== 'win32')('fails when the run wrote no report, so a broken run cannot pass unchecked', () => {
+    const r = runStep({});
+    expect(r.status).toBe(1);
+    expect(r.stdout).toContain('no report to check');
+  });
+
+  it.runIf(process.platform !== 'win32')('passes a report within the limits and writes the table to the job summary', () => {
+    const r = runStep({ main: report() });
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stdout).toMatch(/summary\.searchqa\.medianMs\s+1650\s+3000\s+ok/);
+    expect(r.summary).toContain('### Limits (ubuntu-latest)');
+    expect(r.summary).toMatch(/summary\.searchqa\.p95Ms\s+2000\s+8000\s+ok/);
+  });
+
+  it.runIf(process.platform !== 'win32')('passes a set with no limits beside a passing search report', () => {
+    const r = runStep({ a: report(), b: report({}, 'surface') });
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stdout).toContain('no limits for set "surface"');
+  });
+
+  it.runIf(process.platform !== 'win32')('fails when one report is over, and still prints every report', () => {
+    const r = runStep({ a: report(), b: slow034 });
+    expect(r.status).toBe(1);
+    expect(r.stdout).toMatch(/summary\.searchqa\.medianMs\s+1650\s+3000\s+ok/);
+    expect(r.stdout).toMatch(/summary\.searchqa\.medianMs\s+6769\.5\s+3000\s+OVER LIMIT/);
+  });
+
+  it.runIf(process.platform !== 'win32')('fails when a report cannot be read', () => {
+    const r = runStep({ a: report(), b: 'not a report' });
+    expect(r.status).toBe(1);
   });
 });

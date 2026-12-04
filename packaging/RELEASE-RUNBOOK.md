@@ -37,8 +37,14 @@ and the Docker build both point at the published artifact).
   `version=` (empty) and `os=all`. Its "Check limits" step prints each machine's
   median and p95 search time beside the limit, and fails that machine's job when
   one is over.
-- Exit 1 means a search time is over its limit. Find the cause before publishing;
-  never raise a limit to pass it (limits live in `benchmarks/referee/gates.ts`).
+- Exit 1 means a search time is over its limit. First read the run's traces: if
+  most searches carry the same engine's timeout in `engine_warnings`, an engine
+  was slow that day, not wigolo; run the set again (see "Limits" under "Search
+  time limits" in `docs/measurements.md`). If the rerun is also over, find the
+  cause before publishing. Never raise a limit to pass it (limits live in
+  `benchmarks/referee/gates.ts`).
+- A pass does not prove searches did not get slower; the limits only catch a
+  large slowdown (see "What a pass does not show" in the same section).
 
 ## 1. npm publish (source of truth)
 
