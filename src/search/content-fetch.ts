@@ -1,5 +1,6 @@
 import type { SearchResultItem, RawFetchResult, StageError } from '../types.js';
 import { type SmartRouter, isAntiBotTlsFirstUrl, isStageError } from '../fetch/router.js';
+import { BrowserLaunchError } from '../fetch/machine-failure.js';
 import { getConfig } from '../config.js';
 import { getExtractProvider } from '../providers/extract-provider.js';
 import { cacheContent } from '../cache/store.js';
@@ -7,6 +8,7 @@ import { getEmbeddingService } from '../embedding/embed.js';
 import { truncateSmartly } from './truncate.js';
 import { createLogger } from '../logger.js';
 import { anySignal, timeoutSignal, abortRejection } from '../util/abort.js';
+import { isShuttingDown } from '../util/shutdown.js';
 
 const log = createLogger('search');
 
@@ -139,8 +141,12 @@ function renderModeFor(ctx: FetchContentContext): 'auto' | 'always' {
 // 404, DNS) does not, so the fallback is deliberately scoped to timeouts.
 export const TIMEOUT_FLAGS: ReadonlySet<string> = new Set(['timeout', 'stage_timeout', 'total_timeout']);
 
+// A read cut short by a server stop: the page was never judged.
+export const SHUTDOWN_FLAG = 'shutting_down';
+
 /** Map an abort/error reason to the fetch_failed flag value. */
 function reasonToFlag(reason: unknown): string {
+  if (reason instanceof BrowserLaunchError) return reason.code;
   if (reason instanceof DOMException) {
     if (reason.message === 'stage_timeout') return 'stage_timeout';
     if (reason.message === 'timeout' || reason.name === 'TimeoutError') return 'timeout';
@@ -191,6 +197,20 @@ async function doFetchAndExtract(
 }
 
 async function fetchOne(
+  url: string,
+  router: SmartRouter,
+  ctx: FetchContentContext,
+  stageSignal: AbortSignal,
+): Promise<SingleFetch> {
+  const outcome = await fetchOneNow(url, router, ctx, stageSignal);
+  // Whatever a cancelled fetch threw or returned, a stop is not the page's
+  // fault. A stop never surfaces as a timeout, so a timeout keeps its code and
+  // its snippet fallback.
+  if (!outcome.error || TIMEOUT_FLAGS.has(outcome.error)) return outcome;
+  return isShuttingDown() ? { error: SHUTDOWN_FLAG } : outcome;
+}
+
+async function fetchOneNow(
   url: string,
   router: SmartRouter,
   ctx: FetchContentContext,

@@ -1,5 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { createServer, type Server, type Socket } from 'node:net';
 import { resetConfig } from '../../../src/config.js';
+import { installProxyDispatcher, resetProxyDispatcher } from '../../../src/fetch/proxy-dispatcher.js';
 
 const ensureProviderReady = vi.fn().mockResolvedValue(true);
 const rerankWarmup = vi.fn().mockResolvedValue(undefined);
@@ -28,7 +30,10 @@ import {
   warmEngines,
   isEngineWarmEnabled,
   _getEngineWarmPendingForTest,
+  stopEngineWarm,
 } from '../../../src/server/warmup-on-start.js';
+import { getEventListeners } from 'node:events';
+import { beginShutdown, shutdownSignal, _resetShutdownForTest } from '../../../src/util/shutdown.js';
 
 describe('maybeEagerWarmup', () => {
   const originalEnv = process.env.WIGOLO_EAGER_WARMUP;
@@ -191,7 +196,7 @@ describe('warmEngines', () => {
       ]),
     );
     // Opt-in engines run only when named, so a server start never contacts them.
-    expect(origins.some((o) => /mojeek|marginalia/.test(o))).toBe(false);
+    expect(origins.some((o) => /mojeek|marginalia|mwmbl/.test(o))).toBe(false);
   });
 
   it('is a no-op when WIGOLO_WARM_ENGINES=0', async () => {
@@ -208,5 +213,217 @@ describe('warmEngines', () => {
     fetchSpy.mockRejectedValue(new Error('network down'));
     expect(() => warmEngines()).not.toThrow();
     await expect(_getEngineWarmPendingForTest()).resolves.toBeUndefined();
+  });
+
+  // WHY: the warm-up is not a tool call, so nothing waits for it at shutdown,
+  // but a request still open holds the event loop. Over a slow network a stop
+  // right after start sat until the request's own timeout and longer.
+  it('a server stop ends warm-up requests still in flight', async () => {
+    delete process.env.WIGOLO_WARM_ENGINES;
+    const signals: AbortSignal[] = [];
+    fetchSpy.mockImplementation((_url: unknown, init?: RequestInit) => new Promise<Response>((_resolve, reject) => {
+      const signal = init!.signal!;
+      signals.push(signal);
+      signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+    }));
+    try {
+      warmEngines();
+      expect(signals).toHaveLength(3);
+      expect(signals.some((s) => s.aborted)).toBe(false);
+      beginShutdown();
+      expect(signals.every((s) => s.aborted)).toBe(true);
+      await expect(_getEngineWarmPendingForTest()).resolves.toBeUndefined();
+    } finally {
+      _resetShutdownForTest();
+    }
+  });
+
+  // WHY: the shutdown signal lives as long as the process; a warm-up that
+  // settled must not leave its listeners on it.
+  it('a finished warm-up leaves no listener on the shutdown signal', async () => {
+    delete process.env.WIGOLO_WARM_ENGINES;
+    const before = getEventListeners(shutdownSignal(), 'abort').length;
+    warmEngines();
+    expect(getEventListeners(shutdownSignal(), 'abort').length).toBe(before + 3);
+    await _getEngineWarmPendingForTest();
+    expect(getEventListeners(shutdownSignal(), 'abort').length).toBe(before);
+  });
+
+  it('a server already stopping starts no warm-up request', async () => {
+    delete process.env.WIGOLO_WARM_ENGINES;
+    beginShutdown();
+    try {
+      warmEngines();
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      _resetShutdownForTest();
+    }
+  });
+});
+
+// Accepts TCP connections and never answers, so a TLS handshake against it
+// never finishes: the warm-up's connect stays pending, as against an engine
+// host that is slow to answer.
+interface StallServer {
+  origin: string;
+  sockets: Set<Socket>;
+  accepted: number;
+  nextConnection: () => Promise<Socket>;
+  close: () => void;
+}
+
+function stallServer(): Promise<StallServer> {
+  return new Promise((resolve) => {
+    const sockets = new Set<Socket>();
+    const waiting: Array<(s: Socket) => void> = [];
+    const state = { accepted: 0 };
+    const server: Server = createServer((socket) => {
+      state.accepted++;
+      sockets.add(socket);
+      socket.resume(); // read, so the client's close is seen
+      socket.on('error', () => {});
+      socket.on('close', () => sockets.delete(socket));
+      waiting.shift()?.(socket);
+    });
+    server.listen(0, '127.0.0.1', () => {
+      const addr = server.address();
+      const port = typeof addr === 'object' && addr ? addr.port : 0;
+      resolve({
+        origin: `https://127.0.0.1:${port}`,
+        sockets,
+        get accepted() { return state.accepted; },
+        nextConnection: () => new Promise((r) => waiting.push(r)),
+        close: () => {
+          for (const socket of sockets) socket.destroy();
+          server.close();
+        },
+      });
+    });
+  });
+}
+
+function closed(socket: Socket): Promise<void> {
+  return new Promise((r) => (socket.destroyed ? r() : socket.once('close', () => r())));
+}
+
+describe('warmEngines connections and server stop', () => {
+  let stall: StallServer;
+
+  beforeEach(async () => {
+    delete process.env.WIGOLO_WARM_ENGINES;
+    stall = await stallServer();
+  });
+
+  afterEach(async () => {
+    stopEngineWarm();
+    const p = _getEngineWarmPendingForTest();
+    if (p) await p;
+    stall.close();
+    resetProxyDispatcher();
+    vi.unstubAllEnvs();
+    resetConfig();
+  });
+
+  it('stopEngineWarm ends a warm-up connect still in progress', async () => {
+    // WHY: a server stop after a model load waits for the event loop to drain.
+    // A pending connect cannot be aborted through the request signal, and it
+    // held that drain open until its 10 s connect timeout, the full shutdown
+    // grace, whenever an engine host was slow to answer.
+    warmEngines([stall.origin]);
+    const socket = await stall.nextConnection();
+    const t0 = Date.now();
+
+    stopEngineWarm();
+
+    await closed(socket);
+    expect(Date.now() - t0).toBeLessThan(1_000);
+    await expect(_getEngineWarmPendingForTest() ?? Promise.resolve()).resolves.toBeUndefined();
+    expect(_getEngineWarmPendingForTest()).toBeNull();
+  });
+
+  it('a stop right after the start settles the warm-up and leaves no connection', async () => {
+    // WHY: the connect starts inside the fetch call. Cut there, it must not
+    // reach the host, and its request must still settle rather than hang.
+    warmEngines([stall.origin]);
+    stopEngineWarm();
+    await _getEngineWarmPendingForTest();
+    await new Promise((r) => setTimeout(r, 200));
+
+    expect(stall.accepted).toBe(0);
+  });
+
+  it('a warm-up that times out closes its own pending connect', async () => {
+    // WHY: the request timeout rejects the fetch but leaves the connect
+    // running. Left alone it would still hold a later stop open.
+    warmEngines([stall.origin]);
+    const socket = await stall.nextConnection();
+    const pending = _getEngineWarmPendingForTest();
+
+    await pending;
+
+    await closed(socket);
+    expect(stall.sockets.size).toBe(0);
+  }, 15_000);
+
+  it('names the engine host in the handshake', async () => {
+    // WHY: some engine hosts refuse a handshake that carries no server name
+    // (Bing answers with a TLS alert), which would silently skip their warm-up.
+    const hello = new Promise<Buffer>((resolve) => {
+      const server = createServer((socket) => {
+        socket.once('data', (chunk: Buffer) => {
+          resolve(chunk);
+          socket.destroy();
+          server.close();
+        });
+      });
+      server.listen(0, () => {
+        const addr = server.address();
+        warmEngines([`https://localhost:${typeof addr === 'object' && addr ? addr.port : 0}`]);
+      });
+    });
+
+    expect((await hello).includes(Buffer.from('localhost'))).toBe(true);
+  });
+
+  it('does not follow a redirect to another host', async () => {
+    // WHY: the warm-up's connections go direct. A redirect target could be a
+    // host a configured proxy should carry, so it is never dialled; the first
+    // answer already primed the origin.
+    const { createServer: createHttpServer } = await import('node:http');
+    let asked = 0;
+    const redirector = createHttpServer((_req, res) => {
+      asked++;
+      res.writeHead(302, { Location: `http://127.0.0.1:${new URL(stall.origin).port}/` }).end();
+    });
+    await new Promise<void>((r) => redirector.listen(0, '127.0.0.1', () => r()));
+    try {
+      const addr = redirector.address();
+      warmEngines([`http://127.0.0.1:${typeof addr === 'object' && addr ? addr.port : 0}/`]);
+      await _getEngineWarmPendingForTest();
+      await new Promise((r) => setTimeout(r, 200));
+
+      expect(asked).toBe(1);
+      expect(stall.accepted).toBe(0);
+    } finally {
+      redirector.close();
+    }
+  });
+
+  it('makes no direct connection to an origin a configured proxy would carry', async () => {
+    // WHY: the warm-up dials directly. Behind a proxy that is the only way out
+    // (or that the user set for privacy) it must not go around it; the proxy
+    // resolves those hosts, so there is nothing local to prime.
+    vi.stubEnv('HTTPS_PROXY', 'http://127.0.0.1:9');
+    // An inherited exemption would let the local host go direct.
+    vi.stubEnv('NO_PROXY', '');
+    vi.stubEnv('no_proxy', '');
+    resetConfig();
+    expect(installProxyDispatcher()).not.toBeNull();
+
+    warmEngines([stall.origin]);
+    await new Promise((r) => setTimeout(r, 200));
+
+    expect(_getEngineWarmPendingForTest()).toBeNull();
+    expect(stall.accepted).toBe(0);
   });
 });

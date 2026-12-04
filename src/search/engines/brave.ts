@@ -1,7 +1,7 @@
 import type { SearchEngine, SearchEngineOptions, RawSearchResult } from '../../types.js';
 import { createLogger } from '../../logger.js';
 import { getConfig } from '../../config.js';
-import { engineHttpError } from '../core/engine-base.js';
+import { engineHttpError, engineJson } from '../core/engine-base.js';
 
 const log = createLogger('search');
 
@@ -56,7 +56,7 @@ export class BraveEngine implements SearchEngine {
 
     if (!response.ok) throw engineHttpError('Brave', response);
 
-    const body = (await response.json()) as BraveSearchResponse;
+    const body = (await engineJson(response)) as BraveSearchResponse;
     return this.parseResults(body, maxResults);
   }
 

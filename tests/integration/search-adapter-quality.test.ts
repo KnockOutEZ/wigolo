@@ -69,6 +69,7 @@ function installFetch(routes: MockRoute[]): { calls: FetchCall[]; restore: () =>
       headers: new Headers(),
       json: async () => route.body ?? {},
       text: async () => route.text ?? JSON.stringify(route.body ?? {}),
+      arrayBuffer: async () => new TextEncoder().encode(route.text ?? JSON.stringify(route.body ?? {})).buffer,
     } as Response;
   });
   return { calls, restore: () => spy.mockRestore() };

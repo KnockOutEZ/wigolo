@@ -17,6 +17,7 @@
 import { getConfig } from '../config.js';
 import { createLogger } from '../logger.js';
 import { anySignal } from '../util/abort.js';
+import { shutdownSignal } from '../util/shutdown.js';
 import { guardFetchUrl, guardResolvedHost } from '../watch/ssrf.js';
 import { readCapped } from './read-capped.js';
 
@@ -300,13 +301,10 @@ export async function tlsFetch(url: string, options: TlsFetchOptions = {}): Prom
   let cleanup: (() => void) | undefined;
   try {
     const timeout = AbortSignal.timeout(timeoutMs);
-    if (options.signal) {
-      const combined = anySignal([options.signal, timeout]);
-      signal = combined.signal;
-      cleanup = combined.cleanup;
-    } else {
-      signal = timeout;
-    }
+    // A server shutdown cancels the request too.
+    const combined = anySignal(options.signal ? [options.signal, timeout, shutdownSignal()] : [timeout, shutdownSignal()]);
+    signal = combined.signal;
+    cleanup = combined.cleanup;
   } catch {
     signal = options.signal;
   }

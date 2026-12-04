@@ -1,0 +1,18 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Customize the block page</title>
+</head>
+<body>
+  <article>
+    <h1>Customize the block page</h1>
+    <p>When the bot defense blocks a request, by default the block page reads Access to this page has been denied and shows a reference ID that support can look up.</p>
+    <p>The heading is <code>Access to this page has been denied.</code> in every language pack.</p>
+    <p>The page looks like this:</p>
+    <pre>Access to this page has been denied.</pre>
+    <p>To use your own page, upload an HTML template in the console. The template must include the reference ID placeholder.</p>
+    <p>Templates are cached at the edge for five minutes, so a change can take that long to show. Test a template on a staging host before you publish it. Keep the template small: it is served on every blocked request.</p>
+  </article>
+</body>
+</html>

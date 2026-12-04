@@ -1,19 +1,13 @@
-// Burst-load engine-pool resilience: failure-class breaker cooldowns +
-// degraded-dispatch recovery.
+// Burst-load engine-pool resilience: failure-class breaker cooldowns.
 //
 // WHY: round-3 blind benchmark exposed engine-pool collapse under burst.
 // mojeek 403s (reputational, persistent) and marginalia 429s (rate-limit,
 // transient) tripped breakers with IDENTICAL 60s cooldowns that CASCADED
 // across consecutive searches — within a burst the pool degraded to
-// bing-only and result quality cratered. Two independent teeth here:
-//
-//   (c) A 429 that says how long to wait (Retry-After) rests exactly that
-//       long, so it recovers FASTER than a 403 (reputational) block on the
-//       ledger's ladder — keyed on the response, never on an engine name.
-//   (a) When a dispatch wave degrades below the pool floor AND some engines
-//       were skipped (breaker open) or are probe-only, the orchestrator runs
-//       ONE recovery wave that force-probes those engines so recovery happens
-//       WITHIN the burst instead of being hostage to the full cooldown.
+// bing-only and result quality cratered. A 429 that says how long to wait
+// (Retry-After) rests exactly that long, so it recovers FASTER than a 403
+// (reputational) block on the ledger's ladder — keyed on the response, never
+// on an engine name.
 //
 // Deterministic — engines are scripted mocks; no live network.
 
@@ -75,18 +69,15 @@ describe('failure-aware engine rests', () => {
       { retryAttempts: 1 },
     );
 
-    for (let i = 0; i < 3; i++) {
-      await settleCall(rateLimited);
-      await settleCall(forbidden);
-    }
-
-    const rl = restRemainingMs('rl');
-    const fb = restRemainingMs('fb');
-    expect(rl).toBe(5_000);
-    expect(fb).toBe(60_000);
+    // Each rest is read right after its own calls: pacing moves the fake clock
+    // between requests to one engine.
+    for (let i = 0; i < 3; i++) await settleCall(rateLimited);
+    expect(restRemainingMs('rl')).toBe(5_000);
+    for (let i = 0; i < 3; i++) await settleCall(forbidden);
+    expect(restRemainingMs('fb')).toBe(60_000);
 
     // Past the 429's wait but not the 403's: one is callable, the other still dark.
-    vi.advanceTimersByTime(rl + 1);
+    vi.advanceTimersByTime(restRemainingMs('rl') + 1);
     expect(restRemainingMs('rl')).toBe(0);
     expect(restRemainingMs('fb')).toBeGreaterThan(0);
   });

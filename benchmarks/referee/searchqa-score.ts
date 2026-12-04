@@ -22,7 +22,7 @@ export const NOTES = [
   'Short answers are held to the body: a number (decimals and years included), a number word (one to twenty, the tens, hundred, thousand, million, billion), "none", "zero", or anything of four characters or fewer after normalisation. For these, a page hit needs two distinctive question terms within 30 words in the body text itself. Title and heading words do not count as present, and question terms that are also in the page title do not count at all, since they name the page\'s subject and appear all over it. Without this, a year or a small number on a page about the right subject matched by chance. Longer answers (names, phrases, tags) keep the title and heading rule above.',
   'Remaining risk: a short answer can still match by chance when it sits near two question terms that are not the page subject, and a correct page that words the context differently, or whose title holds most of the question, is missed. A paraphrase or a number written as a word counts as not found.',
   'Refused searches show up as `searchqa.noResults` (questions whose search returned no results) and `searchqa.engineWarnings` (questions whose search reported at least one engine warning, such as a block or rate limit). A question with no results scores as not found; a question with an engine warning is scored on whatever results came back.',
-  'Search time is the search\'s own reported `total_time_ms` (else `response_time_ms`); process start and the referee\'s page fetches are not in it. Searches that crashed, timed out or returned a tool error are left out of the times; a search that answered with an empty set is timed.',
+  'Search time is the search\'s own reported `total_time_ms` (else `response_time_ms`); process start and the referee\'s page fetches are not in it. Searches that crashed, timed out or returned a tool error are left out of the times; a search that answered with an empty set is timed. When no search is timed, the report has no median or p95.',
   'Normalisation, applied to the answer and the text alike: compatibility decomposition with diacritics removed (Džumhur = Dzumhur); lowercase; HTML entities decoded in snippets and pages; an ordinal superscript joined to its number (24<sup>th</sup>) and any other superscript, such as a footnote marker, split from the word before it; dates in the forms "20 May 1992", "20th (of) May, 1992", "May 20(th), 1992" and "1992-05-20" read as one date, and "March 1925" reads as that month, so it is found inside "25 March 1925" (English month names and three-letter abbreviations only); thousands separators dropped (1,078,692 = 1078692); all punctuation removed except a decimal point between digits, which also drops surrounding quotes and a trailing period; whitespace collapsed. The answer must appear as whole words.',
   'Not normalised: number words are not equated with digits ("four times" does not match "4 times"), and a unit joined to its number is not split ("1270 mm" does not match "1,270mm").',
 ];
@@ -231,8 +231,7 @@ export const searchQaScorer: Scorer = {
       'searchqa.failed': count('failed'),
       'searchqa.noResults': results.filter((r) => r && topFive(r).length === 0).length,
       'searchqa.engineWarnings': results.filter((r) => Array.isArray(r?.engine_warnings) && r.engine_warnings.length > 0).length,
-      'searchqa.medianMs': median(times),
-      'searchqa.p95Ms': percentile(times, 0.95),
+      ...(times.length > 0 && { 'searchqa.medianMs': median(times), 'searchqa.p95Ms': percentile(times, 0.95) }),
     };
   },
 };

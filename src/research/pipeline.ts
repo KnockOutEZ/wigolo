@@ -412,12 +412,13 @@ async function fetchSources(
 ): Promise<ResearchSource[]> {
   const fetchPromises = merged.map(async (result): Promise<ResearchSource> => {
     try {
+      let timer: ReturnType<typeof setTimeout> | undefined;
       const raw = await Promise.race([
         router.fetch(result.url, { renderJs: 'auto' }),
-        new Promise<never>((_, reject) =>
-          setTimeout(() => reject(new Error('fetch timeout')), 15000),
-        ),
-      ]);
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error('fetch timeout')), 15000);
+        }),
+      ]).finally(() => clearTimeout(timer));
 
       const extractor = await getExtractProvider();
       const extraction = await extractor.extract(raw.html, raw.finalUrl, {

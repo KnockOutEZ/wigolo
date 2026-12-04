@@ -13,6 +13,9 @@
 //   orphan-helper  like stubborn-helper, but the main process exits on its own
 //             250 ms after the port file appears, leaving the helper behind in
 //             its process group (as Chrome's renderers outlive a crashed main)
+//   anon-helper  like helper, but the helper's command line does not name the
+//             profile (as Chrome's crash handler), so only its process group
+//             ties it to the browser
 import { spawn } from 'node:child_process';
 import { appendFileSync, existsSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -34,7 +37,8 @@ const mode = process.env.FAKE_CHROME_MODE ?? 'ok';
 const HELPER = `
 const { appendFileSync, mkdirSync, writeFileSync } = require('node:fs');
 const { join } = require('node:path');
-const [profile, stubborn] = process.argv.slice(1);
+const [arg, stubborn] = process.argv.slice(1);
+const profile = arg || process.env.FAKE_HELPER_PROFILE;
 const scribble = () => {
   mkdirSync(profile, { recursive: true });
   writeFileSync(join(profile, 'Late Helper Write'), String(Date.now()));
@@ -54,9 +58,11 @@ setInterval(() => {}, 1 << 30);
 
 let helperPid = null;
 const stubbornHelper = mode === 'stubborn-helper' || mode === 'orphan-helper';
-if ((mode === 'helper' || stubbornHelper) && profile) {
-  const helper = spawn(process.execPath, ['-e', HELPER, profile, stubbornHelper ? '1' : '0'], {
+const anon = mode === 'anon-helper';
+if ((mode === 'helper' || anon || stubbornHelper) && profile) {
+  const helper = spawn(process.execPath, ['-e', HELPER, anon ? '' : profile, stubbornHelper ? '1' : '0'], {
     stdio: 'ignore',
+    env: anon ? { ...process.env, FAKE_HELPER_PROFILE: profile } : process.env,
   });
   helperPid = helper.pid ?? null;
   if (mode === 'orphan-helper') {

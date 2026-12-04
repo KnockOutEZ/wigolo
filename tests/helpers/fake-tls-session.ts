@@ -37,7 +37,8 @@ export function makeFakeBackend(
           status: r.status,
           url,
           headers: { entries: () => [['content-type', 'text/html']] as Iterable<[string, string]> },
-          text: async () => r.body,
+          // Streamed, like the native response: engine sessions read bodies through a size cap.
+          body: new Response(r.body).body,
         };
       },
       close: async () => {

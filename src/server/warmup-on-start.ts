@@ -1,6 +1,12 @@
+import { connect as netConnect, isIP, type Socket } from 'node:net';
+import { connect as tlsConnect } from 'node:tls';
+import { Agent, type buildConnector } from 'undici';
 import { createLogger } from '../logger.js';
 import { getEmbeddingService } from '../embedding/embed.js';
 import { getConfig } from '../config.js';
+import { shouldProxyHop } from '../fetch/proxy-dispatcher.js';
+import { anySignal } from '../util/abort.js';
+import { isShuttingDown, shutdownSignal } from '../util/shutdown.js';
 
 const log = createLogger('server');
 
@@ -16,11 +22,11 @@ export function isEagerWarmupEnabled(): boolean {
 }
 
 // Primary general-web engine origins. A cold first search drops engines whose
-// DNS+TLS handshake doesn't finish inside the merge deadline — the pool
-// self-heals only by query #2 (OS DNS + TLS session caches warm across the
-// gap). Priming these origins on server start (the long-running process an
-// agent connects to) means the FIRST tool call already has warm sockets and the
-// full pool. Kept to the default keyless engines; Brave needs a key and the
+// DNS lookup and handshake don't finish inside the merge deadline — the pool
+// self-heals only by query #2 (the OS DNS cache warms across the gap). Priming
+// these origins on server start (the long-running process an agent connects
+// to) means that, where the OS caches DNS, the FIRST tool call already finds
+// them resolved. Kept to the default keyless engines; Brave needs a key and the
 // opt-in engines run only when named, so neither is included. Enabled by default; set WIGOLO_WARM_ENGINES=0
 // to disable.
 const ENGINE_WARM_ORIGINS = [
@@ -35,30 +41,95 @@ export function isEngineWarmEnabled(): boolean {
   return process.env.WIGOLO_WARM_ENGINES !== '0';
 }
 
+/** Stops for the warm-ups in flight; see stopEngineWarm(). */
+const engineWarmStops = new Set<() => void>();
+
 /**
- * Fire-and-forget pre-warm of the search engine origins' connection pools
- * (DNS + TLS + keep-alive). Never blocks startup, never throws. A same-origin
- * search request issued later reuses the warm socket, so the first real query
- * gets the full engine pool instead of a cold-handshake-truncated subset.
+ * A connector that records each socket from the moment it is created. An
+ * outbound connect that has not finished cannot be aborted through undici
+ * (neither the request signal nor `Agent.destroy()` reaches it), and it keeps
+ * the event loop alive until its 10 s connect timeout. Holding the socket is the
+ * only way to end it early.
  */
-export function warmEngines(): void {
-  if (!isEngineWarmEnabled()) return;
+function trackedConnector(sockets: Set<Socket>): buildConnector.connector {
+  // SNI names the host, as undici's own connector does; some engine hosts
+  // refuse a handshake without it. An IP gets none.
+  return ({ hostname, port, protocol, servername }, callback) => {
+    const secure = protocol !== 'http:';
+    const name = servername || (isIP(hostname) ? undefined : hostname);
+    const socket = secure
+      ? tlsConnect({ host: hostname, port: Number(port) || 443, ...(name ? { servername: name } : {}) })
+      : netConnect({ host: hostname, port: Number(port) || 80 });
+    sockets.add(socket);
+    const onError = (err: Error) => callback(err, null);
+    socket.once('error', onError);
+    socket.once(secure ? 'secureConnect' : 'connect', () => {
+      socket.off('error', onError);
+      callback(null, socket);
+    });
+  };
+}
+
+/**
+ * Fire-and-forget pre-warm of the search engine origins (DNS, and the route to
+ * each host). Never blocks startup, never throws.
+ *
+ * The warm-up uses its own connections and closes them when it ends or when
+ * stopEngineWarm() runs, so a server stop that drains the event loop never
+ * waits on a warm-up connect. Origins a configured proxy would carry are
+ * skipped: the proxy resolves those hosts, so there is nothing local to prime,
+ * and a direct connection would bypass the proxy.
+ */
+export function warmEngines(origins: readonly string[] = ENGINE_WARM_ORIGINS): void {
+  if (!isEngineWarmEnabled() || isShuttingDown()) return;
+  const direct = origins.filter((origin) => !shouldProxyHop(origin));
+  if (direct.length === 0) return;
   const start = Date.now();
-  enginePending = Promise.allSettled(
-    ENGINE_WARM_ORIGINS.map((origin) =>
-      fetch(origin, { signal: AbortSignal.timeout(ENGINE_WARM_TIMEOUT_MS) })
-        // Consume/discard the body so undici returns the socket to the pool.
-        .then((r) => r.body?.cancel?.())
-        .catch(() => {}),
-    ),
+  const sockets = new Set<Socket>();
+  const agent = new Agent({ connect: trackedConnector(sockets) });
+  const stop = () => {
+    engineWarmStops.delete(stop);
+    // Destroying the agent fails every request it holds, so a request whose
+    // connect is cut below still settles. A socket is destroyed with no error,
+    // so a connected one with no error listener left cannot throw.
+    agent.destroy().catch(() => {});
+    for (const socket of sockets) socket.destroy();
+  };
+  engineWarmStops.add(stop);
+  const warm: Promise<void> = Promise.allSettled(
+    direct.map((origin) => {
+      // A server stop ends the request: an open one holds the event loop.
+      const scope = anySignal([AbortSignal.timeout(ENGINE_WARM_TIMEOUT_MS), shutdownSignal()]);
+      return fetch(origin, {
+        signal: scope.signal,
+        // A redirect is not followed: its target could be one the proxy should carry.
+        redirect: 'manual',
+        // undici's extension to RequestInit; the DOM typings do not declare it.
+        ...({ dispatcher: agent } as Record<string, unknown>),
+      })
+        .then((r) => {
+          void r.body?.cancel().catch(() => {});
+          return true;
+        })
+        .catch(() => false)
+        .finally(scope.cleanup);
+    }),
   )
     .then((settled) => {
-      const ok = settled.filter((s) => s.status === 'fulfilled').length;
-      log.info('engine warm complete', { ms: Date.now() - start, warmed: ok, total: ENGINE_WARM_ORIGINS.length });
+      const ok = settled.filter((s) => s.status === 'fulfilled' && s.value).length;
+      log.info('engine warm complete', { ms: Date.now() - start, warmed: ok, total: direct.length });
     })
     .finally(() => {
-      enginePending = null;
+      // A timed-out request can leave its connect running; end it with the warm-up.
+      stop();
+      if (enginePending === warm) enginePending = null;
     });
+  enginePending = warm;
+}
+
+/** End every warm-up in flight and close its connections, connects included. */
+export function stopEngineWarm(): void {
+  for (const stop of [...engineWarmStops]) stop();
 }
 
 /** Test-only: returns the in-flight engine-warm promise (or null). */

@@ -51,6 +51,8 @@ export interface Trace {
   startedAt: string;
   result: unknown;
   stderrTail: string;
+  /** Set when the referee ended the task: it ran past its time limit, or its processes passed the memory cap. */
+  killed?: 'timeout' | 'memory';
 }
 
 export interface Report {
@@ -66,5 +68,5 @@ export interface Report {
   serverExit?: string;
   /** Scorer metrics (e.g. `fetch.correct`) sit beside the base counts so compare reads them like any other number. */
   summary: { total: number; passed: number; failed: number; durationMs: number } & Record<string, number>;
-  tasks: Array<Pick<Trace, 'taskId' | 'ok' | 'exitCode' | 'durationMs'> & { outcome?: string; detail?: string }>;
+  tasks: Array<Pick<Trace, 'taskId' | 'ok' | 'exitCode' | 'durationMs' | 'killed'> & { outcome?: string; detail?: string }>;
 }

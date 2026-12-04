@@ -528,10 +528,14 @@ export interface EngineTelemetry {
   dedup_kept: number;
   error?: string;
   /** Why the engine was skipped: the engine health ledger's reason for its
-   * rest ('challenge' | 'rate-limit' | 'timeout' | 'error'), or 'breaker_open'
-   * for a call inside the engine's minimum interval. Only set when skipped. */
-  reason?: 'breaker_open' | 'challenge' | 'rate-limit' | 'timeout' | 'error';
-  /** Rest (or interval) time left in ms. Only set when skipped. */
+   * rest ('challenge' | 'rate-limit' | 'timeout' | 'error'), 'paced' when a
+   * request was not sent because the engine's next paced slot came too late
+   * in the search's time budget (the engine did not fail), 'not_needed' when
+   * the search stopped waiting for it because engines from two index families
+   * already agreed (the engine did not fail), or 'breaker_open' for a rest with
+   * no recorded reason. Only set when skipped. */
+  reason?: 'breaker_open' | 'paced' | 'not_needed' | 'challenge' | 'rate-limit' | 'timeout' | 'error';
+  /** Rest (or time until the next paced slot) in ms. Only set when skipped. */
   cooldown_remaining_ms?: number;
   /** 'degraded' when the engine's browser-identity session was unavailable
    * and its request went out as a plain request. */
@@ -1021,6 +1025,13 @@ export interface SearchEngineOptions {
   /** ISO 3166-1 alpha-2 country code. Passed to engines that support a
    * geographic boost (Bing `cc=`, DDG `kl=`, Brave `country=`). Lower-case. */
   country?: string;
+  /** Epoch ms by which a request must start. Set by the engine pool from its
+   * soft deadline, less a margin for the answer; a paced request whose slot
+   * falls later is skipped. */
+  deadlineAt?: number;
+  /** Aborted once the engine pool stops waiting for this engine. A request
+   * still waiting for its paced slot is then not sent and the slot is freed. */
+  signal?: AbortSignal;
 }
 
 export interface SearchEngine {

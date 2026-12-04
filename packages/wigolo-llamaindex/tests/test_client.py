@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sys
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -165,3 +166,33 @@ class TestClientContextManager:
                 async with client:
                     raise RuntimeError("test")
             mock_proc.terminate.assert_called_once()
+
+
+# A stand-in wigolo: answers initialize, then one tools/call with a reply whose
+# page text is far past asyncio's 64 KiB default line limit.
+_LARGE_REPLY_SERVER = r"""
+import json, sys
+for line in sys.stdin:
+    msg = json.loads(line)
+    if "id" not in msg:
+        continue
+    if msg["method"] == "initialize":
+        result = {"protocolVersion": "2025-03-26", "capabilities": {}}
+    else:
+        page = {"results": [{"url": "https://example.com", "markdown_content": "x" * 1_000_000}]}
+        result = {"content": [{"type": "text", "text": json.dumps(page)}]}
+    sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": result}) + "\n")
+    sys.stdout.flush()
+"""
+
+
+class TestLargeReplies:
+    @pytest.mark.asyncio
+    async def test_reads_a_reply_far_larger_than_the_default_line_limit(self):
+        # WHY: wigolo answers on one stdout line. Search results that carry the
+        # text of read pages run to hundreds of kilobytes; with the 64 KiB
+        # default the read failed and the caller got no Documents at all.
+        client = WigoloMcpClient(command=sys.executable, args=["-c", _LARGE_REPLY_SERVER], timeout=30)
+        async with client:
+            out = await client.call_tool("search", {"query": "q", "read": 3})
+        assert len(out["results"][0]["markdown_content"]) == 1_000_000

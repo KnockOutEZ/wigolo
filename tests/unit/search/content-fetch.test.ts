@@ -924,3 +924,114 @@ describe('fetchContentForResults — router error result', () => {
     expect(extractMock).toHaveBeenCalledTimes(1);
   });
 });
+
+// WHY: a browser start that fails on a path the router does not map (the
+// proxy-free retry after a bot check runs a fresh browser start) reaches the
+// read as a thrown error. Its text would be cached as a fault of the page for a
+// day; the machine-side code makes the next search read the page again.
+describe('fetchContentForResults — thrown browser start failure', () => {
+  it('records the machine-side code, not the launch text', async () => {
+    const { BrowserLaunchError } = await import('../../../src/fetch/machine-failure.js');
+    const router = {
+      fetch: vi.fn(async () => {
+        throw new BrowserLaunchError(new Error('browserType.launch: spawn EPERM'));
+      }),
+    } as unknown as SmartRouter;
+    const results = [makeResult('https://a.com/1')];
+
+    await fetchContentForResults(results, router, {
+      contentMaxChars: 1000,
+      maxTotalChars: 10000,
+      fetchTimeoutMs: 5000,
+      totalDeadline: Date.now() + 60000,
+      forceRefresh: false,
+      maxFetches: 1,
+    });
+
+    expect(results[0].fetch_failed).toBe('browser_engine_unavailable');
+  });
+});
+
+// WHY: a page read cut short by a server stop says nothing about the page. The
+// search cache keeps a failed read for a day, so the stop must be recorded as
+// its own code, never as whatever error the cancelled fetch threw.
+describe('fetchContentForResults — server shutdown', () => {
+  it('records shutting_down when the stop cancels the read', async () => {
+    const { beginShutdown, _resetShutdownForTest } = await import('../../../src/util/shutdown.js');
+    const router = {
+      fetch: vi.fn(async () => {
+        beginShutdown();
+        throw new Error('browser pool is shut down');
+      }),
+    } as unknown as SmartRouter;
+    const results = [makeResult('https://a.com/1')];
+
+    try {
+      await fetchContentForResults(results, router, {
+        contentMaxChars: 1000,
+        maxTotalChars: 10000,
+        fetchTimeoutMs: 5000,
+        totalDeadline: Date.now() + 60000,
+        forceRefresh: false,
+        maxFetches: 1,
+      });
+    } finally {
+      _resetShutdownForTest();
+    }
+
+    expect(results[0].fetch_failed).toBe('shutting_down');
+  });
+
+  // A page that was read in full is kept, even though the stop began meanwhile.
+  it('keeps a page read in full while the stop began', async () => {
+    const { beginShutdown, _resetShutdownForTest } = await import('../../../src/util/shutdown.js');
+    const router = {
+      fetch: vi.fn(async (url: string) => {
+        beginShutdown();
+        return makeRaw(url);
+      }),
+    } as unknown as SmartRouter;
+    const results = [makeResult('https://a.com/1')];
+    try {
+      await fetchContentForResults(results, router, {
+        contentMaxChars: 1000,
+        maxTotalChars: 10000,
+        fetchTimeoutMs: 5000,
+        totalDeadline: Date.now() + 60000,
+        forceRefresh: false,
+        maxFetches: 1,
+      });
+    } finally {
+      _resetShutdownForTest();
+    }
+
+    expect(results[0].fetch_failed).toBeUndefined();
+    expect(results[0].markdown_content).toBe('# Body for https://a.com/1');
+  });
+
+  // A timeout the stop did not cause keeps its own code, so the snippet
+  // fallback still applies to it.
+  it('keeps a total_timeout reached before the stop', async () => {
+    const { beginShutdown, _resetShutdownForTest } = await import('../../../src/util/shutdown.js');
+    const router = { fetch: vi.fn() } as unknown as SmartRouter;
+    const results = [{ ...makeResult('https://a.com/1'), snippet: 'A real snippet about the page.' }];
+    beginShutdown();
+    try {
+      await fetchContentForResults(results, router, {
+        contentMaxChars: 1000,
+        maxTotalChars: 10000,
+        fetchTimeoutMs: 5000,
+        totalDeadline: Date.now() - 1,
+        forceRefresh: false,
+        maxFetches: 1,
+        snippetFallback: true,
+      });
+    } finally {
+      _resetShutdownForTest();
+    }
+
+    expect(router.fetch).not.toHaveBeenCalled();
+    expect(results[0].fetch_failed).toBe('total_timeout');
+    expect(results[0].markdown_content).toBe('A real snippet about the page.');
+  });
+});

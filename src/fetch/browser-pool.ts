@@ -4,7 +4,8 @@ import { getConfig } from '../config.js';
 import { createLogger } from '../logger.js';
 import { BrowserSelector, type SelectionStrategy } from './browser-selector.js';
 import { executeActions } from './action-executor.js';
-import { abortRejection } from '../util/abort.js';
+import { abortRejection, anySignal } from '../util/abort.js';
+import { isShuttingDown, shutdownSignal, throwIfShuttingDown } from '../util/shutdown.js';
 import { settlePage, toCompleteness } from './settle.js';
 import { DOM_VERDICT_SOURCE, type DomVerdict } from './hydration-probe.js';
 import type { ContentCompleteness } from '../types.js';
@@ -13,6 +14,7 @@ import { playwrightProxyOption } from './proxy-credentials.js';
 import { redactUrl } from '../util/redact-url.js';
 import { isAntiBotStatus, hasBrowserChallengeBody, isChallengeShell, isChallengeResponse, stillShowingChallenge, hasChallengeHeader, isNearEmptyBody } from './tls-tier.js';
 import { pollUntilCleared, type ClearanceCookie } from './challenge-completion.js';
+import { isBlockPageAfterPass } from './blocked-page.js';
 import { classifyChallenge, classifyImageSubType } from './challenge-classify.js';
 import { runSolveLadder, type SolveLadderResult } from './solve-ladder.js';
 import { autoPassChallenge } from './auto-pass.js';
@@ -20,11 +22,13 @@ import { aiSolveChallenge, type ImageSolveSubType, type WidgetImage } from './ai
 import { humanSolveChallenge } from './human-solve.js';
 import { connectScrapingBrowser } from './scraping-browser.js';
 import { cdpDirectFetch } from './cdp-direct.js';
+import { browserInstalledOnDisk } from './browser-acquire.js';
 import { resolveStealthUA, stealthLaunchArgs, stealthContextOptions, parseChromeMajor, resolveStealthLauncher, recordLaunchedChromeMajor, STEALTH_INIT_SCRIPT } from './stealth.js';
 import { humanizePage } from './behavior.js';
 import { recordDomainClearance, clearDomainClearance } from '../cache/store.js';
 import { CLEARANCE_COOKIE_NAME, clearanceExpiresIso } from './clearance-reuse.js';
 import { guardResolvedHost } from '../watch/ssrf.js';
+import { BrowserLaunchError } from './machine-failure.js';
 import type { RawFetchResult, BrowserType, ActionResult, BrowserAction, ChallengeClass, SolveMethod } from '../types.js';
 
 /**
@@ -277,7 +281,7 @@ interface TypePool {
   launching: Promise<Browser> | null;
   pool: BrowserContext[];
   activeCount: number;
-  waitQueue: Array<(ctx: BrowserContext) => void>;
+  waitQueue: Array<{ resolve: (ctx: BrowserContext) => void; reject: (err: unknown) => void }>;
   idleTimers: Map<BrowserContext, ReturnType<typeof setTimeout>>;
 }
 
@@ -373,6 +377,7 @@ export class MultiBrowserPool {
   private launchBrowser(type: BrowserType): Promise<Browser> {
     const typePool = this.pools.get(type)!;
     if (typePool.browser) return Promise.resolve(typePool.browser);
+    if (isShuttingDown()) return Promise.reject(shutdownSignal().reason);
     if (this.shutdownCalled) return Promise.reject(new Error('browser pool is shut down'));
     typePool.launching ??= this.startBrowser(type, typePool).finally(() => {
       typePool.launching = null;
@@ -385,11 +390,16 @@ export class MultiBrowserPool {
     const cfg = getConfig();
     const proxy = playwrightProxyOption(cfg.proxyUrl, cfg.useProxy);
     log.debug('launching browser', { type, proxied: proxy !== undefined });
-    const browser = await launcher.launch({
-      headless: true,
-      env: sanitizedChildEnv({ stripProxy: true }),
-      ...(proxy ? { proxy } : {}),
-    });
+    let browser: Browser;
+    try {
+      browser = await launcher.launch({
+        headless: true,
+        env: sanitizedChildEnv({ stripProxy: true }),
+        ...(proxy ? { proxy } : {}),
+      });
+    } catch (err) {
+      throw new BrowserLaunchError(err);
+    }
     typePool.browser = browser;
     return browser;
   }
@@ -434,15 +444,25 @@ export class MultiBrowserPool {
 
     if (typePool.activeCount < maxBrowsers) {
       typePool.activeCount++;
-      const browser = await this.launchBrowser(type);
-      // acceptDownloads lets a PDF (or other binary) response be captured as a
-      // download rather than triggering an unhandled navigation error. Harmless
-      // for normal navigations — no download event fires.
-      return browser.newContext({ acceptDownloads: true });
+      try {
+        const browser = await this.launchBrowser(type);
+        // acceptDownloads lets a PDF (or other binary) response be captured as a
+        // download rather than triggering an unhandled navigation error. Harmless
+        // for normal navigations — no download event fires.
+        return await browser.newContext({ acceptDownloads: true });
+      } catch (err) {
+        // A failed start holds no context: free the slot, and give a fetch
+        // queued behind it its own attempt rather than leaving it waiting for
+        // a release that will never come.
+        typePool.activeCount--;
+        const next = typePool.waitQueue.shift();
+        if (next) this.acquireForType(type).then(next.resolve, next.reject);
+        throw err;
+      }
     }
 
-    return new Promise<BrowserContext>((resolve) => {
-      typePool.waitQueue.push(resolve);
+    return new Promise<BrowserContext>((resolve, reject) => {
+      typePool.waitQueue.push({ resolve, reject });
     });
   }
 
@@ -452,8 +472,7 @@ export class MultiBrowserPool {
     const typePool = this.pools.get(type)!;
 
     if (typePool.waitQueue.length > 0) {
-      const resolve = typePool.waitQueue.shift()!;
-      resolve(ctx);
+      typePool.waitQueue.shift()!.resolve(ctx);
       return;
     }
 
@@ -534,7 +553,11 @@ export class MultiBrowserPool {
    * optional dep absent (or `stealthDriver: 'playwright'`, or firefox/webkit)
    * falls back to the standard launcher silently.
    */
-  private async launchDedicatedStealthBrowser(type: BrowserType, forceNoProxy = false): Promise<Browser> {
+  private async launchDedicatedStealthBrowser(
+    type: BrowserType,
+    forceNoProxy = false,
+    forceBundled = false,
+  ): Promise<Browser> {
     const cfg = getConfig();
     const standard = getLauncher(type);
     // `resolveStealthLauncher` proves the hardened driver IMPORTS — never that
@@ -571,10 +594,14 @@ export class MultiBrowserPool {
      * point there is nothing left to fall back to.
      */
     const launchWithFallback = async (opts: Record<string, unknown>): Promise<Browser> => {
+      // Every launch here, fallbacks included, bypasses launchBrowser's check;
+      // a stop that began during an earlier attempt starts no further browser.
+      throwIfShuttingDown();
       if (!usingHardened) return standard.launch(opts);
       try {
         return await hardened.launch(opts);
       } catch (err) {
+        throwIfShuttingDown();
         this.resolvedStealthDriver = 'standard';
         log.warn('hardened stealth driver could not launch, using the standard browser driver', {
           type,
@@ -583,6 +610,10 @@ export class MultiBrowserPool {
         return standard.launch(opts);
       }
     };
+
+    // A retry after the installed Chrome was challenged. Leaves the cached
+    // channel probe alone so later reads still prefer the installed Chrome.
+    if (forceBundled) return launchWithFallback(baseOpts);
 
     // Only chromium supports the authentic installed-browser channel. For
     // firefox/webkit (or a 'chromium'-forced config) launch bundled directly.
@@ -663,6 +694,20 @@ export class MultiBrowserPool {
   }
 
   async fetchWithBrowser(url: string, options: BrowserFetchOptions = {}): Promise<RawFetchResult> {
+    // No browser of any kind (pooled, dedicated stealth, raw-CDP) starts once
+    // the pool is closed. A server shutdown cancels a browser fetch, in flight
+    // or new, through the same signal check as the caller's own deadline.
+    throwIfShuttingDown();
+    if (this.shutdownCalled) throw new Error('browser pool is shut down');
+    const scope = anySignal(options.signal ? [options.signal, shutdownSignal()] : [shutdownSignal()]);
+    try {
+      return await this.fetchWithBrowserNow(url, { ...options, signal: scope.signal });
+    } finally {
+      scope.cleanup();
+    }
+  }
+
+  private async fetchWithBrowserNow(url: string, options: BrowserFetchOptions): Promise<RawFetchResult> {
     // Bail out immediately if the caller's budget is already exhausted.
     if (options.signal?.aborted) throw options.signal.reason;
 
@@ -681,6 +726,10 @@ export class MultiBrowserPool {
     // abort) fall through to the normal browser tier UNCHANGED. The rung makes no
     // claim to beat the existing stealth/patchright tier — it is a live-evaluation
     // escalation only, and never hard-fails a fetch.
+    let forceBundled = false;
+    // The engine a bundled retry runs on, resolved once so the presence probe
+    // and the launch agree.
+    let retryType: BrowserType | undefined;
     if (config.cdpDirect !== 'off') {
       const contentOnly =
         !options.actions?.length &&
@@ -696,12 +745,28 @@ export class MultiBrowserPool {
           signal: options.signal,
           timeoutMs: options.timeoutMs,
         });
-        if (direct) {
+        if (direct && !('challenged' in direct)) {
           log.info('cdp-direct rung served content', { url });
           return direct;
         }
-        log.debug('cdp-direct rung returned null, falling back to browser tier', { url });
         if (options.signal?.aborted) throw options.signal.reason;
+        if (direct) {
+          // Some sites challenge the installed Chrome on every try and still
+          // serve the bundled browser. Retry once there when it is on disk;
+          // never run the installed Chrome a second time for this read.
+          retryType = this.resolveType(options.browserType, url);
+          if (!browserInstalledOnDisk([retryType])) {
+            log.info('installed Chrome was challenged and no bundled browser is present, reporting blocked', { url });
+            throw new ChallengeBlockedError(url, undefined, undefined, undefined, {
+              challengeClass: direct.challengeClass,
+              solveMethod: null,
+            });
+          }
+          log.info('installed Chrome was challenged, retrying once on the bundled browser', { url });
+          forceBundled = true;
+        } else {
+          log.debug('cdp-direct rung returned null, falling back to browser tier', { url });
+        }
       }
     }
 
@@ -796,7 +861,7 @@ export class MultiBrowserPool {
         ctx = await localContext(resolvedType);
       }
     } else if (useStealth) {
-      resolvedType = this.resolveType(options.browserType, url);
+      resolvedType = retryType ?? this.resolveType(options.browserType, url);
       // Bound concurrency BEFORE launching so a burst cannot exceed the cap.
       await this.acquireStealthSlot(options.signal);
       stealthSlotHeld = true;
@@ -814,7 +879,8 @@ export class MultiBrowserPool {
       // success path the catch never runs, so the finally below stays the sole
       // releaser — no double-release.
       try {
-        dedicatedBrowser = await this.launchDedicatedStealthBrowser(resolvedType, options.forceNoProxy);
+        dedicatedBrowser = await this.launchDedicatedStealthBrowser(resolvedType, options.forceNoProxy, forceBundled)
+          .catch((err: unknown) => { throw new BrowserLaunchError(err); });
         // UA/platform coherence (T1-C). The advertised UA MUST match the actual
         // runtime: its platform token reflects the real OS (process.platform)
         // and its Chrome major reflects the ACTUAL launched browser's version
@@ -869,7 +935,7 @@ export class MultiBrowserPool {
       // in the finally like a dedicated stealth context (the browser stays up).
       ctx = await localContext(resolvedType);
     } else {
-      resolvedType = this.resolveType(options.browserType, url);
+      resolvedType = retryType ?? this.resolveType(options.browserType, url);
       log.debug('fetching with browser', { url, type: resolvedType });
       ctx = await this.acquireForType(resolvedType);
     }
@@ -981,6 +1047,10 @@ export class MultiBrowserPool {
           }
         }
       }
+      // The signal may have fired while the page was opening, before its
+      // listener above existed. Checked outside the try below, which would take
+      // a caller's TimeoutError for a navigation timeout.
+      if (options.signal?.aborted) throw options.signal.reason;
       try {
         // Race the navigation against the caller's abort signal so the fetch
         // rejects promptly instead of waiting for the full nav timeout.
@@ -1323,8 +1393,10 @@ export class MultiBrowserPool {
       // clear-check reads as a pass. Label it a block instead of leaking the
       // stub. Runs AFTER networkidle + the hydration probe, so a genuinely
       // cleared page (slow SPA included) has real content and is unaffected.
-      if (enteredChallengePoll && isNearEmptyBody(html)) {
-        log.warn('challenge auto-passed but hydrated body is near-empty — labeling blocked', { url });
+      // A block page ("Request Blocked … you have been blocked") also has no
+      // marker but too much text for the near-empty gate, so it is checked too.
+      if (enteredChallengePoll && (isNearEmptyBody(html) || isBlockPageAfterPass(html))) {
+        log.warn('challenge auto-passed but the hydrated body is a near-empty stub or a block page — labeling blocked', { url });
         throw new ChallengeBlockedError(
           url, undefined, undefined, undefined,
           // A "pass" that hydrated to a near-empty stub never really cleared —

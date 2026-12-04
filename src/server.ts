@@ -8,7 +8,12 @@ import {
   CallToolRequestSchema,
   ListResourcesRequestSchema,
   ReadResourceRequestSchema,
+  type CallToolRequest,
+  type CallToolResult,
+  type ServerNotification,
+  type ServerRequest,
 } from '@modelcontextprotocol/sdk/types.js';
+import type { RequestHandlerExtra } from '@modelcontextprotocol/sdk/shared/protocol.js';
 import { SmartRouter, type HttpClient } from './fetch/router.js';
 import { MultiBrowserPool } from './fetch/browser-pool.js';
 import { closeDaemonBrowser } from './fetch/playwright-tier.js';
@@ -36,7 +41,8 @@ import { searxngConfigured, searxngBackendAvailable } from './searxng/enabled.js
 import { SearxngProcess } from './searxng/process.js';
 import { DockerSearxng } from './searxng/docker.js';
 import { BackendStatus } from './server/backend-status.js';
-import { maybeEagerWarmup, warmEngines } from './server/warmup-on-start.js';
+import { maybeEagerWarmup, stopEngineWarm, warmEngines } from './server/warmup-on-start.js';
+import { sweepStaleProfilesOnce } from './fetch/browser-reaper.js';
 import { getEmbeddingService, resetEmbeddingService } from './embedding/embed.js';
 import { getConfig } from './config.js';
 import { createLogger } from './logger.js';
@@ -62,6 +68,8 @@ import { loadPlugins } from './plugins/loader.js';
 import { PluginRegistry } from './plugins/registry.js';
 import { setPluginSearchEngines } from './search/core/plugin-engines.js';
 import { registerExtractor } from './extraction/pipeline.js';
+import { createDrainShutdown } from './util/native-exit.js';
+import { isShuttingDown, trackInFlight } from './util/shutdown.js';
 import type { FetchInput, SearchInput, SearchEngine, CrawlInput, CacheInput, ExtractInput, FindSimilarInput, ResearchInput, AgentInput, ProgressCallback, WatchJobInput } from './types.js';
 
 const log = createLogger('server');
@@ -95,6 +103,8 @@ export async function initSubsystems(): Promise<Subsystems> {
 
   mkdirSync(config.dataDir, { recursive: true });
   initDatabase(join(config.dataDir, 'wigolo.db'));
+  // Browser profiles a crashed run left behind; never blocks start.
+  void sweepStaleProfilesOnce();
 
   // Initialize embedding service: provisions the vector store, runs the
   // legacy-embedding migration, and surfaces sqlite-vec failures. It does NOT
@@ -256,10 +266,13 @@ export async function initSubsystems(): Promise<Subsystems> {
   async function shutdown(): Promise<void> {
     log.info('Shutting down');
     if (searxngBootstrap) {
+      let bootstrapWait: NodeJS.Timeout | undefined;
       await Promise.race([
         searxngBootstrap.catch(() => {}),
-        new Promise<void>((r) => setTimeout(r, 2000)),
+        new Promise<void>((r) => { bootstrapWait = setTimeout(r, 2000); }),
       ]);
+      // A live timer would hold the event loop open after shutdown.
+      clearTimeout(bootstrapWait);
     }
     if (searxngProcess) await searxngProcess.stop();
     if (dockerSearxng) await dockerSearxng.stop();
@@ -466,7 +479,22 @@ export function createMcpServer(subsystems: Subsystems): Server {
     ],
   }));
 
-  server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
+  // A stop in progress refuses new calls; calls already running are tracked so
+  // the shutdown can wait for them to settle before closing the database.
+  server.setRequestHandler(CallToolRequestSchema, (request, extra) => {
+    if (isShuttingDown()) {
+      return {
+        content: [{ type: 'text', text: JSON.stringify({ error: 'server is shutting down' }) }],
+        isError: true,
+      };
+    }
+    return trackInFlight(callTool(request, extra));
+  });
+
+  async function callTool(
+    request: CallToolRequest,
+    extra: RequestHandlerExtra<ServerRequest, ServerNotification>,
+  ): Promise<CallToolResult> {
     const { name, arguments: args } = request.params;
 
     // Lazy-execution hook for the `watch` tool. Every non-watch tool call
@@ -639,7 +667,7 @@ export function createMcpServer(subsystems: Subsystems): Server {
       content: [{ type: 'text', text: `Unknown tool: ${name}` }],
       isError: true,
     };
-  });
+  }
 
   return server;
 }
@@ -659,11 +687,11 @@ export async function startServer(): Promise<void> {
     log.warn('search engine bootstrap failed', { error: String(err) });
   });
 
-  const shutdown = async () => {
+  const shutdown = createDrainShutdown(async () => {
+    stopEngineWarm();
     await subs.shutdown();
     await server.close();
-    process.exit(0);
-  };
+  });
 
   process.on('SIGINT', shutdown);
   process.on('SIGTERM', shutdown);
