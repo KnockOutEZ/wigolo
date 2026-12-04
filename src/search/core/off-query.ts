@@ -3,7 +3,8 @@
 // it were an answer. The off-topic referee scores with this same function.
 //
 // A set is on-topic when at least two of its top three results carry, in their
-// title or URL, half of the query's terms (rounded up, at most two). A set
+// title or URL, half of the query's terms (rounded up, at most two), or the
+// whole name the question is about when the query has no number. A set
 // matched on a single word of a longer query, such as dictionary pages for
 // "error" against a Postgres error message, is off-topic. Matching allows for typos,
 // numeronyms and spelling variants; tokens in a script the set never shows
@@ -132,6 +133,32 @@ function queryTerms(query: string): { main: string[][]; short: string[][] } {
   return { main: all.filter((g) => !isShort(g)), short: all.filter(isShort) };
 }
 
+const leadingTrim = (w: string) => w.replace(/^[^\p{L}\p{N}]+/u, '');
+const isCapitalised = (w: string) => /^\p{Lu}\p{Ll}/u.test(leadingTrim(w));
+
+// The tokens of the name a question is about: the first run of capitalised
+// words that follows a lowercase word ("Chigorodó" in "the municipality of
+// Chigorodó, Antioquia, Colombia", "Yasir Naqvi" in "was Yasir Naqvi, a
+// Canadian politician"). A capitalised word after code or an error code is
+// message text, not a name ("Java" in "OutOfMemoryError: Java heap space").
+// In a query whose content words are all capitalised, case says nothing.
+function subjectTokens(query: string): Set<string> {
+  const words = query.slice(0, 1024).split(/\s+/).filter(Boolean);
+  const hasLowerContent = words
+    .slice(1)
+    .some((w) => /^\p{Ll}/u.test(leadingTrim(w)) && !STOPWORDS.has(normalise(leadingTrim(w)).replace(/\P{L}+$/u, '')));
+  if (!hasLowerContent) return new Set();
+  const start = words.findIndex((w, i) => i > 0 && isCapitalised(w) && /^\p{Ll}+$/u.test(words[i - 1]));
+  if (start < 0) return new Set();
+  const run: string[] = [];
+  for (const w of words.slice(start)) {
+    if (!isCapitalised(w)) break;
+    run.push(w);
+    if (/[,;:.?!)]$/.test(w)) break;
+  }
+  return new Set(normalise(run.join(' ')).split(SPLIT_RE).filter(Boolean));
+}
+
 export function queryTokens(query: string): string[] {
   return [...new Set(queryTerms(query).main.flat())];
 }
@@ -233,17 +260,24 @@ export function isOffQuerySet(query: string, results: RawSearchResult[]): boolea
     return all.length > 0 && all.every((t) => !['latin', null].includes(scriptOf(t)));
   }
   const need = Math.min(Math.ceil(terms.length / 2), MAX_TERMS);
+  // A page titled with the question's whole subject ("Chigorodó - Wikipedia")
+  // is about it; "James (band)" is not about James Zwerg. A number in the query
+  // (a version, a year, a season) gives no such credit: "Download Java" names
+  // Java but not Java 17 or 21.
+  const subjectWords = /\p{N}/u.test(query) ? new Set<string>() : subjectTokens(query);
+  const subject = terms.filter((g) => g.some((t) => subjectWords.has(t)));
   const carries = (r: RawSearchResult) => {
     // Hyphenated compounds in titles also match their joined form; URLs are
     // left alone (en-US is not a word).
     const title = normalise(r.title ?? '');
     const text = `${title} ${title.replace(/(?<=\p{L})-(?=\p{L})/gu, '')} ${urlText(r)}`;
     const words = new Set(text.split(SPLIT_RE));
-    const held = terms.filter((g) => g.some((tok) => tokenPresent(tok, text, words))).length;
+    const has = (g: string[]) => g.some((tok) => tokenPresent(tok, text, words));
+    const held = terms.filter(has).length;
     // A two-letter word ("go" in a Go question) counts beside a longer word,
     // never alone and never toward how many terms are needed.
     const shortHeld = held > 0 ? short.filter(([t]) => words.has(t)).length : 0;
-    return held + shortHeld >= need;
+    return held + shortHeld >= need || (subject.length > 0 && subject.every(has));
   };
   return results.slice(0, 3).filter(carries).length < MIN_CARRIERS;
 }

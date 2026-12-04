@@ -137,7 +137,6 @@ describe('isOffQuerySet — must not fire', () => {
   });
 
   it.each([
-    ['한국어', ['한국의 언어', '한국의 말', '한국 언어']],
     ['서울에서 갈만한 곳', ['서울 가볼만한 곳', '서울 여행 추천', '서울 명소']],
     ['먹었습니다', ['밥을 먹었어요', '먹었다 활용', '동사 활용']],
   ])('passes Korean query %s whose results inflect it differently', (q, titles) => {
@@ -207,7 +206,6 @@ describe('isOffQuerySet — recall (#766): corrected, reordered and variant-spel
     ['kubernetis', ['Kubernetes', 'Production-Grade Container Orchestration', 'Kubernetes Documentation']],
     ['k8s', ['Kubernetes', 'Production-Grade Container Orchestration', 'Kubernetes Documentation']],
     ['k8s cheatsheet', ['kubectl Quick Reference | Kubernetes', 'kubectl commands', 'Kubernetes docs']],
-    ['i18n', ['Internationalization guide', 'Internationalization in React', 'Locale formats']],
   ])('keeps an engine-corrected spelling: %s', (q, titles) => {
     expect(isOffQuerySet(q, set3(titles))).toBe(false);
   });
@@ -277,6 +275,15 @@ describe('isOffQuerySet — precision (#766): junk sets are dropped', () => {
     ['seoul places to visit', ['Seoul attractions', 'Seoul travel guide', 'Things to do in Seoul']],
     ['서울 가볼만한 관광지', ['서울 명소', '서울 여행 추천', '서울 맛집']],
   ])('known limit (#788): %s is dropped when its pages share one of three query words and paraphrase the rest', (q, titles) => {
+    expect(isOffQuerySet(q, titled(titles))).toBe(true);
+  });
+
+  // These sets passed before #788 and were kept by the recall tests above; one
+  // carrier in the top three is no longer enough.
+  it.each([
+    ['한국어', ['한국의 언어', 'x', 'x']],
+    ['i18n', ['Internationalization guide', 'Locale formats', 'Translations']],
+  ])('known limit (#788): %s is dropped when only its top result carries the query', (q, titles) => {
     expect(isOffQuerySet(q, titled(titles))).toBe(true);
   });
 
@@ -513,6 +520,125 @@ describe('isOffQuerySet — a set matched on one query word is off-topic (#788)'
     ]],
   ] as Array<[string, Array<[string, string]>]>)('keeps an answer page worded differently from the question: %s', (q, rows) => {
     expect(isOffQuerySet(q, top3(rows))).toBe(false);
+  });
+});
+
+// A page titled with the name a question is about holds one of the two terms
+// a long question needs. The answer sets below are live results from `main` on
+// 2026-12-04; the decoy sets are from main's referee CI traces that day (runs
+// 47302172612 and 47300180990).
+describe('isOffQuerySet — a page titled with the question\'s subject (#788)', () => {
+  const top3 = (rows: Array<[string, string]>) => rows.map(([title, url]) => r(title, '', url));
+  const CHIGORODO = 'What year was the municipality of Chigorodó, Antioquia, Colombia, founded?';
+  const MOTAVITA = 'In which year was the municipality of Motavita, Boyacá, Colombia, founded?';
+  const DOWNLOAD_JAVA = top3([
+    ['Download Java', 'https://www.java.com/en/download/'],
+    ['Java | Oracle', 'https://www.java.com/'],
+    ['Java Documentation - Get Started - Oracle Help Center', 'https://docs.oracle.com/en/java/'],
+  ]);
+
+  it.each([
+    [CHIGORODO, [
+      ['Municipality of Chigorodó - Vexillology Wiki', 'https://vexillology.miraheze.org/wiki/Municipality_of_Chigorod%C3%B3'],
+      ['Chigorodó Facts for Kids', 'https://kids.kiddle.co/Chigorod%C3%B3'],
+      ['Chigorodó (Town/city) • Mapy.com', 'https://mapy.com/en/?source=osm&id=13197207'],
+    ]],
+    [MOTAVITA, [
+      ['Motavita - Wikipedia', 'https://en.wikipedia.org/wiki/Motavita'],
+      ['Motavita - Wikidata', 'https://www.wikidata.org/wiki/Q1577790'],
+      ['Motavita - Reference.org', 'https://reference.org/facts/Motavita/AAk3ge9b'],
+    ]],
+  ] as Array<[string, Array<[string, string]>]>)('keeps the pages named after the town: %s', (q, rows) => {
+    expect(isOffQuerySet(q, top3(rows))).toBe(false);
+  });
+
+  it.each([
+    ['What is the name of the tennis player who faced a disciplinary probe and was fined for walking off the court during the ATP 500 event at Acapulco, Mexico in March 2021?', [
+      ['What Does My Name Mean? The Meaning Of Names', 'https://www.names.org/'],
+      ['Baby Names and Meanings - BabyNames.com', 'https://babynames.com/'],
+      ['Name - Wikipedia', 'https://en.m.wikipedia.org/wiki/Name'],
+    ]],
+    ['What was the 2014 Word of the Year according to the American Dialect Society?', [
+      ['2014 - Simple English Wikipedia, the free encyclopedia', 'https://simple.wikipedia.org/wiki/2014'],
+      ['2014 - Wikipedia', 'https://en.wikipedia.org/wiki/2014'],
+      ['2014 in the United States - Wikipedia', 'https://en.wikipedia.org/wiki/2014_in_the_United_States'],
+    ]],
+    ['What is the initial name of the political party that Emmanuel Macron founded?', [
+      ['INITIAL | English meaning - Cambridge Dictionary', 'https://dictionary.cambridge.org/dictionary/english/initial'],
+      ['INITIAL | definition in the Cambridge English Dictionary', 'https://dictionary.cambridge.org/us/dictionary/english/initial'],
+      ['Initial - Wikipedia', 'https://en.wikipedia.org/wiki/Initial'],
+    ]],
+    ['java 17 vs 21 virtual threads', [
+      ['Download Java', 'https://www.java.com/en/download/'],
+      ['Java | Oracle', 'https://www.java.com/'],
+      ['Java Documentation - Get Started - Oracle Help Center', 'https://docs.oracle.com/en/java/'],
+    ]],
+    ['java 17 vs 21 virtual threads', [
+      ['Download Java', 'https://www.java.com/en/download/'],
+      ['Java | Oracle', 'https://www.java.com/'],
+      ['Download Java', 'https://www.java.com/en/download/windows_manual.jsp'],
+    ]],
+  ] as Array<[string, Array<[string, string]>]>)('still refuses a one-word decoy set: %s', (q, rows) => {
+    expect(isOffQuerySet(q, top3(rows))).toBe(true);
+  });
+
+  // From the 0.3.5 CI traces (run 46784159699): pages for a first name.
+  it.each([
+    ['What was James Zwerg\'s father\'s profession?', [
+      ['James (band) - Wikipedia', 'https://en.wikipedia.org/wiki/James_(band)'],
+      ['James (given name) - Wikipedia', 'https://en.wikipedia.org/wiki/James_(given_name)'],
+      ['James 1 NIV - James, a servant of God and of the Lord - Bible Gateway', 'https://www.biblegateway.com/passage/?search=James%201&version=NIV'],
+    ]],
+    ['Who was Carlos Menem\'s first Minister of Social Assistance and Public Health?', [
+      ['Carlos (given name) - Wikipedia', 'https://en.wikipedia.org/wiki/Carlos_(given_name)'],
+      ['Carlos - Wikipedia', 'https://en.wikipedia.org/wiki/Carlos'],
+      ['Carlos - Wikipedia, la enciclopedia libre', 'https://es.wikipedia.org/wiki/Carlos'],
+    ]],
+  ] as Array<[string, Array<[string, string]>]>)('needs every word of the subject\'s name: %s', (q, rows) => {
+    expect(isOffQuerySet(q, top3(rows))).toBe(true);
+  });
+
+  it('gives no credit when the query holds a one-digit number', () => {
+    const mark = top3([
+      ['Mark - Wikipedia', 'https://en.m.wikipedia.org/wiki/Mark'],
+      ['Gospel of Mark - Wikipedia', 'https://en.m.wikipedia.org/wiki/Gospel_of_Mark'],
+      ['Mark 1 NIV - John the Baptist Prepares the Way - The - Bible ...', 'https://www.biblegateway.com/passage/?search=mark%201&version=NIV'],
+    ]);
+    expect(isOffQuerySet('Who is Mark\'s pregnant sister in Season 1 of Severance?', mark)).toBe(true);
+  });
+
+  it('credits the first name the question gives, not a place named after it', () => {
+    const country = top3([
+      ['Colombia - Wikipedia', 'https://en.wikipedia.org/wiki/Colombia'],
+      ['Colombia Travel Guide', 'https://travel.test/colombia'],
+      ['Colombia | Britannica', 'https://www.britannica.com/place/Colombia'],
+    ]);
+    expect(isOffQuerySet(CHIGORODO, country)).toBe(true);
+  });
+
+  it('gives no credit when the query holds a number; without one, a page named after the subject is credited', () => {
+    // A page that shows the name and the number already holds two terms.
+    expect(isOffQuerySet('What changed between Java 17 and Java 21 for virtual threads?', DOWNLOAD_JAVA)).toBe(true);
+    expect(isOffQuerySet('What changed between Java and Kotlin for virtual threads?', DOWNLOAD_JAVA)).toBe(false);
+  });
+
+  it('reads a capitalised word after an error code as message text, not a name', () => {
+    expect(isOffQuerySet('"java.lang.OutOfMemoryError: Java heap space" gradle', DOWNLOAD_JAVA)).toBe(true);
+  });
+
+  it('gives no credit to the first word of the query', () => {
+    expect(isOffQuerySet('Java virtual threads pinning carrier', DOWNLOAD_JAVA)).toBe(true);
+  });
+
+  it('gives no credit when every content word is capitalised', () => {
+    const municipality = top3([
+      ['Municipality - Wikipedia', 'https://en.wikipedia.org/wiki/Municipality'],
+      ['MUNICIPALITY | English meaning - Cambridge Dictionary', 'https://dictionary.cambridge.org/dictionary/english/municipality'],
+      ['Municipality Definition & Meaning - Merriam-Webster', 'https://www.merriam-webster.com/dictionary/municipality'],
+    ]);
+    expect(isOffQuerySet('What Year Was the Municipality of Chigorodó Founded', municipality)).toBe(true);
+    // The same words in sentence case make "Municipality" read as a name.
+    expect(isOffQuerySet('What year was the Municipality of Chigorodó founded', municipality)).toBe(false);
   });
 });
 
