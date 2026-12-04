@@ -305,15 +305,16 @@ export class EngineSession {
    *  still stops waiting at its own signal (see fetch()). */
   private async mint(): Promise<LiveSession> {
     // A server stop ends the warm-up visit: an open request holds the event loop.
-    const scope = anySignal([AbortSignal.timeout(getConfig().fetchTimeoutMs), shutdownSignal()]);
+    const timeoutMs = getConfig().fetchTimeoutMs;
+    const scope = anySignal([AbortSignal.timeout(timeoutMs), shutdownSignal()]);
     try {
-      return await this.mintWithin(scope.signal);
+      return await this.mintWithin(scope.signal, timeoutMs);
     } finally {
       scope.cleanup();
     }
   }
 
-  private async mintWithin(signal: AbortSignal): Promise<LiveSession> {
+  private async mintWithin(signal: AbortSignal, timeoutMs: number): Promise<LiveSession> {
     const backend = await loadBackend();
     if (!backend.createSession) {
       throw new TlsTierUnavailableError(new Error('wreq-js: no createSession export'));
@@ -323,7 +324,8 @@ export class EngineSession {
     const live = { session, createdAt: now, lastUsedAt: now };
     if (this.opts.warmupUrl) {
       try {
-        const warm = await session.fetch(this.opts.warmupUrl, { headers: neutralHeaders(this.opts.headers), signal });
+        // Once headers arrive the signal no longer reaches the native body read; the native timeout does.
+        const warm = await session.fetch(this.opts.warmupUrl, { headers: neutralHeaders(this.opts.headers), signal, timeout: timeoutMs });
         await raceAbort(readEngineBody(warm, headersToRecord(warm.headers)['content-length']), signal);
         // A refused warm-up set no usable cookies: fail this mint so the next request retries.
         if (warm.status < 200 || warm.status >= 400) {
