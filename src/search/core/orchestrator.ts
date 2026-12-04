@@ -376,6 +376,11 @@ function withOffQueryReason(
   };
 }
 
+/** Answered (even with nothing), only missed the soft deadline, or was paced out. */
+function healthyOutcome(o: EngineOutcome): boolean {
+  return o.ok || o.timedOut === true || o.paced === true;
+}
+
 export async function runV1Search(
   input: OrchestratorInput,
   opts: RunV1SearchOptions = {},
@@ -801,9 +806,7 @@ export async function runV1Search(
   // soft deadline or was paced out is healthy, and the lane stays shut: pacing
   // is shared by every search in a process, so a burst paces every engine out.
   // The lane's set goes through the same off-topic check.
-  const usedLastResort =
-    lastResortEntries.length > 0 &&
-    !allOutcomes.some((o) => o.ok || o.timedOut === true || o.paced === true);
+  const usedLastResort = lastResortEntries.length > 0 && !allOutcomes.some(healthyOutcome);
   if (usedLastResort) {
     log.info('no engine gave a usable set, running the last-resort lane', {
       vertical,
@@ -968,7 +971,16 @@ export async function runV1Search(
     }
     if (!skipFallback) {
       log.info('vertical degraded, falling back to general', { from: vertical });
-      const fb = await runV1Search({ ...input, category: 'general', deadlineAt }, { _isFallback: true });
+      // The same search: a vertical engine that was healthy keeps the lane shut there.
+      const fb = await runV1Search(
+        {
+          ...input,
+          category: 'general',
+          deadlineAt,
+          skipLastResort: input.skipLastResort || allOutcomes.some(healthyOutcome),
+        },
+        { _isFallback: true },
+      );
       // Keep every engine this vertical dispatched (failures, skips, off-query
       // drops and empty answers) so the response reports what really ran; the
       // reason follows the combined result.

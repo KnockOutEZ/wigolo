@@ -255,6 +255,23 @@ describe('last-resort lane', () => {
     expect(out.enginesUsed).toEqual(['bing_browser']);
   });
 
+  // The general fallback is part of the same search: a vertical engine that
+  // answered, was slow or was paced out is healthy and keeps the lane shut
+  // there too.
+  it.each<Behaviour>(['empty', 'paced', 'slow'])(
+    'never runs on the general fallback after a vertical engine was healthy (%s)',
+    async (codeBehaviour) => {
+      const l = lane();
+      roster.code = [engine('github-code', codeBehaviour).entry];
+      roster.general = [engine('bing', 'fail').entry, engine('duckduckgo', 'rest').entry, l.entry];
+      const out = await runV1Search({ query: QUERY, category: 'code' });
+      expect(out.outcomes.some((o) => o.engine === 'bing')).toBe(true);
+      expect(l.spy).not.toHaveBeenCalled();
+      expect(out.pool_degraded?.reasons ?? []).not.toContain('last_resort');
+    },
+    15_000,
+  );
+
   // The lane starts a browser, which can take longer than the 7 s every
   // direct engine shares. Without the lane the search returns nothing, so the
   // lane keeps its own 16 s wait instead of the search deadline.
