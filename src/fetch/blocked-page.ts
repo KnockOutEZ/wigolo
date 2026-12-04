@@ -61,7 +61,7 @@ function withoutElements(html: string, tags: readonly string[]): string {
 function withoutNestedElements(html: string, tags: readonly string[]): string {
   let out = html;
   for (const tag of tags) {
-    const token = new RegExp(`<${tag}\\b|</${tag}>`, 'gi');
+    const token = new RegExp(`<${tag}(?=[\\s/>])|</${tag}>`, 'gi');
     const open: number[] = [];
     const dropped: Array<[number, number]> = [];
     for (let m = token.exec(out); m; m = token.exec(out)) {
@@ -114,10 +114,10 @@ const INLINE_TAG = /<\/?(?:a|abbr|b|bdi|bdo|cite|data|dfn|em|font|i|kbd|mark|s|s
 // The reported block page has 730 characters of text. A page with more than this is not checked.
 const BLOCK_PAGE_MAX_TEXT = 2000;
 
-/** The text of each block-level element, inline markup and line breaks joined. */
-function textBlocks(html: string): string[] {
+/** The text of each block-level element, inline markup joined; line breaks joined too, or kept as breaks. */
+function textBlocks(html: string, joinLineBreaks: boolean): string[] {
   return withoutNestedElements(withoutElements(html, ['script', 'style']), QUOTING_ELEMENTS)
-    .replace(/<br\b[^>]*>/gi, ' ')
+    .replace(/<br\b[^>]*>/gi, joinLineBreaks ? ' ' : '<br>')
     .replace(INLINE_TAG, '')
     .replace(/&nbsp;/gi, ' ')
     .split(/<[^>]*>/)
@@ -134,8 +134,10 @@ export function isBlockPageAfterPass(html: string | null | undefined): boolean {
   if (!html) return false;
   // The whole document: a large real page can open with 32KB of head markup and almost no text.
   if (visibleText(html, html.length).length >= BLOCK_PAGE_MAX_TEXT) return false;
-  const blocks = textBlocks(html);
-  if (!blocks.some((block) => BLOCK_HEADLINE.test(block))) return false;
+  const blocks = textBlocks(html, true);
+  // A headline can be split by a line break ("Request<br>Blocked") or end at one ("Request blocked<br>Ray ID: …").
+  const isHeadline = (block: string) => BLOCK_HEADLINE.test(block);
+  if (!blocks.some(isHeadline) && !textBlocks(html, false).some(isHeadline)) return false;
   return BLOCK_PAGE_SIGN.test(blocks.join(' '));
 }
 

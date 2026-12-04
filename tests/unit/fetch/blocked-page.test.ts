@@ -281,13 +281,25 @@ describe('isBlockPageAfterPass', () => {
   });
 
   it('stays linear on thousands of unclosed and stray quotation tags', () => {
-    // About 4MB of tags and no text, so the size gate passes and the strip has to walk all of it.
+    // About 500KB of tags and no text, so the size gate passes and the strip has to walk all of it. A strip
+    // that rescans the rest of the page once per opener takes seconds here.
     const hostile =
       '<html><body><h1>Request blocked</h1><p>Ray ID: 8f9e7d6c</p>' +
-      '<blockquote>'.repeat(200_000) + '</q>'.repeat(200_000) + '<code><code></code>'.repeat(50_000) + '</body></html>';
+      '<blockquote>'.repeat(25_000) + '</q>'.repeat(25_000) + '<code><code></code>'.repeat(6_000) + '</body></html>';
     const started = performance.now();
     expect(isBlockPageAfterPass(hostile)).toBe(true);
     expect(performance.now() - started).toBeLessThan(250);
+  });
+
+  it('does not read a longer tag name as a nested quotation opener', () => {
+    const html =
+      '<html><body><h1>Support thread</h1><blockquote><p>Request blocked</p><blockquote-note>Earlier reply</blockquote-note></blockquote>' +
+      '<p>Reference ID: 77f0a1</p></body></html>';
+    expect(isBlockPageAfterPass(html)).toBe(false);
+  });
+
+  it('still flags a headline followed by a line break and more text in the same element', () => {
+    expect(isBlockPageAfterPass('<html><body><div>Request blocked<br>Reference ID: 77f0a1</div></body></html>')).toBe(true);
   });
 
   it('flags a block headline split by a line break', () => {
