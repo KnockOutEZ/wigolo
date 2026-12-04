@@ -114,15 +114,34 @@ const INLINE_TAG = /<\/?(?:a|abbr|b|bdi|bdo|cite|data|dfn|em|font|i|kbd|mark|s|s
 // The reported block page has 730 characters of text. A page with more than this is not checked.
 const BLOCK_PAGE_MAX_TEXT = 2000;
 
-/** The text of each block-level element, inline markup joined; line breaks joined too, or kept as breaks. */
-function textBlocks(html: string, joinLineBreaks: boolean): string[] {
+// The most lines a headline split by line breaks spans ("You have<br>been<br>blocked").
+const HEADLINE_MAX_LINES = 3;
+
+/** The lines of text of each block-level element, inline markup joined; a line break starts a new line. */
+function textBlocks(html: string): string[][] {
   return withoutNestedElements(withoutElements(html, ['script', 'style']), QUOTING_ELEMENTS)
-    .replace(/<br\b[^>]*>/gi, joinLineBreaks ? ' ' : '<br>')
     .replace(INLINE_TAG, '')
     .replace(/&nbsp;/gi, ' ')
-    .split(/<[^>]*>/)
-    .map((block) => block.replace(/\s+/g, ' ').trim())
-    .filter((block) => block !== '');
+    .split(/<(?!br\b)[^>]*>/i)
+    .map((block) =>
+      block
+        .split(/<br\b[^>]*>/i)
+        .map((line) => line.replace(/\s+/g, ' ').trim())
+        .filter((line) => line !== ''),
+    )
+    .filter((lines) => lines.length > 0);
+}
+
+/** Do up to HEADLINE_MAX_LINES consecutive lines of one element, joined, read as a block headline? */
+function hasHeadline(lines: string[]): boolean {
+  for (let start = 0; start < lines.length; start++) {
+    let text = '';
+    for (let end = start; end < Math.min(lines.length, start + HEADLINE_MAX_LINES); end++) {
+      text = text === '' ? lines[end] : `${text} ${lines[end]}`;
+      if (BLOCK_HEADLINE.test(text)) return true;
+    }
+  }
+  return false;
 }
 
 /**
@@ -134,11 +153,9 @@ export function isBlockPageAfterPass(html: string | null | undefined): boolean {
   if (!html) return false;
   // The whole document: a large real page can open with 32KB of head markup and almost no text.
   if (visibleText(html, html.length).length >= BLOCK_PAGE_MAX_TEXT) return false;
-  const blocks = textBlocks(html, true);
-  // A headline can be split by a line break ("Request<br>Blocked") or end at one ("Request blocked<br>Ray ID: …").
-  const isHeadline = (block: string) => BLOCK_HEADLINE.test(block);
-  if (!blocks.some(isHeadline) && !textBlocks(html, false).some(isHeadline)) return false;
-  return BLOCK_PAGE_SIGN.test(blocks.join(' '));
+  const blocks = textBlocks(html);
+  if (!blocks.some(hasHeadline)) return false;
+  return BLOCK_PAGE_SIGN.test(blocks.flat().join(' '));
 }
 
 /**

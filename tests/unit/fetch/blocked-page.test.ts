@@ -300,6 +300,8 @@ describe('isBlockPageAfterPass', () => {
 
   it('still flags a headline followed by a line break and more text in the same element', () => {
     expect(isBlockPageAfterPass('<html><body><div>Request blocked<br>Reference ID: 77f0a1</div></body></html>')).toBe(true);
+    expect(isBlockPageAfterPass('<html><body><div>Request<br>Blocked<br>Reference ID: 77f0a1</div></body></html>')).toBe(true);
+    expect(isBlockPageAfterPass('<html><body><div>You have<br>been<br>blocked</div><p>Ray ID: 8f9e7d6c</p></body></html>')).toBe(true);
   });
 
   it('flags a block headline split by a line break', () => {
