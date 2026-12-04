@@ -64,7 +64,6 @@ export interface Config {
   browserIdleTimeoutMs: number;
   browserFallbackThreshold: number;
   authStatePath: string | null;
-  chromeProfilePath: string | null;
   cdpUrl: string | null;
   dataDir: string;
   cacheTtlSearch: number;
@@ -657,7 +656,6 @@ export function getConfig(): Config {
     browserIdleTimeoutMs: envInt('BROWSER_IDLE_TIMEOUT', 60000, settings, 'browserIdleTimeoutMs'),
     browserFallbackThreshold: envInt('BROWSER_FALLBACK_THRESHOLD', 3, settings, 'browserFallbackThreshold'),
     authStatePath: envStr('WIGOLO_AUTH_STATE_PATH', null, settings, 'authStatePath'),
-    chromeProfilePath: envStr('WIGOLO_CHROME_PROFILE_PATH', null, settings, 'chromeProfilePath'),
     cdpUrl: cdpRaw || null,
     dataDir,
     cacheTtlSearch: envInt('CACHE_TTL_SEARCH', 86400, settings, 'cacheTtlSearch'),

@@ -80,9 +80,10 @@ describe('config', () => {
   it('reads auth paths', () => {
     process.env.WIGOLO_AUTH_STATE_PATH = '/tmp/state.json';
     process.env.WIGOLO_CHROME_PROFILE_PATH = '/tmp/chrome';
+    resetConfig();
     const config = getConfig();
     expect(config.authStatePath).toBe('/tmp/state.json');
-    expect(config.chromeProfilePath).toBe('/tmp/chrome');
+    expect(Object.prototype.hasOwnProperty.call(config, 'chromeProfilePath')).toBe(false);
   });
 
   it('resolves data dir with home expansion', () => {
