@@ -255,6 +255,34 @@ describe('last-resort lane', () => {
     expect(out.enginesUsed).toEqual(['bing_browser']);
   });
 
+  // search_depth "fast" promises engines only, in about a second. The lane
+  // starts a browser and can take 16 s, so a fast search never opens it.
+  describe('by search depth', () => {
+    const ctx = { engines: [], router: {} } as unknown as SearchContext;
+
+    it('never runs on a fast search, even when every direct engine refused', async () => {
+      const l = lane();
+      roster.general = [engine('bing', 'fail').entry, engine('duckduckgo', 'rest').entry, l.entry];
+      const out = await new CoreSearchProvider().search(
+        { query: QUERY, include_content: false, search_depth: 'fast' },
+        ctx,
+      );
+      expect(l.spy).not.toHaveBeenCalled();
+      expect(out.ok && out.data.engines_used).toEqual([]);
+    });
+
+    it('still runs on a balanced search when every direct engine refused', async () => {
+      const l = lane();
+      roster.general = [engine('bing', 'fail').entry, engine('duckduckgo', 'rest').entry, l.entry];
+      const out = await new CoreSearchProvider().search(
+        { query: QUERY, include_content: false, search_depth: 'balanced' },
+        ctx,
+      );
+      expect(l.spy).toHaveBeenCalledTimes(1);
+      expect(out.ok && out.data.engines_used).toEqual(['bing_browser']);
+    });
+  });
+
   // Hybrid mode asks its sidecar when core comes back empty. With the sidecar
   // ready, core must not first spend up to 16 s on the browser lane.
   describe('in hybrid mode', () => {

@@ -411,7 +411,8 @@ export class CoreSearchProvider implements SearchProvider {
             exactMatch: input.exact_match,
             engineFilter: input.search_engines,
             deadlineAt: engineDeadlineAt,
-            skipLastResort: ctx.skipLastResort,
+            // A fast search is engines only: it never waits on a browser.
+            skipLastResort: ctx.skipLastResort || depth === 'fast',
           }),
         ),
       );
