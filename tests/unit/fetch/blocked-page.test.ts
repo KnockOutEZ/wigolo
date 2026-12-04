@@ -269,6 +269,46 @@ describe('isBlockPageAfterPass', () => {
     expect(isBlockPageAfterPass('<html><body><h1><span>Sorry,</span>&nbsp;you have been <b>blocked</b></h1><p>Ray ID: 8f9e7d6c</p></body></html>')).toBe(true);
   });
 
+  it('drops a whole nested quotation, so a quoted line after the inner one is not the headline', () => {
+    const html =
+      '<html><body><h1>Support thread</h1><blockquote><blockquote>Earlier reply</blockquote><p>Request blocked</p></blockquote>' +
+      '<p>Reference ID: 77f0a1</p></body></html>';
+    expect(isBlockPageAfterPass(html)).toBe(false);
+    const quotedFirst =
+      '<html><body><h1>Support thread</h1><blockquote><p>Request blocked</p><blockquote>Earlier reply</blockquote></blockquote>' +
+      '<p>Reference ID: 77f0a1</p></body></html>';
+    expect(isBlockPageAfterPass(quotedFirst)).toBe(false);
+  });
+
+  it('stays linear on thousands of unclosed and stray quotation tags', () => {
+    // About 4MB of tags and no text, so the size gate passes and the strip has to walk all of it.
+    const hostile =
+      '<html><body><h1>Request blocked</h1><p>Ray ID: 8f9e7d6c</p>' +
+      '<blockquote>'.repeat(200_000) + '</q>'.repeat(200_000) + '<code><code></code>'.repeat(50_000) + '</body></html>';
+    const started = performance.now();
+    expect(isBlockPageAfterPass(hostile)).toBe(true);
+    expect(performance.now() - started).toBeLessThan(250);
+  });
+
+  it('flags a block headline split by a line break', () => {
+    expect(isBlockPageAfterPass('<html><body><h1>Request<br>Blocked</h1><p>Reference ID: 77f0a1</p></body></html>')).toBe(true);
+    expect(isBlockPageAfterPass('<html><body><h1>Sorry,<br/>you have been blocked</h1><p>Ray ID: 8f9e7d6c</p></body></html>')).toBe(true);
+  });
+
+  // A short real page whose heading is exactly a block phrase and that mentions a Ray ID or reference ID in
+  // prose. Only an ID value shown on the page counts as the second sign.
+  it.each([
+    ['after-pass-help-heading.html', 'a help article headed "Request blocked"'],
+    ['after-pass-forum-thread.html', 'a forum thread titled "Sorry, you have been blocked"'],
+  ])('does not flag %s (%s)', (fixture) => {
+    expect(isBlockPageAfterPass(blockPage(fixture))).toBe(false);
+  });
+
+  it('does not count a Ray ID mentioned in prose as the second sign', () => {
+    expect(isBlockPageAfterPass('<html><body><h1>Request blocked</h1><p>Send us the Ray ID from the error page.</p></body></html>')).toBe(false);
+    expect(isBlockPageAfterPass('<html><body><h1>Request blocked</h1><p>Ray ID: 8f9e7d6c</p></body></html>')).toBe(true);
+  });
+
   it('does not flag an empty body', () => {
     expect(isBlockPageAfterPass('')).toBe(false);
     expect(isBlockPageAfterPass(undefined)).toBe(false);

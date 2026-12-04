@@ -53,6 +53,39 @@ function withoutElements(html: string, tags: readonly string[]): string {
   return out + html.slice(kept);
 }
 
+/**
+ * Drop each outermost element of the given kinds, pairing nested openers and closers, so a quotation
+ * inside a quotation does not end the outer one early. An opener with no closing tag is left as text.
+ * One pass per tag kind.
+ */
+function withoutNestedElements(html: string, tags: readonly string[]): string {
+  let out = html;
+  for (const tag of tags) {
+    const token = new RegExp(`<${tag}\\b|</${tag}>`, 'gi');
+    const open: number[] = [];
+    const dropped: Array<[number, number]> = [];
+    for (let m = token.exec(out); m; m = token.exec(out)) {
+      if (m[0][1] !== '/') {
+        open.push(m.index);
+        continue;
+      }
+      const start = open.pop();
+      if (start === undefined) continue;
+      // Pairs closed earlier that start after this opener sit inside it.
+      while (dropped.length > 0 && dropped[dropped.length - 1][0] > start) dropped.pop();
+      dropped.push([start, m.index + m[0].length]);
+    }
+    let next = '';
+    let kept = 0;
+    for (const [start, end] of dropped) {
+      next += out.slice(kept, start) + ' ';
+      kept = end;
+    }
+    out = next + out.slice(kept);
+  }
+  return out;
+}
+
 /** The visible text of a page, so a notice split by inline markup (`enable <b>JavaScript</b>`) still reads as one. */
 function visibleText(html: string, maxChars = 32768): string {
   return withoutElements(html.slice(0, maxChars), ['script', 'style'])
@@ -70,19 +103,21 @@ function withoutQuotedPassages(text: string): string {
 // the banners in the shared catalog), not a phrase inside a sentence.
 const BLOCK_HEADLINE =
   /^(?:sorry,?\s+)?(?:request blocked|you(?:\s+have|'ve|’ve)\s+been\s+blocked|(?:you(?:\s+have|'ve|’ve)\s+been\s+)?blocked by network security|whoa there,\s*partner|access to this page has been denied|our cdn was unable to reach our servers)[.!]*$/i;
-// The second sign a block page carries beside its headline: a Ray ID or reference ID to quote to support,
-// or the "blocked by mistake, file a ticket" line.
-const BLOCK_PAGE_SIGN = /\b(?:ray|reference) id\b|\bblocked by mistake\b/i;
+// The second sign a block page carries beside its headline: a Ray ID or reference ID value to quote to
+// support ("Ray ID: 8f9e7d6c"), or the "blocked by mistake, file a ticket" line. Prose that only names
+// the ID ("include the Ray ID shown at the bottom") does not count.
+const BLOCK_PAGE_SIGN = /\b(?:ray|reference) id(?:\s*[:#]\s*|\s+)(?=[a-z0-9-]*\d)[a-z0-9][a-z0-9-]{3,}\b|\bblocked by mistake\b/i;
 // Elements whose text is someone else's words or sample output, not the page's own message.
-const QUOTING_ELEMENTS = ['script', 'style', 'blockquote', 'q', 'pre', 'code'] as const;
+const QUOTING_ELEMENTS = ['blockquote', 'q', 'pre', 'code'] as const;
 // Inline tags join their text to the element around them; every other tag ends one block of text.
 const INLINE_TAG = /<\/?(?:a|abbr|b|bdi|bdo|cite|data|dfn|em|font|i|kbd|mark|s|small|span|strong|sub|sup|time|u|var|wbr)\b[^>]*>/gi;
 // The reported block page has 730 characters of text. A page with more than this is not checked.
 const BLOCK_PAGE_MAX_TEXT = 2000;
 
-/** The text of each block-level element, inline markup joined. */
+/** The text of each block-level element, inline markup and line breaks joined. */
 function textBlocks(html: string): string[] {
-  return withoutElements(html, QUOTING_ELEMENTS)
+  return withoutNestedElements(withoutElements(html, ['script', 'style']), QUOTING_ELEMENTS)
+    .replace(/<br\b[^>]*>/gi, ' ')
     .replace(INLINE_TAG, '')
     .replace(/&nbsp;/gi, ' ')
     .split(/<[^>]*>/)
