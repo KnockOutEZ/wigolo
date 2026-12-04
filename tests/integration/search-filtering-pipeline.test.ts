@@ -77,7 +77,11 @@ interface SpyEntry {
 }
 
 function makeEntry(name: string, results: RawSearchResult[]): SpyEntry {
-  const search = vi.fn(async (_q: string, _opts?: SearchEngineOptions) => results);
+  // Echo the query into titles so placeholder hits read as on-topic, like a
+  // real engine's; the off-query check reads titles and URLs.
+  const search = vi.fn(async (q: string, _opts?: SearchEngineOptions) =>
+    results.map((r) => ({ ...r, title: `${r.title} ${q}` })),
+  );
   const engine: SearchEngine = { name, search };
   return { entry: { engine }, search };
 }
