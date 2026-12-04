@@ -21,6 +21,7 @@ import { applyContextRank } from './context-rank.js';
 import { dedupAgainstRecentUrls } from './recent-cache-dedup.js';
 import { foldRerankIntoOrdering } from './rerank-fold.js';
 import { applyLexicalFloor, applyScoreFloor, DEFAULT_SEARCH_SCORE_FLOOR } from './score-floor.js';
+import { sharedQueryWords } from './lexical-alignment.js';
 import { capPerSite, MAX_RESULTS_PER_SITE } from './site-cap.js';
 import { recencyDemotion, hasTemporalIntent } from './recency-boost.js';
 import {
@@ -596,6 +597,9 @@ export class CoreSearchProvider implements SearchProvider {
       // sub-query's token would suppress on-topic results from its siblings.
       const errorIntentTokens =
         queries.length === 1 ? extractErrorTokens(queries[0]) : [];
+      // URLs the damp marked as misses: the lexical floor below has no score
+      // to trim them on, so it drops them itself.
+      const errorTokenMisses = new Set<string>();
       if (errorIntentTokens.length > 0) {
         processed = [...processed]
           .map((r) => {
@@ -603,6 +607,7 @@ export class CoreSearchProvider implements SearchProvider {
               { title: r.title, url: r.url, snippet: r.snippet },
               errorIntentTokens,
             );
+            if (!onTarget) errorTokenMisses.add(r.url);
             return {
               r,
               damped: onTarget ? r.relevance_score : r.relevance_score * ERROR_TOKEN_MISS_DAMP,
@@ -646,9 +651,16 @@ export class CoreSearchProvider implements SearchProvider {
       const rescored = processed.some(
         (r) => r.evidence_score?.components.cross_encoder !== undefined,
       );
+      // As the damp plus score floor do elsewhere, a miss goes only when some
+      // result carries the error token.
+      const lexicalPool = errorTokenMisses.size > 0 && errorTokenMisses.size < processed.length
+        ? processed.filter((r) => !errorTokenMisses.has(r.url))
+        : processed;
+      const sharedWordsOf = (r: RawSearchResult): number =>
+        Math.max(...queries.map((q) => sharedQueryWords(q, r.title, r.snippet, r.url)));
       const floored =
         poolIsDegraded && !rescored
-          ? applyLexicalFloor(processed, lexicalAlignmentOf)
+          ? applyLexicalFloor(lexicalPool, lexicalAlignmentOf, sharedWordsOf)
           : applyScoreFloor(processed, floor, {
               perEngineKeep: 1,
               degraded: poolIsDegraded,

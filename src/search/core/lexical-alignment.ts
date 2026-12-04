@@ -48,23 +48,32 @@ function decodeURIComponentSafe(s: string): string {
   }
 }
 
-/**
- * Fraction of unique non-stopword query tokens that appear in (title + snippet
- * + URL host and path when `url` is given). Range: [0, 1].
- */
-export function lexicalAlignment(query: string, title: string, snippet: string, url?: string): number {
+function overlap(query: string, title: string, snippet: string, url?: string): { shared: number; total: number } {
   const qTokens = new Set(tokenize(query));
-  if (qTokens.size === 0) return 0;
+  if (qTokens.size === 0) return { shared: 0, total: 0 };
 
   const docTokens = new Set<string>();
   for (const t of tokenize(title)) docTokens.add(t);
   for (const t of tokenize(snippet)) docTokens.add(t);
   if (url) for (const t of tokenize(urlText(url))) docTokens.add(t);
-  if (docTokens.size === 0) return 0;
 
-  let overlap = 0;
+  let shared = 0;
   for (const t of qTokens) {
-    if (docTokens.has(t)) overlap++;
+    if (docTokens.has(t)) shared++;
   }
-  return overlap / qTokens.size;
+  return { shared, total: qTokens.size };
+}
+
+/**
+ * Fraction of unique non-stopword query tokens that appear in (title + snippet
+ * + URL host and path when `url` is given). Range: [0, 1].
+ */
+export function lexicalAlignment(query: string, title: string, snippet: string, url?: string): number {
+  const { shared, total } = overlap(query, title, snippet, url);
+  return total === 0 ? 0 : shared / total;
+}
+
+/** Count of unique non-stopword query tokens found in the same text as `lexicalAlignment`. */
+export function sharedQueryWords(query: string, title: string, snippet: string, url?: string): number {
+  return overlap(query, title, snippet, url).shared;
 }

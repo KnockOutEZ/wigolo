@@ -83,20 +83,31 @@ const RESCUE_MIN_FLOOR_FRACTION = 0.5;
 // this as junk for the top-1 exemption, not only lex === 0.
 const DEGRADED_LOW_LEXICAL = 0.4;
 
+// On a pool that shows it is on topic, a result sharing this many query words
+// stays even under DEGRADED_LOW_LEXICAL: a question's own words ("which",
+// "year", "municipality") are rarely on the page that answers it.
+const ANCHORED_SHARED_WORDS = 2;
+
 /**
  * Floor for a collapsed pool that no model rescored. Its raw fused scores
  * (~0.02-0.04, never stretched to [0, 1]) all sit under the score floor, so
- * the score cannot tell on-topic from junk there. Keeps the results whose
- * lexical alignment reaches DEGRADED_LOW_LEXICAL, in input order.
+ * the score cannot tell on-topic from junk there. Keeps, in input order, the
+ * results whose lexical alignment reaches DEGRADED_LOW_LEXICAL and, when at
+ * least one result reaches it, the results sharing ANCHORED_SHARED_WORDS
+ * query words. A pool where nothing reaches it is junk and empties.
  */
 export function applyLexicalFloor<T>(
   results: T[],
   lexicalAlignmentOf: (r: T) => number,
+  sharedWordsOf: (r: T) => number,
 ): ScoreFloorResult<T> {
+  const anchored = results.some((r) => lexicalAlignmentOf(r) >= DEGRADED_LOW_LEXICAL);
   const kept: T[] = [];
   const dropped: T[] = [];
   for (const r of results) {
-    (lexicalAlignmentOf(r) >= DEGRADED_LOW_LEXICAL ? kept : dropped).push(r);
+    const keep = lexicalAlignmentOf(r) >= DEGRADED_LOW_LEXICAL
+      || (anchored && sharedWordsOf(r) >= ANCHORED_SHARED_WORDS);
+    (keep ? kept : dropped).push(r);
   }
   return { kept, dropped };
 }

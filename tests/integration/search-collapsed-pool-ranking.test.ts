@@ -88,6 +88,37 @@ const JAVA_HEAP_SPACE_JUNK: Row[] = [
   ['https://en.wikipedia.org/wiki/Java_(programming_language)', 'Java (programming language) - Wikipedia', 'Although still widely popular, there has been a gradual decline in use of Java in recent years.'],
 ];
 
+// A question shares few of its words with a page that answers it: "which",
+// "city", "year" and "municipality" are question words, not page words. These
+// are the pages main returned on CI (run 46980122270) for two referee
+// questions; main found each answer in a snippet here.
+const YASIR_NAQVI: Row[] = [
+  ['https://reference.org/facts/Yasir_Naqvi/fCeluNEV', 'Yasir Naqvi - Reference.org', 'Naqvi was born and raised in Karachi, Pakistan and immigrated to Canada with his family after his father was jailed for nine months …Read more'],
+  ['https://fr.wikipedia.org/wiki/Yasir_Naqvi', 'Yasir Naqvi — Wikipédia', 'Yasir Naqvi ... Yasir Abbas Naqvi, né le 25 janvier 1973 à Karachi au Pakistan, est un avocat et homme politique canadien.'],
+  ['https://en.wikipedia.org/wiki/Yasir_Naqvi', 'Yasir Naqvi - Wikipedia', ''],
+  ['https://canmps.com/ontario/yasir-naqvi/', 'Yasir Naqvi, MP for Ottawa Centre – canmps.com', 'Yasir Abbas Naqvi MP, born on January 25, 1973, is a Canadian politician known for his significant contributions to public service. He …Read more'],
+  ['https://kids.kiddle.co/Yasir_Naqvi', 'Yasir Naqvi Facts for Kids', 'Yasir Abbas Naqvi (born 25 January 1973) is a Canadian politician. He is currently a Member of Parliament (MP) for Ottawa Centre. …Read more'],
+];
+
+const MOTAVITA: Row[] = [
+  ['https://www.wikidata.org/wiki/Q1577790', 'Motavita - Wikidata', 'Motavita (Q1577790) Municipality and town in Boyacá Department, Colombia edit In more languages Configure'],
+  ['https://commons.wikimedia.org/wiki/Category:Motavita', 'Category:Motavita - Wikimedia Commons', 'English: Motavita is a municipality in the Boyacá Department, Colombia. Español: Motavita es un municipio colombiano del …Read more'],
+  ['https://reference.org/facts/Motavita/AAk3ge9b', 'Motavita - Reference.org', 'Conquistador Hernán Pérez de Quesada, brother of Gonzalo Jiménez de Quesada, reached Motavita in 1540. 4 In 1776 the first …Read more'],
+  ['https://elliberal.com.co/municipios/motavita', 'Motavita, Boyacá: datos del municipio | El Liberal', 'Motavita (Boyacá): 8.067 habitantes, 2.690 m de altitud, fundado en 1816. Educación (MEN), desempeño municipal (DNP), …Read more'],
+  ['https://alchetron.com/Motavita', 'Motavita - Alchetron, The Free Social Encyclopedia', 'Apr 25, 2026 · Modern Motavita was founded on December 23, 1816 and its first mayor was Marino Monrroy.'],
+];
+
+// Main's pages for the off-topic query "java 17 vs 21 virtual threads" on CI
+// (run 46980136763): download and tutorial pages. Two of them share two query
+// words ("java" and a date's "17" or "21"), and none reaches 0.4.
+const JAVA_17_21_JUNK: Row[] = [
+  ['https://www.java.com/en/download/', 'Download Java', 'Nov 17, 2026 · This download is for end users who need Java for running applications on desktops or laptops. Java 8 integrates with …'],
+  ['https://www.java.com/', 'Java | Oracle', 'Oracle Java is the #1 programming language and development platform. It reduces costs, shortens development timeframes, drives …'],
+  ['https://www.java.com/en/download/windows_manual.jsp', 'Download Java', 'This download is for end users who need Java for running applications on desktops or laptops. Java 8 integrates with your operating …'],
+  ['https://www.java.com/en/download/help/download_options.html', 'How do I install Java ?', 'The installation of Java (also known as the Java Runtime Environment or JRE) is a simple process on Windows, Mac, Linux or …'],
+  ['https://www.geeksforgeeks.org/java/java/', 'Java Tutorial - GeeksforGeeks', 'Nov 21, 2026 · Java is a high-level, object-oriented programming language used to develop web, mobile, desktop, and enterprise …'],
+];
+
 beforeEach(() => {
   getRerankProvider.mockClear();
   _resetBreakersForTest();
@@ -122,5 +153,58 @@ describe('default search on a collapsed pool (one engine answering, no model)', 
     expect(urls).not.toContain('https://www.name.com/');
     expect(urls).not.toContain('https://poki.com/');
     expect(urls.length).toBe(REBASE_ONTO.length);
+  });
+
+  it('MUST-NOT-FIRE: keeps the page that answers "In which city and country was Yasir Naqvi born?" and both encyclopedia pages', async () => {
+    // The answer page shares 3 of the question's 8 words (0.38), the
+    // encyclopedia pages 2 of 8 (0.25).
+    const data = await search('In which city and country was Yasir Naqvi, a Canadian politician, born?', YASIR_NAQVI);
+    const urls = data.results.map((r) => r.url);
+    expect(urls).toContain('https://reference.org/facts/Yasir_Naqvi/fCeluNEV');
+    expect(urls).toContain('https://en.wikipedia.org/wiki/Yasir_Naqvi');
+    expect(urls).toContain('https://fr.wikipedia.org/wiki/Yasir_Naqvi');
+    expect(urls.length).toBe(YASIR_NAQVI.length);
+    expect(data.results.some((r) => r.snippet.includes('Karachi, Pakistan'))).toBe(true);
+  });
+
+  it('MUST-NOT-FIRE: keeps both pages that say when Motavita was founded', async () => {
+    // Each shares 2 of the question's 7 words (0.29).
+    const data = await search('In which year was the municipality of Motavita, Boyacá, Colombia, founded?', MOTAVITA);
+    const urls = data.results.map((r) => r.url);
+    expect(urls).toContain('https://elliberal.com.co/municipios/motavita');
+    expect(urls).toContain('https://alchetron.com/Motavita');
+    expect(urls).toContain('https://www.wikidata.org/wiki/Q1577790');
+    expect(urls).toContain('https://commons.wikimedia.org/wiki/Category:Motavita');
+  });
+
+  it('still drops a page that shares one word with the question beside pages that answer it', async () => {
+    const year: Row = ['https://en.wikipedia.org/wiki/Year', 'Year - Wikipedia', 'A year is a unit of time based on how long it takes the Earth to orbit the Sun.'];
+    const data = await search('In which year was the municipality of Motavita, Boyacá, Colombia, founded?', [year, ...MOTAVITA]);
+    expect(data.results.map((r) => r.url)).not.toContain('https://en.wikipedia.org/wiki/Year');
+    expect(data.results.map((r) => r.url)).toContain('https://alchetron.com/Motavita');
+  });
+
+  it('still empties a pool where no page reaches 0.4, even when pages share two words (java 17 vs 21 junk)', async () => {
+    const data = await search('java 17 vs 21 virtual threads', JAVA_17_21_JUNK);
+    expect(data.results).toEqual([]);
+    expect(data.engine_pool?.reasons).toContain('no_lexical_match');
+  });
+
+  it('drops a page without the error code when another page carries it', async () => {
+    const fix: Row = ['https://stackoverflow.com/questions/65384754/error-err-module-not-found-cannot-find-module', 'Error [ERR_MODULE_NOT_FOUND]: Cannot find module', 'Node throws ERR_MODULE_NOT_FOUND when an ES module import names a package or file it cannot resolve.'];
+    const miss: Row = ['https://www.npmjs.com/package/node-import', 'node-import package', 'Import a node package from any folder.'];
+    const data = await search('ERR_MODULE_NOT_FOUND node import package', [miss, fix]);
+    const urls = data.results.map((r) => r.url);
+    expect(urls).toContain(fix[0]);
+    expect(urls).not.toContain(miss[0]);
+  });
+
+  it('MUST-NOT-FIRE: keeps matching pages when no page carries the error code', async () => {
+    const pages: Row[] = [
+      ['https://nodejs.org/api/esm.html', 'Modules: ECMAScript modules | Node.js', 'How node resolves an import of a package in an ES module.'],
+      ['https://www.npmjs.com/package/node-import', 'node-import package', 'Import a node package from any folder.'],
+    ];
+    const data = await search('ERR_MODULE_NOT_FOUND node import package', pages);
+    expect(data.results.map((r) => r.url).sort()).toEqual(pages.map(([url]) => url).sort());
   });
 });
