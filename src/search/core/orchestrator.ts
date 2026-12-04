@@ -796,12 +796,14 @@ export async function runV1Search(
     };
   }
 
-  // Every direct engine in every wave refused: it failed, was resting, was
-  // paced out or had its set dropped as off-topic. An engine that answered
-  // (even with nothing) or only missed the soft deadline is healthy, and the
-  // lane stays shut. The lane's set goes through the same off-topic check.
+  // Every direct engine refused: it failed, was resting or had its set dropped
+  // as off-topic. An engine that answered (even with nothing), only missed the
+  // soft deadline or was paced out is healthy, and the lane stays shut: pacing
+  // is shared by every search in a process, so a burst paces every engine out.
+  // The lane's set goes through the same off-topic check.
   const usedLastResort =
-    lastResortEntries.length > 0 && !allOutcomes.some((o) => o.ok || o.timedOut === true);
+    lastResortEntries.length > 0 &&
+    !allOutcomes.some((o) => o.ok || o.timedOut === true || o.paced === true);
   if (usedLastResort) {
     log.info('no engine gave a usable set, running the last-resort lane', {
       vertical,
