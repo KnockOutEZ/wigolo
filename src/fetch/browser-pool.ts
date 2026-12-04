@@ -4,7 +4,8 @@ import { getConfig } from '../config.js';
 import { createLogger } from '../logger.js';
 import { BrowserSelector, type SelectionStrategy } from './browser-selector.js';
 import { executeActions } from './action-executor.js';
-import { abortRejection } from '../util/abort.js';
+import { abortRejection, anySignal } from '../util/abort.js';
+import { isShuttingDown, shutdownSignal, throwIfShuttingDown } from '../util/shutdown.js';
 import { settlePage, toCompleteness } from './settle.js';
 import { DOM_VERDICT_SOURCE, type DomVerdict } from './hydration-probe.js';
 import type { ContentCompleteness } from '../types.js';
@@ -376,6 +377,7 @@ export class MultiBrowserPool {
   private launchBrowser(type: BrowserType): Promise<Browser> {
     const typePool = this.pools.get(type)!;
     if (typePool.browser) return Promise.resolve(typePool.browser);
+    if (isShuttingDown()) return Promise.reject(shutdownSignal().reason);
     if (this.shutdownCalled) return Promise.reject(new Error('browser pool is shut down'));
     typePool.launching ??= this.startBrowser(type, typePool).finally(() => {
       typePool.launching = null;
@@ -592,10 +594,14 @@ export class MultiBrowserPool {
      * point there is nothing left to fall back to.
      */
     const launchWithFallback = async (opts: Record<string, unknown>): Promise<Browser> => {
+      // Every launch here, fallbacks included, bypasses launchBrowser's check;
+      // a stop that began during an earlier attempt starts no further browser.
+      throwIfShuttingDown();
       if (!usingHardened) return standard.launch(opts);
       try {
         return await hardened.launch(opts);
       } catch (err) {
+        throwIfShuttingDown();
         this.resolvedStealthDriver = 'standard';
         log.warn('hardened stealth driver could not launch, using the standard browser driver', {
           type,
@@ -688,6 +694,20 @@ export class MultiBrowserPool {
   }
 
   async fetchWithBrowser(url: string, options: BrowserFetchOptions = {}): Promise<RawFetchResult> {
+    // No browser of any kind (pooled, dedicated stealth, raw-CDP) starts once
+    // the pool is closed. A server shutdown cancels a browser fetch, in flight
+    // or new, through the same signal check as the caller's own deadline.
+    throwIfShuttingDown();
+    if (this.shutdownCalled) throw new Error('browser pool is shut down');
+    const scope = anySignal(options.signal ? [options.signal, shutdownSignal()] : [shutdownSignal()]);
+    try {
+      return await this.fetchWithBrowserNow(url, { ...options, signal: scope.signal });
+    } finally {
+      scope.cleanup();
+    }
+  }
+
+  private async fetchWithBrowserNow(url: string, options: BrowserFetchOptions): Promise<RawFetchResult> {
     // Bail out immediately if the caller's budget is already exhausted.
     if (options.signal?.aborted) throw options.signal.reason;
 
@@ -1027,6 +1047,10 @@ export class MultiBrowserPool {
           }
         }
       }
+      // The signal may have fired while the page was opening, before its
+      // listener above existed. Checked outside the try below, which would take
+      // a caller's TimeoutError for a navigation timeout.
+      if (options.signal?.aborted) throw options.signal.reason;
       try {
         // Race the navigation against the caller's abort signal so the fetch
         // rejects promptly instead of waiting for the full nav timeout.

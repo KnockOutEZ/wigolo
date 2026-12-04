@@ -1,9 +1,13 @@
 import { createLogger } from '../logger.js';
+import { beginShutdown, settleInFlight } from './shutdown.js';
 
 const log = createLogger('cli');
 
 /** Long enough for the subsystem shutdown (search engine stop, browser close) to finish. */
 export const SHUTDOWN_GRACE_MS = 10_000;
+
+/** Longest wait for cancelled tool calls to settle; leaves the rest of the grace to the release. */
+const IN_FLIGHT_SETTLE_MS = 5_000;
 
 let nativeSessionCreated = false;
 
@@ -24,6 +28,11 @@ export function _resetNativeSessionForTest(): void {
 
 /**
  * Signal handler for a long-running server.
+ *
+ * First it stops new tool calls and cancels the ones in flight (see
+ * `shutdown.ts`). With a native session it then waits, at most
+ * `IN_FLIGHT_SETTLE_MS` or half the grace, for those calls to settle, so none
+ * is still sending requests when `release` closes the database.
  *
  * `release` frees the server's handles. Then:
  * - no native session was ever created: exit at once. That is safe, and work
@@ -52,6 +61,11 @@ export function createDrainShutdown(
       process.exit(process.exitCode ?? 0);
     }, graceMs).unref();
     try {
+      beginShutdown();
+      if (nativeSessionCreated) {
+        const running = await settleInFlight(Math.min(IN_FLIGHT_SETTLE_MS, graceMs / 2));
+        if (running > 0) log.warn('tool calls still running at shutdown', { count: running });
+      }
       await release();
     } catch (err) {
       process.exitCode = 1;

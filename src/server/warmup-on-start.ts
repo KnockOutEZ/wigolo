@@ -5,6 +5,8 @@ import { createLogger } from '../logger.js';
 import { getEmbeddingService } from '../embedding/embed.js';
 import { getConfig } from '../config.js';
 import { shouldProxyHop } from '../fetch/proxy-dispatcher.js';
+import { anySignal } from '../util/abort.js';
+import { isShuttingDown, shutdownSignal } from '../util/shutdown.js';
 
 const log = createLogger('server');
 
@@ -79,7 +81,7 @@ function trackedConnector(sockets: Set<Socket>): buildConnector.connector {
  * and a direct connection would bypass the proxy.
  */
 export function warmEngines(origins: readonly string[] = ENGINE_WARM_ORIGINS): void {
-  if (!isEngineWarmEnabled()) return;
+  if (!isEngineWarmEnabled() || isShuttingDown()) return;
   const direct = origins.filter((origin) => !shouldProxyHop(origin));
   if (direct.length === 0) return;
   const start = Date.now();
@@ -95,9 +97,11 @@ export function warmEngines(origins: readonly string[] = ENGINE_WARM_ORIGINS): v
   };
   engineWarmStops.add(stop);
   const warm: Promise<void> = Promise.allSettled(
-    direct.map((origin) =>
-      fetch(origin, {
-        signal: AbortSignal.timeout(ENGINE_WARM_TIMEOUT_MS),
+    direct.map((origin) => {
+      // A server stop ends the request: an open one holds the event loop.
+      const scope = anySignal([AbortSignal.timeout(ENGINE_WARM_TIMEOUT_MS), shutdownSignal()]);
+      return fetch(origin, {
+        signal: scope.signal,
         // A redirect is not followed: its target could be one the proxy should carry.
         redirect: 'manual',
         // undici's extension to RequestInit; the DOM typings do not declare it.
@@ -107,8 +111,9 @@ export function warmEngines(origins: readonly string[] = ENGINE_WARM_ORIGINS): v
           void r.body?.cancel().catch(() => {});
           return true;
         })
-        .catch(() => false),
-    ),
+        .catch(() => false)
+        .finally(scope.cleanup);
+    }),
   )
     .then((settled) => {
       const ok = settled.filter((s) => s.status === 'fulfilled' && s.value).length;

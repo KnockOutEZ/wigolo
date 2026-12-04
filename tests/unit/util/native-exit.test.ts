@@ -4,6 +4,12 @@ import {
   markNativeSessionCreated,
   _resetNativeSessionForTest,
 } from '../../../src/util/native-exit.js';
+import {
+  isShuttingDown,
+  shutdownSignal,
+  trackInFlight,
+  _resetShutdownForTest,
+} from '../../../src/util/shutdown.js';
 
 // The servers stop on SIGINT/SIGTERM through this handler. Once a native
 // inference session exists, forcing the process out with process.exit() ends in
@@ -19,6 +25,7 @@ describe('createDrainShutdown', () => {
     exitSpy = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
     process.exitCode = undefined;
     _resetNativeSessionForTest();
+    _resetShutdownForTest();
   });
 
   afterEach(() => {
@@ -26,6 +33,7 @@ describe('createDrainShutdown', () => {
     exitSpy.mockRestore();
     process.exitCode = savedExitCode;
     _resetNativeSessionForTest();
+    _resetShutdownForTest();
   });
 
   describe('after a native session was created', () => {
@@ -97,6 +105,74 @@ describe('createDrainShutdown', () => {
     await Promise.all([shutdown(), shutdown()]);
 
     expect(release).toHaveBeenCalledTimes(1);
+  });
+});
+
+// A long call (crawl, research, a slow fetch) still running at stop time must
+// not keep sending requests while the release closes the database under it,
+// and must not hold the drain open until the forced exit, which aborts.
+describe('createDrainShutdown with tool calls in flight', () => {
+  let exitSpy: ReturnType<typeof vi.spyOn>;
+  const savedExitCode = process.exitCode;
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    exitSpy = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
+    _resetNativeSessionForTest();
+    _resetShutdownForTest();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    exitSpy.mockRestore();
+    process.exitCode = savedExitCode;
+    _resetNativeSessionForTest();
+    _resetShutdownForTest();
+  });
+
+  /** A call that runs until the shutdown signal cancels it. */
+  function cancellableCall(order: string[]): Promise<void> {
+    return trackInFlight(new Promise<void>((resolve) => {
+      shutdownSignal().addEventListener('abort', () => {
+        order.push('call cancelled');
+        resolve();
+      }, { once: true });
+    }));
+  }
+
+  it('cancels the calls in flight and lets them settle before the release closes anything', async () => {
+    markNativeSessionCreated();
+    const order: string[] = [];
+    void cancellableCall(order);
+
+    await createDrainShutdown(async () => { order.push('release'); }, 10_000)();
+
+    expect(order).toEqual(['call cancelled', 'release']);
+    expect(isShuttingDown()).toBe(true);
+  });
+
+  it('stops waiting for a call that ignores the cancel, well inside the grace period', async () => {
+    markNativeSessionCreated();
+    void trackInFlight(new Promise<void>(() => {}));
+    const release = vi.fn().mockResolvedValue(undefined);
+
+    void createDrainShutdown(release, 10_000)();
+    await vi.advanceTimersByTimeAsync(4_999);
+    expect(release).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(release).toHaveBeenCalledTimes(1);
+    expect(exitSpy).not.toHaveBeenCalled();
+  });
+
+  it('without a native session, cancels the calls but exits at once rather than wait on them', async () => {
+    void trackInFlight(new Promise<void>(() => {}));
+    const order: string[] = [];
+    exitSpy.mockImplementation(((code?: number) => { order.push(`exit:${code}`); }) as never);
+
+    await createDrainShutdown(async () => { order.push('release'); }, 10_000)();
+
+    expect(isShuttingDown()).toBe(true);
+    expect(order).toEqual(['release', 'exit:0']);
   });
 });
 

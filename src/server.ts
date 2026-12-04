@@ -8,7 +8,12 @@ import {
   CallToolRequestSchema,
   ListResourcesRequestSchema,
   ReadResourceRequestSchema,
+  type CallToolRequest,
+  type CallToolResult,
+  type ServerNotification,
+  type ServerRequest,
 } from '@modelcontextprotocol/sdk/types.js';
+import type { RequestHandlerExtra } from '@modelcontextprotocol/sdk/shared/protocol.js';
 import { SmartRouter, type HttpClient } from './fetch/router.js';
 import { MultiBrowserPool } from './fetch/browser-pool.js';
 import { closeDaemonBrowser } from './fetch/playwright-tier.js';
@@ -64,6 +69,7 @@ import { PluginRegistry } from './plugins/registry.js';
 import { setPluginSearchEngines } from './search/core/plugin-engines.js';
 import { registerExtractor } from './extraction/pipeline.js';
 import { createDrainShutdown } from './util/native-exit.js';
+import { isShuttingDown, trackInFlight } from './util/shutdown.js';
 import type { FetchInput, SearchInput, SearchEngine, CrawlInput, CacheInput, ExtractInput, FindSimilarInput, ResearchInput, AgentInput, ProgressCallback, WatchJobInput } from './types.js';
 
 const log = createLogger('server');
@@ -473,7 +479,22 @@ export function createMcpServer(subsystems: Subsystems): Server {
     ],
   }));
 
-  server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
+  // A stop in progress refuses new calls; calls already running are tracked so
+  // the shutdown can wait for them to settle before closing the database.
+  server.setRequestHandler(CallToolRequestSchema, (request, extra) => {
+    if (isShuttingDown()) {
+      return {
+        content: [{ type: 'text', text: JSON.stringify({ error: 'server is shutting down' }) }],
+        isError: true,
+      };
+    }
+    return trackInFlight(callTool(request, extra));
+  });
+
+  async function callTool(
+    request: CallToolRequest,
+    extra: RequestHandlerExtra<ServerRequest, ServerNotification>,
+  ): Promise<CallToolResult> {
     const { name, arguments: args } = request.params;
 
     // Lazy-execution hook for the `watch` tool. Every non-watch tool call
@@ -646,7 +667,7 @@ export function createMcpServer(subsystems: Subsystems): Server {
       content: [{ type: 'text', text: `Unknown tool: ${name}` }],
       isError: true,
     };
-  });
+  }
 
   return server;
 }
