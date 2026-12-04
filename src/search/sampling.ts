@@ -1,4 +1,5 @@
 import { createLogger } from '../logger.js';
+import { anySignal } from '../util/abort.js';
 import { shutdownSignal } from '../util/shutdown.js';
 
 const log = createLogger('search');
@@ -49,8 +50,17 @@ export async function requestSampling(
     maxTokens,
   });
 
-  // A server stop cancels the request to the client's model.
-  const response = await server.createMessage({ messages, maxTokens }, { signal: shutdownSignal() });
+  // A server stop cancels the request to the client's model. The SDK adds an
+  // abort listener to the signal it is given and never removes it, so it gets
+  // a per-request signal; detaching that from the shutdown signal when the
+  // request settles keeps finished requests from piling up listeners there.
+  const scope = anySignal([shutdownSignal()]);
+  let response: SamplingResponse;
+  try {
+    response = await server.createMessage({ messages, maxTokens }, { signal: scope.signal });
+  } finally {
+    scope.cleanup();
+  }
 
   log.debug('sampling response received', {
     model: response?.model,

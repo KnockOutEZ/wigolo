@@ -160,7 +160,10 @@ describe('model requests at server stop', () => {
     beginShutdown();
     const out = await pending;
     expect(Date.now() - started).toBeLessThan(2000);
-    expect(out.ok && out.data.fallback_level).not.toBe(1);
+    // The search still answers: the stop drops the model step, not the reply.
+    expect(out.ok).toBe(true);
+    if (!out.ok) return;
+    expect(out.data.fallback_level).not.toBe(1);
     await vi.waitFor(() => expect(model.closed).toBe(1));
   });
 });

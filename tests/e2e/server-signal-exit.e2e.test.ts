@@ -269,6 +269,13 @@ async function crawlAndStop(dataDir: string): Promise<CrawlStopResult> {
         const stamp = /STOPPING (\d+)/.exec(stderr);
         const stoppingAt = stamp ? Number(stamp[1]) : 0;
         const after = (times: number[]) => (stoppingAt ? times.filter((t) => t > stoppingAt + CANCEL_MARGIN_MS).length : -1);
+        // Answered means a result: an error reply (isError, or a JSON-RPC error) is not an answer.
+        let crawlAnswered = false;
+        for (const line of stdout.split('\n')) {
+          if (!line.trim()) continue;
+          const msg = JSON.parse(line) as { id?: number; result?: { isError?: boolean } };
+          if (msg.id === 2) crawlAnswered = !!msg.result && msg.result.isError !== true;
+        }
         resolve({
           code,
           signal,
@@ -279,7 +286,7 @@ async function crawlAndStop(dataDir: string): Promise<CrawlStopResult> {
           pagesServed: site.hits.length,
           requestsAfterStop: after(site.hits),
           answeredAfterStop: after(site.answers),
-          crawlAnswered: /"id":2\b/.test(stdout),
+          crawlAnswered,
           timeline: JSON.stringify({
             signalledAt,
             stoppingAt,
