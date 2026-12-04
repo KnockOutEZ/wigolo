@@ -34,6 +34,20 @@ import {
 } from '../../../src/server/warmup-on-start.js';
 import { getEventListeners } from 'node:events';
 import { beginShutdown, shutdownSignal, _resetShutdownForTest } from '../../../src/util/shutdown.js';
+import { _setTlsBackendForTests } from '../../../src/fetch/tls-tier.js';
+import { _resetEngineTransports } from '../../../src/fetch/tls-session.js';
+import { _resetBingSessionForTests } from '../../../src/search/engines/bing.js';
+import { DuckDuckGoEngine, _resetDuckDuckGoSessionForTests } from '../../../src/search/engines/duckduckgo.js';
+import { makeFakeBackend } from '../../helpers/fake-tls-session.js';
+
+// Hosts of the engines that search through an engine session (bing.ts, duckduckgo.ts).
+const SESSION_ENGINE_HOST = /(^|\.)(bing\.com|duckduckgo\.com)$/;
+
+async function resetEngineSessions(): Promise<void> {
+  await Promise.all([_resetBingSessionForTests(), _resetDuckDuckGoSessionForTests()]);
+  _setTlsBackendForTests(null);
+  _resetEngineTransports();
+}
 
 describe('maybeEagerWarmup', () => {
   const originalEnv = process.env.WIGOLO_EAGER_WARMUP;
@@ -158,16 +172,20 @@ describe('maybeEagerWarmup', () => {
 describe('warmEngines', () => {
   const originalEnv = process.env.WIGOLO_WARM_ENGINES;
   let fetchSpy: ReturnType<typeof vi.spyOn>;
+  let fake: ReturnType<typeof makeFakeBackend>;
 
   beforeEach(() => {
     fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
       new Response('', { status: 200 }),
     );
+    fake = makeFakeBackend();
+    _setTlsBackendForTests(fake.backend);
   });
 
   afterEach(async () => {
     const p = _getEngineWarmPendingForTest();
     if (p) await p;
+    await resetEngineSessions();
     fetchSpy.mockRestore();
     if (originalEnv === undefined) delete process.env.WIGOLO_WARM_ENGINES;
     else process.env.WIGOLO_WARM_ENGINES = originalEnv;
@@ -178,7 +196,7 @@ describe('warmEngines', () => {
     expect(isEngineWarmEnabled()).toBe(true);
   });
 
-  it('warms every default engine origin, non-blocking', async () => {
+  it('warms every default engine, non-blocking', async () => {
     delete process.env.WIGOLO_WARM_ENGINES;
     const before = Date.now();
     warmEngines();
@@ -187,16 +205,103 @@ describe('warmEngines', () => {
     expect(pending).not.toBeNull();
     await pending;
 
-    const origins = fetchSpy.mock.calls.map((c) => String(c[0]));
-    expect(origins).toEqual(
-      expect.arrayContaining([
-        'https://www.bing.com',
-        'https://lite.duckduckgo.com',
-        'https://en.wikipedia.org',
-      ]),
+    const plain = fetchSpy.mock.calls.map((c) => String(c[0]));
+    const viaSession = fake.calls.map((c) => c.url);
+    expect(plain).toEqual(['https://en.wikipedia.org']);
+    expect(viaSession).toEqual(
+      expect.arrayContaining(['https://www.bing.com/', 'https://lite.duckduckgo.com/lite/']),
     );
     // Opt-in engines run only when named, so a server start never contacts them.
-    expect(origins.some((o) => /mojeek|marginalia|mwmbl/.test(o))).toBe(false);
+    expect([...plain, ...viaSession].some((o) => /mojeek|marginalia|mwmbl/.test(o))).toBe(false);
+  });
+
+  it('server start sends no plain request to an engine that uses a session', async () => {
+    // WHY: Bing and DuckDuckGo search only through their engine session, with a
+    // fixed browser profile. A plain request at start warmed a connection no
+    // search used and showed those engines the runtime's own fingerprint,
+    // the identity they judge badly.
+    delete process.env.WIGOLO_WARM_ENGINES;
+    warmEngines();
+    await _getEngineWarmPendingForTest();
+
+    const plainHosts = fetchSpy.mock.calls.map((c) => new URL(String(c[0])).hostname);
+    expect(plainHosts.filter((h) => SESSION_ENGINE_HOST.test(h))).toEqual([]);
+  });
+
+  it('with the impersonation tier missing, sends no plain request to a session engine', async () => {
+    // WHY: a search falls back to a plain request when the tier cannot load,
+    // but a warm-up has no query to save; it must not stand in for the session.
+    delete process.env.WIGOLO_WARM_ENGINES;
+    _setTlsBackendForTests({ fetch: vi.fn() });
+    warmEngines();
+    await _getEngineWarmPendingForTest();
+
+    const plainHosts = fetchSpy.mock.calls.map((c) => new URL(String(c[0])).hostname);
+    expect(plainHosts.filter((h) => SESSION_ENGINE_HOST.test(h))).toEqual([]);
+  });
+
+  it('the first search reuses the session the warm-up made', async () => {
+    // WHY: the point of warming at start is that the first search skips the
+    // session's own warm-up visit; a warm-up on a session no search uses gains nothing.
+    delete process.env.WIGOLO_WARM_ENGINES;
+    warmEngines();
+    await _getEngineWarmPendingForTest();
+    const ddgCalls = () => fake.calls.filter((c) => c.url.includes('duckduckgo.com'));
+    expect(ddgCalls().map((c) => c.method)).toEqual(['GET']);
+
+    await new DuckDuckGoEngine().search('rust borrow checker').catch(() => []);
+
+    const calls = ddgCalls();
+    expect(calls.map((c) => c.method)).toEqual(['GET', 'POST']);
+    expect(calls[1].sessionNo).toBe(calls[0].sessionNo);
+  });
+
+  it('a server stop ends a session warm-up visit in flight', async () => {
+    // WHY: once a model has loaded the server stops by letting the event loop
+    // drain, and an open session request holds it until its own timeout.
+    delete process.env.WIGOLO_WARM_ENGINES;
+    const signals: AbortSignal[] = [];
+    _setTlsBackendForTests({
+      fetch: vi.fn(),
+      createSession: async () => ({
+        fetch: (_url: string, init?: { signal?: AbortSignal }) => new Promise((_resolve, reject) => {
+          const signal = init!.signal!;
+          signals.push(signal);
+          signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+        }),
+        close: async () => {},
+      }),
+    });
+    try {
+      warmEngines();
+      await vi.waitFor(() => expect(signals).toHaveLength(2));
+      expect(signals.some((s) => s.aborted)).toBe(false);
+      beginShutdown();
+      expect(signals.every((s) => s.aborted)).toBe(true);
+      await expect(_getEngineWarmPendingForTest()).resolves.toBeUndefined();
+    } finally {
+      _resetShutdownForTest();
+    }
+  });
+
+  it('makes no session warm-up visit to an engine a configured proxy would carry', async () => {
+    // WHY: an engine session connects directly; behind a proxy every engine
+    // request goes out through it as a plain request instead.
+    delete process.env.WIGOLO_WARM_ENGINES;
+    vi.stubEnv('HTTPS_PROXY', 'http://127.0.0.1:9');
+    vi.stubEnv('NO_PROXY', '');
+    vi.stubEnv('no_proxy', '');
+    resetConfig();
+    expect(installProxyDispatcher()).not.toBeNull();
+    try {
+      warmEngines();
+      await _getEngineWarmPendingForTest();
+      expect(fake.createSession).not.toHaveBeenCalled();
+    } finally {
+      resetProxyDispatcher();
+      vi.unstubAllEnvs();
+      resetConfig();
+    }
   });
 
   it('is a no-op when WIGOLO_WARM_ENGINES=0', async () => {
@@ -228,7 +333,7 @@ describe('warmEngines', () => {
     }));
     try {
       warmEngines();
-      expect(signals).toHaveLength(3);
+      expect(signals).toHaveLength(1);
       expect(signals.some((s) => s.aborted)).toBe(false);
       beginShutdown();
       expect(signals.every((s) => s.aborted)).toBe(true);
@@ -244,7 +349,7 @@ describe('warmEngines', () => {
     delete process.env.WIGOLO_WARM_ENGINES;
     const before = getEventListeners(shutdownSignal(), 'abort').length;
     warmEngines();
-    expect(getEventListeners(shutdownSignal(), 'abort').length).toBe(before + 3);
+    expect(getEventListeners(shutdownSignal(), 'abort').length).toBe(before + 3); // one per warm-up: two engine sessions, one origin
     await _getEngineWarmPendingForTest();
     expect(getEventListeners(shutdownSignal(), 'abort').length).toBe(before);
   });
@@ -255,6 +360,7 @@ describe('warmEngines', () => {
     try {
       warmEngines();
       expect(fetchSpy).not.toHaveBeenCalled();
+      expect(fake.createSession).not.toHaveBeenCalled();
     } finally {
       _resetShutdownForTest();
     }
@@ -329,7 +435,7 @@ describe('warmEngines connections and server stop', () => {
     // A pending connect cannot be aborted through the request signal, and it
     // held that drain open until its 10 s connect timeout, the full shutdown
     // grace, whenever an engine host was slow to answer.
-    warmEngines([stall.origin]);
+    warmEngines([stall.origin], []);
     const socket = await stall.nextConnection();
     const t0 = Date.now();
 
@@ -344,7 +450,7 @@ describe('warmEngines connections and server stop', () => {
   it('a stop right after the start settles the warm-up and leaves no connection', async () => {
     // WHY: the connect starts inside the fetch call. Cut there, it must not
     // reach the host, and its request must still settle rather than hang.
-    warmEngines([stall.origin]);
+    warmEngines([stall.origin], []);
     stopEngineWarm();
     await _getEngineWarmPendingForTest();
     await new Promise((r) => setTimeout(r, 200));
@@ -355,7 +461,7 @@ describe('warmEngines connections and server stop', () => {
   it('a warm-up that times out closes its own pending connect', async () => {
     // WHY: the request timeout rejects the fetch but leaves the connect
     // running. Left alone it would still hold a later stop open.
-    warmEngines([stall.origin]);
+    warmEngines([stall.origin], []);
     const socket = await stall.nextConnection();
     const pending = _getEngineWarmPendingForTest();
 
@@ -378,7 +484,7 @@ describe('warmEngines connections and server stop', () => {
       });
       server.listen(0, () => {
         const addr = server.address();
-        warmEngines([`https://localhost:${typeof addr === 'object' && addr ? addr.port : 0}`]);
+        warmEngines([`https://localhost:${typeof addr === 'object' && addr ? addr.port : 0}`], []);
       });
     });
 
@@ -398,7 +504,7 @@ describe('warmEngines connections and server stop', () => {
     await new Promise<void>((r) => redirector.listen(0, '127.0.0.1', () => r()));
     try {
       const addr = redirector.address();
-      warmEngines([`http://127.0.0.1:${typeof addr === 'object' && addr ? addr.port : 0}/`]);
+      warmEngines([`http://127.0.0.1:${typeof addr === 'object' && addr ? addr.port : 0}/`], []);
       await _getEngineWarmPendingForTest();
       await new Promise((r) => setTimeout(r, 200));
 
@@ -420,7 +526,7 @@ describe('warmEngines connections and server stop', () => {
     resetConfig();
     expect(installProxyDispatcher()).not.toBeNull();
 
-    warmEngines([stall.origin]);
+    warmEngines([stall.origin], []);
     await new Promise((r) => setTimeout(r, 200));
 
     expect(_getEngineWarmPendingForTest()).toBeNull();

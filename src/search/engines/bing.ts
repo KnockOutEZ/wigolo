@@ -27,6 +27,11 @@ export function _resetBingSessionForTests(): Promise<void> {
   return bingSession.discard();
 }
 
+/** Ready the Bing session at server start; see EngineSession.warm(). */
+export function warmBingSession(): Promise<boolean> {
+  return bingSession.warm();
+}
+
 export function decodeBingTrackerUrl(href: string): string {
   let u: URL;
   try { u = new URL(href); } catch { return href; }

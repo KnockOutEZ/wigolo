@@ -16,6 +16,7 @@
 import { getConfig } from '../config.js';
 import { createLogger } from '../logger.js';
 import { anySignal } from '../util/abort.js';
+import { shutdownSignal } from '../util/shutdown.js';
 import { shouldProxyHop } from './proxy-dispatcher.js';
 import { readCapped, type CappableResponse } from './read-capped.js';
 import { TlsTierUnavailableError, headersToRecord, loadBackend, type WreqSession } from './tls-tier.js';
@@ -237,6 +238,23 @@ export class EngineSession {
     }
   }
 
+  /**
+   * Mint the session and make its warm-up visit now, so the first request
+   * finds it ready. Sends nothing when the tier is unavailable or a proxy would
+   * carry the engine: the requests then go out plain, with no session to warm.
+   * Never throws; true when a session is ready.
+   */
+  async warm(): Promise<boolean> {
+    const { warmupUrl } = this.opts;
+    if (!warmupUrl || shouldProxyHop(warmupUrl)) return false;
+    try {
+      await this.current(shutdownSignal());
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   /** Drop the current session; the next request mints and warms a new one. */
   async discard(): Promise<void> {
     const live = this.live;
@@ -286,7 +304,16 @@ export class EngineSession {
    *  not the deadline of whichever caller happened to start it. Each caller
    *  still stops waiting at its own signal (see fetch()). */
   private async mint(): Promise<LiveSession> {
-    const signal = AbortSignal.timeout(getConfig().fetchTimeoutMs);
+    // A server stop ends the warm-up visit: an open request holds the event loop.
+    const scope = anySignal([AbortSignal.timeout(getConfig().fetchTimeoutMs), shutdownSignal()]);
+    try {
+      return await this.mintWithin(scope.signal);
+    } finally {
+      scope.cleanup();
+    }
+  }
+
+  private async mintWithin(signal: AbortSignal): Promise<LiveSession> {
     const backend = await loadBackend();
     if (!backend.createSession) {
       throw new TlsTierUnavailableError(new Error('wreq-js: no createSession export'));
