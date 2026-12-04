@@ -13,6 +13,8 @@ import { defaultConnectTransport, proxyArgFor, type CdpTransport } from '../../f
 import { EngineChallengeError, wrapWithRetryAndBreaker } from '../core/engine-base.js';
 import { BingEngine, bingSearchUrl } from './bing.js';
 import { isCaptchaHtml } from './challenge-page.js';
+import { anySignal } from '../../util/abort.js';
+import { delayUnlessShutdown, shutdownSignal, throwIfShuttingDown } from '../../util/shutdown.js';
 
 const log = createLogger('search');
 
@@ -80,15 +82,28 @@ const defaultDeps: BrowserLaneDeps = {
 
 const NOT_INSTALLED = 'browser lane: no installed Edge or Chrome to search with; none is downloaded for it';
 
-const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+/** A poll's pause, cut short by a server stop, which then ends the search. */
+async function pause(ms: number): Promise<void> {
+  await delayUnlessShutdown(ms);
+  throwIfShuttingDown();
+}
 
-/** Rejects once the search's deadline passes, so a hung browser cannot hold the lane. */
+/** Rejects once the search's deadline passes, so a hung browser cannot hold
+ * the lane, or once the server starts to stop. */
 function beforeDeadline<T>(p: Promise<T>, deadline: number): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
+  const stop = shutdownSignal();
+  let onStop: () => void = () => {};
   const late = new Promise<never>((_, reject) => {
     timer = setTimeout(() => reject(new Error('browser lane: timed out waiting for the browser')), Math.max(0, deadline - Date.now()));
+    onStop = () => reject(stop.reason);
+    if (stop.aborted) onStop();
+    else stop.addEventListener('abort', onStop, { once: true });
   });
-  return Promise.race([p, late]).finally(() => clearTimeout(timer));
+  return Promise.race([p, late]).finally(() => {
+    clearTimeout(timer);
+    stop.removeEventListener('abort', onStop);
+  });
 }
 
 async function evaluate(t: CdpTransport, expression: string, awaitPromise = false): Promise<unknown> {
@@ -127,7 +142,7 @@ async function presentHeadfulName(t: CdpTransport, deadline: number): Promise<vo
   while (!hints && Date.now() < until) {
     const raw = await evaluate(t, HINTS_EXPRESSION, true).catch(() => '');
     if (typeof raw === 'string' && raw) hints = JSON.parse(raw) as Record<string, unknown>;
-    else await sleep(POLL_MS);
+    else await pause(POLL_MS);
   }
   if (!hints) {
     log.debug('browser lane: client hints unreadable; keeping the headless name');
@@ -156,7 +171,7 @@ async function readResultPage(t: CdpTransport, url: string, deadline: number): P
   if (nav?.errorText) throw new Error(`browser lane: navigation failed: ${nav.errorText}`);
   let loadedAt: number | undefined;
   while (Date.now() < deadline) {
-    await sleep(POLL_MS);
+    await pause(POLL_MS);
     const raw = await evaluate(t, PAGE_EXPRESSION).catch(() => '');
     if (typeof raw !== 'string' || !raw) continue;
     const page = JSON.parse(raw) as { host: string; ready: string; results: boolean; html: string };
@@ -185,7 +200,11 @@ export class BingBrowserEngine implements SearchEngine {
     // Never past the pool's own deadline: a late answer is not read.
     const own = Date.now() + LANE_BUDGET_MS;
     const deadline = options.deadlineAt === undefined ? own : Math.min(own, options.deadlineAt);
-    const run = this.queue.then(() => this.searchOnce(query, options, deadline));
+    // A search still waiting for its turn when the server stops starts no browser.
+    const run = this.queue.then(() => {
+      throwIfShuttingDown();
+      return this.searchOnce(query, options, deadline);
+    });
     this.queue = run.catch(() => {});
     return run;
   }
@@ -201,11 +220,19 @@ export class BingBrowserEngine implements SearchEngine {
     ] as const) {
       const left = deadline - Date.now();
       if (left < MIN_START_MS) break;
-      const res = await this.deps.launch(
-        { args, timeoutMs: Math.min(LAUNCH_TIMEOUT_MS, left), signal: AbortSignal.timeout(left) },
-        locate,
-      );
-      if (res.ok) return res.chrome;
+      // A server stop cancels the start like the deadline does.
+      const scope = anySignal([AbortSignal.timeout(left), shutdownSignal()]);
+      const res = await this.deps
+        .launch({ args, timeoutMs: Math.min(LAUNCH_TIMEOUT_MS, left), signal: scope.signal }, locate)
+        .finally(() => scope.cleanup());
+      if (res.ok) {
+        if (shutdownSignal().aborted) {
+          await res.chrome.close();
+          throwIfShuttingDown();
+        }
+        return res.chrome;
+      }
+      throwIfShuttingDown();
       if (res.reason === 'launch-failed') {
         log.warn('browser lane: browser did not start', { browser: name, detail: res.detail });
         failures.push(`${name}: ${res.detail}`);

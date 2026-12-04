@@ -1,4 +1,4 @@
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { BingBrowserEngine, createBrowserLane, type BrowserLaneDeps } from '../../../../src/search/engines/bing-browser.js';
 import { restRemainingMs } from '../../../../src/search/core/engine-ledger.js';
 import { getGeneralEngines, _resetGeneralEnginesForTest } from '../../../../src/search/core/verticals/general.js';
@@ -6,6 +6,7 @@ import { EngineChallengeError } from '../../../../src/search/core/engine-base.js
 import type { LaunchOptions, LaunchResult } from '../../../../src/fetch/installed-chrome.js';
 import type { CdpTransport } from '../../../../src/fetch/cdp-direct.js';
 import { resetConfig } from '../../../../src/config.js';
+import { beginShutdown, _resetShutdownForTest } from '../../../../src/util/shutdown.js';
 
 const HEADLESS_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/158.0.0.0 Safari/537.36 Edg/158.0.0.0';
@@ -429,6 +430,79 @@ describe('BingBrowserEngine', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+// A server stop waits only a few seconds for calls in flight before it closes
+// the database and exits. A lane search must end at once on a stop, close its
+// browser, and start no other: the lane can otherwise run 15 s and outlive it.
+describe('the browser lane during a server stop', () => {
+  beforeEach(() => _resetShutdownForTest());
+  afterEach(() => _resetShutdownForTest());
+
+  function neverLoads(h: Harness): BrowserLaneDeps {
+    return {
+      ...h.deps,
+      connect: async () => ({
+        close: async () => {},
+        send: async (method) => {
+          if (method === 'Browser.getVersion') return { userAgent: 'Chrome/158.0.0.0' };
+          if (method === 'Page.navigate') return { frameId: 'F' };
+          if (method === 'Runtime.evaluate') throw new Error('Execution context was destroyed');
+          if (method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'F' } } };
+          return { executionContextId: 1 };
+        },
+      }),
+    };
+  }
+
+  it('ends a search in flight and closes its browser', async () => {
+    const h = harness();
+    const p = new BingBrowserEngine(neverLoads(h)).search('rust ownership');
+    const settled = p.then(() => 'resolved', (err: unknown) => err);
+    await new Promise((r) => setTimeout(r, 400));
+    expect(h.browsers).toHaveLength(1);
+    const stopAt = Date.now();
+    beginShutdown();
+    const err = await settled;
+    expect(Date.now() - stopAt).toBeLessThan(1_000);
+    expect((err as Error).name).toBe('AbortError');
+    expect(h.browsers[0].closed).toBe(true);
+  });
+
+  it('starts no browser for a search waiting behind the one in flight', async () => {
+    const h = harness();
+    const engine = new BingBrowserEngine(neverLoads(h));
+    const first = engine.search('rust ownership').catch((e: unknown) => e);
+    const queued = engine.search('rust borrowing').catch((e: unknown) => e);
+    await new Promise((r) => setTimeout(r, 400));
+    beginShutdown();
+    await first;
+    expect((await queued as Error).name).toBe('AbortError');
+    expect(h.browsers).toHaveLength(1);
+  });
+
+  // A browser start ends only when its signal fires, as the real launcher's does.
+  it('cancels a browser start in progress and tries no other browser', async () => {
+    const h = harness();
+    const launches: string[] = [];
+    const deps: BrowserLaneDeps = {
+      ...h.deps,
+      launch: (opts, locate) =>
+        new Promise((resolve) => {
+          void locate().then((path) => launches.push(String(path)));
+          opts.signal?.addEventListener('abort', () =>
+            resolve({ ok: false, reason: 'launch-failed', detail: 'aborted during start' }),
+          );
+        }),
+    };
+    const settled = new BingBrowserEngine(deps).search('rust ownership').catch((e: unknown) => e);
+    await new Promise((r) => setTimeout(r, 100));
+    const stopAt = Date.now();
+    beginShutdown();
+    expect((await settled as Error).name).toBe('AbortError');
+    expect(Date.now() - stopAt).toBeLessThan(1_000);
+    expect(launches).toEqual(['/opt/microsoft/msedge/msedge']);
   });
 });
 
