@@ -114,8 +114,9 @@ const INLINE_TAG = /<\/?(?:a|abbr|b|bdi|bdo|cite|data|dfn|em|font|i|kbd|mark|s|s
 // The reported block page has 730 characters of text. A page with more than this is not checked.
 const BLOCK_PAGE_MAX_TEXT = 2000;
 
-// The most lines a headline split by line breaks spans ("You have<br>been<br>blocked").
-const HEADLINE_MAX_LINES = 3;
+// The most lines a headline split by line breaks spans: one word per line of the longest headline,
+// "Our CDN was unable to reach our servers".
+const HEADLINE_MAX_LINES = 8;
 
 /** The lines of text of each block-level element, inline markup joined; a line break starts a new line. */
 function textBlocks(html: string): string[][] {

@@ -302,6 +302,9 @@ describe('isBlockPageAfterPass', () => {
     expect(isBlockPageAfterPass('<html><body><div>Request blocked<br>Reference ID: 77f0a1</div></body></html>')).toBe(true);
     expect(isBlockPageAfterPass('<html><body><div>Request<br>Blocked<br>Reference ID: 77f0a1</div></body></html>')).toBe(true);
     expect(isBlockPageAfterPass('<html><body><div>You have<br>been<br>blocked</div><p>Ray ID: 8f9e7d6c</p></body></html>')).toBe(true);
+    expect(isBlockPageAfterPass('<html><body><h1>You<br>have<br>been<br>blocked</h1><p>Ray ID: 8f9e7d6c</p></body></html>')).toBe(true);
+    const oneWordPerLine = 'Our CDN was unable to reach our servers.'.split(' ').join('<br>');
+    expect(isBlockPageAfterPass(`<html><body><h1>${oneWordPerLine}</h1><p>Ray ID: 8f9e7d6c</p></body></html>`)).toBe(true);
   });
 
   it('flags a block headline split by a line break', () => {
