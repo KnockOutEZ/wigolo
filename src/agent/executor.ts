@@ -295,15 +295,16 @@ async function fetchPages(
     }
 
     try {
+      let timer: ReturnType<typeof setTimeout> | undefined;
       const timeRemaining = budget.deadlineMs - Date.now();
       const fetchTimeout = Math.min(FETCH_TIMEOUT_MS, Math.max(timeRemaining, 1000));
 
       const raw = await Promise.race([
         router.fetch(url, { renderJs: 'auto' }),
-        new Promise<never>((_, reject) =>
-          setTimeout(() => reject(new Error('fetch timeout')), fetchTimeout),
-        ),
-      ]);
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error('fetch timeout')), fetchTimeout);
+        }),
+      ]).finally(() => clearTimeout(timer));
 
       const extractor = await getExtractProvider();
       const extraction = await extractor.extract(raw.html, raw.finalUrl, {

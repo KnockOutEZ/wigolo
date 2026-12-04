@@ -17,6 +17,7 @@ import {
   _resetTlsBackend,
   TlsTierUnavailableError,
 } from '../../../src/fetch/tls-tier.js';
+import { beginShutdown, _resetShutdownForTest } from '../../../src/util/shutdown.js';
 
 // Detect whether the optional `wreq-js` napi binary is loadable in this
 // environment. On unsupported platforms / `npm install --omit=optional` the
@@ -548,6 +549,7 @@ describe('tls-tier: caller signal shares the per-fetch budget (latency regressio
   });
 
   afterEach(() => {
+    _resetShutdownForTest();
     process.env = originalEnv;
     resetConfig();
     _setTlsBackendForTests(null);
@@ -625,6 +627,26 @@ describe('tls-tier: caller signal shares the per-fetch budget (latency regressio
     // backend — even though the caller's own signal never aborted.
     expect(abortedDuringFetch).toBe(true);
     expect(callerAbortedDuringFetch).toBe(false);
+  });
+
+  // WHY: a TLS request still running when the server stops must end at once,
+  // not run to its timeout while the shutdown closes the database.
+  it('a server shutdown aborts the request in flight', async () => {
+    let abortedDuringFetch = false;
+    _setTlsBackendForTests({
+      fetch: async (_url, init) => {
+        // The stop begins while this request is on the wire.
+        const aborted = new Promise<void>((resolve) => init?.signal?.addEventListener('abort', () => resolve(), { once: true }));
+        beginShutdown();
+        await aborted;
+        abortedDuringFetch = true;
+        throw init?.signal?.reason;
+      },
+    });
+    const started = Date.now();
+    await tlsFetch('https://example.com/page', { timeoutMs: 30_000 }).catch(() => {});
+    expect(abortedDuringFetch).toBe(true);
+    expect(Date.now() - started).toBeLessThan(2000);
   });
 
   it('uses only the internal timeout when no caller signal is supplied', async () => {

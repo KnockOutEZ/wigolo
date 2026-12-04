@@ -32,6 +32,8 @@ import {
   _getEngineWarmPendingForTest,
   stopEngineWarm,
 } from '../../../src/server/warmup-on-start.js';
+import { getEventListeners } from 'node:events';
+import { beginShutdown, shutdownSignal, _resetShutdownForTest } from '../../../src/util/shutdown.js';
 
 describe('maybeEagerWarmup', () => {
   const originalEnv = process.env.WIGOLO_EAGER_WARMUP;
@@ -211,6 +213,51 @@ describe('warmEngines', () => {
     fetchSpy.mockRejectedValue(new Error('network down'));
     expect(() => warmEngines()).not.toThrow();
     await expect(_getEngineWarmPendingForTest()).resolves.toBeUndefined();
+  });
+
+  // WHY: the warm-up is not a tool call, so nothing waits for it at shutdown,
+  // but a request still open holds the event loop. Over a slow network a stop
+  // right after start sat until the request's own timeout and longer.
+  it('a server stop ends warm-up requests still in flight', async () => {
+    delete process.env.WIGOLO_WARM_ENGINES;
+    const signals: AbortSignal[] = [];
+    fetchSpy.mockImplementation((_url: unknown, init?: RequestInit) => new Promise<Response>((_resolve, reject) => {
+      const signal = init!.signal!;
+      signals.push(signal);
+      signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+    }));
+    try {
+      warmEngines();
+      expect(signals).toHaveLength(3);
+      expect(signals.some((s) => s.aborted)).toBe(false);
+      beginShutdown();
+      expect(signals.every((s) => s.aborted)).toBe(true);
+      await expect(_getEngineWarmPendingForTest()).resolves.toBeUndefined();
+    } finally {
+      _resetShutdownForTest();
+    }
+  });
+
+  // WHY: the shutdown signal lives as long as the process; a warm-up that
+  // settled must not leave its listeners on it.
+  it('a finished warm-up leaves no listener on the shutdown signal', async () => {
+    delete process.env.WIGOLO_WARM_ENGINES;
+    const before = getEventListeners(shutdownSignal(), 'abort').length;
+    warmEngines();
+    expect(getEventListeners(shutdownSignal(), 'abort').length).toBe(before + 3);
+    await _getEngineWarmPendingForTest();
+    expect(getEventListeners(shutdownSignal(), 'abort').length).toBe(before);
+  });
+
+  it('a server already stopping starts no warm-up request', async () => {
+    delete process.env.WIGOLO_WARM_ENGINES;
+    beginShutdown();
+    try {
+      warmEngines();
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      _resetShutdownForTest();
+    }
   });
 });
 

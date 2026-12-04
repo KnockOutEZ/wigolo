@@ -17,6 +17,8 @@ import type { LLMProvider } from './types.js';
 import { createLogger } from '../../../logger.js';
 import { resolveProviderKey } from '../../../security/key-store.js';
 import { getConfig } from '../../../config.js';
+import { anySignal } from '../../../util/abort.js';
+import { delayUnlessShutdown, shutdownSignal, throwIfShuttingDown } from '../../../util/shutdown.js';
 
 const log = createLogger('providers');
 
@@ -99,7 +101,7 @@ export async function isLlmConfiguredWithKeyStore(
   return result !== null;
 }
 
-function buildSignal(opts: { timeoutMs?: number; signal?: AbortSignal }): AbortSignal | undefined {
+function buildSignal(opts: { timeoutMs?: number; signal?: AbortSignal }): AbortSignal {
   if (opts.signal) return opts.signal;
   if (opts.timeoutMs) return AbortSignal.timeout(opts.timeoutMs);
   return AbortSignal.timeout(DEFAULT_TIMEOUT_MS);
@@ -137,16 +139,26 @@ async function withRetry<T>(label: string, fn: () => Promise<T>): Promise<T> {
         backoffMs: backoff,
         error: err instanceof Error ? err.message : String(err),
       });
-      await new Promise((r) => setTimeout(r, backoff));
+      await delayUnlessShutdown(backoff);
+      throwIfShuttingDown();
     }
   }
   throw lastErr;
 }
 
 export async function runLlmText(opts: RunLlmTextOpts): Promise<RunLlmTextResult> {
+  // A server stop cancels the model request, the way a caller deadline does.
+  const scope = anySignal([buildSignal(opts), shutdownSignal()]);
+  try {
+    return await runLlmTextWithin(opts, scope.signal);
+  } finally {
+    scope.cleanup();
+  }
+}
+
+async function runLlmTextWithin(opts: RunLlmTextOpts, signal: AbortSignal): Promise<RunLlmTextResult> {
   const cfg = getConfig();
   const ksOpts = { dataDir: cfg.dataDir };
-  const signal = buildSignal(opts);
 
   // Custom URL backend (Ollama, vLLM, LM Studio) — no key needed. An explicit
   // per-call `backend` override wins over the process.env resolution: it routes
