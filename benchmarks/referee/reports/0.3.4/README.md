@@ -32,6 +32,8 @@ npm run referee:size -- --published 0.3.4
 npm run referee:runtime -- --build /tmp/wigolo-034/node_modules/wigolo/dist
 ```
 
+The `search-qa` report was recorded later; its command is in the Notes.
+
 Every referee task runs in its own temp home and data folder, so no earlier wigolo data on the machine is used.
 
 ## Notes
@@ -41,10 +43,17 @@ Every referee task runs in its own temp home and data folder, so no earlier wigo
   used HTTP only, and pages that need a browser failed there. Search sets are not affected.
 - **No fetch-docs-news report for CI Ubuntu.** That job's runner shut down about two minutes into the run, on all
   three attempts, so no report was written. The other sets ran on the same image without this.
-- **Search reports on the developer Mac come later.** On 2026-11-30 most search engines were refusing that
-  connection (challenge pages, rate limits, refusals), so the developer-machine search reports will be added in a
-  later run. Until then the CI-machine search reports stand in. The developer-machine surface report (tool list and
-  search response size) comes in that same later run.
+- **Search reports on the developer Mac.** On 2026-11-30 most search engines were refusing that connection
+  (challenge pages, rate limits, refusals), so no developer-machine search report was recorded that day.
+  `macos-arm64-dev/search-qa.report.*` was added later, from one run on 2026-12-03 started at 20:25 UTC with
+  `npm run referee -- --set search-qa --build /tmp/wigolo-0.3.4/node_modules/wigolo/dist`, seven minutes after a run
+  of the source build in [`../source-37fa0f29/`](../source-37fa0f29/README.md) on the same Mac. It passed 97 of 100;
+  the 3 failed tasks (q032, q045, q073) were killed by the referee's memory limit and have no search time. 97 of the
+  100 questions carry an engine warning: DuckDuckGo timed out or errored on every search it was asked (96), Mojeek
+  and Marginalia refused every search they were asked, and nearly all results came from Bing. Of its 6,846 ms
+  median, the median search step took 4,626 ms (DuckDuckGo's median wait was 3,501 ms) and the median page-fetch
+  step 3,103 ms. The load average during the run was not recorded. The developer-machine `off-topic` and `surface`
+  reports are still missing.
 - **Search engines refused the CI runners too.** In every CI `search-qa` report, every question carries at least one
   engine warning (`searchqa.engineWarnings` is 100 of 100): most general search engines refused, rate-limited or
   timed out. According to the run traces, which are not kept here, nearly all results came from a single engine. In the `surface` reports, about two thirds of the
