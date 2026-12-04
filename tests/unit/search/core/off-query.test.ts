@@ -476,6 +476,16 @@ describe('isOffQuerySet — a set matched on one query word is off-topic (#788)'
     expect(isOffQuerySet('go context.WithTimeout cancel function', set)).toBe(false);
   });
 
+  it('counts a symbol-bearing name once, not again as its bare word', () => {
+    // "clang++" must not also count as "clang": that would let one matched name
+    // meet the two-term bar.
+    const q = 'clang++ template instantiation';
+    const decoy = [1, 2, 3].map((i) => r(`clang++ guide ${i}`, '', `https://c.test/${i}`));
+    expect(isOffQuerySet(q, decoy)).toBe(true);
+    const good = [1, 2, 3].map((i) => r(`clang++ template instantiation errors ${i}`, '', `https://c.test/${i}`));
+    expect(isOffQuerySet(q, good)).toBe(false);
+  });
+
   it('does not let a two-letter word carry a result alone', () => {
     const titles = ['Go karting near you', 'Where to go this summer', 'Go big or go home'];
     expect(isOffQuerySet('go generics', titles.map((t, i) => r(t, 'x', `https://g.test/${i}`)))).toBe(true);

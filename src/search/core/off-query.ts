@@ -107,7 +107,8 @@ function queryTerms(query: string): { main: string[][]; short: string[][] } {
   };
   const q = normalise(query.slice(0, 1024));
   for (const sym of q.match(SYMBOL_RE) ?? []) add([sym]);
-  for (const word of q.split(SPLIT_RE)) {
+  // A symbol span is one term; its word part (clang in clang++) is not another.
+  for (const word of q.replace(SYMBOL_RE, ' ').split(SPLIT_RE)) {
     if (!word) continue;
     for (const run of word.match(UNSPACED_RUN_RE) ?? []) {
       if (UNSPACED_TEST_RE.test(run)) {
