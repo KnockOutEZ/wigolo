@@ -1,7 +1,12 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import type { RawSearchResult, SearchEngine, SearchOutput, StageResult } from '../../../../src/types.js';
 import type { SearchContext } from '../../../../src/providers/search-provider.js';
-import { BreakerOpenError, type EngineEntry } from '../../../../src/search/core/engine-base.js';
+import {
+  BreakerOpenError,
+  ThrottledError,
+  wrapWithRetryAndBreaker,
+  type EngineEntry,
+} from '../../../../src/search/core/engine-base.js';
 
 const roster: { general: EngineEntry[]; code: EngineEntry[] } = { general: [], code: [] };
 
@@ -40,7 +45,7 @@ function offTopic(engine: string): RawSearchResult[] {
   }));
 }
 
-type Behaviour = 'ok' | 'fail' | 'rest' | 'off' | 'empty' | 'slow';
+type Behaviour = 'ok' | 'fail' | 'rest' | 'off' | 'empty' | 'slow' | 'paced';
 
 // Past the pool's 3.5 s soft deadline, well inside the engine's own timeout.
 const SLOW_MS = 4_500;
@@ -49,6 +54,7 @@ function engine(name: string, behaviour: Behaviour): { entry: EngineEntry; spy: 
   const spy = vi.fn(async (): Promise<RawSearchResult[]> => {
     if (behaviour === 'fail') throw new Error(`${name} returned 403`);
     if (behaviour === 'rest') throw new BreakerOpenError(name, 60_000, 'challenge');
+    if (behaviour === 'paced') throw new ThrottledError(name, 2_000);
     if (behaviour === 'off') return offTopic(name);
     if (behaviour === 'empty') return [];
     if (behaviour === 'slow') {
@@ -144,6 +150,40 @@ describe('last-resort lane', () => {
     expect(out.outcomes.find((o) => o.engine === 'bing')?.timedOut).toBe(true);
     expect(l.spy).not.toHaveBeenCalled();
     expect(out.pool_degraded?.reasons ?? []).not.toContain('last_resort');
+  }, 15_000);
+
+  // Pacing is shared by every search in a process, so a burst of searches
+  // paces every engine out together. A paced engine is healthy, only busy:
+  // starting a browser then would only add a slow search to the burst.
+  it.each<[Behaviour, Behaviour]>([
+    ['paced', 'paced'],
+    ['paced', 'fail'],
+    ['rest', 'paced'],
+    ['paced', 'off'],
+  ])('never runs when a direct engine was only paced out (%s, %s)', async (a, b) => {
+    const l = lane();
+    roster.general = [engine('bing', a).entry, engine('duckduckgo', b).entry, l.entry];
+    const out = await runV1Search({ query: QUERY, category: 'general' });
+    expect(out.outcomes.some((o) => o.paced === true)).toBe(true);
+    expect(l.spy).not.toHaveBeenCalled();
+    expect(out.pool_degraded?.reasons ?? []).not.toContain('last_resort');
+  });
+
+  it('never runs in a burst of searches that paces out every healthy engine', async () => {
+    const l = lane();
+    const healthy = ['burst-a', 'burst-b', 'burst-c'].map((name) => {
+      const e = engine(name, 'ok');
+      return { ...e.entry, engine: wrapWithRetryAndBreaker(e.entry.engine, { minIntervalMs: 1_000, retryAttempts: 1 }) };
+    });
+    roster.general = [...healthy, l.entry];
+    const outs = await Promise.all(
+      Array.from({ length: 12 }, () => runV1Search({ query: QUERY, category: 'general' })),
+    );
+    // The burst really paced every engine out of some searches.
+    const direct = (o: (typeof outs)[number]) => o.outcomes.filter((x) => x.engine !== 'bing_browser');
+    expect(outs.some((o) => direct(o).length === 3 && direct(o).every((x) => x.paced === true))).toBe(true);
+    expect(l.spy).not.toHaveBeenCalled();
+    expect(outs.some((o) => o.pool_degraded?.reasons.includes('last_resort'))).toBe(false);
   }, 15_000);
 
   // Hybrid mode with a ready sidecar has its own fallback.
