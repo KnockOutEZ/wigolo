@@ -5,6 +5,7 @@ import { BraveEngine } from '../../engines/brave.js';
 import { MojeekEngine } from '../../engines/mojeek.js';
 import { MarginaliaEngine } from '../../engines/marginalia.js';
 import { MwmblEngine } from '../../engines/mwmbl.js';
+import { createBrowserLane } from '../../engines/bing-browser.js';
 import {
   wrapWithRetryAndBreaker,
   registerEngineMinInterval,
@@ -59,6 +60,10 @@ function getBuiltInGeneralEngines(): EngineEntry[] {
     // queries, short of the bar for a default engine; its misses are thin
     // sets of one or two results. Same `secondary` rule as Marginalia.
     { engine: wrapWithRetryAndBreaker(new MwmblEngine()), weight: 0.6, supportsDateFilter: false, secondary: true, quality: 'low', optIn: true },
+    // Bing through the installed browser, headless: asked only when no other
+    // engine gave a usable set. Slow (a browser start per search) but answered
+    // where plain requests get refused or decoyed.
+    { engine: createBrowserLane(), weight: 1, supportsDateFilter: false, quality: 'medium', lastResort: true },
     // Wiby was removed here: it errored / opened its circuit breaker on every
     // run — a pure latency tax that contributed no results.
   ];
