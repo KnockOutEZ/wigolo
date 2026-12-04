@@ -255,6 +255,27 @@ describe('last-resort lane', () => {
     expect(out.enginesUsed).toEqual(['bing_browser']);
   });
 
+  // The lane starts a browser, which can take longer than the 7 s every
+  // direct engine shares. Without the lane the search returns nothing, so the
+  // lane keeps its own 16 s wait instead of the search deadline.
+  it('keeps its own wait past the whole-search deadline', async () => {
+    const spy = vi.fn(async (): Promise<RawSearchResult[]> => {
+      await new Promise((r) => setTimeout(r, 8_500));
+      return onTopic('bing_browser');
+    });
+    roster.general = [
+      engine('bing', 'fail').entry,
+      engine('duckduckgo', 'fail').entry,
+      { engine: { name: 'bing_browser', search: spy }, weight: 1, quality: 'medium', lastResort: true },
+    ];
+    const started = Date.now();
+    const out = await runV1Search({ query: QUERY, category: 'general', deadlineAt: started + 7_000 });
+    expect(Date.now() - started).toBeGreaterThan(7_000);
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(out.enginesUsed).toEqual(['bing_browser']);
+    expect(out.results).toHaveLength(4);
+  }, 20_000);
+
   // search_depth "fast" promises engines only, in about a second. The lane
   // starts a browser and can take 16 s, so a fast search never opens it.
   describe('by search depth', () => {
