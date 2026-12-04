@@ -36,7 +36,7 @@ describe('isOffQuerySet — fires', () => {
     expect(isOffQuerySet('how the of rust', set)).toBe(true);
   });
 
-  it('flags when only a minority (<20%) of a larger set touches the query', () => {
+  it('flags a larger set whose top three miss the query, even with a hit further down', () => {
     const set = [
       ...JUNK,
       r('Stamp collecting', 'x', 'https://b.test/2'),
@@ -126,18 +126,17 @@ describe('isOffQuerySet — must not fire', () => {
     expect(isOffQuerySet('東京', set)).toBe(false);
   });
 
-  it('keeps a set whose top hit is the answer even when the fuzzy tail is junk', () => {
+  it('keeps a set whose top two hits are the answer even when the fuzzy tail is junk', () => {
     const set = [
       r('Std::vector', '', 'https://en.wikipedia.org/wiki/Std::vector'),
+      r('std::vector - cppreference.com', '', 'https://en.cppreference.com/w/cpp/container/vector'),
       ...JUNK,
       r('Stamp collecting', 'x', 'https://b.test/2'),
-      r('Bread baking', 'x', 'https://c.test/3'),
     ];
     expect(isOffQuerySet('std::vector', set)).toBe(false);
   });
 
   it.each([
-    ['한국어', ['한국의 언어', 'x', 'x']],
     ['서울에서 갈만한 곳', ['서울 가볼만한 곳', '서울 여행 추천', '서울 명소']],
     ['먹었습니다', ['밥을 먹었어요', '먹었다 활용', '동사 활용']],
   ])('passes Korean query %s whose results inflect it differently', (q, titles) => {
@@ -207,15 +206,21 @@ describe('isOffQuerySet — recall (#766): corrected, reordered and variant-spel
     ['kubernetis', ['Kubernetes', 'Production-Grade Container Orchestration', 'Kubernetes Documentation']],
     ['k8s', ['Kubernetes', 'Production-Grade Container Orchestration', 'Kubernetes Documentation']],
     ['k8s cheatsheet', ['kubectl Quick Reference | Kubernetes', 'kubectl commands', 'Kubernetes docs']],
-    ['i18n', ['Internationalization guide', 'Locale formats', 'Translations']],
   ])('keeps an engine-corrected spelling: %s', (q, titles) => {
     expect(isOffQuerySet(q, set3(titles))).toBe(false);
   });
 
-  it.each([1, 2])('keeps a set whose correct hit sits at index %i ahead of a junk tail', (at) => {
-    const set = [...JUNK, r('Stamp collecting', 'x', 'https://b.test/2'), r('Bread baking', 'x', 'https://c.test/3')];
+  it.each([1, 2])('keeps a set whose second correct hit sits at index %i ahead of a junk tail', (at) => {
+    const set = [r('Rust book', 'x', 'https://rust.test/book'), ...JUNK, r('Stamp collecting', 'x', 'https://b.test/2')];
     set.splice(at, 0, r('Rust programming language', 'x', 'https://rust.test/'));
     expect(isOffQuerySet('rust', set)).toBe(false);
+  });
+
+  it.each([0, 1, 2])('drops a set whose only correct hit in the top three sits at index %i (#788)', (at) => {
+    // One answer among three is how a one-keyword decoy set looks; two are needed.
+    const set = [...JUNK, r('Stamp collecting', 'x', 'https://b.test/2')];
+    set.splice(at, 0, r('Rust programming language', 'x', 'https://rust.test/'));
+    expect(isOffQuerySet('rust', set)).toBe(true);
   });
 
   it.each([
@@ -264,6 +269,22 @@ describe('isOffQuerySet — precision (#766): junk sets are dropped', () => {
   it('does not fuzz away the first letter (shell is not hell, trusts is not rusts)', () => {
     expect(isOffQuerySet('shell', titled(['Hell or high water', 'Hell week', 'Highway to hell']))).toBe(true);
     expect(isOffQuerySet('trusts', titled(['Rusts on cars', 'Rusts and fungi', 'Iron rusts fast']))).toBe(true);
+  });
+
+  it.each([
+    ['seoul places to visit', ['Seoul attractions', 'Seoul travel guide', 'Things to do in Seoul']],
+    ['서울 가볼만한 관광지', ['서울 명소', '서울 여행 추천', '서울 맛집']],
+  ])('known limit (#788): %s is dropped when its pages share one of three query words and paraphrase the rest', (q, titles) => {
+    expect(isOffQuerySet(q, titled(titles))).toBe(true);
+  });
+
+  // These sets passed before #788 and were kept by the recall tests above; one
+  // carrier in the top three is no longer enough.
+  it.each([
+    ['한국어', ['한국의 언어', 'x', 'x']],
+    ['i18n', ['Internationalization guide', 'Locale formats', 'Translations']],
+  ])('known limit (#788): %s is dropped when only its top result carries the query', (q, titles) => {
+    expect(isOffQuerySet(q, titled(titles))).toBe(true);
   });
 
   it.each([
@@ -360,6 +381,264 @@ describe('isOffQuerySet — precision (#766): junk sets are dropped', () => {
       r('Fetch API', 'An interface for fetching resources.', 'https://developer.mozilla.org/en-US/docs/c'),
     ];
     expect(isOffQuerySet('typescript enums', set)).toBe(true);
+  });
+});
+
+// Unless a test builds its own set, the sets below are the top three results of
+// real searches, copied from the referee's CI traces for 0.3.5 (runs
+// 46784195246 and 46784159699).
+describe('isOffQuerySet — a set matched on one query word is off-topic (#788)', () => {
+  const top3 = (rows: Array<[string, string]>) => rows.map(([title, url]) => r(title, '', url));
+
+  it('refuses the dictionary set for a Postgres error message', () => {
+    const set = top3([
+      ['Error - Wikipedia', 'https://en.wikipedia.org/wiki/Error'],
+      ['Error - Simple English Wikipedia, the free encyclopedia', 'https://simple.wikipedia.org/wiki/Error'],
+      ['Percent Error Calculator', 'https://www.calculatorsoup.com/calculators/algebra/percent-error-calculator.php'],
+    ]);
+    expect(isOffQuerySet('ERROR: permission denied for schema public', set)).toBe(true);
+  });
+
+  it('refuses the "Download Java" set for a CompletableFuture question', () => {
+    const set = top3([
+      ['Java | Oracle', 'https://www.java.com/'],
+      ['Download Java', 'https://www.java.com/en/download/'],
+      ['Java Documentation - Get Started - Oracle Help Center', 'https://docs.oracle.com/en/java/'],
+    ]);
+    expect(isOffQuerySet('java CompletableFuture thenCompose vs thenApply', set)).toBe(true);
+  });
+
+  it('needs two of the top three to carry the query, not one', () => {
+    // One real answer on top of two one-word decoys is still a decoy set.
+    const set = top3([
+      ['Spawn vs spawn_blocking tokio - The Rust Programming Language', 'https://users.rust-lang.org/t/spawn-vs-spawn-blocking-tokio/128174'],
+      ['Rust - Wikipedia', 'https://en.wikipedia.org/wiki/Rust'],
+      ['Rust (video game)', 'https://rust.facepunch.com/'],
+    ]);
+    expect(isOffQuerySet('rust tokio spawn_blocking vs spawn', set)).toBe(true);
+  });
+
+  it('reads titles and URLs only: a query word in every snippet does not rescue the set', () => {
+    // Engines echo the query into snippets; the issue's reading counts what the page is titled.
+    const set = [1, 2, 3].map((i) =>
+      r('Error - Wikipedia', 'permission denied for schema public in postgres', `https://wiki.test/error/${i}`),
+    );
+    expect(isOffQuerySet('ERROR: permission denied for schema public', set)).toBe(true);
+  });
+
+  it.each([
+    ['rust tokio spawn_blocking vs spawn', [
+      ['Spawn vs spawn_blocking tokio - The Rust Programming Language …', 'https://users.rust-lang.org/t/spawn-vs-spawn-blocking-tokio/128174'],
+      ['spawn_blocking in tokio::task - Rust - Docs.rs', 'https://docs.rs/tokio/latest/tokio/task/fn.spawn_blocking.html'],
+      ['spawn_blocking in tokio::task - Rust', 'https://cseweb.ucsd.edu/classes/sp22/cse223B-a/tribbler/tokio/task/fn.spawn_blocking.html'],
+    ]],
+    ['react useEffect cleanup function', [
+      ['useEffect – React', 'https://react.dev/reference/react/useEffect'],
+      ['Cleanup Functions in React’s UseEffect Hook - HackerNoon', 'https://hackernoon.com/cleanup-functions-in-reacts-useeffect-hook-explained'],
+      ['Understanding React’s useEffect cleanup function - LogRocket Blog', 'https://blog.logrocket.com/understanding-react-useeffect-cleanup-function/'],
+    ]],
+    ['python asyncio gather return_exceptions', [
+      ['Python asyncio: handling exceptions in gather () - documentation ...', 'https://stackoverflow.com/questions/54987361/python-asyncio-handling-exceptions-in-gather-documentation-unclear'],
+      ['Collect exceptions with gather - Python asyncio Cheat Sheet', 'https://cheatsheet.today/cmd/python-asyncio/asyncio-gather-return-exceptions'],
+      ['Coroutines and tasks — Python 3.15.2 documentation', 'https://docs.python.org/3/library/asyncio-task.html'],
+    ]],
+    ['"fatal: refusing to merge unrelated histories"', [
+      ['How to Fix Git “Refusing to Merge Unrelated Histories”?', 'https://www.geeksforgeeks.org/git/how-to-fix-git-refusing-to-merge-unrelated-histories/'],
+      ['Git refusing to merge unrelated histories on rebase', 'https://stackoverflow.com/questions/37937984/git-refusing-to-merge-unrelated-histories-on-rebase'],
+      ['How to Fix "fatal: refusing to merge unrelated histories" in Git', 'https://www.git-tower.com/learn/git/faq/fatal-refusing-to-merge-unrelated-histories'],
+    ]],
+  ] as Array<[string, Array<[string, string]>]>)('keeps a real on-topic set for the short query %s', (q, rows) => {
+    expect(isOffQuerySet(q, top3(rows))).toBe(false);
+  });
+
+  it('keeps a one-word query whose pages carry that word', () => {
+    const install = [1, 2, 3].map((i) => r(`Install Postgres ${i}`, '', `https://pg${i}.example/install-postgres`));
+    expect(isOffQuerySet('postgres', install)).toBe(false);
+  });
+
+  it('keeps a two-word query whose pages carry one word and reword the other', () => {
+    // The recorded engine set in tests/fixtures/search/searxng-response.json:
+    // the Handbook is the tutorial, but only one title says "tutorial".
+    const set = top3([
+      ['TypeScript: Handbook', 'https://www.typescriptlang.org/docs/handbook/'],
+      ['Learn TypeScript - Free Tutorial', 'https://www.learn-ts.org/'],
+      ['TypeScript for JavaScript Developers', 'https://www.typescriptlang.org/docs/handbook/typescript-in-5-minutes.html'],
+    ]);
+    expect(isOffQuerySet('typescript tutorial', set)).toBe(false);
+  });
+
+  it('needs two words from a three-word query', () => {
+    const install = [1, 2, 3].map((i) => r(`Install Postgres ${i}`, '', `https://pg${i}.example/install-postgres`));
+    expect(isOffQuerySet('postgres jsonb nested', install)).toBe(true);
+  });
+
+  it('counts a two-letter language name beside a longer query word', () => {
+    // CI trace from main on 2026-12-04 (run 47300180990, macOS): the Go
+    // package docs are the answer, and "Go" is the second word each title holds.
+    const set = top3([
+      ['context package - context - Go Packages', 'https://pkg.go.dev/context'],
+      ['Canceling in-progress operations - The Go Programming Language', 'https://go.dev/doc/database/cancel-operations'],
+      ['context package - golang.org/x/net/context - Go Packages', 'https://pkg.go.dev/golang.org/x/net/context'],
+    ]);
+    expect(isOffQuerySet('go context.WithTimeout cancel function', set)).toBe(false);
+  });
+
+  it('counts a symbol-bearing name once, not again as its bare word', () => {
+    // "clang++" must not also count as "clang": that would let one matched name
+    // meet the two-term bar.
+    const q = 'clang++ template instantiation';
+    const decoy = [1, 2, 3].map((i) => r(`clang++ guide ${i}`, '', `https://c.test/${i}`));
+    expect(isOffQuerySet(q, decoy)).toBe(true);
+    const good = [1, 2, 3].map((i) => r(`clang++ template instantiation errors ${i}`, '', `https://c.test/${i}`));
+    expect(isOffQuerySet(q, good)).toBe(false);
+  });
+
+  it('does not let a two-letter word carry a result alone', () => {
+    const titles = ['Go karting near you', 'Where to go this summer', 'Go big or go home'];
+    expect(isOffQuerySet('go generics', titles.map((t, i) => r(t, 'x', `https://g.test/${i}`)))).toBe(true);
+  });
+
+  // A long question is answered by a page titled with its subject, which holds
+  // two or three of the question's words, not half of them. Each of these sets
+  // is the right answer page; the reading "half of the query's terms" refuses
+  // all three, so the bar is two terms.
+  it.each([
+    ['In which city and country was Yasir Naqvi, a Canadian politician, born?', [
+      ['Yasir Naqvi - Wikipedia', 'https://en.wikipedia.org/wiki/Yasir_Naqvi'],
+      ['Yasir Naqvi - Reference.org', 'https://reference.org/facts/Yasir_Naqvi/fCeluNEV'],
+      ['Yasir Naqvi, MP for Ottawa Centre – canmps.com', 'https://canmps.com/ontario/yasir-naqvi/'],
+    ]],
+    ['What day, month, and year did over 500,000 people gather at the Black Star Square in Ghana to welcome former U.S. President Bill Clinton and his wife, Hillary Clinton?', [
+      ['Black Star Square - Wikipedia', 'https://en.wikipedia.org/wiki/Black_Star_Square'],
+      ['Black Star Square - reference.org', 'https://reference.org/facts/black_star_square/Pq2INJNz'],
+      ['The iconic Black Star Square - GhanaRemembers', 'https://ghanaremembers.com/stories/places/the-iconic-black-star-square.html'],
+    ]],
+    ['How many children did Admiral Charles Philip Snyder and Cornelia Lee Wolcott have?', [
+      ['Charles P. Snyder (admiral) - Wikipedia', 'https://en.wikipedia.org/wiki/Charles_P._Snyder_(admiral)'],
+      ['Charles P. Snyder (admiral) - reference.org', 'https://reference.org/facts/charles_p_snyder_admiral/eQpezcH7'],
+      ['Collection: Charles P. Snyder papers | U.S. Naval War College ...', 'https://www.usnwcarchives.org/repositories/2/resources/212'],
+    ]],
+  ] as Array<[string, Array<[string, string]>]>)('keeps an answer page worded differently from the question: %s', (q, rows) => {
+    expect(isOffQuerySet(q, top3(rows))).toBe(false);
+  });
+});
+
+// A page titled with the name a question is about holds one of the two terms
+// a long question needs. The answer sets below are live results from `main` on
+// 2026-12-04; the decoy sets are from main's referee CI traces that day (runs
+// 47302172612 and 47300180990).
+describe('isOffQuerySet — a page titled with the question\'s subject (#788)', () => {
+  const top3 = (rows: Array<[string, string]>) => rows.map(([title, url]) => r(title, '', url));
+  const CHIGORODO = 'What year was the municipality of Chigorodó, Antioquia, Colombia, founded?';
+  const MOTAVITA = 'In which year was the municipality of Motavita, Boyacá, Colombia, founded?';
+  const DOWNLOAD_JAVA = top3([
+    ['Download Java', 'https://www.java.com/en/download/'],
+    ['Java | Oracle', 'https://www.java.com/'],
+    ['Java Documentation - Get Started - Oracle Help Center', 'https://docs.oracle.com/en/java/'],
+  ]);
+
+  it.each([
+    [CHIGORODO, [
+      ['Municipality of Chigorodó - Vexillology Wiki', 'https://vexillology.miraheze.org/wiki/Municipality_of_Chigorod%C3%B3'],
+      ['Chigorodó Facts for Kids', 'https://kids.kiddle.co/Chigorod%C3%B3'],
+      ['Chigorodó (Town/city) • Mapy.com', 'https://mapy.com/en/?source=osm&id=13197207'],
+    ]],
+    [MOTAVITA, [
+      ['Motavita - Wikipedia', 'https://en.wikipedia.org/wiki/Motavita'],
+      ['Motavita - Wikidata', 'https://www.wikidata.org/wiki/Q1577790'],
+      ['Motavita - Reference.org', 'https://reference.org/facts/Motavita/AAk3ge9b'],
+    ]],
+  ] as Array<[string, Array<[string, string]>]>)('keeps the pages named after the town: %s', (q, rows) => {
+    expect(isOffQuerySet(q, top3(rows))).toBe(false);
+  });
+
+  it.each([
+    ['What is the name of the tennis player who faced a disciplinary probe and was fined for walking off the court during the ATP 500 event at Acapulco, Mexico in March 2021?', [
+      ['What Does My Name Mean? The Meaning Of Names', 'https://www.names.org/'],
+      ['Baby Names and Meanings - BabyNames.com', 'https://babynames.com/'],
+      ['Name - Wikipedia', 'https://en.m.wikipedia.org/wiki/Name'],
+    ]],
+    ['What was the 2014 Word of the Year according to the American Dialect Society?', [
+      ['2014 - Simple English Wikipedia, the free encyclopedia', 'https://simple.wikipedia.org/wiki/2014'],
+      ['2014 - Wikipedia', 'https://en.wikipedia.org/wiki/2014'],
+      ['2014 in the United States - Wikipedia', 'https://en.wikipedia.org/wiki/2014_in_the_United_States'],
+    ]],
+    ['What is the initial name of the political party that Emmanuel Macron founded?', [
+      ['INITIAL | English meaning - Cambridge Dictionary', 'https://dictionary.cambridge.org/dictionary/english/initial'],
+      ['INITIAL | definition in the Cambridge English Dictionary', 'https://dictionary.cambridge.org/us/dictionary/english/initial'],
+      ['Initial - Wikipedia', 'https://en.wikipedia.org/wiki/Initial'],
+    ]],
+    ['java 17 vs 21 virtual threads', [
+      ['Download Java', 'https://www.java.com/en/download/'],
+      ['Java | Oracle', 'https://www.java.com/'],
+      ['Java Documentation - Get Started - Oracle Help Center', 'https://docs.oracle.com/en/java/'],
+    ]],
+    ['java 17 vs 21 virtual threads', [
+      ['Download Java', 'https://www.java.com/en/download/'],
+      ['Java | Oracle', 'https://www.java.com/'],
+      ['Download Java', 'https://www.java.com/en/download/windows_manual.jsp'],
+    ]],
+  ] as Array<[string, Array<[string, string]>]>)('still refuses a one-word decoy set: %s', (q, rows) => {
+    expect(isOffQuerySet(q, top3(rows))).toBe(true);
+  });
+
+  // From the 0.3.5 CI traces (run 46784159699): pages for a first name.
+  it.each([
+    ['What was James Zwerg\'s father\'s profession?', [
+      ['James (band) - Wikipedia', 'https://en.wikipedia.org/wiki/James_(band)'],
+      ['James (given name) - Wikipedia', 'https://en.wikipedia.org/wiki/James_(given_name)'],
+      ['James 1 NIV - James, a servant of God and of the Lord - Bible Gateway', 'https://www.biblegateway.com/passage/?search=James%201&version=NIV'],
+    ]],
+    ['Who was Carlos Menem\'s first Minister of Social Assistance and Public Health?', [
+      ['Carlos (given name) - Wikipedia', 'https://en.wikipedia.org/wiki/Carlos_(given_name)'],
+      ['Carlos - Wikipedia', 'https://en.wikipedia.org/wiki/Carlos'],
+      ['Carlos - Wikipedia, la enciclopedia libre', 'https://es.wikipedia.org/wiki/Carlos'],
+    ]],
+  ] as Array<[string, Array<[string, string]>]>)('needs every word of the subject\'s name: %s', (q, rows) => {
+    expect(isOffQuerySet(q, top3(rows))).toBe(true);
+  });
+
+  it('gives no credit when the query holds a one-digit number', () => {
+    const mark = top3([
+      ['Mark - Wikipedia', 'https://en.m.wikipedia.org/wiki/Mark'],
+      ['Gospel of Mark - Wikipedia', 'https://en.m.wikipedia.org/wiki/Gospel_of_Mark'],
+      ['Mark 1 NIV - John the Baptist Prepares the Way - The - Bible ...', 'https://www.biblegateway.com/passage/?search=mark%201&version=NIV'],
+    ]);
+    expect(isOffQuerySet('Who is Mark\'s pregnant sister in Season 1 of Severance?', mark)).toBe(true);
+  });
+
+  it('credits the first name the question gives, not a place named after it', () => {
+    const country = top3([
+      ['Colombia - Wikipedia', 'https://en.wikipedia.org/wiki/Colombia'],
+      ['Colombia Travel Guide', 'https://travel.test/colombia'],
+      ['Colombia | Britannica', 'https://www.britannica.com/place/Colombia'],
+    ]);
+    expect(isOffQuerySet(CHIGORODO, country)).toBe(true);
+  });
+
+  it('gives no credit when the query holds a number; without one, a page named after the subject is credited', () => {
+    // A page that shows the name and the number already holds two terms.
+    expect(isOffQuerySet('What changed between Java 17 and Java 21 for virtual threads?', DOWNLOAD_JAVA)).toBe(true);
+    expect(isOffQuerySet('What changed between Java and Kotlin for virtual threads?', DOWNLOAD_JAVA)).toBe(false);
+  });
+
+  it('reads a capitalised word after an error code as message text, not a name', () => {
+    expect(isOffQuerySet('"java.lang.OutOfMemoryError: Java heap space" gradle', DOWNLOAD_JAVA)).toBe(true);
+  });
+
+  it('gives no credit to the first word of the query', () => {
+    expect(isOffQuerySet('Java virtual threads pinning carrier', DOWNLOAD_JAVA)).toBe(true);
+  });
+
+  it('gives no credit when every content word is capitalised', () => {
+    const municipality = top3([
+      ['Municipality - Wikipedia', 'https://en.wikipedia.org/wiki/Municipality'],
+      ['MUNICIPALITY | English meaning - Cambridge Dictionary', 'https://dictionary.cambridge.org/dictionary/english/municipality'],
+      ['Municipality Definition & Meaning - Merriam-Webster', 'https://www.merriam-webster.com/dictionary/municipality'],
+    ]);
+    expect(isOffQuerySet('What Year Was the Municipality of Chigorodó Founded', municipality)).toBe(true);
+    // The same words in sentence case make "Municipality" read as a name.
+    expect(isOffQuerySet('What year was the Municipality of Chigorodó founded', municipality)).toBe(false);
   });
 });
 

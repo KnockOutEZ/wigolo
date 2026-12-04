@@ -6,6 +6,7 @@ import { offTopicScorer, scoreOffTopic, answeringEngines } from '../../../../ben
 import { runSet } from '../../../../benchmarks/referee/runner.js';
 import { METRICS } from '../../../../benchmarks/referee/gates.js';
 import { SETS } from '../../../../benchmarks/referee/sets/index.js';
+import { isOffQuerySet } from '../../../../src/search/core/off-query.js';
 import type { RefereeTask, Trace } from '../../../../benchmarks/referee/types.js';
 
 const task: RefereeTask = { id: 't', args: () => ['search', 'rust tokio spawn_blocking vs spawn', '--force-refresh'] };
@@ -30,6 +31,14 @@ describe('off-topic scorer', () => {
 
   it('scores junk returned as results as off-topic, because that is the failure the gate holds at zero', () => {
     expect(score(trace({ status: 'ok', results: junk, engines_used: ['bing'] }))).toBe('off_topic');
+  });
+
+  it('scores a set matched on one query word as off-topic, the same verdict the search itself reaches', () => {
+    // Rust pages that never mention tokio or spawn are a one-keyword decoy; a
+    // gate that calls them on-topic would pass the failure #788 describes.
+    const decoy = [hit('Rust - Wikipedia', 'https://en.wikipedia.org/wiki/Rust'), hit('Rust (video game)', 'https://rust.facepunch.com/'), hit('Rust Programming Language', 'https://www.rust-lang.org/')];
+    expect(score(trace({ results: decoy, engines_used: ['bing'] }))).toBe('off_topic');
+    expect(isOffQuerySet('rust tokio spawn_blocking vs spawn', decoy.map((d) => ({ ...d, relevance_score: 0, engine: '' })))).toBe(true);
   });
 
   it('still judges returned results when the process exited non-zero: the caller got them', () => {
