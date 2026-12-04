@@ -212,6 +212,61 @@ describe('DuckDuckGoEngine', () => {
       expect(fake.calls.filter((c) => c.method === 'POST')).toHaveLength(1);
     });
 
+    describe('the rest after a challenge', () => {
+      beforeEach(() => {
+        vi.useFakeTimers({ toFake: ['Date'] });
+        vi.setSystemTime(new Date('2026-12-04T12:00:00Z'));
+      });
+      afterEach(() => {
+        vi.useRealTimers();
+      });
+
+      const posts = (fake: ReturnType<typeof serve>) =>
+        fake.calls.filter((c) => c.method === 'POST').map((c) => new URLSearchParams(c.body).get('q'));
+
+      it('a challenge followed by a query that would work still rests the engine ten minutes', async () => {
+        // WHY: on shared datacenter addresses some queries alone draw a
+        // challenge and the next query would work. A shorter first rest, or
+        // none, was measured for #855 and did not keep the engine answering:
+        // challenged queries come in runs, and one search sends both the query
+        // and its bare error token, so the second challenge came at once. A real
+        // block looks the same, so the rule stays ten minutes from the first
+        // challenge, and the query after it is not sent.
+        const fake = serve(() => {
+          const q = new URLSearchParams(fake.calls.at(-1)!.body).get('q');
+          return q === 'err: (x)' ? { status: 202, body: '' } : { status: 200, body: fixtureHtml };
+        });
+        const wrapped = wrapWithRetryAndBreaker(new DuckDuckGoEngine(), { retryAttempts: 3 });
+
+        await expect(wrapped.search('err: (x)')).rejects.toBeInstanceOf(EngineChallengeError);
+        expect(restRemainingMs('duckduckgo')).toBe(10 * 60_000);
+        vi.setSystemTime(Date.now() + 9 * 60_000);
+        await expect(wrapped.search('err')).rejects.toBeInstanceOf(BreakerOpenError);
+
+        vi.setSystemTime(Date.now() + 60_000);
+        await expect(wrapped.search('err')).resolves.toHaveLength(3);
+        expect(readEngineRecord('duckduckgo')).toMatchObject({ consecutiveFailures: 0, restingUntil: 0 });
+        expect(posts(fake)).toEqual(['err: (x)', 'err']);
+      });
+
+      it('a challenge after each rest rests the engine again: one request per ten minutes on a block', async () => {
+        // WHY: on a real block every request is challenged. Each rest ends in
+        // one request, and its challenge starts the next rest, so the address
+        // is asked once every ten minutes and no more often.
+        const fake = serve(() => ({ status: 202, body: '' }));
+        const wrapped = wrapWithRetryAndBreaker(new DuckDuckGoEngine(), { retryAttempts: 3 });
+
+        await expect(wrapped.search('a')).rejects.toBeInstanceOf(EngineChallengeError);
+        await expect(wrapped.search('b')).rejects.toBeInstanceOf(BreakerOpenError);
+        vi.setSystemTime(Date.now() + 10 * 60_000);
+        await expect(wrapped.search('c')).rejects.toBeInstanceOf(EngineChallengeError);
+        expect(readEngineRecord('duckduckgo')).toMatchObject({ reason: 'challenge', consecutiveFailures: 2 });
+        expect(restRemainingMs('duckduckgo')).toBe(10 * 60_000);
+        await expect(wrapped.search('d')).rejects.toBeInstanceOf(BreakerOpenError);
+        expect(posts(fake)).toEqual(['a', 'c']);
+      });
+    });
+
     it('a 202 with no challenge markers in its body is still a challenge', async () => {
       // WHY: DuckDuckGo answers 202 only for its challenge; the body's wording
       // changes, the status does not.
