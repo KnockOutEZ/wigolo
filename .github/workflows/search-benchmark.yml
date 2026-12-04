@@ -94,6 +94,21 @@ jobs:
             npm run referee -- --set "$SET"
           fi
 
+      # A set with no limits passes; a set whose run wrote no report fails.
+      - name: Check limits
+        if: ${{ !cancelled() }}
+        run: |
+          shopt -s nullglob
+          reports=(benchmarks/referee/runs/*/report.json)
+          if [ ${#reports[@]} -eq 0 ]; then echo "no report to check"; exit 1; fi
+          status=0
+          for f in "${reports[@]}"; do
+            out="$(npm run --silent referee:limits -- "$f")" || status=1
+            printf '%s\n' "$out"
+            printf '### Limits (%s)\n\n```\n%s\n```\n' "${{ matrix.os }}" "$out" >> "$GITHUB_STEP_SUMMARY"
+          done
+          exit "$status"
+
       - name: Add report to job summary
         if: ${{ always() }}
         run: |
