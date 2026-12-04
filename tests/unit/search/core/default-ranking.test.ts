@@ -16,7 +16,7 @@ vi.mock('../../../../src/search/core/verticals/general.js', () => ({
 
 const { runV1Search } = await import('../../../../src/search/core/orchestrator.js');
 const { _resetBreakersForTest } = await import('../../../../src/search/core/engine-base.js');
-const { engineFamily } = await import('../../../../src/search/core/engine-family.js');
+const { engineFamily } = await import('../../../../src/search/core/engine-families.js');
 
 function result(engine: string, url: string): RawSearchResult {
   return { title: 'family fusion page', url, snippet: 'family fusion page', relevance_score: 1, engine };

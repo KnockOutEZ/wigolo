@@ -26,7 +26,7 @@ import { detectRareTerms, rareTermFactor, isRareTermMiss } from './rare-terms.js
 import { resolveTimeRange, isDatedOutOfWindow, type TimeRange } from './time-range.js';
 import { getConfig } from '../../config.js';
 import { guardOffQuery, OFF_QUERY_REASON } from './off-query.js';
-import { independentAgreement } from './engine-families.js';
+import { engineFamily, independentAgreement } from './engine-families.js';
 
 // Hosts matching this regex are demoted when the query is ≤2 tokens — short
 // brand-name queries like "next" tend to surface retail collisions
@@ -77,7 +77,6 @@ import { getCodeEngines, _resetCodeEnginesForTest } from './verticals/code.js';
 import { getDocsEngines, _resetDocsEnginesForTest } from './verticals/docs.js';
 import { getPapersEngines, _resetPapersEnginesForTest } from './verticals/papers.js';
 import { getImageEngines, _resetImageEnginesForTest } from './verticals/images.js';
-import { engineFamily } from './engine-family.js';
 import { capPerSite, MAX_RESULTS_PER_SITE } from './site-cap.js';
 
 const log = createLogger('search');
@@ -630,7 +629,7 @@ export async function runV1Search(
     // rank occurrence wins) so its RRF contribution + consensus are not
     // double-summed.
     const countedByEngine = new Set<string>();
-    // Engines sharing an upstream index (engine-family.ts) cast one vote per
+    // Engines sharing an upstream index (engine-families.ts) cast one vote per
     // URL: the family's best contribution, not the sum of its members.
     const bestByFamily = new Map<string, number>();
 
