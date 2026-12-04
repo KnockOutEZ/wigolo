@@ -1,0 +1,210 @@
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import type { SearchEngine, RawSearchResult } from '../../src/types.js';
+import type { EngineEntry } from '../../src/search/core/engine-base.js';
+
+// Why: one engine answering (a collapsed pool) is the usual case on a shared
+// runner. Without the model nothing stretches the raw fused scores (~0.02-0.04),
+// so a floor tuned for stretched scores emptied the list even when every page
+// matched the query. These fixtures are the pages main returned on CI for three
+// off-topic referee queries, fed in as bing's answer with duckduckgo failing
+// and wikipedia empty. The on-topic pages must survive; the junk must not.
+
+const verticalState: { general: EngineEntry[] } = { general: [] };
+vi.mock('../../src/search/core/verticals/general.js', () => ({
+  getGeneralEngines: () => verticalState.general,
+  _resetGeneralEnginesForTest: () => { verticalState.general = []; },
+}));
+
+const getRerankProvider = vi.fn(async () => {
+  throw new Error('the reranker must not load on a default search');
+});
+vi.mock('../../src/providers/rerank-provider.js', () => ({ getRerankProvider }));
+
+vi.mock('../../src/config.js', async (importOriginal) => {
+  const real = await importOriginal<typeof import('../../src/config.js')>();
+  return { ...real, getConfig: () => ({ ...real.getConfig(), reranker: 'onnx' }) };
+});
+
+const { CoreSearchProvider } = await import('../../src/search/core/core-provider.js');
+const { _resetBreakersForTest } = await import('../../src/search/core/engine-base.js');
+
+type Row = [url: string, title: string, snippet: string];
+
+function collapsedPool(rows: Row[]): EngineEntry[] {
+  const bing: SearchEngine = {
+    name: 'bing',
+    search: vi.fn(async (): Promise<RawSearchResult[]> =>
+      rows.map(([url, title, snippet]) => ({ url, title, snippet, relevance_score: 1, engine: 'bing' })),
+    ),
+  };
+  const duckduckgo: SearchEngine = {
+    name: 'duckduckgo',
+    search: vi.fn(async () => { throw new Error('duckduckgo timed out'); }),
+  };
+  const wikipedia: SearchEngine = { name: 'wikipedia', search: vi.fn(async () => []) };
+  return [{ engine: bing }, { engine: duckduckgo }, { engine: wikipedia }];
+}
+
+const ctx = { router: undefined as never, samplingServer: undefined as never, engines: [], backendStatus: undefined as never };
+
+async function search(query: string, rows: Row[]) {
+  verticalState.general = collapsedPool(rows);
+  const out = await new CoreSearchProvider().search({ query, force_refresh: true }, ctx);
+  expect(out.ok).toBe(true);
+  if (!out.ok) throw new Error('search failed');
+  expect(out.data.engine_pool?.degraded).toBe(true);
+  return out.data;
+}
+
+const COMPLETABLE_FUTURE: Row[] = [
+  ['https://codemia.io/knowledge-hub/path/completablefuture_thenapply_vs_thencompose', 'CompletableFuture thenApply vs thenCompose | Codemia', 'thenApply transforms the result of a CompletableFuture using a synchronous function, while thenCompose chains the result into another asynchronous operation that itself returns a CompletableFuture.'],
+  ['https://www.geeksforgeeks.org/java/completablefuture-in-java/', 'CompletableFuture in Java - GeeksforGeeks', 'Explanation: thenApply () doubles the original result. thenCombine () adds the results of two independent futures. thenCompose () starts another asynchronous computation using the previous result.'],
+  ['https://stackoverflow.com/questions/46060548/completablefuture-thenapplyasync-vs-thencompose-and-their-use-cases', 'java - CompletableFuture | thenApplyAsync vs thenCompose and their use ...', 'Whereas, thenCompose will get the return a reference to a CompletionStage. So under what scenarios, will I use thenCompose over thenApplyAsync?'],
+  ['https://stackoverflow.com/questions/43019126/completablefuture-thenapply-vs-thencompose', 'java - CompletableFuture | thenApply vs thenCompose - Stack Overflow', "I can't get my head around the difference between thenApply and thenCompose. So, could someone provide a valid use case?"],
+  ['https://javaagentic.com/learn/concurrency-interview/completablefuture-async-patterns', 'Java CompletableFuture: thenApply vs thenCompose, allOf, Timeouts and ...', 'Composing async work without blocking: thenApply versus thenCompose, which thread runs each stage, combining with allOf and anyOf, timeouts, and how exceptions propagate through a chain.'],
+];
+
+const REBASE_ONTO: Row[] = [
+  ['https://www.geeksforgeeks.org/git/rebasing-of-branches-in-git/', 'Git Rebase - GeeksforGeeks', 'Git rebase is a Git operation that integrates changes by replaying commits from one branch on top of another branch.'],
+  ['https://www.geeksforgeeks.org/git/how-to-use-git-rebase/', 'How to Use Git Rebase? - GeeksforGeeks', 'Git rebase can integrate the changes from one branch to another by overcoming the problems that we might have faced while using the git merge command.'],
+  ['https://www.slingacademy.com/article/exploring-git-rebase-onto-command-examples/', "Exploring the 'git rebase -onto' command (with examples)", 'Introduction Version control systems are essential for modern software development, providing a way to track changes, collaborate with others.'],
+  ['https://git-scm.com/book/en/v2/Git-Branching-Rebasing', 'Git - Rebasing', 'In Git, this is called rebasing. For this example, you would check out the experiment branch, and then rebase it onto the master branch as follows:'],
+  ['https://stackoverflow.com/questions/29914052/how-to-git-rebase-a-branch-with-the-onto-command', 'How to git rebase a branch with the onto command?', 'The syntax of git rebase --onto with a range of commits then becomes git rebase --onto <newparent> <oldparent> <until> .'],
+];
+
+const JAVA_17_21: Row[] = [
+  ['https://versions.dev/modernize/java/java-17-to-java-21', 'Java 17 to Java 21 — migration guide · Versions.dev', 'May 22, 2026 · Both 17 and 21 are post-module-system LTS releases, so the disruptive packaging changes are already absorbed.'],
+  ['https://www.geeksforgeeks.org/java/virtual-threads-in-java/', 'Virtual Threads in Java - GeeksforGeeks', 'Nov 15, 2023 · You can create threads with standard Thread properties, such as the thread name, using Thread.Builder.'],
+  ['https://medium.com/@saikalyanveera/java-21-virtual-threads-vs-traditional-thread-pools-benchmarks-when-to-use-each-15d81dcfaa4d', 'Java 21 Virtual Threads vs Traditional Thread Pools - Medium', 'Mar 9, 2026 · Virtual threads are one of the most impactful additions to the JVM in years.'],
+  ['https://dzone.com/articles/java-concurrency-evolution-virtual-threads-java21', 'Java 21 Virtual Threads vs Cached and Fixed Threads - DZone', 'Aug 26, 2025 · This article reviews the evolution of concurrency from Java 8 through Java 21.'],
+  ['https://medium.com/@aniruddhasonawane/java-17-java-21-what-actually-matters-for-real-projects-faa10fdf0ef4', 'Java 17 → Java 21: What Actually Matters for Real Projects', 'Feb 16, 2026 · Upgrading from Java 17 to Java 21? Here’s what truly impacts production systems — virtual threads, pattern matching.'],
+];
+
+const JAVA_HEAP_SPACE_JUNK: Row[] = [
+  ['https://www.java.com/', 'Java | Oracle', 'Oracle Java is the #1 programming language and development platform. It reduces costs, shortens development timeframes, drives …'],
+  ['https://www.java.com/en/download/', 'Download Java', 'This download is for end users who need Java for running applications on desktops or laptops. Java 8 integrates with …'],
+  ['https://www.java.com/en/download/windows_manual.jsp', 'Download Java', 'This download is for end users who need Java for running applications on desktops or laptops.'],
+  ['https://www.java.com/en/download/help/download_options.html', 'How do I install Java ?', 'The installation of Java (also known as the Java Runtime Environment or JRE) is a simple process on Windows, Mac, Linux or …'],
+  ['https://en.wikipedia.org/wiki/Java_(programming_language)', 'Java (programming language) - Wikipedia', 'Although still widely popular, there has been a gradual decline in use of Java in recent years.'],
+];
+
+// A question shares few of its words with a page that answers it: "which",
+// "city", "year" and "municipality" are question words, not page words. These
+// are the pages main returned on CI (run 46980122270) for two referee
+// questions; main found each answer in a snippet here.
+const YASIR_NAQVI: Row[] = [
+  ['https://reference.org/facts/Yasir_Naqvi/fCeluNEV', 'Yasir Naqvi - Reference.org', 'Naqvi was born and raised in Karachi, Pakistan and immigrated to Canada with his family after his father was jailed for nine months …Read more'],
+  ['https://fr.wikipedia.org/wiki/Yasir_Naqvi', 'Yasir Naqvi — Wikipédia', 'Yasir Naqvi ... Yasir Abbas Naqvi, né le 25 janvier 1973 à Karachi au Pakistan, est un avocat et homme politique canadien.'],
+  ['https://en.wikipedia.org/wiki/Yasir_Naqvi', 'Yasir Naqvi - Wikipedia', ''],
+  ['https://canmps.com/ontario/yasir-naqvi/', 'Yasir Naqvi, MP for Ottawa Centre – canmps.com', 'Yasir Abbas Naqvi MP, born on January 25, 1973, is a Canadian politician known for his significant contributions to public service. He …Read more'],
+  ['https://kids.kiddle.co/Yasir_Naqvi', 'Yasir Naqvi Facts for Kids', 'Yasir Abbas Naqvi (born 25 January 1973) is a Canadian politician. He is currently a Member of Parliament (MP) for Ottawa Centre. …Read more'],
+];
+
+const MOTAVITA: Row[] = [
+  ['https://www.wikidata.org/wiki/Q1577790', 'Motavita - Wikidata', 'Motavita (Q1577790) Municipality and town in Boyacá Department, Colombia edit In more languages Configure'],
+  ['https://commons.wikimedia.org/wiki/Category:Motavita', 'Category:Motavita - Wikimedia Commons', 'English: Motavita is a municipality in the Boyacá Department, Colombia. Español: Motavita es un municipio colombiano del …Read more'],
+  ['https://reference.org/facts/Motavita/AAk3ge9b', 'Motavita - Reference.org', 'Conquistador Hernán Pérez de Quesada, brother of Gonzalo Jiménez de Quesada, reached Motavita in 1540. 4 In 1776 the first …Read more'],
+  ['https://elliberal.com.co/municipios/motavita', 'Motavita, Boyacá: datos del municipio | El Liberal', 'Motavita (Boyacá): 8.067 habitantes, 2.690 m de altitud, fundado en 1816. Educación (MEN), desempeño municipal (DNP), …Read more'],
+  ['https://alchetron.com/Motavita', 'Motavita - Alchetron, The Free Social Encyclopedia', 'Apr 25, 2026 · Modern Motavita was founded on December 23, 1816 and its first mayor was Marino Monrroy.'],
+];
+
+// Main's pages for the off-topic query "java 17 vs 21 virtual threads" on CI
+// (run 46980136763): download and tutorial pages. Two of them share two query
+// words ("java" and a date's "17" or "21"), and none reaches 0.4.
+const JAVA_17_21_JUNK: Row[] = [
+  ['https://www.java.com/en/download/', 'Download Java', 'Nov 17, 2026 · This download is for end users who need Java for running applications on desktops or laptops. Java 8 integrates with …'],
+  ['https://www.java.com/', 'Java | Oracle', 'Oracle Java is the #1 programming language and development platform. It reduces costs, shortens development timeframes, drives …'],
+  ['https://www.java.com/en/download/windows_manual.jsp', 'Download Java', 'This download is for end users who need Java for running applications on desktops or laptops. Java 8 integrates with your operating …'],
+  ['https://www.java.com/en/download/help/download_options.html', 'How do I install Java ?', 'The installation of Java (also known as the Java Runtime Environment or JRE) is a simple process on Windows, Mac, Linux or …'],
+  ['https://www.geeksforgeeks.org/java/java/', 'Java Tutorial - GeeksforGeeks', 'Nov 21, 2026 · Java is a high-level, object-oriented programming language used to develop web, mobile, desktop, and enterprise …'],
+];
+
+beforeEach(() => {
+  getRerankProvider.mockClear();
+  _resetBreakersForTest();
+});
+
+describe('default search on a collapsed pool (one engine answering, no model)', () => {
+  it.each([
+    ['java CompletableFuture thenCompose vs thenApply', COMPLETABLE_FUTURE],
+    ['git rebase --onto example', REBASE_ONTO],
+    ['java 17 vs 21 virtual threads', JAVA_17_21],
+  ])('MUST-NOT-FIRE: keeps every on-topic page for %s', async (query, rows) => {
+    const data = await search(query, rows);
+    expect(data.results.map((r) => r.url).sort()).toEqual(rows.map(([url]) => url).sort());
+    expect(data.engine_pool?.reasons ?? []).not.toContain('no_lexical_match');
+    expect(getRerankProvider).not.toHaveBeenCalled();
+  });
+
+  it('still drops a pool of pages that share only one query word (java-heap-space junk)', async () => {
+    const data = await search('"java.lang.OutOfMemoryError: Java heap space" gradle', JAVA_HEAP_SPACE_JUNK);
+    expect(data.results).toEqual([]);
+    expect(data.engine_pool?.reasons).toContain('no_lexical_match');
+  });
+
+  it('drops junk with no lexical match and keeps the on-topic pages beside it', async () => {
+    const junk: Row[] = [
+      ['https://www.name.com/', 'Name.com domain names', 'Register a domain name today.'],
+      ['https://poki.com/', 'Poki free online games', 'Play free online games.'],
+    ];
+    // Junk first, so it holds bing's top ranks and the highest fused scores.
+    const data = await search('git rebase --onto example', [...junk, ...REBASE_ONTO]);
+    const urls = data.results.map((r) => r.url);
+    expect(urls).not.toContain('https://www.name.com/');
+    expect(urls).not.toContain('https://poki.com/');
+    expect(urls.length).toBe(REBASE_ONTO.length);
+  });
+
+  it('MUST-NOT-FIRE: keeps the page that answers "In which city and country was Yasir Naqvi born?" and both encyclopedia pages', async () => {
+    // The answer page shares 3 of the question's 8 words (0.38), the
+    // encyclopedia pages 2 of 8 (0.25).
+    const data = await search('In which city and country was Yasir Naqvi, a Canadian politician, born?', YASIR_NAQVI);
+    const urls = data.results.map((r) => r.url);
+    expect(urls).toContain('https://reference.org/facts/Yasir_Naqvi/fCeluNEV');
+    expect(urls).toContain('https://en.wikipedia.org/wiki/Yasir_Naqvi');
+    expect(urls).toContain('https://fr.wikipedia.org/wiki/Yasir_Naqvi');
+    expect(urls.length).toBe(YASIR_NAQVI.length);
+    expect(data.results.some((r) => r.snippet.includes('Karachi, Pakistan'))).toBe(true);
+  });
+
+  it('MUST-NOT-FIRE: keeps both pages that say when Motavita was founded', async () => {
+    // Each shares 2 of the question's 7 words (0.29).
+    const data = await search('In which year was the municipality of Motavita, Boyacá, Colombia, founded?', MOTAVITA);
+    const urls = data.results.map((r) => r.url);
+    expect(urls).toContain('https://elliberal.com.co/municipios/motavita');
+    expect(urls).toContain('https://alchetron.com/Motavita');
+    expect(urls).toContain('https://www.wikidata.org/wiki/Q1577790');
+    expect(urls).toContain('https://commons.wikimedia.org/wiki/Category:Motavita');
+  });
+
+  it('still drops a page that shares one word with the question beside pages that answer it', async () => {
+    const year: Row = ['https://en.wikipedia.org/wiki/Year', 'Year - Wikipedia', 'A year is a unit of time based on how long it takes the Earth to orbit the Sun.'];
+    const data = await search('In which year was the municipality of Motavita, Boyacá, Colombia, founded?', [year, ...MOTAVITA]);
+    expect(data.results.map((r) => r.url)).not.toContain('https://en.wikipedia.org/wiki/Year');
+    expect(data.results.map((r) => r.url)).toContain('https://alchetron.com/Motavita');
+  });
+
+  it('still empties a pool where no page reaches 0.4, even when pages share two words (java 17 vs 21 junk)', async () => {
+    const data = await search('java 17 vs 21 virtual threads', JAVA_17_21_JUNK);
+    expect(data.results).toEqual([]);
+    expect(data.engine_pool?.reasons).toContain('no_lexical_match');
+  });
+
+  it('drops a page without the error code when another page carries it', async () => {
+    const fix: Row = ['https://stackoverflow.com/questions/65384754/error-err-module-not-found-cannot-find-module', 'Error [ERR_MODULE_NOT_FOUND]: Cannot find module', 'Node throws ERR_MODULE_NOT_FOUND when an ES module import names a package or file it cannot resolve.'];
+    const miss: Row = ['https://www.npmjs.com/package/node-import', 'node-import package', 'Import a node package from any folder.'];
+    const data = await search('ERR_MODULE_NOT_FOUND node import package', [miss, fix]);
+    const urls = data.results.map((r) => r.url);
+    expect(urls).toContain(fix[0]);
+    expect(urls).not.toContain(miss[0]);
+  });
+
+  it('MUST-NOT-FIRE: keeps matching pages when no page carries the error code', async () => {
+    const pages: Row[] = [
+      ['https://nodejs.org/api/esm.html', 'Modules: ECMAScript modules | Node.js', 'How node resolves an import of a package in an ES module.'],
+      ['https://www.npmjs.com/package/node-import', 'node-import package', 'Import a node package from any folder.'],
+    ];
+    const data = await search('ERR_MODULE_NOT_FOUND node import package', pages);
+    expect(data.results.map((r) => r.url).sort()).toEqual(pages.map(([url]) => url).sort());
+  });
+});

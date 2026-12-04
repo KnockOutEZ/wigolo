@@ -1,0 +1,95 @@
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import type { RawSearchResult } from '../../../../src/types.js';
+import type { Config } from '../../../../src/config.js';
+import { capPerSite, MAX_RESULTS_PER_SITE } from '../../../../src/search/core/site-cap.js';
+
+// Why: one site filling the top of the list hides every other source. The cap
+// moves a site's extra results below the other sites' results; it never drops
+// them, so a search that only one site answers still returns everything.
+
+const runV1Search = vi.fn();
+vi.mock('../../../../src/search/core/orchestrator.js', () => ({ runV1Search }));
+vi.mock('../../../../src/search/content-fetch.js', () => ({ fetchContentForResults: vi.fn(async () => {}) }));
+const getConfig = vi.fn(() => ({ reranker: 'none', relevanceThreshold: 0, logLevel: 'error' }) as Config);
+vi.mock('../../../../src/config.js', () => ({ getConfig }));
+
+const { CoreSearchProvider } = await import('../../../../src/search/core/core-provider.js');
+
+const u = (url: string) => ({ url });
+const urls = (xs: { url: string }[]) => xs.map((x) => x.url);
+
+describe('capPerSite', () => {
+  it('moves a site past its cap below the other sites, keeping every result', () => {
+    const input = [
+      u('https://a.com/1'), u('https://a.com/2'), u('https://a.com/3'), u('https://a.com/4'),
+      u('https://b.com/1'), u('https://c.com/1'),
+    ];
+    const out = capPerSite(input, 2);
+    expect(urls(out)).toEqual([
+      'https://a.com/1', 'https://a.com/2', 'https://b.com/1', 'https://c.com/1',
+      'https://a.com/3', 'https://a.com/4',
+    ]);
+  });
+
+  it('treats www and the bare host as one site', () => {
+    const out = capPerSite([u('https://www.a.com/1'), u('https://a.com/2'), u('https://A.com/3'), u('https://b.com/1')], 2);
+    expect(urls(out)).toEqual(['https://www.a.com/1', 'https://a.com/2', 'https://b.com/1', 'https://A.com/3']);
+  });
+
+  it('MUST-NOT-FIRE: a list with no site over the cap keeps its order', () => {
+    const input = [u('https://a.com/1'), u('https://b.com/1'), u('https://a.com/2'), u('https://c.com/1'), u('https://b.com/2')];
+    expect(capPerSite(input, 2)).toEqual(input);
+  });
+
+  it('MUST-NOT-FIRE: a single-site list keeps every result in order', () => {
+    const input = [u('https://docs.x.dev/1'), u('https://docs.x.dev/2'), u('https://docs.x.dev/3'), u('https://docs.x.dev/4')];
+    expect(capPerSite(input, 2)).toEqual(input);
+  });
+
+  it('MUST-NOT-FIRE: an unparseable URL is its own site and is never moved', () => {
+    const input = [u('not a url'), u('also not'), u('https://a.com/1')];
+    expect(capPerSite(input, 2)).toEqual(input);
+  });
+
+  it('caps at two results per site by default', () => {
+    expect(MAX_RESULTS_PER_SITE).toBe(2);
+  });
+});
+
+describe('core-provider applies the per-site cap before the top-N slice', () => {
+  beforeEach(() => runV1Search.mockReset());
+
+  function res(url: string, score: number): RawSearchResult {
+    return { title: url, url, snippet: 's', relevance_score: score, engine: 'e1' };
+  }
+
+  it('a site holding the top four slots yields two of them to other sites', async () => {
+    runV1Search.mockResolvedValue({
+      results: [
+        res('https://a.com/1', 1), res('https://a.com/2', 0.9), res('https://a.com/3', 0.8),
+        res('https://a.com/4', 0.7), res('https://b.com/1', 0.6), res('https://c.com/1', 0.5),
+      ],
+      enginesUsed: ['e1'], outcomes: [], degraded: false,
+    });
+    const out = await new CoreSearchProvider().search({ query: 'site cap query', max_results: 4 }, { router: undefined } as never);
+    expect(out.ok).toBe(true);
+    if (!out.ok) return;
+    expect(out.data.results.map((r) => r.url)).toEqual([
+      'https://a.com/1', 'https://a.com/2', 'https://b.com/1', 'https://c.com/1',
+    ]);
+  });
+
+  it('MUST-NOT-FIRE: a search scoped to one site still returns max_results from it', async () => {
+    runV1Search.mockResolvedValue({
+      results: [res('https://a.com/1', 1), res('https://a.com/2', 0.9), res('https://a.com/3', 0.8), res('https://a.com/4', 0.7)],
+      enginesUsed: ['e1'], outcomes: [], degraded: false,
+    });
+    const out = await new CoreSearchProvider().search(
+      { query: 'site cap scoped', max_results: 4, include_domains: ['a.com'] },
+      { router: undefined } as never,
+    );
+    expect(out.ok).toBe(true);
+    if (!out.ok) return;
+    expect(out.data.results.map((r) => r.url)).toEqual(['https://a.com/1', 'https://a.com/2', 'https://a.com/3', 'https://a.com/4']);
+  });
+});

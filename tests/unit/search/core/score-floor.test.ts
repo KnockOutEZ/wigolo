@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { applyScoreFloor, DEFAULT_SEARCH_SCORE_FLOOR } from '../../../../src/search/core/score-floor.js';
+import { applyLexicalFloor, applyScoreFloor, DEFAULT_SEARCH_SCORE_FLOOR } from '../../../../src/search/core/score-floor.js';
 
 // Honest minimal scored shape: applyScoreFloor only reads relevance_score and
 // keeps the rest of the object intact, so a tiny structural fixture is enough.
@@ -226,5 +226,65 @@ describe('applyScoreFloor — degraded-pool lexical gate', () => {
       perEngineKeep: 1,
     });
     expect(kept.map((r) => r.url)).toEqual(['https://top.example/', 'https://partial.example/']);
+  });
+});
+
+// A collapsed pool that no model rescored keeps raw fused scores far under the
+// score floor, so lexical match is the only signal left to tell on-topic pages
+// from junk. The cut sits at the same 0.4 the degraded top-1 exemption uses.
+describe('applyLexicalFloor', () => {
+  const lex = (r: { lex: number }) => r.lex;
+  const words = (r: { words: number }) => r.words;
+
+  it('keeps every result at or above 0.4 lexical match, in input order, whatever its score', () => {
+    const results = [
+      { url: 'https://b.example/', relevance_score: 0.021, lex: 1, words: 3 },
+      { url: 'https://a.example/', relevance_score: 0.034, lex: 0.4, words: 2 },
+      { url: 'https://c.example/', relevance_score: 0.02, lex: 0.8, words: 4 },
+    ];
+    const { kept, dropped } = applyLexicalFloor(results, lex, words);
+    expect(kept.map((r) => r.url)).toEqual(['https://b.example/', 'https://a.example/', 'https://c.example/']);
+    expect(dropped).toEqual([]);
+  });
+
+  it('drops results under 0.4 even when they hold the highest score (no top-1 exemption)', () => {
+    const results = [
+      { url: 'https://junk.example/', relevance_score: 0.04, lex: 0.39, words: 2 },
+      { url: 'https://none.example/', relevance_score: 0.03, lex: 0, words: 0 },
+    ];
+    const { kept, dropped } = applyLexicalFloor(results, lex, words);
+    expect(kept).toEqual([]);
+    expect(dropped.map((r) => r.url)).toEqual(['https://junk.example/', 'https://none.example/']);
+  });
+
+  // A long question shares few of its words with a page that answers it, so
+  // once one result shows the pool is on topic, two shared words are enough.
+  it('MUST-NOT-FIRE: keeps a result under 0.4 that shares two query words when another result reaches 0.4', () => {
+    const results = [
+      { url: 'https://anchor.example/', relevance_score: 0.03, lex: 0.57, words: 4 },
+      { url: 'https://answer.example/', relevance_score: 0.02, lex: 0.29, words: 2 },
+    ];
+    const { kept, dropped } = applyLexicalFloor(results, lex, words);
+    expect(kept.map((r) => r.url)).toEqual(['https://anchor.example/', 'https://answer.example/']);
+    expect(dropped).toEqual([]);
+  });
+
+  it('drops a result that shares one query word, even beside a result at 0.4', () => {
+    const results = [
+      { url: 'https://anchor.example/', relevance_score: 0.03, lex: 0.57, words: 4 },
+      { url: 'https://one-word.example/', relevance_score: 0.04, lex: 0.14, words: 1 },
+    ];
+    const { kept, dropped } = applyLexicalFloor(results, lex, words);
+    expect(kept.map((r) => r.url)).toEqual(['https://anchor.example/']);
+    expect(dropped.map((r) => r.url)).toEqual(['https://one-word.example/']);
+  });
+
+  it('drops results that share two query words when no result reaches 0.4', () => {
+    const results = [
+      { url: 'https://download.example/', relevance_score: 0.04, lex: 0.33, words: 2 },
+      { url: 'https://tutorial.example/', relevance_score: 0.03, lex: 0.33, words: 2 },
+    ];
+    const { kept } = applyLexicalFloor(results, lex, words);
+    expect(kept).toEqual([]);
   });
 });
