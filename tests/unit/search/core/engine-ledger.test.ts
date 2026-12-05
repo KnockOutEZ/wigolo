@@ -641,6 +641,52 @@ describe('engine ledger — lock file', () => {
     // Five pauses of at least a millisecond: an antivirus hold outlasts a spin of no length.
     expect(Date.now() - started).toBeGreaterThanOrEqual(5);
   });
+
+  it('a success keeps a rest recorded while it waited for the ledger lock', () => {
+    const startedAt = Date.now();
+    plantLock(startedAt);
+    let afterEntry = 0;
+    let restAt = 0;
+    fsHooks.onOpen = (p) => {
+      if (String(p) !== lockPath()) return;
+      if (afterEntry === 0) {
+        afterEntry = Date.now();
+        return;
+      }
+      if (Date.now() <= afterEntry) return;
+      // The lock holder records a challenge rest after recordEngineSuccess
+      // entered and then releases the lock.
+      restAt = Date.now();
+      writeFileSync(
+        join(ledgerDir(), 'bing.json'),
+        JSON.stringify({
+          engine: 'bing',
+          consecutiveFailures: 1,
+          reason: 'challenge',
+          lastFailureAt: restAt,
+          restingSince: restAt,
+          restingUntil: restAt + 10 * MIN,
+        }),
+      );
+      rmSync(lockPath());
+      fsHooks.onOpen = undefined;
+    };
+    const rec = recordEngineSuccess('bing', undefined, startedAt);
+    expect(restAt).toBeGreaterThan(afterEntry);
+    expect(rec).toMatchObject({
+      consecutiveFailures: 1,
+      reason: 'challenge',
+      restingSince: restAt,
+      restingUntil: restAt + 10 * MIN,
+    });
+    expect(readEngineRecord('bing')).toMatchObject({
+      consecutiveFailures: 1,
+      reason: 'challenge',
+      restingSince: restAt,
+      restingUntil: restAt + 10 * MIN,
+    });
+    expect(existsSync(lockPath())).toBe(false);
+  });
 });
 
 describe('engine ledger — listing and leftovers', () => {

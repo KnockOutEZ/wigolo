@@ -468,7 +468,7 @@ export function wrapWithRetryAndBreaker(
           if (prev && (prev.consecutiveFailures > 0 || prev.restingUntil > 0)) {
             // The send time, not the answer time: an answer already out when a
             // sibling request rested the engine must not clear that rest.
-            recordSafely(engine.name, () => recordEngineSuccess(engine.name, Date.now(), firstSentAt));
+            recordSafely(engine.name, () => recordEngineSuccess(engine.name, undefined, firstSentAt));
           }
           return results;
         } catch (err) {
