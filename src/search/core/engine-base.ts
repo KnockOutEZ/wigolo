@@ -466,7 +466,9 @@ export function wrapWithRetryAndBreaker(
           // Only a streak or a rest needs clearing; a clean engine costs no write.
           const prev = readEngineRecord(engine.name);
           if (prev && (prev.consecutiveFailures > 0 || prev.restingUntil > 0)) {
-            recordSafely(engine.name, () => recordEngineSuccess(engine.name));
+            // The send time, not the answer time: an answer already out when a
+            // sibling request rested the engine must not clear that rest.
+            recordSafely(engine.name, () => recordEngineSuccess(engine.name, Date.now(), firstSentAt));
           }
           return results;
         } catch (err) {

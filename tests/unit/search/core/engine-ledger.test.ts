@@ -215,6 +215,27 @@ describe('engine ledger — rest periods', () => {
     expect(rec).toMatchObject({ consecutiveFailures: 3, restingUntil: T0 + 12 + MIN });
   });
 
+  it('a search that is challenged on one of its two requests rests the engine, whichever answer lands last', () => {
+    // One search sends the query and its bare error token. A success recorded last
+    // used to clear the challenge rest its sibling earned, so the rest depended on
+    // the order the two answers arrived in.
+    const restAfter = (order: Array<'challenge' | 'success'>) => {
+      resetEngineLedger();
+      for (const outcome of order) {
+        if (outcome === 'challenge') recordEngineFailure('duckduckgo', { reason: 'challenge', startedAt: T0 }, T0 + 250);
+        else recordEngineSuccess('duckduckgo', T0 + 250, T0);
+      }
+      const rec = readEngineRecord('duckduckgo');
+      return { restingUntil: rec?.restingUntil, restLeftMs: restRemainingMs('duckduckgo', T0 + 250) };
+    };
+    const expected = { restingUntil: T0 + 250 + 10 * MIN, restLeftMs: 10 * MIN };
+    expect(restAfter(['challenge', 'success'])).toEqual(expected);
+    expect(restAfter(['success', 'challenge'])).toEqual(expected);
+    // A success from a call sent after the rest began is a real recovery and clears it.
+    recordEngineSuccess('duckduckgo', T0 + 500, T0 + 400);
+    expect(restRemainingMs('duckduckgo', T0 + 500)).toBe(0);
+  });
+
   it('a call already out when a short rest began adds nothing even if it fails after that rest ends', () => {
     recordEngineFailure('bing', { reason: 'error', startedAt: T0 }, T0);
     recordEngineFailure('bing', { reason: 'error', startedAt: T0 }, T0 + 1);

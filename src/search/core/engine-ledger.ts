@@ -409,8 +409,22 @@ export function recordEngineFailure(engine: string, failure: EngineFailure, at?:
   });
 }
 
-export function recordEngineSuccess(engine: string, now = Date.now()): EngineRecord {
+/** A success ends the failure streak and any rest. A success from a call that was
+ * already out when a rest began is not that: one search sends two requests, and
+ * whichever answer lands last must not decide whether the engine rests. */
+export function recordEngineSuccess(engine: string, now = Date.now(), startedAt?: number): EngineRecord {
   return updateRecord(engine, (prev) => {
+    const since = prev?.restingSince;
+    if (
+      prev &&
+      since !== undefined &&
+      since <= now &&
+      prev.restingUntil > now &&
+      startedAt !== undefined &&
+      startedAt <= since
+    ) {
+      return prev;
+    }
     return {
       engine,
       lastSuccessAt: now,
