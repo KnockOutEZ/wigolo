@@ -182,6 +182,38 @@ describe('a Bing session that served an off-topic set is renewed', () => {
     for (const c of onNew.slice(1)) expect(c.cookieSent).toBe('MUID=warm');
   });
 
+  it('a set mostly in another script than an English query renews the session', async () => {
+    // WHY: a stuck session can serve unrelated Chinese and Russian pages. The
+    // script filter (#810) drops them inside the engine, leaving fewer than
+    // the 3 results the off-topic check needs, so that check never fires and
+    // the stuck session would be kept for every later query.
+    let body = bingPage([
+      '红烧肉的家常做法大全', '今日天气预报查询', 'Купить авиабилеты дёшево', '最新电视剧排行榜', 'Рецепт настоящего борща', 'Cheap flights',
+    ]);
+    const fake = bing(() => body);
+
+    const first = await runV1Search({ query: QUERY });
+    expect(first.outcomes.find((o) => o.engine === 'bing')?.results).toHaveLength(1);
+
+    body = ON_TOPIC;
+    await runV1Search({ query: QUERY });
+    expect(fake.closed).toEqual([1]);
+    expect(pathsOn(fake, 2)).toEqual(['/', '/search']);
+  });
+
+  it('a set that loses only a few results to the script filter keeps the session', async () => {
+    // WHY: on-topic English sets carry 1 to 4 Chinese or Russian pages (#810's
+    // probe). Renewing on each would pay a warm-up and a new identity for a
+    // good session, and a new session is the one most likely to go off-topic.
+    const fake = bing(() => ON_TOPIC.replace('</ol>', bingPage(['异步编程入门教程', 'Асинхронное программирование']).match(/<li.*<\/li>/)![0] + '</ol>'));
+
+    const out = await runV1Search({ query: QUERY });
+    expect(out.outcomes.find((o) => o.engine === 'bing')?.results).toHaveLength(4);
+    await runV1Search({ query: QUERY });
+    expect(fake.closed).toEqual([]);
+    expect(pathsOn(fake, 1)).toEqual(['/', '/search', '/search']);
+  });
+
   it('an on-topic set keeps the session, with no extra warm-up', async () => {
     // WHY: the warmed session is what keeps Bing on-topic. Renewing a good one
     // would throw that away and pay a warm-up visit for nothing.

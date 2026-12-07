@@ -148,7 +148,15 @@ export class BingEngine implements SearchEngine {
 
     if (response.status < 200 || response.status >= 300) throw engineHttpError('Bing', response);
 
-    return dropOtherScriptResults(query, this.parseResults(response.text, maxResults));
+    const parsed = this.parseResults(response.text, maxResults);
+    const kept = dropOtherScriptResults(query, parsed);
+    // A set mostly in another script is what a stuck session serves. What is
+    // left is often too small for the off-topic check, the usual renewal path.
+    if (kept.length * 2 < parsed.length) {
+      log.info('Bing set mostly in another script; renewing its session', { query });
+      this.onOffQuery().catch((err) => log.warn('Bing session renewal failed', { error: String(err) }));
+    }
+    return kept;
   }
 
   parseResults(html: string, maxResults: number): RawSearchResult[] {
