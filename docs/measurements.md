@@ -52,11 +52,11 @@ On 2026-12-07 the off-topic check changed ([#788](https://github.com/KnockOutEZ/
 - **Before**, a set counted as on-topic when any one of its top three results shared any one query word in its title, snippet or URL. Dictionary pages for "error" passed for a database error message.
 - **Now**, a set counts as on-topic only when at least two of its top three results carry the query in their title or URL: half of the query's words, rounded up and never more than two, or the whole name the question is about when the query has no number. [Off-topic searches](#off-topic-searches) states the full rule.
 
-A set that matches only one word of a longer query is now refused. When every engine's set is refused, the search returns no results and fails. The referee counts it as a failed task and under `noResults`, where the old check had passed the decoy set and counted the search as passed and on-topic. **So tasks passed are lower than before, because refused decoy sets now count as failures.** `offtopic.*` numbers, and the off-topic and search-qa tasks passed, failed and `noResults`, are not comparable across the change.
+A set that matches only one word of a longer query is now refused. When every engine's set is refused, the search returns no results and fails. The referee counts it as a failed task and under `noResults`, where the old check had passed the decoy set and counted the search as passed and on-topic. **So tasks passed are lower than the old check would give for the same searches, because refused decoy sets now count as failures.** Against the 0.3.5 reports, search-qa tasks passed went down on every CI machine; off-topic tasks passed went down on one machine and up on two, because other search changes landed in between. `offtopic.*` numbers, and the off-topic and search-qa tasks passed, failed and `noResults`, are not comparable across the change.
 
-The new baseline is wigolo built from source at commit `86f13cfb`, before any release carries the change, run on the [manual CI workflow](#the-manual-ci-workflow) on 2026-12-07. Each set ran twice: off-topic in runs [47865719081](https://github.com/KnockOutEZ/wigolo/actions/runs/47865719081) and [47865732395](https://github.com/KnockOutEZ/wigolo/actions/runs/47865732395), search-qa in runs [47865726061](https://github.com/KnockOutEZ/wigolo/actions/runs/47865726061) and [47865741367](https://github.com/KnockOutEZ/wigolo/actions/runs/47865741367). The reports from the first run of each set are committed in [`benchmarks/referee/reports/source-86f13cfb/`](../benchmarks/referee/reports/source-86f13cfb/README.md); its README has both runs, the comparison with 0.3.5, and notes. There are no developer-Mac reports.
+The new baseline is wigolo built from source at commit `cebcb7a4`, before any release carries the change, run on the [manual CI workflow](#the-manual-ci-workflow) on 2026-12-07. Each set ran twice: off-topic in runs [47882678141](https://github.com/KnockOutEZ/wigolo/actions/runs/47882678141) and [47882691546](https://github.com/KnockOutEZ/wigolo/actions/runs/47882691546), search-qa in runs [47882685207](https://github.com/KnockOutEZ/wigolo/actions/runs/47882685207) and [47882701169](https://github.com/KnockOutEZ/wigolo/actions/runs/47882701169). The reports from the first run of each set are committed in [`benchmarks/referee/reports/source-cebcb7a4/`](../benchmarks/referee/reports/source-cebcb7a4/README.md); its README has both runs, an earlier pair of runs on the same day, the comparison with 0.3.5, and notes. There are no developer-Mac reports.
 
-Read these numbers with this in mind: on 2026-12-07 one search engine refused nearly every search on every CI machine, so a second engine answered alone. In one run per set, that engine's set was refused on most searches on one machine (search-qa: 99 of 100 on Ubuntu in the first run, 94 of 100 on Windows in the second), while the other machines in the same run got few refusals. The run traces do not keep a refused set, so they cannot show whether those sets were decoys.
+Read these numbers with this in mind: on 2026-12-07 one search engine refused nearly every search on every CI machine, so a second engine answered nearly alone. In some runs that engine's set was refused on most searches on one machine (search-qa: 53 of 100 on Ubuntu in the second run; off-topic: 24 of 30 on Windows in the first run and on Ubuntu in the second), while the other machines in the same run got few refusals. The run traces do not keep a refused set, so they cannot show whether those sets were decoys.
 
 ## Off-topic searches
 
@@ -74,20 +74,25 @@ npm run referee -- --set off-topic --build /tmp/wigolo-0.3.4/node_modules/wigolo
 
 On CI this took 4 minutes on Ubuntu, 17 on Windows and 26 on macOS. It downloads the ranking and embedding models (about 160 MB) unless your data folder already has them.
 
-**Baseline under the stricter check**, source `86f13cfb`, 2026-12-07 (30 searches, CI only, two runs per machine; the first run's reports are committed):
+**Baseline under the stricter check**, source `cebcb7a4`, 2026-12-07 (30 searches, CI only, two runs per machine; the first run's reports are committed):
 
 See [the stricter off-topic check](#the-stricter-off-topic-check) for what changed and how these were recorded. Every failed task is a search with no results.
 
 | Machine | Run | Passed | Failed | Off-topic | On-topic | Unjudged | No results |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| `ci-ubuntu-x64` | 47865719081 (committed) | 17 | 13 | 1 | 15 | 1 | 13 |
-| `ci-ubuntu-x64` | 47865732395 | 16 | 14 | 1 | 14 | 1 | 14 |
-| `ci-macos-arm64` | 47865719081 (committed) | 29 | 1 | 1 | 28 | 0 | 1 |
-| `ci-macos-arm64` | 47865732395 | 30 | 0 | 0 | 30 | 0 | 0 |
-| `ci-windows-x64` | 47865719081 (committed) | 29 | 1 | 1 | 28 | 0 | 1 |
-| `ci-windows-x64` | 47865732395 | 29 | 1 | 1 | 28 | 0 | 1 |
+| `ci-ubuntu-x64` | 47882678141 (committed) | 29 | 1 | 2 | 27 | 0 | 1 |
+| `ci-ubuntu-x64` | 47882691546 | 17 | 13 | 1 | 15 | 1 | 13 |
+| `ci-macos-arm64` | 47882678141 (committed) | 29 | 1 | 0 | 29 | 0 | 1 |
+| `ci-macos-arm64` | 47882691546 | 29 | 1 | 1 | 28 | 0 | 1 |
+| `ci-windows-x64` | 47882678141 (committed) | 17 | 13 | 1 | 15 | 1 | 13 |
+| `ci-windows-x64` | 47882691546 | 29 | 1 | 0 | 29 | 0 | 1 |
 
-The one off-topic set is the same search each time: a version comparison answered by the docs engine alone, whose own top three pass the check while the top three after ranking do not. That is tracked in [#908](https://github.com/KnockOutEZ/wigolo/issues/908). On Ubuntu the check refused one engine's set on 24 and 26 of the 30 searches, against 1 to 3 on macOS and Windows; that is where Ubuntu's searches with no results come from.
+Two searches came back off-topic:
+
+- A version comparison answered by the docs engine alone, in four of the six runs. Its own top three pass the check while the top three after ranking do not. That is tracked in [#908](https://github.com/KnockOutEZ/wigolo/issues/908).
+- Once, on Ubuntu, a question about migrating a linter's configuration between two major versions, answered with the right migration guides. Their titles say "Migrate", which does not match the query's "migration", so only one of the top three carries two query words. That is the check calling a correct set off-topic.
+
+The machine with 13 searches with no results is the one where the check refused one engine's set on 24 of the 30 searches, against 1 to 4 on the other machines.
 
 **0.3.4 baseline**, 2026-11-30 (30 searches), **scored with the old check**:
 
@@ -125,20 +130,20 @@ npm run referee -- --set search-qa --build /tmp/wigolo-0.3.4/node_modules/wigolo
 
 On CI this took about 32 minutes on Ubuntu, 72 on Windows and 84 on macOS for 0.3.4, and 4 to 6 minutes for the source build of 2026-12-07. It downloads the same models as the off-topic set.
 
-**Baseline under the stricter check**, source `86f13cfb`, 2026-12-07 (100 questions, CI only, two runs per machine; the first run's reports are committed):
+**Baseline under the stricter check**, source `cebcb7a4`, 2026-12-07 (100 questions, CI only, two runs per machine; the first run's reports are committed):
 
 See [the stricter off-topic check](#the-stricter-off-topic-check). A question whose every engine set the check refused returns no results and counts as a failed task; every failed task here is one of those. Timings vary by machine and network; compare them only with runs on the same machine type.
 
 | Machine | Run | Passed | Failed | No results | Found | Found, upper bound | Engine warnings | Median ms | p95 ms |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `ci-ubuntu-x64` | 47865726061 (committed) | 1 | 99 | 99 | 0 | 0 | 100 | 1424 | 2672 |
-| `ci-ubuntu-x64` | 47865741367 | 91 | 9 | 9 | 57 | 73 | 98 | 1652 | 2890 |
-| `ci-macos-arm64` | 47865726061 (committed) | 92 | 8 | 8 | 59 | 76 | 97 | 2017.5 | 3199 |
-| `ci-macos-arm64` | 47865741367 | 93 | 7 | 7 | 58 | 75 | 97 | 2070 | 3088 |
-| `ci-windows-x64` | 47865726061 (committed) | 92 | 8 | 8 | 58 | 75 | 97 | 1491 | 1972 |
-| `ci-windows-x64` | 47865741367 | 6 | 94 | 94 | 1 | 1 | 100 | 1260 | 2434 |
+| `ci-ubuntu-x64` | 47882685207 (committed) | 91 | 9 | 9 | 56 | 76 | 97 | 1646 | 2564 |
+| `ci-ubuntu-x64` | 47882701169 | 49 | 51 | 51 | 28 | 39 | 99 | 1258 | 2389 |
+| `ci-macos-arm64` | 47882685207 (committed) | 93 | 7 | 7 | 59 | 75 | 98 | 1959.5 | 2616 |
+| `ci-macos-arm64` | 47882701169 | 86 | 14 | 14 | 55 | 72 | 99 | 1553 | 2090 |
+| `ci-windows-x64` | 47882685207 (committed) | 92 | 8 | 8 | 57 | 75 | 97 | 1754 | 1869 |
+| `ci-windows-x64` | 47882701169 | 89 | 11 | 11 | 54 | 71 | 97 | 1893 | 2187 |
 
-The two rows with almost no results are the runs where the one answering engine's sets were refused on nearly every question; see [the stricter off-topic check](#the-stricter-off-topic-check). On the other four rows, 7 to 9 questions returned no results. Between the 0.3.4 numbers below and these, both the check and the rest of the search code changed, so the change in `found` is not the check's doing alone.
+The Ubuntu row with 51 questions with no results is the run where the one answering engine's set was refused on 53 of 100 questions, against 8 to 14 in the other rows; see [the stricter off-topic check](#the-stricter-off-topic-check). An earlier pair of runs the same day, before a later search change was merged, had one such row on Ubuntu and one on Windows, with 99 and 94 questions with no results; the [reports folder](../benchmarks/referee/reports/source-cebcb7a4/README.md) lists them. Between the 0.3.4 numbers below and these, both the check and the rest of the search code changed, so the change in `found` is not the check's doing alone.
 
 **0.3.4 baseline**, 2026-11-30 (100 questions, CI only; every question carries an engine warning), **scored with the old check**:
 
@@ -318,7 +323,7 @@ No search failed outright on any machine.
 
 ## Compare two reports
 
-**What it does.** Puts the numbers of two reports side by side and marks each change as a regression, within tolerance, or an improvement. Use it to compare a new build with the 0.3.4 baseline from the same machine type. For the off-topic and search-qa sets, compare with the [`source-86f13cfb`](../benchmarks/referee/reports/source-86f13cfb/README.md) reports instead: the 0.3.4 and 0.3.5 reports for those sets were scored with the old off-topic check.
+**What it does.** Puts the numbers of two reports side by side and marks each change as a regression, within tolerance, or an improvement. Use it to compare a new build with the 0.3.4 baseline from the same machine type. For the off-topic and search-qa sets, compare with the [`source-cebcb7a4`](../benchmarks/referee/reports/source-cebcb7a4/README.md) reports instead: the 0.3.4 and 0.3.5 reports for those sets were scored with the old off-topic check.
 
 ```bash
 npm run referee:compare -- benchmarks/referee/reports/0.3.4/macos-arm64-dev/fetch-docs-news.report.json benchmarks/referee/runs/RUN_ID
@@ -352,7 +357,7 @@ The tolerances were measured on two kinds of machine only: an Apple silicon Mac 
 
 **Limits.** A tolerance comes from two runs, not from many, so a change just outside it can still be noise, and a real change inside it is hidden. The committed 0.3.5 reports, recorded two days earlier, differ from the 2026-12-02 runs by more than the tolerance in places: CI Ubuntu `search-qa` passed 99 against 94 and found 15 against 3, CI Windows `off-topic` passed 29 against 26, and the developer Mac `runtime` passed 3 against 4 (its search step got no results). A compare against those reports can exit 1 with no change in wigolo, so read such a change before calling it a regression. The `searchqa.found` tolerance is wide: while search engines answer different machines differently, compare cannot tell a drop of up to 11 found questions from noise, so a compare that exits 0 does not show that found did not drop; read the `searchqa.found` delta. Two runs of the same build also differ in their timings, and compare marks those changes too. Read a change against the limits of that number before calling it a regression. It does not check that the two reports come from the same machine.
 
-**The tolerances predate the stricter off-topic check** and are not changed by it. Under the stricter check, two runs of one build on one machine on 2026-12-07 differed by up to 90 search-qa tasks passed and 57 found questions (CI Ubuntu passed 1 and 91, CI Windows 92 and 6), and by 1 off-topic task passed and 1 off-topic set. That spread is far wider than the search-qa tolerances above, so a search-qa compare against the 2026-12-07 reports can exit 1, or exit 0, with no change in wigolo. Read `noResults` and the engine warnings in the traces before calling a search-qa change a regression.
+**The tolerances predate the stricter off-topic check** and are not changed by it. Under the stricter check, two runs of one build on one machine on 2026-12-07 differed by up to 42 search-qa tasks passed and 28 found questions (CI Ubuntu passed 91 and 49), and by up to 90 and 57 in an earlier pair that day. Off-topic tasks passed differed by up to 12, and off-topic sets by 1. That spread is far wider than the tolerances above, so a compare of either set against the 2026-12-07 reports can exit 1, or exit 0, with no change in wigolo. Read `noResults` and the engine warnings in the traces before calling a change a regression.
 
 ## Search time limits
 
