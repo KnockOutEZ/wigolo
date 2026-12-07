@@ -3,7 +3,6 @@ import type { SearchEngine, SearchEngineOptions, RawSearchResult } from '../../t
 import { createLogger } from '../../logger.js';
 import { EngineSession } from '../../fetch/tls-session.js';
 import { engineHttpError } from '../core/engine-base.js';
-import { mainScript, scriptShare } from '../core/off-query.js';
 
 const log = createLogger('search');
 
@@ -54,25 +53,36 @@ export function decodeBingTrackerUrl(href: string): string {
 }
 
 // Date patterns commonly found in Bing result snippets: "Jan 15, 2025", "2025-01-15", "3 days ago"
-/** A result keeps its place when at least this share of its letters is in the query's main script. */
-const MIN_QUERY_SCRIPT_SHARE = 0.8;
-
-/**
- * Bing mixes on-topic pages in other scripts (Chinese, Russian) into its
- * sets, whatever the request asks for. Drop those; a query with no
- * determinable script leaves the set as it is.
- */
-export function dropOtherScriptResults(query: string, results: RawSearchResult[]): RawSearchResult[] {
-  const script = mainScript(query);
-  if (script === null) return results;
-  return results.filter((r) => {
-    const share = scriptShare(`${r.title} ${r.snippet}`, script);
-    return share === null || share >= MIN_QUERY_SCRIPT_SHARE;
-  });
-}
-
 const DATE_SNIPPET_PATTERN = /^(\w{3}\s+\d{1,2},\s+\d{4}|\d{4}-\d{2}-\d{2})\s*[·—–-]/;
 const RELATIVE_DATE_PATTERN = /^(\d+)\s+(day|hour|minute|week|month)s?\s+ago/i;
+
+function letterCounts(text: string): { latin: number; other: number } {
+  const letters = text.match(/\p{L}/gu) ?? [];
+  const latin = letters.filter((ch) => /\p{Script=Latin}/u.test(ch)).length;
+  return { latin, other: letters.length - latin };
+}
+
+/**
+ * Bing mixes on-topic Chinese or Russian pages into the sets of Latin-script
+ * queries, whatever the request asks for. For such a query, drop a result
+ * whose title and snippet carry more non-Latin than Latin letters. A query
+ * with any non-Latin letter, or none at all, keeps its set: real non-Latin
+ * pages carry Latin product names, so judging them by script loses good ones.
+ */
+export function dropOtherScriptResults(query: string, results: RawSearchResult[]): RawSearchResult[] {
+  const q = letterCounts(query);
+  if (q.latin === 0 || q.other > 0) return results;
+  const kept = results.filter((r) => {
+    // Bing's date prefix and "Read more" suffix are Latin on every page.
+    const snippet = r.snippet.replace(DATE_SNIPPET_PATTERN, '').replace(/\s*Read more\s*$/i, '');
+    const { latin, other } = letterCounts(`${r.title} ${snippet}`);
+    return other <= latin;
+  });
+  if (kept.length < results.length) {
+    log.debug('dropped Bing results in a non-Latin script', { query, before: results.length, after: kept.length });
+  }
+  return kept;
+}
 
 function parseDateFromEl(el: { textContent?: string | null } | null): string | undefined {
   if (!el?.textContent) return undefined;

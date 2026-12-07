@@ -288,42 +288,85 @@ describe('BingEngine', () => {
       ['scalars() 返回值说明 CSDN博客', '查询结果转换为对象的常见问题与解决方法汇总'],
     ];
 
-    it('keeps the 7 English results of an English query and drops the 3 Han-script ones', async () => {
+    const cyrillic: Array<[string, string]> = [
+      ['SQLAlchemy: выполнение запросов в сессии', 'Как вызвать метод и получить список объектов через новый интерфейс'],
+    ];
+
+    it('drops the Han and Cyrillic results of an English query and keeps the 7 English ones', async () => {
       // WHY: even in its on-topic shape, Bing mixes Chinese and Russian pages
       // into English sets (1 to 4 per set in 3 to 7 of 20 probe sets). The
       // reader of an English query cannot use them, and they take its places.
+      // Each dropped page names SQLAlchemy in Latin, but most of its letters are not Latin.
       const out = await searchPage('sqlalchemy 2.0 session.execute select scalars', page([
-        ...english.slice(0, 3), han[0], ...english.slice(3, 5), han[1], han[2], ...english.slice(5),
+        ...english.slice(0, 3), han[0], ...english.slice(3, 5), han[1], cyrillic[0], ...english.slice(5),
       ]));
       expect(out.map((r) => r.title)).toEqual(english.map(([t]) => t));
     });
 
-    it('keeps the Han-script results of a Han-script query', async () => {
-      // WHY: the filter follows the query's own script; for a Chinese query
-      // the Chinese pages are the answer, not the noise.
-      const out = await searchPage('北京 天气', page([
-        ['北京天气预报 一周天气', '北京今天多云转晴，气温三到十二度，北风二级'],
-        ['北京市气象台 今日天气', '发布北京市今天和明天的天气预报与空气质量'],
-        ['北京天气 十五天预报', '查看北京未来十五天的天气变化和穿衣建议'],
-      ]));
-      expect(out).toHaveLength(3);
+    it('keeps English results that carry a stray CJK brand name', async () => {
+      // WHY: English pages quote names in their own script (a ramen chain).
+      // A few such letters do not make a page unreadable to an English
+      // reader, so only a page mostly in another script is dropped.
+      const rows: Array<[string, string]> = [
+        ['Ichiran (一蘭) ramen review: is it worth the queue?', 'We tried the solo booths at the Shibuya branch and ranked the broth.'],
+        ['Best ramen in Tokyo for first-timers', 'From 一蘭 to Afuri, the shops worth a detour and what to order.'],
+      ];
+      const out = await searchPage('best ramen tokyo', page(rows));
+      expect(out).toHaveLength(rows.length);
     });
 
-    it('keeps Japanese results that mix kana with kanji for a kanji-only query', async () => {
-      // WHY: Japanese is written in kanji and kana together, often with more
-      // kana than kanji. Counting them as two scripts would drop Japanese
-      // pages for a Japanese query written only in kanji.
-      const out = await searchPage('東京 天気', page([
-        ['東京の天気 - 今日・明日の天気予報', '東京都の今日、明日の天気と気温、降水確率をお知らせします'],
-        ['東京都の天気予報', 'これからの天気をくわしく見ることができます'],
+    it('drops a mostly-Chinese result despite the Latin date prefix and Read more suffix Bing adds', async () => {
+      // WHY: Bing adds "Jan 15, 2025 ·" and "Read more" to snippets in every
+      // language. Counted as letters, those 11 would tip this page (20 Han
+      // letters against 10 Latin ones of its own) onto the kept side.
+      const out = await searchPage('sqlalchemy session execute', page([
+        ['会话执行 SQLAlchemy', 'Jan 15, 2025 · 使用新版本执行查询并返回对象列表 Read more'],
+        english[0],
       ]));
-      expect(out).toHaveLength(2);
+      expect(out.map((r) => r.title)).toEqual([english[0][0]]);
+    });
+
+    it('keeps every result of a Chinese query that names a Latin product', async () => {
+      // WHY: "python 异步 编程 教程" is a Chinese query. Classed Latin by letter
+      // count, it lost all 10 live Chinese results; any non-Latin letter in
+      // the query makes it non-Latin, and a non-Latin query keeps its set.
+      const rows: Array<[string, string]> = [
+        ['Python asyncio 异步编程教程 - 知乎', '从 async/await 开始讲解 Python 的事件循环与协程'],
+        ['Python 异步编程入门', 'asyncio.gather 和 asyncio.create_task 的区别与使用示例'],
+        ['Python asyncio tutorial: async and await explained', 'A step-by-step guide to coroutines and the event loop.'],
+      ];
+      const out = await searchPage('python 异步 编程 教程', page(rows));
+      expect(out).toHaveLength(rows.length);
+    });
+
+    it('keeps the results of a Russian query that carry Latin product names', async () => {
+      // WHY: Russian pages about Python quote its API in Latin (asyncio,
+      // async/await). An 80% same-script rule lost 5 of 10 good live pages
+      // for this query; a Cyrillic query now keeps its set.
+      const rows: Array<[string, string]> = [
+        ['Asyncio в Python: полное руководство', 'Разбираем async/await, asyncio.run, asyncio.gather и event loop на примерах'],
+        ['Python asyncio: async def, await, Task, Future', 'Учебник по asyncio с примерами кода'],
+        ['Асинхронное программирование в Python', 'Корутины, задачи и цикл событий простыми словами'],
+      ];
+      const out = await searchPage('асинхронное программирование python учебник', page(rows));
+      expect(out).toHaveLength(rows.length);
+    });
+
+    it('keeps the Han-script results of a Han-script query, Latin site names included', async () => {
+      // WHY: #810's Done-when. For a Chinese query the Chinese pages are the
+      // answer; an 80% same-script rule lost 4 of 10 live ones to site names.
+      const rows: Array<[string, string]> = [
+        ['北京天气预报 一周天气', '北京今天多云转晴，气温三到十二度，北风二级'],
+        ['Beijing Weather Forecast - 北京天气 - AccuWeather', 'Hourly and 10-day forecast, 空气质量 AQI'],
+        ['北京天气 十五天预报', '查看北京未来十五天的天气变化和穿衣建议'],
+      ];
+      const out = await searchPage('北京 天气 预报', page(rows));
+      expect(out).toHaveLength(rows.length);
     });
 
     it('keeps an English result whose snippet is empty', async () => {
       // WHY: Bing sometimes shows a real answer (the TypeScript docs) with no
-      // snippet. Judging by letters in the query's script, its title alone
-      // keeps it; a stop-word rule would have dropped it.
+      // snippet. Its title alone is Latin, so it is kept.
       const out = await searchPage('typescript 5.5 release notes', page([
         ['TypeScript: Documentation - TypeScript 5.5', ''],
         ...english.slice(0, 2),
