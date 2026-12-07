@@ -16,12 +16,13 @@ top three results carry, in their title or URL, half of the query's terms (round
 whole name the question is about when the query has no digit. "Off-topic searches" in
 [`docs/measurements.md`](../../../../docs/measurements.md#off-topic-searches) states the full rule.
 
-So a set matched on one query word, such as dictionary pages for "error" against a database error message, is now
-refused. When every engine's set is refused, the search returns no results and fails with reason `off_query`. The
-referee counts that search as a failed task and as `noResults`. Under the old rule most of those searches returned
-the decoy set and counted as passed and on-topic. **Tasks passed are lower than the old rule would give for the same
-searches, because refused decoy sets now count as failures** (against 0.3.5, other search changes move them too; see
-below). These reports are not comparable with the 0.3.4 or 0.3.5 reports for `offtopic.*`
+So a set matched on one word of a query with three or more counted words, such as dictionary pages for "error"
+against a database error message, is now refused unless that word is the question's whole subject name. When every
+engine's set is refused, the search returns no results and fails with reason `off_query`. The referee counts that
+search as a failed task and as `noResults`. Under the old rule those searches returned the set the check now refuses,
+and counted as passed and on-topic. **Tasks passed are lower than the old rule would give for the same searches,
+because refused sets now count as failures** (against 0.3.5, other search changes move them too; see below). Most
+refused sets checked by hand on #905 were one-word decoys, not all; the traces do not keep what a refused set held. These reports are not comparable with the 0.3.4 or 0.3.5 reports for `offtopic.*`
 or for tasks passed, failed and `noResults`.
 
 ## Folders
@@ -93,7 +94,7 @@ the baseline run again. The first pair is kept here as a data point, not as the 
 
 ## Against the 0.3.5 reports
 
-From `npm run referee:compare -- ../0.3.5/<machine>/<set>.report.json <machine>/<set>.report.json`. The 0.3.5
+From `npm run referee:compare -- benchmarks/referee/reports/0.3.5/<machine>/<set>.report.json benchmarks/referee/reports/source-cebcb7a4/<machine>/<set>.report.json`, run from the repository root. The 0.3.5
 reports are the published package under the old rule, recorded on 2026-11-30 and 2026-12-01; these are `main`'s
 search code a week later plus the stricter check. The change between them is not only the rule.
 
