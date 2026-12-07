@@ -7,7 +7,7 @@
 // otherwise pulling in all four cloud SDKs at boot adds hundreds of ms to
 // MCP server startup (caught by the cold-start e2e timing test).
 
-import type { LLMProvider } from './types.js';
+import { OPENDESIGN_BASE_URL, type LLMProvider } from './types.js';
 
 /** Optional image attached to a text call, for vision-capable models. */
 export interface TextCallImage {
@@ -165,6 +165,42 @@ export async function callGroqText(opts: TextCallOpts, apiKey: string): Promise<
   };
 }
 
+export async function callOpenDesignText(opts: TextCallOpts, apiKey: string): Promise<TextCallResult> {
+  const { default: OpenAI } = await import('openai');
+  const client = new OpenAI({
+    apiKey,
+    baseURL: process.env.OPENDESIGN_BASE_URL || OPENDESIGN_BASE_URL,
+  });
+  const start = Date.now();
+  const content = opts.image
+    ? [
+        { type: 'text' as const, text: opts.prompt },
+        {
+          type: 'image_url' as const,
+          image_url: { url: `data:${opts.image.mediaType};base64,${opts.image.data}` },
+        },
+      ]
+    : opts.prompt;
+  const response = await client.chat.completions.create(
+    {
+      model: opts.model,
+      max_completion_tokens: opts.maxTokens ?? DEFAULT_MAX_TOKENS,
+      messages: [{ role: 'user', content }],
+    },
+    { signal: opts.signal },
+  );
+  const text = response.choices?.[0]?.message?.content;
+  if (typeof text !== 'string' || text.trim().length === 0) {
+    throw new Error('opendesign: empty content in response');
+  }
+  return {
+    text,
+    provider: 'opendesign',
+    model: response.model ?? opts.model,
+    latencyMs: Date.now() - start,
+  };
+}
+
 export const TEXT_ADAPTERS: Record<
   LLMProvider,
   (opts: TextCallOpts, apiKey: string) => Promise<TextCallResult>
@@ -173,4 +209,5 @@ export const TEXT_ADAPTERS: Record<
   openai: callOpenAIText,
   gemini: callGeminiText,
   groq: callGroqText,
+  opendesign: callOpenDesignText,
 };

@@ -1,4 +1,6 @@
-export type LLMProvider = 'anthropic' | 'openai' | 'gemini' | 'groq';
+export type LLMProvider = 'anthropic' | 'openai' | 'gemini' | 'groq' | 'opendesign';
+
+export const OPENDESIGN_BASE_URL = 'https://amr-link.open-design.ai/v1';
 
 export interface LLMExtractResult {
   values: Record<string, unknown>;
