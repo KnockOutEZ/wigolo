@@ -7,6 +7,8 @@ import { getConfig } from '../config.js';
 import { shouldProxyHop } from '../fetch/proxy-dispatcher.js';
 import { anySignal } from '../util/abort.js';
 import { isShuttingDown, shutdownSignal } from '../util/shutdown.js';
+import { warmBingSession } from '../search/engines/bing.js';
+import { warmDuckDuckGoSession } from '../search/engines/duckduckgo.js';
 
 const log = createLogger('server');
 
@@ -21,19 +23,18 @@ export function isEagerWarmupEnabled(): boolean {
   return process.env.WIGOLO_EAGER_WARMUP === '1';
 }
 
-// Primary general-web engine origins. A cold first search drops engines whose
-// DNS lookup and handshake don't finish inside the merge deadline — the pool
-// self-heals only by query #2 (the OS DNS cache warms across the gap). Priming
-// these origins on server start (the long-running process an agent connects
-// to) means that, where the OS caches DNS, the FIRST tool call already finds
-// them resolved. Kept to the default keyless engines; Brave needs a key and the
-// opt-in engines run only when named, so neither is included. Enabled by default; set WIGOLO_WARM_ENGINES=0
-// to disable.
-const ENGINE_WARM_ORIGINS = [
-  'https://www.bing.com',
-  'https://lite.duckduckgo.com',
-  'https://en.wikipedia.org',
-] as const;
+// The default keyless engines. A cold first search drops engines whose DNS
+// lookup and handshake don't finish inside the merge deadline — the pool
+// self-heals only by query #2. Warming them on server start (the long-running
+// process an agent connects to) means the FIRST tool call already finds them
+// ready. Bing and DuckDuckGo search only through an engine session, so it is
+// their session that is warmed: it makes its warm-up visit now instead of
+// inside the first search. Wikipedia takes plain requests; its origin is
+// primed (DNS, and the route to the host, where the OS caches them). Brave
+// needs a key and the opt-in engines run only when named, so neither is
+// included. Enabled by default; set WIGOLO_WARM_ENGINES=0 to disable.
+const ENGINE_WARM_ORIGINS = ['https://en.wikipedia.org'] as const;
+const ENGINE_SESSION_WARMS: ReadonlyArray<() => Promise<boolean>> = [warmBingSession, warmDuckDuckGoSession];
 
 const ENGINE_WARM_TIMEOUT_MS = 4000;
 
@@ -71,8 +72,9 @@ function trackedConnector(sockets: Set<Socket>): buildConnector.connector {
 }
 
 /**
- * Fire-and-forget pre-warm of the search engine origins (DNS, and the route to
- * each host). Never blocks startup, never throws.
+ * Fire-and-forget pre-warm of the search engines: a plain request to each
+ * origin, and each engine session's warm-up visit. Never blocks startup, never
+ * throws. A server stop ends the session visits through the shutdown signal.
  *
  * The warm-up uses its own connections and closes them when it ends or when
  * stopEngineWarm() runs, so a server stop that drains the event loop never
@@ -80,10 +82,13 @@ function trackedConnector(sockets: Set<Socket>): buildConnector.connector {
  * skipped: the proxy resolves those hosts, so there is nothing local to prime,
  * and a direct connection would bypass the proxy.
  */
-export function warmEngines(origins: readonly string[] = ENGINE_WARM_ORIGINS): void {
+export function warmEngines(
+  origins: readonly string[] = ENGINE_WARM_ORIGINS,
+  sessions: ReadonlyArray<() => Promise<boolean>> = ENGINE_SESSION_WARMS,
+): void {
   if (!isEngineWarmEnabled() || isShuttingDown()) return;
   const direct = origins.filter((origin) => !shouldProxyHop(origin));
-  if (direct.length === 0) return;
+  if (direct.length === 0 && sessions.length === 0) return;
   const start = Date.now();
   const sockets = new Set<Socket>();
   const agent = new Agent({ connect: trackedConnector(sockets) });
@@ -96,8 +101,9 @@ export function warmEngines(origins: readonly string[] = ENGINE_WARM_ORIGINS): v
     for (const socket of sockets) socket.destroy();
   };
   engineWarmStops.add(stop);
-  const warm: Promise<void> = Promise.allSettled(
-    direct.map((origin) => {
+  const warm: Promise<void> = Promise.allSettled([
+    ...sessions.map((warmSession) => warmSession()),
+    ...direct.map((origin) => {
       // A server stop ends the request: an open one holds the event loop.
       const scope = anySignal([AbortSignal.timeout(ENGINE_WARM_TIMEOUT_MS), shutdownSignal()]);
       return fetch(origin, {
@@ -114,10 +120,10 @@ export function warmEngines(origins: readonly string[] = ENGINE_WARM_ORIGINS): v
         .catch(() => false)
         .finally(scope.cleanup);
     }),
-  )
+  ])
     .then((settled) => {
       const ok = settled.filter((s) => s.status === 'fulfilled' && s.value).length;
-      log.info('engine warm complete', { ms: Date.now() - start, warmed: ok, total: direct.length });
+      log.info('engine warm complete', { ms: Date.now() - start, warmed: ok, total: settled.length });
     })
     .finally(() => {
       // A timed-out request can leave its connect running; end it with the warm-up.

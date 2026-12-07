@@ -16,6 +16,7 @@
 import { getConfig } from '../config.js';
 import { createLogger } from '../logger.js';
 import { anySignal } from '../util/abort.js';
+import { shutdownSignal } from '../util/shutdown.js';
 import { shouldProxyHop } from './proxy-dispatcher.js';
 import { readCapped, type CappableResponse } from './read-capped.js';
 import { TlsTierUnavailableError, headersToRecord, loadBackend, type WreqSession } from './tls-tier.js';
@@ -237,6 +238,23 @@ export class EngineSession {
     }
   }
 
+  /**
+   * Mint the session and make its warm-up visit now, so the first request
+   * finds it ready. Sends nothing when the tier is unavailable or a proxy would
+   * carry the engine: the requests then go out plain, with no session to warm.
+   * Never throws; true when a session is ready.
+   */
+  async warm(): Promise<boolean> {
+    const { warmupUrl } = this.opts;
+    if (!warmupUrl || shouldProxyHop(warmupUrl)) return false;
+    try {
+      await this.current(shutdownSignal());
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   /** Drop the current session; the next request mints and warms a new one. */
   async discard(): Promise<void> {
     const live = this.live;
@@ -286,7 +304,17 @@ export class EngineSession {
    *  not the deadline of whichever caller happened to start it. Each caller
    *  still stops waiting at its own signal (see fetch()). */
   private async mint(): Promise<LiveSession> {
-    const signal = AbortSignal.timeout(getConfig().fetchTimeoutMs);
+    // A server stop ends the warm-up visit: an open request holds the event loop.
+    const timeoutMs = getConfig().fetchTimeoutMs;
+    const scope = anySignal([AbortSignal.timeout(timeoutMs), shutdownSignal()]);
+    try {
+      return await this.mintWithin(scope.signal, timeoutMs);
+    } finally {
+      scope.cleanup();
+    }
+  }
+
+  private async mintWithin(signal: AbortSignal, timeoutMs: number): Promise<LiveSession> {
     const backend = await loadBackend();
     if (!backend.createSession) {
       throw new TlsTierUnavailableError(new Error('wreq-js: no createSession export'));
@@ -296,7 +324,8 @@ export class EngineSession {
     const live = { session, createdAt: now, lastUsedAt: now };
     if (this.opts.warmupUrl) {
       try {
-        const warm = await session.fetch(this.opts.warmupUrl, { headers: neutralHeaders(this.opts.headers), signal });
+        // Once headers arrive the signal no longer reaches the native body read; the native timeout does.
+        const warm = await session.fetch(this.opts.warmupUrl, { headers: neutralHeaders(this.opts.headers), signal, timeout: timeoutMs });
         await raceAbort(readEngineBody(warm, headersToRecord(warm.headers)['content-length']), signal);
         // A refused warm-up set no usable cookies: fail this mint so the next request retries.
         if (warm.status < 200 || warm.status >= 400) {
