@@ -91,6 +91,12 @@ function parseDateFromSnippet(snippet: string): string | undefined {
 export class BingEngine implements SearchEngine {
   name = 'bing';
 
+  /** A session that got off-topic pages gets them for every later query, so
+   * the next request warms a new one. */
+  onOffQuery(): Promise<void> {
+    return bingSession.discard();
+  }
+
   async search(query: string, options: SearchEngineOptions = {}): Promise<RawSearchResult[]> {
     const timeoutMs = options.timeoutMs ?? 10000;
     const maxResults = options.maxResults ?? 10;
