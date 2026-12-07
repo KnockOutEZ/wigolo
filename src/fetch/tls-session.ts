@@ -92,6 +92,8 @@ export interface EngineSessionResponse {
   headers: Record<string, string>;
   text: string;
   transport: 'session' | 'plain';
+  /** The session that sent the request; none for a plain request. Pass it to discard(). */
+  session?: object;
 }
 
 interface LiveSession {
@@ -232,6 +234,7 @@ export class EngineSession {
         headers: respHeaders,
         text: await raceAbort(readEngineBody(resp, respHeaders['content-length']), combined.signal),
         transport: 'session',
+        session: live,
       };
     } finally {
       combined.cleanup();
@@ -255,11 +258,13 @@ export class EngineSession {
     }
   }
 
-  /** Drop the current session; the next request mints and warms a new one. */
-  async discard(): Promise<void> {
+  /** Drop the current session; the next request mints and warms a new one.
+   *  Given the session a response came from, drop it only if it is still the current one. */
+  async discard(answeredBy?: object): Promise<void> {
     const live = this.live;
-    this.live = null;
     if (!live) return;
+    if (answeredBy && ((await live.catch(() => undefined)) !== answeredBy || this.live !== live)) return;
+    this.live = null;
     try {
       await (await live).session.close();
     } catch {
