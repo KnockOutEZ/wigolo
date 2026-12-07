@@ -253,6 +253,14 @@ describe('isBlockPageAfterPass', () => {
     expect(isBlockPageAfterPass('<html><body><h1>Request blocked</h1><p>Your order was held for review. We will email you.</p></body></html>')).toBe(false);
   });
 
+  it('flags a reference ID written with a # before its value', () => {
+    expect(
+      isBlockPageAfterPass(
+        '<html><body><h1>Access to this page has been denied</h1><p>Reference ID: #e5d8a4b0-1c2d-11ef-9a3b-0242ac120002</p></body></html>',
+      ),
+    ).toBe(true);
+  });
+
   it('does not flag a block headline that sits in a quotation block, even next to a Ray ID', () => {
     expect(isBlockPageAfterPass('<html><body><h1>Support</h1><blockquote>Sorry, you have been blocked</blockquote><p>Ray ID: 8f9e7d6c</p></body></html>')).toBe(false);
   });

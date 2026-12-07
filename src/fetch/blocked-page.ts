@@ -106,7 +106,7 @@ const BLOCK_HEADLINE =
 // The second sign a block page carries beside its headline: a Ray ID or reference ID value to quote to
 // support ("Ray ID: 8f9e7d6c"), or the "blocked by mistake, file a ticket" line. Prose that only names
 // the ID ("include the Ray ID shown at the bottom") does not count.
-const BLOCK_PAGE_SIGN = /\b(?:ray|reference) id(?:\s*[:#]\s*|\s+)(?=[a-z0-9-]*\d)[a-z0-9][a-z0-9-]{3,}\b|\bblocked by mistake\b/i;
+const BLOCK_PAGE_SIGN = /\b(?:ray|reference) id(?:\s*[:#]\s*#?|\s+#?)(?=[a-z0-9-]*\d)[a-z0-9][a-z0-9-]{3,}\b|\bblocked by mistake\b/i;
 // Elements whose text is someone else's words or sample output, not the page's own message.
 const QUOTING_ELEMENTS = ['blockquote', 'q', 'pre', 'code'] as const;
 // Inline tags join their text to the element around them; every other tag ends one block of text.
