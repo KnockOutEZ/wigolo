@@ -1,0 +1,842 @@
+{
+  "runId": "search-qa-2026-12-07T16-25-45-161Z",
+  "set": "search-qa",
+  "date": "2026-12-07T16:32:28.959Z",
+  "version": "0.3.5+86f13cf",
+  "build": "/Users/runner/work/wigolo/wigolo/dist",
+  "machine": {
+    "os": "darwin 25.6.0",
+    "arch": "arm64",
+    "node": "v22.23.5",
+    "cpus": 3
+  },
+  "notes": [
+    "This check is a strict proxy: the exact answer string must be in a top-five snippet (pages count only toward the upper bound), and no model judges it.",
+    "Two numbers. `searchqa.found` counts questions whose answer is in a top-five snippet; it is the headline and the gated number. `searchqa.foundUpperBound` counts questions whose answer is in a snippet or in one of those five pages; it is an upper bound and is not gated.",
+    "Why the page number is only an upper bound: on a hand-checked sample of 29 on-subject pages that contained the answer string but did not answer the question, the page check still counted 11 of 29, while it found 28 of 29 pages that did answer. Page hits over-count.",
+    "A snippet hit needs only the answer. A page hit also needs the answer within 30 words of two distinctive question terms (question words minus a small English stopword list, words under three letters and the answer's own words; all of them if the question has fewer than two), so a bare \"7\" or \"none\" elsewhere on the page does not count. So a short answer such as a year or a small number can match a snippet that does not answer the question: on 15 hand-written on-subject snippets that contained the answer string without answering, 14 counted. How often real searches return such snippets was not measured.",
+    "On a list or table page the award or year is often only in the page title or a section heading, far from the row that answers. So the distinctive words of the page `<title>` and of the nearest h1-h3 heading above the answer count as present in every window. They never stand in for the answer itself, which must be in the page body. The body leaves out the title and any element with the `hidden` attribute; text hidden by a style or a class still counts.",
+    "Short answers are held to the body: a number (decimals and years included), a number word (one to twenty, the tens, hundred, thousand, million, billion), \"none\", \"zero\", or anything of four characters or fewer after normalisation. For these, a page hit needs two distinctive question terms within 30 words in the body text itself. Title and heading words do not count as present, and question terms that are also in the page title do not count at all, since they name the page's subject and appear all over it. Without this, a year or a small number on a page about the right subject matched by chance. Longer answers (names, phrases, tags) keep the title and heading rule above.",
+    "Remaining risk: a short answer can still match by chance when it sits near two question terms that are not the page subject, and a correct page that words the context differently, or whose title holds most of the question, is missed. A paraphrase or a number written as a word counts as not found.",
+    "Refused searches show up as `searchqa.noResults` (questions whose search returned no results) and `searchqa.engineWarnings` (questions whose search reported at least one engine warning, such as a block or rate limit). A question with no results scores as not found; a question with an engine warning is scored on whatever results came back.",
+    "Search time is the search's own reported `total_time_ms` (else `response_time_ms`); process start and the referee's page fetches are not in it. Searches that crashed, timed out or returned a tool error are left out of the times; a search that answered with an empty set is timed. When no search is timed, the report has no median or p95.",
+    "Normalisation, applied to the answer and the text alike: compatibility decomposition with diacritics removed (Džumhur = Dzumhur); lowercase; HTML entities decoded in snippets and pages; an ordinal superscript joined to its number (24<sup>th</sup>) and any other superscript, such as a footnote marker, split from the word before it; dates in the forms \"20 May 1992\", \"20th (of) May, 1992\", \"May 20(th), 1992\" and \"1992-05-20\" read as one date, and \"March 1925\" reads as that month, so it is found inside \"25 March 1925\" (English month names and three-letter abbreviations only); thousands separators dropped (1,078,692 = 1078692); all punctuation removed except a decimal point between digits, which also drops surrounding quotes and a trailing period; whitespace collapsed. The answer must appear as whole words.",
+    "Not normalised: number words are not equated with digits (\"four times\" does not match \"4 times\"), and a unit joined to its number is not split (\"1270 mm\" does not match \"1,270mm\")."
+  ],
+  "summary": {
+    "total": 100,
+    "passed": 92,
+    "failed": 8,
+    "durationMs": 364683,
+    "searchqa.found": 59,
+    "searchqa.foundUpperBound": 76,
+    "searchqa.notFound": 24,
+    "searchqa.failed": 0,
+    "searchqa.noResults": 8,
+    "searchqa.engineWarnings": 97,
+    "searchqa.medianMs": 2017.5,
+    "searchqa.p95Ms": 3199
+  },
+  "tasks": [
+    {
+      "taskId": "q001",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 6272,
+      "outcome": "not_found",
+      "detail": "not found; answer \"Nine\"; 4051 ms; urls: https://www.nasa.gov/humans-in-space/artemis/, https://www.nasa.gov/blogs/missions/2020/09/21/artemis-plan-to-land-first-woman-next-man-on-moon-in-2024/, https://refractor.io/space/nasa-artemis-moon-landing-program-update/, https://www.businessinsider.com/nasa-details-of-artemis-missions-astronauts-return-to-moon-2020-9, https://www.cnn.com/2020/09/22/us/nasa-woman-artemis-moon-scn-trnd"
+    },
+    {
+      "taskId": "q002",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 3141,
+      "outcome": "found_page",
+      "detail": "page 3; answer \"University of Chile\"; 1745 ms; urls: https://es.wikipedia.org/wiki/Ana_Figueroa, https://encycloreader.org/r/wikipedia_es.php?q=Ana_Figueroa, https://grokipedia.com/page/ana_figuero, https://fr.wikipedia.org/wiki/Ana_Figuero, https://www.encyclopedia.com/humanities/encyclopedias-almanacs-transcripts-and-maps/figueroa-gajardo-ana-1907-1970"
+    },
+    {
+      "taskId": "q003",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 3518,
+      "outcome": "found_snippet",
+      "detail": "snippet 1; answer \"four times\"; 1892 ms; urls: https://notablepeopleproject.org/bil_keane, https://www.archbalt.org/bil-keane-creator-of-family-circus-comic-strip-dies-at-age-89/?print=print, https://www.wikiwand.com/en/Bil_Keane, https://www.liquisearch.com/bil_keane/awards, https://en-academic.com/dic.nsf/enwiki/442164"
+    },
+    {
+      "taskId": "q004",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 3488,
+      "outcome": "found_page",
+      "detail": "page 3; answer \"Wolf's Prairie\"; 2010 ms; urls: https://reference.org/facts/berrien_springs_michigan/7Eu4fmcB, https://quod.lib.umich.edu/m/micounty/BAD0855.0001.001/234, https://grokipedia.com/page/Berrien_Springs,_Michigan, https://www.wikiwand.com/en/articles/Berrien_Springs,_MI, https://en.wikipedia.org/wiki/Berrien_Springs,_Michigan"
+    },
+    {
+      "taskId": "q005",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 4484,
+      "outcome": "found_page",
+      "detail": "page 1; answer \"John Skelton\"; 2876 ms; urls: https://www.findagrave.com/memorial/90917390/edward_william_frank-james, https://www.hmdb.org/m.asp?m=146985, https://eltiempodelaltiplano.com/estado/edward-frank-willis-james-la-historia-del-artista-que-se-enamoro-de-slp/, https://de.wikipedia.org/wiki/Edward_James"
+    },
+    {
+      "taskId": "q006",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 3566,
+      "outcome": "found_snippet",
+      "detail": "snippet 1; answer \"Karachi, Pakistan\"; 1926 ms; urls: https://reference.org/facts/Yasir_Naqvi/fCeluNEV, https://fr.wikipedia.org/wiki/Yasir_Naqvi, https://en.wikipedia.org/wiki/Yasir_Naqvi, https://www.bornglorious.com/person/?pi=8049806, https://kids.kiddle.co/Yasir_Naqvi"
+    },
+    {
+      "taskId": "q007",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 3559,
+      "outcome": "found_snippet",
+      "detail": "snippet 1; answer \"20 May 1992\"; 2217 ms; urls: https://www.satnow.com/space-mission-details/isro/sross-c, https://www.isro.gov.in/SROSS_C.html?timeline=timeline, https://orbitcodex.com/operations/sross-c-aslv, https://grokipedia.com/page/sross_c2, https://orbitalradar.com/launch/1992-05-20-aslv-sross-c"
+    },
+    {
+      "taskId": "q008",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 3582,
+      "outcome": "not_found",
+      "detail": "not found; answer \"none\"; 1988 ms; urls: https://poidata.io/report/lake/puerto-rico, https://welcome.topuertorico.org/reference/hydro.shtml, https://welcome.topuertorico.org/reference/lakes.shtml, https://en.wikipedia.org/wiki/List_of_lakes_of_Puerto_Rico, https://puertoricolandscapes.com/blogs/my-experiences-in-puerto-rico/29-lakes-of-puerto-rico"
+    },
+    {
+      "taskId": "q009",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 3650,
+      "outcome": "not_found",
+      "detail": "not found; answer \"Electronics Engineer\"; 1737 ms; urls: https://indianexpress.com/article/entertainment/web-series/money-heist-5-berlin-has-a-son-meet-rafael-the-new-cast-member-watch-video-7462952/, https://www.gmanetwork.com/news/lifestyle/hobbiesandactivities/800107/here-the-new-characters-you-ll-meet-in-money-heist-part-5-including-tokyo-s-supposedly-dea/story/, https://www.youtube.com/watch?v=P-EdapS8VX4, https://tvshowpilot.com/fun-posts/money-heist-questions-answered/, https://www.cheatsheet.com/news/money-heist-fans-surprised-to-learn-berlin-has-a-son.html/"
+    },
+    {
+      "taskId": "q010",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 3269,
+      "outcome": "found_snippet",
+      "detail": "snippet 3; answer \"1898\"; 1834 ms; urls: https://fr.wikipedia.org/wiki/Venecia_(Antioquia), https://it.wikipedia.org/wiki/Venecia_(Antioquia), https://aroundus.com/p/5042386-venecia, https://grokipedia.com/page/venecia_antioquia, https://www.scribd.com/document/944756574/VENICE-ARTICLE"
+    },
+    {
+      "taskId": "q011",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 3258,
+      "outcome": "found_snippet",
+      "detail": "snippet 4; answer \"Brian T. Burgess\"; 1646 ms; urls: https://supreme.justia.com/cases/federal/us/590/18-8369/, https://www.supremecourt.gov/opinions/19pdf/18-8369_3dq3.pdf, https://www.law.cornell.edu/supremecourt/text/18-8369, https://www.oyez.org/cases/2019/18-8369, https://en.wikipedia.org/wiki/Lomax_v._Ortiz-Marquez"
+    },
+    {
+      "taskId": "q012",
+      "ok": false,
+      "exitCode": 1,
+      "durationMs": 1746,
+      "outcome": "not_found",
+      "detail": "not found; answer \"A crab and Heracles\"; 535 ms; urls: none"
+    },
+    {
+      "taskId": "q013",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 2901,
+      "outcome": "found_page",
+      "detail": "page 2; answer \"7\"; 1465 ms; urls: https://en.wikipedia.org/wiki/Severance_%28TV_series%29, https://discover.oreateai.com/discover/exactly-how-many-years-burt-goodman-worked-at-lumon-industries, https://severance-tv.fandom.com/wiki/Burt_Goodman, https://blackstarnews.com/severance-season-2-ending-explained/, https://theory-atlas.com/shows/severance/s2/e6/theories/burt-was-inside-lumon-before-severance-existed"
+    },
+    {
+      "taskId": "q014",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 3286,
+      "outcome": "not_found",
+      "detail": "not found; answer \"1948\"; 1764 ms; urls: https://doi.org/10.4171/owr/2024/53, https://doi.org/10.3934/jgm.2021013, http://arxiv.org/abs/1906.04773, https://doi.org/10.1307/mmj/1242071682, https://arxiv.org/abs/2607.26190"
+    },
+    {
+      "taskId": "q015",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 2780,
+      "outcome": "found_snippet",
+      "detail": "snippet 1; answer \"1270 mm\"; 1250 ms; urls: https://www.aliexpress.com/s/wiki-ssr/article/wheelbase-of-honda-cl125-in-millimeter, https://www.aliexpress.com/s/wiki-ssr/article/how-many-millimeter-is-the-wheelbase-on-a-honda-cl125_1005007117938842, https://www.aliexpress.com/s/wiki-ssr/article/what-is-the-wheelbase-of-the-honda-cl125-in-millimeters_33009941904, https://handwiki.org/wiki/Engineering:Honda_CL125, https://grokipedia.com/page/Honda_CL125"
+    },
+    {
+      "taskId": "q016",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 2916,
+      "outcome": "found_snippet",
+      "detail": "snippet 1; answer \"Edward Teller\"; 1394 ms; urls: https://en.wikipedia.org/wiki/List_of_Ig_Nobel_Prize_winners, https://www.nobeledge.org/prize/en/1991/peace, https://www.nobelprize.org/prizes/peace/1991/summary/, https://www.nobelprize.org/prizes/peace/1991/summary/?mod=article_inline, https://www.nobelpeacecenter.org/en/news/the-silence-of-aung-san-suu-kyi"
+    },
+    {
+      "taskId": "q017",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 2992,
+      "outcome": "found_page",
+      "detail": "page 2; answer \"Charles Frank\"; 1382 ms; urls: https://reference.org/facts/Gregori_Aminoff_Prize/xpQSldS2, https://en.wikipedia.org/wiki/Gregori_Aminoff_Prize, https://zh.wikipedia.org/wiki/%E7%88%B1%E6%98%8E%E8%AF%BA%E5%A4%AB%E5%A5%96, https://wikiland.org/fr/Gregori_Aminoff_Prize, https://www.scientificlib.com/en/Physics/Info/GregoriAminoffPrize.html"
+    },
+    {
+      "taskId": "q018",
+      "ok": false,
+      "exitCode": 1,
+      "durationMs": 2506,
+      "outcome": "not_found",
+      "detail": "not found; answer \"Ovidiu Savin\"; 1033 ms; urls: none"
+    },
+    {
+      "taskId": "q019",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 3495,
+      "outcome": "found_page",
+      "detail": "page 2; answer \"\"Saint-Gral Labyrinth\"\"; 1707 ms; urls: https://kiseki.fandom.com/wiki/Sen_no_Kiseki_IV_-The_End_of_Saga-_Original_Soundtrack, https://archive.org/details/the-legend-of-heroes-sen-no-kiseki-iv-the-end-of-saga-original-soundtrack-nw10103470_202409, http://falcomcdcatalog.jeremyevans.net/album/304, https://www.amazon.com/Legend-Heroes-Kiseki-Original-Soundtrack/dp/B07KSSSQDT, https://www.discogs.com/sell/release/28340392"
+    },
+    {
+      "taskId": "q020",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 3158,
+      "outcome": "found_snippet",
+      "detail": "snippet 1; answer \"1985\"; 1568 ms; urls: https://www.bbc.co.uk/news/uk-wales-52495668, https://www.bbc.co.uk/cymrufyw/54992271, https://notablepeopleproject.org/teleri_bevan, https://everything.explained.today/Teleri_Bevan/, https://benchmarks.wiki/benchmarks/simpleqa/tasks/default--test--030530a2-9e10-59b6-a707-edee06870e88"
+    },
+    {
+      "taskId": "q021",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 2780,
+      "outcome": "found_snippet",
+      "detail": "snippet 1; answer \"Norberto Raffo\"; 1174 ms; urls: https://en.wikipedia.org/wiki/1967_Copa_Libertadores, https://www.facebook.com/fb-answers/racing-top-scorer-copa-libertadores-1967/, https://www.facebook.com/fb-answers/racing-copa-libertadores-1967-top-scorer/, https://alchetron.com/1967-Copa-Libertadores, https://www.besoccer.com/Competition/rankings/copa_libertadores/1967/top-scorers"
+    },
+    {
+      "taskId": "q022",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 2998,
+      "outcome": "found_snippet",
+      "detail": "snippet 1; answer \"1954\"; 1418 ms; urls: https://findingaids.syr.edu/catalog/keane_b, https://en.wikipedia.org/wiki/Channel_Chuckles, https://www.messingermortuary.com/obituaries/Bil-Keane?obId=27125309, https://www.lambiek.net/artists/k/keane_bil.htm, https://www.librarything.com/a/4367/Bil-Keane"
+    },
+    {
+      "taskId": "q023",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 3502,
+      "outcome": "found_snippet",
+      "detail": "snippet 1; answer \"Carl Preser\"; 1609 ms; urls: https://lyricstranslate.com/en/german-state-anthems-das-hessenlied-lyrics.html, https://lyricstranslate.com/en/das-hessenlied-song-hesse.html, https://www.wikiwand.com/en/Hessenlied, https://anthems.fandom.com/wiki/Hessenlied, https://www.bing.com/ck/a?!&&p=184f9f0185a7fac0dc81275a7c169db043e798795deaff97c6cc76c6b6feb8fdJmltdHM9MTc5NjY2MDgyMQ&ptn=3&fclid=07eda378-f25b-11f1-b9ed-ed8b953a00fe&ntb=1&u=a1L3ZpZGVvcy9yaXZlcnZpZXcvcmVsYXRlZHZpZGVvP3E9V2hvK3dyb3RlK3RoZStseXJpY3MrZm9yK3RoZStvZmZpY2lhbCthbnRoZW0rb2YrdGhlK3N0YXRlK29mK0hlc3NlJTJjK0dlcm1hbnklM2Ymc2V0bGFuZz1lbiZydT0lMmZzZWFyY2glM2ZxJTNkV2hvJTJid3JvdGUlMmJ0aGUlMmJseXJpY3MlMmJmb3IlMmJ0aGUlMmJvZmZpY2lhbCUyYmFudGhlbSUyYm9mJTJidGhlJTJic3RhdGUlMmJvZiUyYkhlc3NlJTI1MkMlMmJHZXJtYW55JTI1M0YlMjZzZXRsYW5nJTNkZW4lMjZmb3JtJTNkUUJSRSZtbXNjbj12d3JjJm1pZD0zMEIzQzEzNjc5MUYyQ0I5QjlBQzMwQjNDMTM2NzkxRjJDQjlCOUFDJkZPUk09V1JWT1JDJm50Yj0xJm1zb2NraWQ9MDdlZGEzNzhmMjViMTFmMWI5ZWRlZDhiOTUzYTAwZmU"
+    },
+    {
+      "taskId": "q024",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 3234,
+      "outcome": "found_snippet",
+      "detail": "snippet 1; answer \"Covid\"; 1659 ms; urls: https://americandialect.org/wp-content/uploads/2020-Word-of-the-Year-PRESS-RELEASE.pdf, https://americandialect.org/woty/all-of-the-words-of-the-year-1990-to-present/, https://en.wiktionary.org/wiki/Appendix:American_Dialect_Society_words_of_the_year, https://en.wikipedia.org/wiki/List_of_American_Dialect_Society%27s_Words_of_the_Year, https://www.michiganpublic.org/arts-culture/2021-01-10/twts-the-american-dialect-societys-so-2020-word-of-the-year"
+    },
+    {
+      "taskId": "q025",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 2953,
+      "outcome": "found_snippet",
+      "detail": "snippet 1; answer \"Damir Dzumhur\"; 1357 ms; urls: https://www.tennis.com/news/articles/umpire-directly-influenced-the-match-dzumhur-on-acapulco-default, https://sandiegolocaldirectory.org/sports/damir-dzumhur-faces-disciplinary-probe-fined-for-walking-off-court/, https://sg.news.yahoo.com/tennis-dzumhur-faces-disciplinary-probe-041250934.html, https://sg.news.yahoo.com/tennis-dzumhur-faces-disciplinary-probe-040717711.html, https://www.devdiscourse.com/article/sports-games/1498098-tennis-dzumhur-faces-disciplinary-probe-fined-for-walking-off-court"
+    },
+    {
+      "taskId": "q026",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 2600,
+      "outcome": "found_snippet",
+      "detail": "snippet 2; answer \"78\"; 1188 ms; urls: https://sabr.org/bioproj/person/dick-drago/, https://www.newsbreak.com/boston-500265/3217981015302-dick-drago-staple-of-red-sox-pitching-staff-in-1970s-dies-at-78, https://www.mlbtraderumors.com/2023/11/dick-drago-passes-away.html, https://www.breitbart.com/sports/2023/11/06/former-boston-red-sox-pitcher-dick-drago-dead-at-78/, https://www.mlbtraderumors.com/players/dick-drago"
+    },
+    {
+      "taskId": "q027",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 2750,
+      "outcome": "found_snippet",
+      "detail": "snippet 1; answer \"Dentist\"; 1556 ms; urls: https://aaregistry.org/story/james-zwerg-minister-and-activist-born/, https://www.factsnippet.com/site/facts-about-james-zwerg.html, https://albertearljr.com/james-zwerg/, https://tangietwoods.blog/2024/01/16/james-zwerg-civil-rights-activist/, https://everything.explained.today/James_Zwerg/"
+    },
+    {
+      "taskId": "q028",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 3737,
+      "outcome": "found_snippet",
+      "detail": "snippet 1; answer \"$250,000\"; 1951 ms; urls: https://sermons-online.org/benny-hinn, https://trendygh.com/is-benny-hinn-still-alive-or-dead/, https://alchetron.com/Benny-Hinn, https://bijog.com/biography/benny-hinn/page-1, https://www.citimuzik.com/2024/04/benny-hinn-net-worth.html"
+    },
+    {
+      "taskId": "q029",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 2830,
+      "outcome": "found_snippet",
+      "detail": "snippet 1; answer \"March 24, 1998\"; 1310 ms; urls: https://reference.org/facts/black_star_square/Pq2INJNz, https://en.wikipedia.org/wiki/Black_Star_Square, https://www.facebook.com/100051717494776/posts/-did-you-know-ghanas-independence-square-or-blackstars-square-is-the-largest-cit/1121471692920070/, https://ghanaremembers.com/stories/places/the-iconic-black-star-square.html, https://allafrica.com/stories/199803230092.html"
+    },
+    {
+      "taskId": "q030",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 2775,
+      "outcome": "not_found",
+      "detail": "not found; answer \"1 year and 24 days\"; 1250 ms; urls: https://en.bharatpedia.org/wiki/Mirza_Hameedullah_Beg, https://reference.org/facts/Mirza_Hameedullah_Beg/bGGFN81Y, https://www.barelaw.in/mirza-hameedullah-beg-the-influential-tenure/, https://www.wikiwand.com/en/Mirza_Hameedullah_Beg, https://www.lawgratis.com/blog-detail/meet-justice-m-hameedullah-beg-and-his-notable-judicial-decisions"
+    },
+    {
+      "taskId": "q031",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 2997,
+      "outcome": "found_snippet",
+      "detail": "snippet 2; answer \"Finn-Dorset\"; 1533 ms; urls: https://en.wikipedia.org/wiki/Dolly_(sheep), https://www.britannica.com/biography/Which-breed-of-sheep-was-Dolly-genetically-related-to, https://www.wikiwand.com/en/Dolly_(sheep), https://www.britannica.com/topic/Dolly-cloned-sheep, https://everything.explained.today/Dolly_the_sheep/"
+    },
+    {
+      "taskId": "q032",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 2740,
+      "outcome": "found_page",
+      "detail": "page 2; answer \"Ghiyas-ud-din Balban.\"; 1324 ms; urls: https://the-epoch-institute.org/encyclopedia/ulugh-khan, https://testbook.com/question-answer/who-got-the-title-of-ulagh-khan-for-defeating-the--6594355e3d3dff60d8c903c6, https://prepp.in/news/e-492-ghiyas-ud-din-balban-1266-1287-ad-important-ruler-of-the-mamluk-dynasty-medieval-india-history-notes, https://www.gktoday.in/question/before-ascending-the-throne-balban-was-awarded-the-prestigious-title-of-ulugh-khan-great-khan-f-00615, https://grokipedia.com/page/Ulugh_Khan"
+    },
+    {
+      "taskId": "q033",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 2384,
+      "outcome": "found_page",
+      "detail": "page 3; answer \"Julio Corzo\"; 1168 ms; urls: https://nl.wikipedia.org/wiki/Carlos_Menem, https://www.scribd.com/document/891233703/Carlos-Menem-Biography-Facts-Britannica, https://en-academic.com/dic.nsf/enwiki/31939, https://es.wikipedia.org/wiki/Anexo:Gabinete_de_Ministros_de_Carlos_Menem, https://en.wikipedia.org/wiki/Carlos_Menem"
+    },
+    {
+      "taskId": "q034",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 3243,
+      "outcome": "found_snippet",
+      "detail": "snippet 3; answer \"Lahore\"; 1525 ms; urls: https://en.wikipedia.org/wiki/Bahria_Town_Rawalpindi, https://en.wikipedia.org/wiki/Portal:Pakistan/Selected_article/34, https://bahriatowncompany.wixsite.com/bahritown/post/bahria-town-private-limited-real-estate-development-company-in-karachi, https://everything.explained.today/Bahria_Town_Group/, https://www.wikiwand.com/en/Bahria_Town"
+    },
+    {
+      "taskId": "q035",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 3136,
+      "outcome": "found_snippet",
+      "detail": "snippet 1; answer \"Rajiv Gandhi\"; 1399 ms; urls: https://www.researchgate.net/publication/355481810_A_Briefly_Description_About_Indira_Gandhi_National_Open_University, https://www.linkedin.com/jobs/who-was-the-chief-guest-at-the-first-convocation-of-indira-gandhi-national-open-university-in-1989-jobs, https://gallery.ignou.ac.in/index.php?/category/15, https://www.casemine.com/search/in/Who%2Bwas%2Bthe%2Bchief%2Bguest%2Bof%2Bthe%2Bfirst%2Bconvocation%2Bof%2BIndira%2BGandhi%2BNational%2BOpen%2BUniversity%2C%2BNew%2BDelhi%2C%2Bheld%2Bin%2B1989, https://www.casemine.com/search/in/who%2Bwas%2Bthe%2Bchief%2Bguest%2Bat%2Bthe%2Bfirst%2Bconvocation%2Bof%2BIndira%2BGandhi%2BNational%2BOpen%2BUniversity%2Bin%2B1989"
+    },
+    {
+      "taskId": "q036",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 3180,
+      "outcome": "found_page",
+      "detail": "page 3; answer \"15\"; 1484 ms; urls: https://www.cricbuzz.com/player-match-highlights/22509/1/242/bowling, https://www.cricinfo.com/series/ipl-2019-1165643/chennai-super-kings-vs-mumbai-indians-final-1181768/ball-by-ball-commentary, https://iplrecords.com/players/ipl-2019/dwayne-bravo, https://iplt20stats.com/ipl-2019/chennai-super-kings/player/dwayne-bravo, https://www.cricinfo.com/series/ipl-2019-1165643/chennai-super-kings-vs-mumbai-indians-final-1181768/full-scorecard"
+    },
+    {
+      "taskId": "q037",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 3228,
+      "outcome": "found_snippet",
+      "detail": "snippet 1; answer \"221\"; 1505 ms; urls: https://en.wikipedia.org/wiki/K%C4%B1z%C4%B1la%C4%9Fa%C3%A7,_Ka%C5%9F, https://en.wikipedia.org/wiki/K%C4%B1z%C4%B1la%C4%9Fa%C3%A7,_Manavgat, https://www.wikiwand.com/en/K%C4%B1z%C4%B1la%C4%9Fa%C3%A7,_Ka%C5%9F, https://mapcarta.com/12945700, https://mapy.com/en/?source=osm&id=640976"
+    },
+    {
+      "taskId": "q038",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 2261,
+      "outcome": "found_snippet",
+      "detail": "snippet 1; answer \"1878\"; 1192 ms; urls: https://vexillology.miraheze.org/wiki/Municipality_of_Chigorod%C3%B3, https://corregimientos.antioquia.gov.co/chigorodo/, https://en.wikipedia.org/wiki/Chigorod%C3%B3, https://www.wikidata.org/wiki/Q2088075, https://elliberal.com.co/municipios/chigorodo"
+    },
+    {
+      "taskId": "q039",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 2615,
+      "outcome": "found_snippet",
+      "detail": "snippet 5; answer \"Devon Scout-Hale.\"; 1343 ms; urls: https://en.wikipedia.org/wiki/Good_News_About_Hell, https://www.usmagazine.com/entertainment/pictures/severance-season-1-recap-what-to-know-about-season-2/, https://variety.com/lists/severance-season-2-cast-new-characters/gemma-scout-ms-casey-dichen-lachman/, https://screenrant.com/severance-senator-wife-gabby-baby-william-pregnant-innies/, https://severance-tv.fandom.com/wiki/Devon_Scout-Hale"
+    },
+    {
+      "taskId": "q040",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 2217,
+      "outcome": "found_snippet",
+      "detail": "snippet 2; answer \"48\"; 1087 ms; urls: https://elvitarot.com/blog/moonology-oracle-card-meanings/, https://www.tarot.nl/en/product/moonology-messages-oracle, /rebates/welcome?url=https%3a%2f%2fwww.abebooks.com%2fMoonology%25C3%25A2%25C2%25A2-Messages-Oracle-48-Card-Deck-Guidebook%2f32499634298%2fbd&murl=https%3a%2f%2faffiliates.abebooks.com%2fc%2f2003851%2f76887%2f2029%3fsharedid%3dbing%26u%3dhttps%253a%252f%252fwww.abebooks.com%252fMoonology%2525C3%2525A2%2525C2%2525A2-Messages-Oracle-48-Card-Deck-Guidebook%252f32499634298%252fbd%26subId1%3d&id=abebooks&name=abebooks&ra=2%&hash=963b2641b2aa197e3106d1b946d1174cea19c2d22eb58d0f5326c6a9777bacd2&network=ImpactRadius&pid=bingweb&exp=ERROR&expe=NOREWARDSCOOKIE&pig=C82B4D5BD91D40E9805497919873F709, https://elvitarot.com/blog/moonology-messages-oracle-card-meanings/, https://www.barnesandnoble.com/w/moonology-trade-messages-oracle-yasmin-boland/1143868184"
+    },
+    {
+      "taskId": "q041",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 2334,
+      "outcome": "found_snippet",
+      "detail": "snippet 1; answer \"1984 to 1986\"; 1016 ms; urls: https://en.wikipedia.org/wiki/Valery_Panov, https://everything.explained.today/Valery_Panov/, https://www.pressreader.com/uk/the-daily-telegraph/20250708/282381225556779, https://en.wikipedia.org/wiki/Royal_Ballet_of_Flanders, https://nanna.lib.umanitoba.ca/valery-panov-fonds"
+    },
+    {
+      "taskId": "q042",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 2701,
+      "outcome": "found_snippet",
+      "detail": "snippet 1; answer \"MACHINE GIRL VS MACHINE GIRL\"; 1684 ms; urls: https://www.albumoftheyear.org/album/124975-machine-girl-machine-girl-vs-machine-girl.php, https://www.bing.com/ck/a?!&&p=10a9bd171f0aa3a858c3b8d1b260882b6b67d2feab24eaa2299eb0538732a6b0JmltdHM9MTc5NjY2MDg3Ng&ptn=3&fclid=286c4980-f25b-11f1-92cf-9e5778f3e79e&ntb=1&u=a1L3ZpZGVvcy9yaXZlcnZpZXcvcmVsYXRlZHZpZGVvP3E9V2hhdCtFUCtkaWQrTWFjaGluZStHaXJsK3JlbGVhc2UraW4rMjAxNiUzZiZzZXRsYW5nPWVuJnJ1PSUyZnNlYXJjaCUzZnElM2RXaGF0JTJiRVAlMmJkaWQlMmJNYWNoaW5lJTJiR2lybCUyYnJlbGVhc2UlMmJpbiUyYjIwMTYlMjUzRiUyNnNldGxhbmclM2RlbiUyNmZvcm0lM2RRQlJFJm1tc2NuPXZ3cmMmbWlkPUU5ODc0QUY5MDk5NEVCQURGM0FFRTk4NzRBRjkwOTk0RUJBREYzQUUmRk9STT1XUlZPUkMmbnRiPTEmbXNvY2tpZD0yODZjNDk4MGYyNWIxMWYxOTJjZjllNTc3OGYzZTc5ZQ, https://grokipedia.com/page/machine_girl, https://www.discogs.com/release/8834681-Machine-Girl-WLFGRL, https://genius.com/albums/Machine-girl/Machine-girl-vs-machine-girl/q/release-date"
+    },
+    {
+      "taskId": "q043",
+      "ok": false,
+      "exitCode": 1,
+      "durationMs": 1520,
+      "outcome": "not_found",
+      "detail": "not found; answer \"219\"; 594 ms; urls: none"
+    },
+    {
+      "taskId": "q044",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 3320,
+      "outcome": "found_snippet",
+      "detail": "snippet 1; answer \"Eagle\"; 2169 ms; urls: https://en.wikipedia.org/wiki/Clan_Agnew, https://www.scotsconnection.com/clan_crests/agnew.htm, https://www.geni.com/projects/Agnew-Clan/16316, https://tartanshop.com/blogs/clans-a/clan-agnew-crest-coats-of-arms, https://www.scotclans.com/blogs/clans-a/clan-agnew-crest-coats-of-arms"
+    },
+    {
+      "taskId": "q045",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 3605,
+      "outcome": "not_found",
+      "detail": "not found; answer \"1.3\"; 2141 ms; urls: https://minecraftversionhistory.fandom.com/wiki/Beta_1.3, https://en.wikipedia.org/wiki/Development_of_Minecraft:_Java_Edition, https://minecraft.wiki/w/Java_Edition_version_history/Development_versions, https://minecraft.wiki/w/Java_Edition_Beta, https://minecraft.fandom.com/wiki/Java_Edition_Beta"
+    },
+    {
+      "taskId": "q046",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 3823,
+      "outcome": "found_snippet",
+      "detail": "snippet 1; answer \"2015\"; 2147 ms; urls: https://brickranker.com/rankings/pieces/23714/ant, https://www.bricklink.com/v2/catalog/catalogitem.page?G=23714, https://bricker.info/parts/23714, https://www.toysperiod.com/lego-set-reference/parts/animal-kingdom/creeping-and-crawling/23714_ant/, https://www.minifig-pictures.be/controler/c_FicheAnimal.php?Code=23714"
+    },
+    {
+      "taskId": "q047",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 3303,
+      "outcome": "found_snippet",
+      "detail": "snippet 1; answer \"Hans Bohn\"; 1336 ms; urls: https://en.wikipedia.org/wiki/Allegro_(typeface), https://www.youtube.com/watch?v=cKIy5XFVPow, https://letterlibrary.org/typeface/allegro-llt831-r831/, https://en-academic.com/dic.nsf/enwiki/2051330/, https://prabook.com/web/hans.bohn/2329264"
+    },
+    {
+      "taskId": "q048",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 4650,
+      "outcome": "found_snippet",
+      "detail": "snippet 1; answer \"1996\"; 2383 ms; urls: https://www.facebook.com/fb-answers/thunder-road-dollywood-opening-year/, https://everything.explained.today/%5C/Dollywood/, https://www.facebook.com/fb-answers/dollywood-thunder-road/, https://populartimelines.com/timeline/Dollywood/full, https://www.tiktok.com/@nathansmalls22/video/7672863487634181406"
+    },
+    {
+      "taskId": "q049",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 5550,
+      "outcome": "not_found",
+      "detail": "not found; answer \"10 years 3 months\"; 2737 ms; urls: https://hawaiitennis.org/what-is-the-duration-of-coco-gauff-s-tennis-career.html, https://tennis-infinity.com/coco-gauff, https://tennispredict.com/coco-gauff/, https://thebiographybytes.com/coco-gauff/, https://factmandu.com/coco-gauff"
+    },
+    {
+      "taskId": "q050",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 4659,
+      "outcome": "not_found",
+      "detail": "not found; answer \"Now, my son\"; 2411 ms; urls: https://outlast.fandom.com/wiki/The_Passion_of_Father_Martin, https://www.imdb.com/title/tt2984660/characters/nm0032001, https://www.imdb.com/title/tt2984660/quotes/?item=qt4849343, https://outlast.fandom.com/wiki/Martin_Archimbaud, https://steamcommunity.com/sharedfiles/filedetails/?id=2397300568"
+    },
+    {
+      "taskId": "q051",
+      "ok": false,
+      "exitCode": 1,
+      "durationMs": 5715,
+      "outcome": "not_found",
+      "detail": "not found; answer \"Marcelo Viana\"; 3738 ms; urls: none"
+    },
+    {
+      "taskId": "q052",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 5045,
+      "outcome": "found_snippet",
+      "detail": "snippet 1; answer \"31 December 1998\"; 2629 ms; urls: https://en.wikipedia.org/wiki/Erling_Norvik, https://www.bornglorious.com/person/?pi=322151, https://prabook.com/web/erling.norvik/2423428, https://en-academic.com/dic.nsf/enwiki/597399, https://no.wikipedia.org/wiki/Erling_Norvik"
+    },
+    {
+      "taskId": "q053",
+      "ok": false,
+      "exitCode": 1,
+      "durationMs": 3213,
+      "outcome": "not_found",
+      "detail": "not found; answer \"Kate Stoneman\"; 1480 ms; urls: none"
+    },
+    {
+      "taskId": "q054",
+      "ok": false,
+      "exitCode": 1,
+      "durationMs": 2979,
+      "outcome": "not_found",
+      "detail": "not found; answer \"Rajendra Achyut Badwe\"; 1477 ms; urls: none"
+    },
+    {
+      "taskId": "q055",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 4107,
+      "outcome": "not_found",
+      "detail": "not found; answer \"Francisco de las Carreras\"; 2213 ms; urls: https://en.wikipedia.org/wiki/List_of_heads_of_state_of_Argentina, https://reference.org/facts/Supreme_Court_of_Argentina/p09LDIo2, https://www.wordplays.com/crossword-solver/first-president-of-the-Supreme-Court-of-Argentina, https://en-academic.com/dic.nsf/enwiki/1316588, https://www.detailedpedia.com/wiki-Supreme_Court_of_Argentina"
+    },
+    {
+      "taskId": "q056",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 3900,
+      "outcome": "found_page",
+      "detail": "page 3; answer \"13 March 2021\"; 2189 ms; urls: https://www.lawyersclubindia.com/articles/justice-indu-malhotra-journey-till-retirement-13760.asp, https://www.scobserver.in/journal/j-indu-malhotras-9-most-significant-judgments/, https://www.drishtijudiciary.com/important-personalities/indu-malhotra, https://www.scribd.com/document/631130919/Judgements-by-Justice-Indu-Malhotra, https://www.thenewsminute.com/news/sc-judge-justice-indu-malhotra-retires-cji-calls-her-great-role-model-145119"
+    },
+    {
+      "taskId": "q057",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 3976,
+      "outcome": "found_snippet",
+      "detail": "snippet 2; answer \"Liverpool 2 - 1 Leicester\"; 2200 ms; urls: https://www.transfermarkt.com/liverpool-fc_leicester-city/index/spielbericht/3838265, https://www.theguardian.com/football/live/2022/dec/30/liverpool-v-leicester-city-premier-league-live-score-updates, https://www.espn.com/soccer/match/_/gameId/637995/leicester-city-liverpool, https://www.statmuse.com/fc/match/12-30-2022-liv-vs-lei-12185, https://www.lfchistory.net/games/5900"
+    },
+    {
+      "taskId": "q058",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 3627,
+      "outcome": "found_page",
+      "detail": "page 3; answer \"Meenakshi Balakrishnan\"; 2100 ms; urls: https://awards.acm.org/lawler/award-recipients, https://www.bitsaa.org/news/18254, https://en.wikipedia.org/wiki/ACM_Eugene_L._Lawler_Award, https://awards.acm.org/about/2018-service-awards, https://www.youtube.com/watch?v=05VHKvlt6tU&ntb=1&msockid=4dad29a1f25b11f18d8726dfae27bb75"
+    },
+    {
+      "taskId": "q059",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 5189,
+      "outcome": "found_page",
+      "detail": "page 1; answer \"Carlo Balboni\"; 3199 ms; urls: https://www.capitale.gouv.qc.ca/commemorations/monument-dante-alighieri/, https://questoapp.com/quebec/places-to-visit/monument-dante-alighieri, https://questoapp.com/fr/quebec/places-to-visit/monument-dante-alighieri, https://claudeyvonne.blogspot.com/2010/04/le-monument-dante-alighieri.html, https://artpublic.ville.quebec.qc.ca/oeuvres/buste-de-dante-alighieri/"
+    },
+    {
+      "taskId": "q060",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 3830,
+      "outcome": "found_page",
+      "detail": "page 1; answer \"Josh Souza\"; 2207 ms; urls: https://en.wikipedia.org/wiki/Big_Brother_(American_TV_series), https://jacksrealityremakes.miraheze.org/wiki/Big_Brother_1_(American_season), https://en.wikipedia.org/wiki/Big_Brother_1_(American_season), https://www.wikiwand.com/en/Big_Brother_1_(American_season), https://btv-big-brother.fandom.com/wiki/Big_Brother_1_(US)"
+    },
+    {
+      "taskId": "q061",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 4310,
+      "outcome": "found_snippet",
+      "detail": "snippet 1; answer \"Two.\"; 2236 ms; urls: https://academia-lab.com/encyclopedia/jose-figueres-ferrer/, https://www.bhamwiki.com/w/Henrietta_Boggs-MacGuire, https://www.alabamapioneers.com/a-lady-from-birmingham-became-a-first-lady-of-costa-rica-and-is-now-living-in-montgomery-alabama-2/, https://www.thoughtco.com/biography-of-jose-pepe-figueres-2136347, https://qcostarica.com/first-lady-of-the-revolution-the-henrietta-boggs-story/"
+    },
+    {
+      "taskId": "q062",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 3435,
+      "outcome": "found_snippet",
+      "detail": "snippet 1; answer \"J.B.S. Haldane\"; 2101 ms; urls: https://wellcomecollection.org/works/zdcptznd, https://www.jstor.org/stable/82622, https://www.nndb.com/honors/028/000111692/, https://www.famousfix.com/topic/darwin-medal, /rebates/welcome?url=https%3a%2f%2fwww.newspapers.com%2farticle%2fthe-guardian-darwin-medal-for-professor%2f94511135%2f&murl=https%3a%2f%2fwww.jdoqocy.com%2fclick-9069228-11455311%3furl%3dhttps%253a%252f%252fwww.newspapers.com%252farticle%252fthe-guardian-darwin-medal-for-professor%252f94511135%252f%26afsrc%3d1%26SID%3d&id=newspapers&name=newspapers&ra=20%&hash=10bf38600ff20742b9cf8245141f05e03352eaf6a8110914aed98888f9c741b9&network=CJ&pid=bingweb&exp=ERROR&expe=NOREWARDSCOOKIE&pig=A0F992A3DE3F466A8F2BC1144BECC95A"
+    },
+    {
+      "taskId": "q063",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 3495,
+      "outcome": "not_found",
+      "detail": "not found; answer \"3\"; 2178 ms; urls: https://reference.org/facts/charles_p_snyder_admiral/eQpezcH7, https://www.usnwcarchives.org/repositories/2/resources/212, https://everything.explained.today/Charles_P._Snyder_(admiral)/, https://alchetron.com/Charles-P-Snyder-(admiral), https://en-academic.com/dic.nsf/enwiki/7673825"
+    },
+    {
+      "taskId": "q064",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 3985,
+      "outcome": "found_snippet",
+      "detail": "snippet 1; answer \"1986\"; 2252 ms; urls: https://gender.stanford.edu/news/remembering-deborah-rhode, https://gender.stanford.edu/people/deborah-l-rhode, https://gender.stanford.edu/about/history, https://gender.stanford.edu/people/adrian-daub/former-directors, https://exhibits.stanford.edu/feminist/feature/clayman-institute-timeline"
+    },
+    {
+      "taskId": "q065",
+      "ok": false,
+      "exitCode": 1,
+      "durationMs": 3046,
+      "outcome": "not_found",
+      "detail": "not found; answer \"March 1925\"; 1442 ms; urls: none"
+    },
+    {
+      "taskId": "q066",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 4175,
+      "outcome": "found_page",
+      "detail": "page 1; answer \"New York City\"; 2224 ms; urls: https://parrishart.org/exhibitions/shirin-neshat/, https://archive.org/details/unveilingshirinn00fran, https://parrishart.org/news/parrish-art-museum-presents-2025-exhibition-shirin-neshat-born-of-fire-april-20-september-1-2025/, https://www.richardsaltoun.com/artists/937-shirin-neshat/bibliography/, https://goodman-gallery.com/news/shirin-neshats-first-major-solo-in-italy-at-padiglione-darte-contemporanea"
+    },
+    {
+      "taskId": "q067",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 4573,
+      "outcome": "found_page",
+      "detail": "page 1; answer \"4\"; 2286 ms; urls: https://demonssouls.wikidot.com/grass-farming, https://www.demonssouls.com/Grass_Farming, https://demonssouls.wiki.fextralife.com/Half_Moon_Grass, https://www.demonssouls.com/Half_Moon_Grass, https://demonssouls.wiki.fextralife.com/Royalty"
+    },
+    {
+      "taskId": "q068",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 3962,
+      "outcome": "found_snippet",
+      "detail": "snippet 5; answer \"February 24th, 1953\"; 2307 ms; urls: https://corregimientos.antioquia.gov.co/taraza/, https://www.fotw.info/flags/co-anttz.html, https://en.wikipedia.org/wiki/Taraz%C3%A1, https://mapy.com/en/?source=osm&id=13197658, https://clever-geek.imtqy.com/articles/4686748/index.html"
+    },
+    {
+      "taskId": "q069",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 3777,
+      "outcome": "found_snippet",
+      "detail": "snippet 1; answer \"Gilgit\"; 2116 ms; urls: https://testpointpk.com/mcqs/63897/gashoo-lake-is-located-in-, https://www.collegesidekick.com/study-docs/24333180, https://mcqsplanet.com/2024/01/30/gashoo-lake-is-located-in___/, https://testpointpk.com/v2.testpoint.pk/public/mcqs/63897/gashoo-lake-is-located-in, https://www.facebook.com/TourTreka/posts/gasho-lake-situated-in-sai-bala-valley-gilgit-at-elevation-of-9440-ft-and-connec/194641215437203/"
+    },
+    {
+      "taskId": "q070",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 3330,
+      "outcome": "found_page",
+      "detail": "page 1; answer \"Sherrill\"; 2095 ms; urls: https://en.wikipedia.org/wiki/Garvan%E2%80%93Olin_Medal, https://www.acs.org/funding/awards/francis-p-garvan-john-m-olin-medal/recipients.html, https://cen.acs.org/articles/96/i2/Francis-P-Garvan-John-M.html, https://cen.acs.org/articles/95/i1/Francis-P-Garvan-John-M.html, https://www.wikidata.org/wiki/Q11203265"
+    },
+    {
+      "taskId": "q071",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 3919,
+      "outcome": "not_found",
+      "detail": "not found; answer \"March 1958.\"; 2058 ms; urls: https://simple.wikipedia.org/wiki/George_Avakian, https://www.discogs.com/artist/255753-George-Avakian, https://www.jazztimes.com/features/tributes-and-obituaries/george-avakian-dies/?v=a672068055fa, https://jazzblues.eu/2017/11/23/george-avakian-dies-at-98-video-interview/, https://grokipedia.com/page/George_Avakian"
+    },
+    {
+      "taskId": "q072",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 4614,
+      "outcome": "not_found",
+      "detail": "not found; answer \"Nelson and Winnie.\"; 2302 ms; urls: https://fm.miwatch.org/meet-the-unforgettable-twins-from-the-cosby-show.html, https://qa.answers.com/entertainment/Who_was_the_twins_on_the_Cosby_show, https://thecosbyshoww.fandom.com/wiki/Characters, https://www.facebook.com/hero90s/posts/what-happened-to-the-baby-twins-on-the-cosby-showeverett-and-ronald-wilson-twin-/612095311955992/, https://en.wikipedia.org/wiki/List_of_The_Cosby_Show_characters"
+    },
+    {
+      "taskId": "q073",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 4426,
+      "outcome": "found_snippet",
+      "detail": "snippet 1; answer \"\"Clint Eastwood.\"\"; 2878 ms; urls: https://www.kerrytaylorauctions.com/auction/lot/lot-243---a-rare-vivienne-westwood-dress-clint-eastwood-collection-autumn-winter-1984-85/?lot=34555&sd=1, https://en.wikipedia.org/wiki/Vivienne_Westwood, https://www.viviennewestwood.com/collections/autumn-winter-2026-27/, https://www.ngv.vic.gov.au/explore/collection/work/66840/, https://magazine.luxus-plus.com/en/a-brief-history-of-luxury-vivienne-westwood-queen-of-punk-fashion/"
+    },
+    {
+      "taskId": "q074",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 5050,
+      "outcome": "found_snippet",
+      "detail": "snippet 5; answer \"GigaPOWERS\"; 3359 ms; urls: https://www.aramco.com/en/about-us/our-history, https://japan.aramco.com/en/about-us/aramco-overview/history-of-aramco, https://www.gulfoilandgas.com/webpro1/main/mainnews.asp?id=10328, https://www.aramco.com/en/news-media/news/2016/saudi-aramco-scientists-achieve-new-world-record, https://oilandgasnewsonline.com/Article/33779/GigaPowers_delves_deep_into_reservoirs"
+    },
+    {
+      "taskId": "q075",
+      "ok": false,
+      "exitCode": 1,
+      "durationMs": 2986,
+      "outcome": "not_found",
+      "detail": "not found; answer \"October 9, 1952\"; 1437 ms; urls: none"
+    },
+    {
+      "taskId": "q076",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 3927,
+      "outcome": "found_snippet",
+      "detail": "snippet 4; answer \"2005\"; 2219 ms; urls: https://pubs.geoscienceworld.org/gsl/jgs/article-abstract/162/4/577/94393/Society-Awards-for-2005, https://science.interactiveatlas.org/scientists/discipline/geophysics/ted-irving, https://pt.wikipedia.org/wiki/Edward_A._Irving, https://kids.kiddle.co/Edward_A._Irving, https://www.scribd.com/document/430569775/IRVING"
+    },
+    {
+      "taskId": "q077",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 3435,
+      "outcome": "found_snippet",
+      "detail": "snippet 1; answer \"1786\"; 1957 ms; urls: https://corregimientos.antioquia.gov.co/san-carlos/, https://www.emis.com/php/company-profile/CO/Municipality_of_San_Carlos_-_Antioquia_en_3046299.html, https://alchetron.com/San-Carlos%2C-Antioquia, https://en-academic.com/dic.nsf/enwiki/1192541, https://es.scribd.com/document/554313811/San-Carlos"
+    },
+    {
+      "taskId": "q078",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 3425,
+      "outcome": "found_snippet",
+      "detail": "snippet 1; answer \"24 August 1942\"; 2135 ms; urls: https://wiki2.org/en/Otto_Georg_Thierack, https://reference.org/facts/Otto_Georg_Thierack/Skn3TWEx, https://en.metapedia.org/wiki/Otto_Georg_Thierack, https://nuremberg.law.harvard.edu/documents/authors/780-otto-georg-thierack, https://it.wikipedia.org/wiki/Otto_Georg_Thierack"
+    },
+    {
+      "taskId": "q079",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 3612,
+      "outcome": "found_snippet",
+      "detail": "snippet 1; answer \"physics\"; 1943 ms; urls: http://988.com/scientists/oka_kiyoshi.php, https://grokipedia.com/page/kiyoshi_oka, https://en-academic.com/dic.nsf/enwiki/219047, https://www.nara-wu.ac.jp/aic/gdb/nwugdb/oka/shoukai/bio_eng.html, http://www.j4.com/scientists/oka_kiyoshi.php"
+    },
+    {
+      "taskId": "q080",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 3418,
+      "outcome": "found_snippet",
+      "detail": "snippet 1; answer \"2010\"; 2031 ms; urls: https://me.utexas.edu/news/826-professor-john-goodenough-elected-royal-society-foreign-member?highlight=WyJ0aGUiLCJmZWxsb3dzaGlwIl0=, https://handwiki.org/wiki/Biography:John_B._Goodenough, https://cockrell.utexas.edu/news/englands-royal-society-elects-john-goodenough-to-membership/, https://en.wikipedia.org/wiki/List_of_Fellows_of_the_Royal_Society_elected_in_2010, https://www.hellenicaworld.com/USA/Person/en/JohnBGoodenough.html"
+    },
+    {
+      "taskId": "q081",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 3492,
+      "outcome": "found_snippet",
+      "detail": "snippet 2; answer \"2022\"; 2020 ms; urls: https://www.harvard.edu/about/history/honorary-degrees/, https://www.sipa.columbia.edu/communities-connections/faculty/rt-hon-dame-jacinda-ardern, https://www.mindfood.com/article/jacinda-ardern-taking-up-new-role-at-harvard-university/, https://www.harvardmagazine.com/2022/05/harvard-commencement-honorands-2022, https://indiannewslink.co.nz/harvard-to-honour-ardern-with-honorary-degree/"
+    },
+    {
+      "taskId": "q082",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 3597,
+      "outcome": "found_snippet",
+      "detail": "snippet 1; answer \"#blacklivesmatter\"; 2057 ms; urls: https://americandialect.org/2014-word-of-the-year-is-blacklivesmatter/, https://en.wikipedia.org/wiki/List_of_American_Dialect_Society%27s_Words_of_the_Year, https://americandialect.org/woty/all-of-the-words-of-the-year-1990-to-present/, https://www.essence.com/news/blacklivesmatter-2014-word-year-american-dialect-society/, https://time.com/3662593/2014-word-of-year-blacklivesmatter/"
+    },
+    {
+      "taskId": "q083",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 3611,
+      "outcome": "not_found",
+      "detail": "not found; answer \"5\"; 2089 ms; urls: https://archives.metopera.org/MetOperaSearch/record.jsp?dockey=0370113, https://archives.metopera.org/MetOperaSearch/record.jsp?dockey=0374755, https://archives.metopera.org/MetOperaSearch/record.jsp?dockey=0371615, https://archives.metopera.org/MetOperaSearch/record.jsp?dockey=0357764, https://www.metopera.org/about/press-releases/the-mets-new-production-of-wagners--tristan-und-isolde-premieres-march-9/"
+    },
+    {
+      "taskId": "q084",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 3187,
+      "outcome": "found_snippet",
+      "detail": "snippet 1; answer \"1902\"; 1880 ms; urls: https://en.wikipedia.org/wiki/Hod_Stuart, https://reference.org/facts/Hod_Stuart/Vl1XbzXc, https://nb.findagrave.com/memorial/21347992/william_hodgson-stuart, https://newmindspace.blogspot.com/2011/11/playing-career-of-hod-stuart.html, https://alchetron.com/Hod-Stuart"
+    },
+    {
+      "taskId": "q085",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 3216,
+      "outcome": "found_snippet",
+      "detail": "snippet 1; answer \"2001\"; 2031 ms; urls: https://www.sourcewatch.org/index.php/Tim_Griffin, https://www.justice.gov/archive/usao/are/news/2006/december/12152006.pdf, https://arkansasag.gov/meet-tim/, https://timgriffinforcongress.com/tim, https://www.wsj.com/public/resources/documents/DOJ_tgriffin2.pdf?msockid=1b86f0182d31685506a8e8302ce8697f"
+    },
+    {
+      "taskId": "q086",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 3370,
+      "outcome": "found_snippet",
+      "detail": "snippet 3; answer \"1816\"; 2054 ms; urls: https://www.wikidata.org/wiki/Q1577790, https://reference.org/facts/Motavita/AAk3ge9b, https://elliberal.com.co/municipios/motavita, https://situr.boyaca.gov.co/centro/municipio-de-motavita/, https://alchetron.com/Motavita"
+    },
+    {
+      "taskId": "q087",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 4459,
+      "outcome": "found_snippet",
+      "detail": "snippet 1; answer \"20 April 1922\"; 3348 ms; urls: https://wiki2.org/en/Chanie_Rosenberg, https://everything.explained.today/Chanie_Rosenberg/, https://peek-01.livejournal.com/1525.html, https://en.wikipedia.org/wiki/Chanie_Rosenberg, https://www.marxists.org/history/etol/writers/rosenberg/biog/gluckstein.html"
+    },
+    {
+      "taskId": "q088",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 3590,
+      "outcome": "found_snippet",
+      "detail": "snippet 2; answer \"P. Dhanapal\"; 2015 ms; urls: https://www.newindianexpress.com/states/tamil-nadu/2012/oct/29/jayaraman-elected-tn-assembly-deputy-speaker-419935.html, https://indianexpress.com/article/news-archive/web/tamil-nadu-assembly-speaker-resigns/, https://www.livechennai.com/detailnews.asp?newsid=3392, https://timesofindia.indiatimes.com/india/TN-assembly-Speaker-resigns/articleshow/16601088.cms, https://www.newindianexpress.com/states/tamil-nadu/2012/sep/29/tn-assembly-speaker-resigns-410806.html"
+    },
+    {
+      "taskId": "q089",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 3329,
+      "outcome": "not_found",
+      "detail": "not found; answer \"0\"; 1932 ms; urls: https://academyofcheese.org/search/How+many+people+won+the+Arab+Creativity+Oscar+before+Mishary+Alafasy%3F/, https://knom.org/search/How%20many%20people%20won%20the%20Arab%20Creativity%20Oscar%20before%20Mishary%20Alafasy, https://www.linkedin.com/jobs/how-many-people-won-the-arab-creativity-oscar-before-mishary-alafasy%3F-jobs, https://www.wordplays.com/crossword-solver/How-many-people-won-the-Arab-Creativity-Oscar-before-Mishary-Alafasy%3F, https://arabthought.org/en/arab-award-platform/award?id=144&urlTitle=arab-creativity-award"
+    },
+    {
+      "taskId": "q090",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 3858,
+      "outcome": "found_snippet",
+      "detail": "snippet 1; answer \"Jawaharlal Nehru\"; 2271 ms; urls: https://grokipedia.com/page/Government_Medical_College,_Srinagar, https://everything.explained.today/Government_Medical_College%2C_Srinagar/, https://www.instagram.com/popular/government-medical-college-srinagar-history-foundation-stone-laid-by-jawaharlal-nehru-13-june-1957/, https://future-mbbs.com/india/gmc-srinagar/, https://scientiaeducare.com/government-medical-college-srinagar/"
+    },
+    {
+      "taskId": "q091",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 4347,
+      "outcome": "not_found",
+      "detail": "not found; answer \"5\"; 2314 ms; urls: https://www.showstudio.com/contributors/junya_watanabe, https://www.showstudio.com/contributors/junya-watanabe-man, https://www.top-fashion-designers.info/junya-watanabe.html, https://thefashiondb.com/people/junya-watanabe, https://www.fmdb.com/brands/junya-watanabe/"
+    },
+    {
+      "taskId": "q092",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 4492,
+      "outcome": "found_snippet",
+      "detail": "snippet 2; answer \"En Marche!\"; 2426 ms; urls: https://grokipedia.com/page/Renaissance_(French_political_party), https://www.politico.eu/article/emmanuel-macron-party-change-name-renaissance/, https://modeldiplomat.com/learn/glossary/emmanuel-macron, https://www.lemonde.fr/en/politics/article/2022/09/17/renaissance-emmanuel-macron-s-smaller-than-expected-new-party_5997317_5.html, https://www.brusselstimes.com/291752/french-president-macrons-party-now-called-renaissance"
+    },
+    {
+      "taskId": "q093",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 5520,
+      "outcome": "found_snippet",
+      "detail": "snippet 1; answer \"Pankaj Singh Pundir\"; 2972 ms; urls: https://en.bharatpedia.org/wiki/Sher_Singh_Rana, https://www.famousfix.com/topic/sher-singh-rana, https://en.wikipedia.org/wiki/Sher_Singh_Rana, https://everything.explained.today/Sher_Singh_Rana/, https://www.wikiwand.com/en/Sher_Singh_Rana"
+    },
+    {
+      "taskId": "q094",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 5275,
+      "outcome": "found_snippet",
+      "detail": "snippet 1; answer \"Adelboden\"; 2500 ms; urls: https://de.wikipedia.org/wiki/Rolf_Zurbr%C3%BCgg, https://en.wikipedia.org/wiki/Rolf_Zurbr%C3%BCgg, https://prabook.com/web/rolf.zurbrugg/1928030, https://wikiroulette.co/?p=Rolf_Zurbr%C3%BCgg, https://www.biographies.net/people/en/rolf_zurbrugg"
+    },
+    {
+      "taskId": "q095",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 5656,
+      "outcome": "found_snippet",
+      "detail": "snippet 1; answer \"Columbia High School\"; 2779 ms; urls: https://www.hamptons20centurymodern.org/richard-meier, https://innovatives.blog/richard-meier-architect-high-school, https://ponderworthy.com/richard-meier-architect-high-school-attended-the-real-story-2vo, https://prabook.com/web/richard.meier/675104, https://grokipedia.com/page/Richard_Meier"
+    },
+    {
+      "taskId": "q096",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 4764,
+      "outcome": "not_found",
+      "detail": "not found; answer \"Pathankot\"; 2501 ms; urls: https://docslib.org/doc/3564831/historical-narrative-of-jamaat-e-islami-hind-volume-1-first, https://archive.org/download/proceeding-of-jamaat-e-islami-vol-4/Proceeding%20of%20Jamaat%20e%20Islami%20-%20Vol%204.pdf, https://jamaateislamihind.org/eng/history-new/, https://jamaateislamihind.org/eng/history-timeline/, https://books.google.com/books/about/Proceeding_of_Jamaat_e_Islami.html?id=5RyErgEACAAJ"
+    },
+    {
+      "taskId": "q097",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 4408,
+      "outcome": "found_snippet",
+      "detail": "snippet 2; answer \"2014\"; 2314 ms; urls: https://handwiki.org/wiki/Biography:Peter_Scholze, https://www.geni.com/people/Peter-Scholze/6000000127162090015, https://www.factsnippet.com/site/facts-about-peter-scholze.html, https://www.mpim-bonn.mpg.de/de/node/11554, https://www.mpim-bonn.mpg.de/node/8491/"
+    },
+    {
+      "taskId": "q098",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 6352,
+      "outcome": "found_snippet",
+      "detail": "snippet 1; answer \"new work\"; 3931 ms; urls: https://www.mutualart.com/Exhibition/Helmut-Lang/8423EE73FC52CC10, https://purple.fr/diary/helmut-lang-new-work-exhibition-sperone-westwater-gallery-new-york/, https://www.thecut.com/2017/04/helmut-lang-has-a-new-art-exhibit-at-sperone-westwater.html, https://www.speronewestwater.com/exhibitions/helmut-lang4, https://artdaily.cc/news/94836/Sperone-Westwater-exhibits-new-work-by-Helmut-Lang"
+    },
+    {
+      "taskId": "q099",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 3825,
+      "outcome": "found_page",
+      "detail": "page 2; answer \"University of California, Berkeley\"; 2136 ms; urls: https://cardinal.lib.iastate.edu/repositories/2/resources/314, https://science.interactiveatlas.org/scientist-chemistry/organic-chemists/allene-jeanes, https://findingaids.lib.iastate.edu/spcl/manuscripts/MS335.html, https://en.wikipedia.org/wiki/Allene_Jeanes, https://handwiki.org/wiki/Biography:Allene_Jeanes"
+    },
+    {
+      "taskId": "q100",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 4662,
+      "outcome": "found_snippet",
+      "detail": "snippet 1; answer \"Benjamin Netanyahu\"; 3104 ms; urls: https://www.wikiwand.com/en/List_of_prime_ministers_of_Israel, http://wiki.nitrosworld.org/wiki/List_of_Prime_Ministers_of_Israel, https://israelpedia.org/article/prime-ministers-of-israel, https://www.timesofisrael.com/netanyahu-officially-makes-israeli-history-as-longest-serving-prime-minister/, https://theisrael.foundation/prime-ministers"
+    }
+  ]
+}

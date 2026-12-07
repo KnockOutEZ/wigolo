@@ -1,0 +1,237 @@
+{
+  "runId": "off-topic-2026-12-07T16-23-24-665Z",
+  "set": "off-topic",
+  "date": "2026-12-07T16:24:15.795Z",
+  "version": "0.3.5+86f13cf",
+  "build": "/home/runner/work/wigolo/wigolo/dist",
+  "machine": {
+    "os": "linux 7.0.0-1020-azure",
+    "arch": "x64",
+    "node": "v22.23.5",
+    "cpus": 4
+  },
+  "summary": {
+    "total": 30,
+    "passed": 17,
+    "failed": 13,
+    "durationMs": 51095,
+    "offtopic.offTopic": 1,
+    "offtopic.onTopic": 15,
+    "offtopic.unjudged": 1,
+    "offtopic.noResults": 13,
+    "offtopic.failed": 0
+  },
+  "tasks": [
+    {
+      "taskId": "ot-api-react-useeffect-cleanup",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 2638,
+      "outcome": "on_topic"
+    },
+    {
+      "taskId": "ot-api-tokio-spawn-blocking",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 1948,
+      "outcome": "on_topic"
+    },
+    {
+      "taskId": "ot-api-asyncio-gather",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 2076,
+      "outcome": "on_topic"
+    },
+    {
+      "taskId": "ot-api-go-context-timeout",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 1920,
+      "outcome": "on_topic"
+    },
+    {
+      "taskId": "ot-api-java-completablefuture",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 1906,
+      "outcome": "on_topic"
+    },
+    {
+      "taskId": "ot-api-ts-satisfies",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 1933,
+      "outcome": "on_topic"
+    },
+    {
+      "taskId": "ot-api-sqlalchemy-scalars",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 2014,
+      "outcome": "on_topic"
+    },
+    {
+      "taskId": "ot-api-git-rebase-onto",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 1965,
+      "outcome": "on_topic"
+    },
+    {
+      "taskId": "ot-api-postgres-jsonb-set",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 2189,
+      "outcome": "on_topic"
+    },
+    {
+      "taskId": "ot-api-pandas-merge-indicator",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 2121,
+      "outcome": "on_topic"
+    },
+    {
+      "taskId": "ot-err-js-undefined-map",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 2028,
+      "outcome": "on_topic"
+    },
+    {
+      "taskId": "ot-err-py-distutils",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 1717,
+      "outcome": "on_topic"
+    },
+    {
+      "taskId": "ot-err-rust-e0502",
+      "ok": false,
+      "exitCode": 1,
+      "durationMs": 1708,
+      "outcome": "no_results"
+    },
+    {
+      "taskId": "ot-err-git-unrelated-histories",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 1602,
+      "outcome": "on_topic"
+    },
+    {
+      "taskId": "ot-err-node-eaddrinuse",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 1585,
+      "outcome": "unjudged"
+    },
+    {
+      "taskId": "ot-err-java-heap-space",
+      "ok": false,
+      "exitCode": 1,
+      "durationMs": 1613,
+      "outcome": "no_results"
+    },
+    {
+      "taskId": "ot-err-postgres-schema-public",
+      "ok": false,
+      "exitCode": 1,
+      "durationMs": 1240,
+      "outcome": "no_results"
+    },
+    {
+      "taskId": "ot-err-npm-eresolve",
+      "ok": false,
+      "exitCode": 1,
+      "durationMs": 1588,
+      "outcome": "no_results"
+    },
+    {
+      "taskId": "ot-err-ld-lssl",
+      "ok": false,
+      "exitCode": 1,
+      "durationMs": 1139,
+      "outcome": "no_results"
+    },
+    {
+      "taskId": "ot-err-go-nil-pointer",
+      "ok": false,
+      "exitCode": 1,
+      "durationMs": 1166,
+      "outcome": "no_results"
+    },
+    {
+      "taskId": "ot-rel-postgres-17",
+      "ok": false,
+      "exitCode": 1,
+      "durationMs": 1771,
+      "outcome": "no_results"
+    },
+    {
+      "taskId": "ot-rel-node-22",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 1746,
+      "outcome": "on_topic"
+    },
+    {
+      "taskId": "ot-rel-typescript-5-5",
+      "ok": false,
+      "exitCode": 1,
+      "durationMs": 1189,
+      "outcome": "no_results"
+    },
+    {
+      "taskId": "ot-rel-django-5-0",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 1492,
+      "outcome": "on_topic"
+    },
+    {
+      "taskId": "ot-rel-go-1-22",
+      "ok": false,
+      "exitCode": 1,
+      "durationMs": 1182,
+      "outcome": "no_results"
+    },
+    {
+      "taskId": "ot-ver-python-3-12-3-13",
+      "ok": false,
+      "exitCode": 1,
+      "durationMs": 1244,
+      "outcome": "no_results"
+    },
+    {
+      "taskId": "ot-ver-react-18-19",
+      "ok": false,
+      "exitCode": 1,
+      "durationMs": 1806,
+      "outcome": "no_results"
+    },
+    {
+      "taskId": "ot-ver-java-17-21",
+      "ok": false,
+      "exitCode": 1,
+      "durationMs": 1399,
+      "outcome": "no_results"
+    },
+    {
+      "taskId": "ot-ver-vue-2-3",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 1760,
+      "outcome": "off_topic",
+      "detail": "\"vue 2 vs vue 3 composition api\" (engines: mdn)"
+    },
+    {
+      "taskId": "ot-ver-eslint-8-9",
+      "ok": false,
+      "exitCode": 1,
+      "durationMs": 1410,
+      "outcome": "no_results"
+    }
+  ]
+}

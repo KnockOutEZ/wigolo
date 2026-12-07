@@ -1,0 +1,842 @@
+{
+  "runId": "search-qa-2026-12-07T16-23-38-465Z",
+  "set": "search-qa",
+  "date": "2026-12-07T16:28:01.157Z",
+  "version": "0.3.5+86f13cf",
+  "build": "/home/runner/work/wigolo/wigolo/dist",
+  "machine": {
+    "os": "linux 7.0.0-1020-azure",
+    "arch": "x64",
+    "node": "v22.23.5",
+    "cpus": 4
+  },
+  "notes": [
+    "This check is a strict proxy: the exact answer string must be in a top-five snippet (pages count only toward the upper bound), and no model judges it.",
+    "Two numbers. `searchqa.found` counts questions whose answer is in a top-five snippet; it is the headline and the gated number. `searchqa.foundUpperBound` counts questions whose answer is in a snippet or in one of those five pages; it is an upper bound and is not gated.",
+    "Why the page number is only an upper bound: on a hand-checked sample of 29 on-subject pages that contained the answer string but did not answer the question, the page check still counted 11 of 29, while it found 28 of 29 pages that did answer. Page hits over-count.",
+    "A snippet hit needs only the answer. A page hit also needs the answer within 30 words of two distinctive question terms (question words minus a small English stopword list, words under three letters and the answer's own words; all of them if the question has fewer than two), so a bare \"7\" or \"none\" elsewhere on the page does not count. So a short answer such as a year or a small number can match a snippet that does not answer the question: on 15 hand-written on-subject snippets that contained the answer string without answering, 14 counted. How often real searches return such snippets was not measured.",
+    "On a list or table page the award or year is often only in the page title or a section heading, far from the row that answers. So the distinctive words of the page `<title>` and of the nearest h1-h3 heading above the answer count as present in every window. They never stand in for the answer itself, which must be in the page body. The body leaves out the title and any element with the `hidden` attribute; text hidden by a style or a class still counts.",
+    "Short answers are held to the body: a number (decimals and years included), a number word (one to twenty, the tens, hundred, thousand, million, billion), \"none\", \"zero\", or anything of four characters or fewer after normalisation. For these, a page hit needs two distinctive question terms within 30 words in the body text itself. Title and heading words do not count as present, and question terms that are also in the page title do not count at all, since they name the page's subject and appear all over it. Without this, a year or a small number on a page about the right subject matched by chance. Longer answers (names, phrases, tags) keep the title and heading rule above.",
+    "Remaining risk: a short answer can still match by chance when it sits near two question terms that are not the page subject, and a correct page that words the context differently, or whose title holds most of the question, is missed. A paraphrase or a number written as a word counts as not found.",
+    "Refused searches show up as `searchqa.noResults` (questions whose search returned no results) and `searchqa.engineWarnings` (questions whose search reported at least one engine warning, such as a block or rate limit). A question with no results scores as not found; a question with an engine warning is scored on whatever results came back.",
+    "Search time is the search's own reported `total_time_ms` (else `response_time_ms`); process start and the referee's page fetches are not in it. Searches that crashed, timed out or returned a tool error are left out of the times; a search that answered with an empty set is timed. When no search is timed, the report has no median or p95.",
+    "Normalisation, applied to the answer and the text alike: compatibility decomposition with diacritics removed (Džumhur = Dzumhur); lowercase; HTML entities decoded in snippets and pages; an ordinal superscript joined to its number (24<sup>th</sup>) and any other superscript, such as a footnote marker, split from the word before it; dates in the forms \"20 May 1992\", \"20th (of) May, 1992\", \"May 20(th), 1992\" and \"1992-05-20\" read as one date, and \"March 1925\" reads as that month, so it is found inside \"25 March 1925\" (English month names and three-letter abbreviations only); thousands separators dropped (1,078,692 = 1078692); all punctuation removed except a decimal point between digits, which also drops surrounding quotes and a trailing period; whitespace collapsed. The answer must appear as whole words.",
+    "Not normalised: number words are not equated with digits (\"four times\" does not match \"4 times\"), and a unit joined to its number is not split (\"1270 mm\" does not match \"1,270mm\")."
+  ],
+  "summary": {
+    "total": 100,
+    "passed": 1,
+    "failed": 99,
+    "durationMs": 259248,
+    "searchqa.found": 0,
+    "searchqa.foundUpperBound": 0,
+    "searchqa.notFound": 100,
+    "searchqa.failed": 0,
+    "searchqa.noResults": 99,
+    "searchqa.engineWarnings": 100,
+    "searchqa.medianMs": 1424,
+    "searchqa.p95Ms": 2672
+  },
+  "tasks": [
+    {
+      "taskId": "q001",
+      "ok": false,
+      "exitCode": 1,
+      "durationMs": 2331,
+      "outcome": "not_found",
+      "detail": "not found; answer \"Nine\"; 925 ms; urls: none"
+    },
+    {
+      "taskId": "q002",
+      "ok": false,
+      "exitCode": 1,
+      "durationMs": 1680,
+      "outcome": "not_found",
+      "detail": "not found; answer \"University of Chile\"; 378 ms; urls: none"
+    },
+    {
+      "taskId": "q003",
+      "ok": false,
+      "exitCode": 1,
+      "durationMs": 1663,
+      "outcome": "not_found",
+      "detail": "not found; answer \"four times\"; 320 ms; urls: none"
+    },
+    {
+      "taskId": "q004",
+      "ok": false,
+      "exitCode": 1,
+      "durationMs": 1688,
+      "outcome": "not_found",
+      "detail": "not found; answer \"Wolf's Prairie\"; 322 ms; urls: none"
+    },
+    {
+      "taskId": "q005",
+      "ok": false,
+      "exitCode": 1,
+      "durationMs": 1805,
+      "outcome": "not_found",
+      "detail": "not found; answer \"John Skelton\"; 456 ms; urls: none"
+    },
+    {
+      "taskId": "q006",
+      "ok": false,
+      "exitCode": 1,
+      "durationMs": 1661,
+      "outcome": "not_found",
+      "detail": "not found; answer \"Karachi, Pakistan\"; 333 ms; urls: none"
+    },
+    {
+      "taskId": "q007",
+      "ok": false,
+      "exitCode": 1,
+      "durationMs": 2126,
+      "outcome": "not_found",
+      "detail": "not found; answer \"20 May 1992\"; 812 ms; urls: none"
+    },
+    {
+      "taskId": "q008",
+      "ok": false,
+      "exitCode": 1,
+      "durationMs": 1771,
+      "outcome": "not_found",
+      "detail": "not found; answer \"none\"; 477 ms; urls: none"
+    },
+    {
+      "taskId": "q009",
+      "ok": false,
+      "exitCode": 1,
+      "durationMs": 1626,
+      "outcome": "not_found",
+      "detail": "not found; answer \"Electronics Engineer\"; 311 ms; urls: none"
+    },
+    {
+      "taskId": "q010",
+      "ok": false,
+      "exitCode": 1,
+      "durationMs": 1628,
+      "outcome": "not_found",
+      "detail": "not found; answer \"1898\"; 295 ms; urls: none"
+    },
+    {
+      "taskId": "q011",
+      "ok": false,
+      "exitCode": 1,
+      "durationMs": 2039,
+      "outcome": "not_found",
+      "detail": "not found; answer \"Brian T. Burgess\"; 717 ms; urls: none"
+    },
+    {
+      "taskId": "q012",
+      "ok": false,
+      "exitCode": 1,
+      "durationMs": 1679,
+      "outcome": "not_found",
+      "detail": "not found; answer \"A crab and Heracles\"; 342 ms; urls: none"
+    },
+    {
+      "taskId": "q013",
+      "ok": false,
+      "exitCode": 1,
+      "durationMs": 1653,
+      "outcome": "not_found",
+      "detail": "not found; answer \"7\"; 328 ms; urls: none"
+    },
+    {
+      "taskId": "q014",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 4165,
+      "outcome": "not_found",
+      "detail": "not found; answer \"1948\"; 2589 ms; urls: https://doi.org/10.4171/owr/2024/53, https://doi.org/10.3934/jgm.2021013, http://arxiv.org/abs/1906.04773, https://doi.org/10.1307/mmj/1242071682, https://arxiv.org/abs/2607.26190"
+    },
+    {
+      "taskId": "q015",
+      "ok": false,
+      "exitCode": 1,
+      "durationMs": 2196,
+      "outcome": "not_found",
+      "detail": "not found; answer \"1270 mm\"; 869 ms; urls: none"
+    },
+    {
+      "taskId": "q016",
+      "ok": false,
+      "exitCode": 1,
+      "durationMs": 1681,
+      "outcome": "not_found",
+      "detail": "not found; answer \"Edward Teller\"; 328 ms; urls: none"
+    },
+    {
+      "taskId": "q017",
+      "ok": false,
+      "exitCode": 1,
+      "durationMs": 1726,
+      "outcome": "not_found",
+      "detail": "not found; answer \"Charles Frank\"; 378 ms; urls: none"
+    },
+    {
+      "taskId": "q018",
+      "ok": false,
+      "exitCode": 1,
+      "durationMs": 2178,
+      "outcome": "not_found",
+      "detail": "not found; answer \"Ovidiu Savin\"; 847 ms; urls: none"
+    },
+    {
+      "taskId": "q019",
+      "ok": false,
+      "exitCode": 1,
+      "durationMs": 1665,
+      "outcome": "not_found",
+      "detail": "not found; answer \"\"Saint-Gral Labyrinth\"\"; 322 ms; urls: none"
+    },
+    {
+      "taskId": "q020",
+      "ok": false,
+      "exitCode": 1,
+      "durationMs": 1707,
+      "outcome": "not_found",
+      "detail": "not found; answer \"1985\"; 320 ms; urls: none"
+    },
+    {
+      "taskId": "q021",
+      "ok": false,
+      "exitCode": 1,
+      "durationMs": 1708,
+      "outcome": "not_found",
+      "detail": "not found; answer \"Norberto Raffo\"; 385 ms; urls: none"
+    },
+    {
+      "taskId": "q022",
+      "ok": false,
+      "exitCode": 1,
+      "durationMs": 1689,
+      "outcome": "not_found",
+      "detail": "not found; answer \"1954\"; 363 ms; urls: none"
+    },
+    {
+      "taskId": "q023",
+      "ok": false,
+      "exitCode": 1,
+      "durationMs": 1659,
+      "outcome": "not_found",
+      "detail": "not found; answer \"Carl Preser\"; 297 ms; urls: none"
+    },
+    {
+      "taskId": "q024",
+      "ok": false,
+      "exitCode": 1,
+      "durationMs": 1672,
+      "outcome": "not_found",
+      "detail": "not found; answer \"Covid\"; 318 ms; urls: none"
+    },
+    {
+      "taskId": "q025",
+      "ok": false,
+      "exitCode": 1,
+      "durationMs": 1715,
+      "outcome": "not_found",
+      "detail": "not found; answer \"Damir Dzumhur\"; 353 ms; urls: none"
+    },
+    {
+      "taskId": "q026",
+      "ok": false,
+      "exitCode": 1,
+      "durationMs": 1751,
+      "outcome": "not_found",
+      "detail": "not found; answer \"78\"; 449 ms; urls: none"
+    },
+    {
+      "taskId": "q027",
+      "ok": false,
+      "exitCode": 1,
+      "durationMs": 2023,
+      "outcome": "not_found",
+      "detail": "not found; answer \"Dentist\"; 680 ms; urls: none"
+    },
+    {
+      "taskId": "q028",
+      "ok": false,
+      "exitCode": 1,
+      "durationMs": 2391,
+      "outcome": "not_found",
+      "detail": "not found; answer \"$250,000\"; 1058 ms; urls: none"
+    },
+    {
+      "taskId": "q029",
+      "ok": false,
+      "exitCode": 1,
+      "durationMs": 1623,
+      "outcome": "not_found",
+      "detail": "not found; answer \"March 24, 1998\"; 315 ms; urls: none"
+    },
+    {
+      "taskId": "q030",
+      "ok": false,
+      "exitCode": 1,
+      "durationMs": 1664,
+      "outcome": "not_found",
+      "detail": "not found; answer \"1 year and 24 days\"; 338 ms; urls: none"
+    },
+    {
+      "taskId": "q031",
+      "ok": false,
+      "exitCode": 1,
+      "durationMs": 1638,
+      "outcome": "not_found",
+      "detail": "not found; answer \"Finn-Dorset\"; 304 ms; urls: none"
+    },
+    {
+      "taskId": "q032",
+      "ok": false,
+      "exitCode": 1,
+      "durationMs": 2767,
+      "outcome": "not_found",
+      "detail": "not found; answer \"Ghiyas-ud-din Balban.\"; 1427 ms; urls: none"
+    },
+    {
+      "taskId": "q033",
+      "ok": false,
+      "exitCode": 1,
+      "durationMs": 2766,
+      "outcome": "not_found",
+      "detail": "not found; answer \"Julio Corzo\"; 1423 ms; urls: none"
+    },
+    {
+      "taskId": "q034",
+      "ok": false,
+      "exitCode": 1,
+      "durationMs": 2804,
+      "outcome": "not_found",
+      "detail": "not found; answer \"Lahore\"; 1451 ms; urls: none"
+    },
+    {
+      "taskId": "q035",
+      "ok": false,
+      "exitCode": 1,
+      "durationMs": 2763,
+      "outcome": "not_found",
+      "detail": "not found; answer \"Rajiv Gandhi\"; 1439 ms; urls: none"
+    },
+    {
+      "taskId": "q036",
+      "ok": false,
+      "exitCode": 1,
+      "durationMs": 2761,
+      "outcome": "not_found",
+      "detail": "not found; answer \"15\"; 1433 ms; urls: none"
+    },
+    {
+      "taskId": "q037",
+      "ok": false,
+      "exitCode": 1,
+      "durationMs": 4151,
+      "outcome": "not_found",
+      "detail": "not found; answer \"221\"; 2841 ms; urls: none"
+    },
+    {
+      "taskId": "q038",
+      "ok": false,
+      "exitCode": 1,
+      "durationMs": 2752,
+      "outcome": "not_found",
+      "detail": "not found; answer \"1878\"; 1442 ms; urls: none"
+    },
+    {
+      "taskId": "q039",
+      "ok": false,
+      "exitCode": 1,
+      "durationMs": 2761,
+      "outcome": "not_found",
+      "detail": "not found; answer \"Devon Scout-Hale.\"; 1430 ms; urls: none"
+    },
+    {
+      "taskId": "q040",
+      "ok": false,
+      "exitCode": 1,
+      "durationMs": 2755,
+      "outcome": "not_found",
+      "detail": "not found; answer \"48\"; 1426 ms; urls: none"
+    },
+    {
+      "taskId": "q041",
+      "ok": false,
+      "exitCode": 1,
+      "durationMs": 2817,
+      "outcome": "not_found",
+      "detail": "not found; answer \"1984 to 1986\"; 1421 ms; urls: none"
+    },
+    {
+      "taskId": "q042",
+      "ok": false,
+      "exitCode": 1,
+      "durationMs": 4019,
+      "outcome": "not_found",
+      "detail": "not found; answer \"MACHINE GIRL VS MACHINE GIRL\"; 2696 ms; urls: none"
+    },
+    {
+      "taskId": "q043",
+      "ok": false,
+      "exitCode": 1,
+      "durationMs": 2718,
+      "outcome": "not_found",
+      "detail": "not found; answer \"219\"; 1419 ms; urls: none"
+    },
+    {
+      "taskId": "q044",
+      "ok": false,
+      "exitCode": 1,
+      "durationMs": 2770,
+      "outcome": "not_found",
+      "detail": "not found; answer \"Eagle\"; 1454 ms; urls: none"
+    },
+    {
+      "taskId": "q045",
+      "ok": false,
+      "exitCode": 1,
+      "durationMs": 2763,
+      "outcome": "not_found",
+      "detail": "not found; answer \"1.3\"; 1436 ms; urls: none"
+    },
+    {
+      "taskId": "q046",
+      "ok": false,
+      "exitCode": 1,
+      "durationMs": 2786,
+      "outcome": "not_found",
+      "detail": "not found; answer \"2015\"; 1418 ms; urls: none"
+    },
+    {
+      "taskId": "q047",
+      "ok": false,
+      "exitCode": 1,
+      "durationMs": 1679,
+      "outcome": "not_found",
+      "detail": "not found; answer \"Hans Bohn\"; 318 ms; urls: none"
+    },
+    {
+      "taskId": "q048",
+      "ok": false,
+      "exitCode": 1,
+      "durationMs": 2764,
+      "outcome": "not_found",
+      "detail": "not found; answer \"1996\"; 1435 ms; urls: none"
+    },
+    {
+      "taskId": "q049",
+      "ok": false,
+      "exitCode": 1,
+      "durationMs": 2762,
+      "outcome": "not_found",
+      "detail": "not found; answer \"10 years 3 months\"; 1442 ms; urls: none"
+    },
+    {
+      "taskId": "q050",
+      "ok": false,
+      "exitCode": 1,
+      "durationMs": 2757,
+      "outcome": "not_found",
+      "detail": "not found; answer \"Now, my son\"; 1429 ms; urls: none"
+    },
+    {
+      "taskId": "q051",
+      "ok": false,
+      "exitCode": 1,
+      "durationMs": 5919,
+      "outcome": "not_found",
+      "detail": "not found; answer \"Marcelo Viana\"; 4563 ms; urls: none"
+    },
+    {
+      "taskId": "q052",
+      "ok": false,
+      "exitCode": 1,
+      "durationMs": 2757,
+      "outcome": "not_found",
+      "detail": "not found; answer \"31 December 1998\"; 1424 ms; urls: none"
+    },
+    {
+      "taskId": "q053",
+      "ok": false,
+      "exitCode": 1,
+      "durationMs": 2748,
+      "outcome": "not_found",
+      "detail": "not found; answer \"Kate Stoneman\"; 1420 ms; urls: none"
+    },
+    {
+      "taskId": "q054",
+      "ok": false,
+      "exitCode": 1,
+      "durationMs": 2746,
+      "outcome": "not_found",
+      "detail": "not found; answer \"Rajendra Achyut Badwe\"; 1432 ms; urls: none"
+    },
+    {
+      "taskId": "q055",
+      "ok": false,
+      "exitCode": 1,
+      "durationMs": 2754,
+      "outcome": "not_found",
+      "detail": "not found; answer \"Francisco de las Carreras\"; 1438 ms; urls: none"
+    },
+    {
+      "taskId": "q056",
+      "ok": false,
+      "exitCode": 1,
+      "durationMs": 2754,
+      "outcome": "not_found",
+      "detail": "not found; answer \"13 March 2021\"; 1439 ms; urls: none"
+    },
+    {
+      "taskId": "q057",
+      "ok": false,
+      "exitCode": 1,
+      "durationMs": 2765,
+      "outcome": "not_found",
+      "detail": "not found; answer \"Liverpool 2 - 1 Leicester\"; 1427 ms; urls: none"
+    },
+    {
+      "taskId": "q058",
+      "ok": false,
+      "exitCode": 1,
+      "durationMs": 2779,
+      "outcome": "not_found",
+      "detail": "not found; answer \"Meenakshi Balakrishnan\"; 1445 ms; urls: none"
+    },
+    {
+      "taskId": "q059",
+      "ok": false,
+      "exitCode": 1,
+      "durationMs": 3329,
+      "outcome": "not_found",
+      "detail": "not found; answer \"Carlo Balboni\"; 2034 ms; urls: none"
+    },
+    {
+      "taskId": "q060",
+      "ok": false,
+      "exitCode": 1,
+      "durationMs": 2734,
+      "outcome": "not_found",
+      "detail": "not found; answer \"Josh Souza\"; 1411 ms; urls: none"
+    },
+    {
+      "taskId": "q061",
+      "ok": false,
+      "exitCode": 1,
+      "durationMs": 2805,
+      "outcome": "not_found",
+      "detail": "not found; answer \"Two.\"; 1447 ms; urls: none"
+    },
+    {
+      "taskId": "q062",
+      "ok": false,
+      "exitCode": 1,
+      "durationMs": 2768,
+      "outcome": "not_found",
+      "detail": "not found; answer \"J.B.S. Haldane\"; 1427 ms; urls: none"
+    },
+    {
+      "taskId": "q063",
+      "ok": false,
+      "exitCode": 1,
+      "durationMs": 2723,
+      "outcome": "not_found",
+      "detail": "not found; answer \"3\"; 1416 ms; urls: none"
+    },
+    {
+      "taskId": "q064",
+      "ok": false,
+      "exitCode": 1,
+      "durationMs": 2754,
+      "outcome": "not_found",
+      "detail": "not found; answer \"1986\"; 1430 ms; urls: none"
+    },
+    {
+      "taskId": "q065",
+      "ok": false,
+      "exitCode": 1,
+      "durationMs": 2745,
+      "outcome": "not_found",
+      "detail": "not found; answer \"March 1925\"; 1429 ms; urls: none"
+    },
+    {
+      "taskId": "q066",
+      "ok": false,
+      "exitCode": 1,
+      "durationMs": 2736,
+      "outcome": "not_found",
+      "detail": "not found; answer \"New York City\"; 1416 ms; urls: none"
+    },
+    {
+      "taskId": "q067",
+      "ok": false,
+      "exitCode": 1,
+      "durationMs": 2743,
+      "outcome": "not_found",
+      "detail": "not found; answer \"4\"; 1422 ms; urls: none"
+    },
+    {
+      "taskId": "q068",
+      "ok": false,
+      "exitCode": 1,
+      "durationMs": 2743,
+      "outcome": "not_found",
+      "detail": "not found; answer \"February 24th, 1953\"; 1424 ms; urls: none"
+    },
+    {
+      "taskId": "q069",
+      "ok": false,
+      "exitCode": 1,
+      "durationMs": 2755,
+      "outcome": "not_found",
+      "detail": "not found; answer \"Gilgit\"; 1427 ms; urls: none"
+    },
+    {
+      "taskId": "q070",
+      "ok": false,
+      "exitCode": 1,
+      "durationMs": 2740,
+      "outcome": "not_found",
+      "detail": "not found; answer \"Sherrill\"; 1429 ms; urls: none"
+    },
+    {
+      "taskId": "q071",
+      "ok": false,
+      "exitCode": 1,
+      "durationMs": 2751,
+      "outcome": "not_found",
+      "detail": "not found; answer \"March 1958.\"; 1420 ms; urls: none"
+    },
+    {
+      "taskId": "q072",
+      "ok": false,
+      "exitCode": 1,
+      "durationMs": 2769,
+      "outcome": "not_found",
+      "detail": "not found; answer \"Nelson and Winnie.\"; 1422 ms; urls: none"
+    },
+    {
+      "taskId": "q073",
+      "ok": false,
+      "exitCode": 1,
+      "durationMs": 3502,
+      "outcome": "not_found",
+      "detail": "not found; answer \"\"Clint Eastwood.\"\"; 2133 ms; urls: none"
+    },
+    {
+      "taskId": "q074",
+      "ok": false,
+      "exitCode": 1,
+      "durationMs": 4005,
+      "outcome": "not_found",
+      "detail": "not found; answer \"GigaPOWERS\"; 2699 ms; urls: none"
+    },
+    {
+      "taskId": "q075",
+      "ok": false,
+      "exitCode": 1,
+      "durationMs": 2781,
+      "outcome": "not_found",
+      "detail": "not found; answer \"October 9, 1952\"; 1464 ms; urls: none"
+    },
+    {
+      "taskId": "q076",
+      "ok": false,
+      "exitCode": 1,
+      "durationMs": 2771,
+      "outcome": "not_found",
+      "detail": "not found; answer \"2005\"; 1438 ms; urls: none"
+    },
+    {
+      "taskId": "q077",
+      "ok": false,
+      "exitCode": 1,
+      "durationMs": 2742,
+      "outcome": "not_found",
+      "detail": "not found; answer \"1786\"; 1431 ms; urls: none"
+    },
+    {
+      "taskId": "q078",
+      "ok": false,
+      "exitCode": 1,
+      "durationMs": 2742,
+      "outcome": "not_found",
+      "detail": "not found; answer \"24 August 1942\"; 1434 ms; urls: none"
+    },
+    {
+      "taskId": "q079",
+      "ok": false,
+      "exitCode": 1,
+      "durationMs": 2758,
+      "outcome": "not_found",
+      "detail": "not found; answer \"physics\"; 1432 ms; urls: none"
+    },
+    {
+      "taskId": "q080",
+      "ok": false,
+      "exitCode": 1,
+      "durationMs": 2771,
+      "outcome": "not_found",
+      "detail": "not found; answer \"2010\"; 1438 ms; urls: none"
+    },
+    {
+      "taskId": "q081",
+      "ok": false,
+      "exitCode": 1,
+      "durationMs": 2780,
+      "outcome": "not_found",
+      "detail": "not found; answer \"2022\"; 1464 ms; urls: none"
+    },
+    {
+      "taskId": "q082",
+      "ok": false,
+      "exitCode": 1,
+      "durationMs": 2796,
+      "outcome": "not_found",
+      "detail": "not found; answer \"#blacklivesmatter\"; 1433 ms; urls: none"
+    },
+    {
+      "taskId": "q083",
+      "ok": false,
+      "exitCode": 1,
+      "durationMs": 2740,
+      "outcome": "not_found",
+      "detail": "not found; answer \"5\"; 1422 ms; urls: none"
+    },
+    {
+      "taskId": "q084",
+      "ok": false,
+      "exitCode": 1,
+      "durationMs": 2745,
+      "outcome": "not_found",
+      "detail": "not found; answer \"1902\"; 1446 ms; urls: none"
+    },
+    {
+      "taskId": "q085",
+      "ok": false,
+      "exitCode": 1,
+      "durationMs": 2738,
+      "outcome": "not_found",
+      "detail": "not found; answer \"2001\"; 1423 ms; urls: none"
+    },
+    {
+      "taskId": "q086",
+      "ok": false,
+      "exitCode": 1,
+      "durationMs": 2744,
+      "outcome": "not_found",
+      "detail": "not found; answer \"1816\"; 1422 ms; urls: none"
+    },
+    {
+      "taskId": "q087",
+      "ok": false,
+      "exitCode": 1,
+      "durationMs": 4025,
+      "outcome": "not_found",
+      "detail": "not found; answer \"20 April 1922\"; 2672 ms; urls: none"
+    },
+    {
+      "taskId": "q088",
+      "ok": false,
+      "exitCode": 1,
+      "durationMs": 2759,
+      "outcome": "not_found",
+      "detail": "not found; answer \"P. Dhanapal\"; 1438 ms; urls: none"
+    },
+    {
+      "taskId": "q089",
+      "ok": false,
+      "exitCode": 1,
+      "durationMs": 2771,
+      "outcome": "not_found",
+      "detail": "not found; answer \"0\"; 1423 ms; urls: none"
+    },
+    {
+      "taskId": "q090",
+      "ok": false,
+      "exitCode": 1,
+      "durationMs": 2766,
+      "outcome": "not_found",
+      "detail": "not found; answer \"Jawaharlal Nehru\"; 1423 ms; urls: none"
+    },
+    {
+      "taskId": "q091",
+      "ok": false,
+      "exitCode": 1,
+      "durationMs": 2756,
+      "outcome": "not_found",
+      "detail": "not found; answer \"5\"; 1424 ms; urls: none"
+    },
+    {
+      "taskId": "q092",
+      "ok": false,
+      "exitCode": 1,
+      "durationMs": 2760,
+      "outcome": "not_found",
+      "detail": "not found; answer \"En Marche!\"; 1441 ms; urls: none"
+    },
+    {
+      "taskId": "q093",
+      "ok": false,
+      "exitCode": 1,
+      "durationMs": 2756,
+      "outcome": "not_found",
+      "detail": "not found; answer \"Pankaj Singh Pundir\"; 1418 ms; urls: none"
+    },
+    {
+      "taskId": "q094",
+      "ok": false,
+      "exitCode": 1,
+      "durationMs": 2742,
+      "outcome": "not_found",
+      "detail": "not found; answer \"Adelboden\"; 1444 ms; urls: none"
+    },
+    {
+      "taskId": "q095",
+      "ok": false,
+      "exitCode": 1,
+      "durationMs": 2736,
+      "outcome": "not_found",
+      "detail": "not found; answer \"Columbia High School\"; 1419 ms; urls: none"
+    },
+    {
+      "taskId": "q096",
+      "ok": false,
+      "exitCode": 1,
+      "durationMs": 2741,
+      "outcome": "not_found",
+      "detail": "not found; answer \"Pathankot\"; 1432 ms; urls: none"
+    },
+    {
+      "taskId": "q097",
+      "ok": false,
+      "exitCode": 1,
+      "durationMs": 2758,
+      "outcome": "not_found",
+      "detail": "not found; answer \"2014\"; 1439 ms; urls: none"
+    },
+    {
+      "taskId": "q098",
+      "ok": false,
+      "exitCode": 1,
+      "durationMs": 4024,
+      "outcome": "not_found",
+      "detail": "not found; answer \"new work\"; 2696 ms; urls: none"
+    },
+    {
+      "taskId": "q099",
+      "ok": false,
+      "exitCode": 1,
+      "durationMs": 2746,
+      "outcome": "not_found",
+      "detail": "not found; answer \"University of California, Berkeley\"; 1429 ms; urls: none"
+    },
+    {
+      "taskId": "q100",
+      "ok": false,
+      "exitCode": 1,
+      "durationMs": 3660,
+      "outcome": "not_found",
+      "detail": "not found; answer \"Benjamin Netanyahu\"; 2296 ms; urls: none"
+    }
+  ]
+}
