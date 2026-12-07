@@ -395,6 +395,7 @@ export function wrapWithRetryAndBreaker(
 
   return {
     name: engine.name,
+    ...(engine.onOffQuery ? { onOffQuery: engine.onOffQuery.bind(engine) } : {}),
     async search(query: string, options?: SearchEngineOptions): Promise<RawSearchResult[]> {
       // A resting engine is skipped before any request or wait. The rest may
       // have been recorded by another process (an earlier CLI call, the daemon).

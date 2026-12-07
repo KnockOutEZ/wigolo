@@ -393,6 +393,8 @@ export class CoreSearchProvider implements SearchProvider {
       const dispatchMaxResults = bufferedMaxResults(input.max_results);
       // One engine deadline for this search, shared by every dispatch.
       const engineDeadlineAt = Date.now() + SEARCH_ENGINE_DEADLINE_MS;
+      // At most one session renewal per engine across this search's dispatches.
+      const offQueryRenewed = new Set<string>();
 
       const dispatches = await Promise.all(
         dispatchQueries.map((q) =>
@@ -411,6 +413,7 @@ export class CoreSearchProvider implements SearchProvider {
             exactMatch: input.exact_match,
             engineFilter: input.search_engines,
             deadlineAt: engineDeadlineAt,
+            offQueryRenewed,
           }),
         ),
       );
