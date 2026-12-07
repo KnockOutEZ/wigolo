@@ -3,6 +3,7 @@ import type { SearchEngine, SearchEngineOptions, RawSearchResult } from '../../t
 import { createLogger } from '../../logger.js';
 import { EngineSession } from '../../fetch/tls-session.js';
 import { engineHttpError } from '../core/engine-base.js';
+import { mainScript, scriptShare } from '../core/off-query.js';
 
 const log = createLogger('search');
 
@@ -53,6 +54,23 @@ export function decodeBingTrackerUrl(href: string): string {
 }
 
 // Date patterns commonly found in Bing result snippets: "Jan 15, 2025", "2025-01-15", "3 days ago"
+/** A result keeps its place when at least this share of its letters is in the query's main script. */
+const MIN_QUERY_SCRIPT_SHARE = 0.8;
+
+/**
+ * Bing mixes on-topic pages in other scripts (Chinese, Russian) into its
+ * sets, whatever the request asks for. Drop those; a query with no
+ * determinable script leaves the set as it is.
+ */
+export function dropOtherScriptResults(query: string, results: RawSearchResult[]): RawSearchResult[] {
+  const script = mainScript(query);
+  if (script === null) return results;
+  return results.filter((r) => {
+    const share = scriptShare(`${r.title} ${r.snippet}`, script);
+    return share === null || share >= MIN_QUERY_SCRIPT_SHARE;
+  });
+}
+
 const DATE_SNIPPET_PATTERN = /^(\w{3}\s+\d{1,2},\s+\d{4}|\d{4}-\d{2}-\d{2})\s*[·—–-]/;
 const RELATIVE_DATE_PATTERN = /^(\d+)\s+(day|hour|minute|week|month)s?\s+ago/i;
 
@@ -117,7 +135,7 @@ export class BingEngine implements SearchEngine {
 
     if (response.status < 200 || response.status >= 300) throw engineHttpError('Bing', response);
 
-    return this.parseResults(response.text, maxResults);
+    return dropOtherScriptResults(query, this.parseResults(response.text, maxResults));
   }
 
   parseResults(html: string, maxResults: number): RawSearchResult[] {

@@ -92,6 +92,34 @@ function scriptOf(token: string): string | null {
   return null;
 }
 
+// Letters per script, kana counted as Han: Japanese writes the two together.
+// Letters in a script the table lacks count under null.
+function letterScripts(text: string): Map<string | null, number> {
+  const counts = new Map<string | null, number>();
+  for (const ch of text.match(/\p{L}/gu) ?? []) {
+    const s = scriptOf(ch);
+    const key = s === 'kana' ? 'han' : s;
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+  return counts;
+}
+
+/** The script most of the text's letters are in; null when that cannot be told. */
+export function mainScript(text: string): string | null {
+  let best: string | null = null;
+  let bestCount = 0;
+  for (const [s, n] of letterScripts(text)) if (n > bestCount) [best, bestCount] = [s, n];
+  return best;
+}
+
+/** Share of the text's letters written in `script` (kana counts as Han); null when it has no letters. */
+export function scriptShare(text: string, script: string): number | null {
+  const counts = letterScripts(text);
+  let total = 0;
+  for (const n of counts.values()) total += n;
+  return total === 0 ? null : (counts.get(script) ?? 0) / total;
+}
+
 export function queryTokens(query: string): string[] {
   const out = new Set<string>();
   const q = normalise(query.slice(0, 1024));

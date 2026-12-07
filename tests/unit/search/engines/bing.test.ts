@@ -259,6 +259,88 @@ describe('BingEngine', () => {
     });
   });
 
+  describe('results in another script', () => {
+    // A Bing page whose results carry these titles and snippets.
+    function page(rows: Array<[title: string, snippet: string]>): string {
+      const items = rows.map(([title, snippet], i) =>
+        `<li class="b_algo"><h2><a href="https://example${i}.test/">${title}</a></h2><div class="b_caption"><p>${snippet}</p></div></li>`,
+      );
+      return `<html><body><ol id="b_results">${items.join('')}</ol></body></html>`;
+    }
+
+    async function searchPage(query: string, html: string) {
+      _setTlsBackendForTests(makeFakeBackend(() => ({ status: 200, body: html })).backend);
+      return new BingEngine().search(query);
+    }
+
+    beforeEach(async () => {
+      await _resetBingSessionForTests();
+    });
+    afterEach(cleanup);
+
+    const english: Array<[string, string]> = Array.from({ length: 7 }, (_, i) => [
+      `SQLAlchemy session.execute guide part ${i + 1}`,
+      'Use Session.execute with select() and call scalars() to get ORM objects.',
+    ]);
+    const han: Array<[string, string]> = [
+      ['SQLAlchemy 2.0 中文文档 会话执行', '使用 select 语句和 scalars 方法获取对象列表的完整说明'],
+      ['session.execute 用法详解', '本文介绍如何在新版本中执行查询并返回标量结果'],
+      ['scalars() 返回值说明 CSDN博客', '查询结果转换为对象的常见问题与解决方法汇总'],
+    ];
+
+    it('keeps the 7 English results of an English query and drops the 3 Han-script ones', async () => {
+      // WHY: even in its on-topic shape, Bing mixes Chinese and Russian pages
+      // into English sets (1 to 4 per set in 3 to 7 of 20 probe sets). The
+      // reader of an English query cannot use them, and they take its places.
+      const out = await searchPage('sqlalchemy 2.0 session.execute select scalars', page([
+        ...english.slice(0, 3), han[0], ...english.slice(3, 5), han[1], han[2], ...english.slice(5),
+      ]));
+      expect(out.map((r) => r.title)).toEqual(english.map(([t]) => t));
+    });
+
+    it('keeps the Han-script results of a Han-script query', async () => {
+      // WHY: the filter follows the query's own script; for a Chinese query
+      // the Chinese pages are the answer, not the noise.
+      const out = await searchPage('北京 天气', page([
+        ['北京天气预报 一周天气', '北京今天多云转晴，气温三到十二度，北风二级'],
+        ['北京市气象台 今日天气', '发布北京市今天和明天的天气预报与空气质量'],
+        ['北京天气 十五天预报', '查看北京未来十五天的天气变化和穿衣建议'],
+      ]));
+      expect(out).toHaveLength(3);
+    });
+
+    it('keeps Japanese results that mix kana with kanji for a kanji-only query', async () => {
+      // WHY: Japanese is written in kanji and kana together, often with more
+      // kana than kanji. Counting them as two scripts would drop Japanese
+      // pages for a Japanese query written only in kanji.
+      const out = await searchPage('東京 天気', page([
+        ['東京の天気 - 今日・明日の天気予報', '東京都の今日、明日の天気と気温、降水確率をお知らせします'],
+        ['東京都の天気予報', 'これからの天気をくわしく見ることができます'],
+      ]));
+      expect(out).toHaveLength(2);
+    });
+
+    it('keeps an English result whose snippet is empty', async () => {
+      // WHY: Bing sometimes shows a real answer (the TypeScript docs) with no
+      // snippet. Judging by letters in the query's script, its title alone
+      // keeps it; a stop-word rule would have dropped it.
+      const out = await searchPage('typescript 5.5 release notes', page([
+        ['TypeScript: Documentation - TypeScript 5.5', ''],
+        ...english.slice(0, 2),
+      ]));
+      expect(out.map((r) => r.title)).toContain('TypeScript: Documentation - TypeScript 5.5');
+      expect(out).toHaveLength(3);
+    });
+
+    it('leaves the set unchanged when the query has only digits and symbols', async () => {
+      // WHY: a query like an error code or port number has no script, so
+      // there is nothing to judge a result's script against.
+      const rows = [...english.slice(0, 2), ...han];
+      const out = await searchPage(':::3000 127.0.0.1:8080', page(rows));
+      expect(out).toHaveLength(rows.length);
+    });
+  });
+
   it('parses results from Bing HTML', () => {
     const results = engine.parseResults(fixtureHtml, 10);
     expect(results.length).toBe(3);
