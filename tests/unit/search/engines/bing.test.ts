@@ -317,10 +317,10 @@ describe('BingEngine', () => {
 
     it('drops a mostly-Chinese result despite the Latin date prefix and Read more suffix Bing adds', async () => {
       // WHY: Bing adds "Jan 15, 2025 ·" and "Read more" to snippets in every
-      // language. Counted as letters, those 11 would tip this page (20 Han
-      // letters against 10 Latin ones of its own) onto the kept side.
+      // language. This page has 12 Han letters against 10 Latin ones of its
+      // own, so either one counted as letters (3 or 8) would keep it.
       const out = await searchPage('sqlalchemy session execute', page([
-        ['会话执行 SQLAlchemy', 'Jan 15, 2025 · 使用新版本执行查询并返回对象列表 Read more'],
+        ['SQLAlchemy', 'Jan 15, 2025 · 使用新版本执行查询并返回 Read more'],
         english[0],
       ]));
       expect(out.map((r) => r.title)).toEqual([english[0][0]]);
@@ -337,13 +337,14 @@ describe('BingEngine', () => {
     });
 
     it('keeps every result of a Chinese query that names a Latin product', async () => {
-      // WHY: "python 异步 编程 教程" is a Chinese query. Classed Latin by letter
-      // count, it lost all 10 live Chinese results; any non-Latin letter in
-      // the query makes it non-Latin, and a non-Latin query keeps its set.
+      // WHY: "python 异步 编程 教程" is a Chinese query with as many Latin
+      // letters as Han ones. Classed Latin by letter count, it lost all 10 live
+      // Chinese results, which read like these; any non-Latin letter in the
+      // query makes it non-Latin, and a non-Latin query keeps its set.
       const rows: Array<[string, string]> = [
-        ['Python asyncio 异步编程教程 - 知乎', '从 async/await 开始讲解 Python 的事件循环与协程'],
-        ['Python 异步编程入门', 'asyncio.gather 和 asyncio.create_task 的区别与使用示例'],
-        ['Python asyncio tutorial: async and await explained', 'A step-by-step guide to coroutines and the event loop.'],
+        ['Python 异步编程入门教程_协程与事件循环详解', '本文从零讲解协程、事件循环和任务的基本用法，并附上完整的示例代码'],
+        ['Python异步编程完全指南 - 知乎', '异步编程是什么？为什么要用它？一文看懂并发与并行的区别'],
+        ['廖雪峰的官方网站 异步编程教程', '用简单的例子说明如何编写异步代码，以及新手最常犯的错误'],
       ];
       const out = await searchPage('python 异步 编程 教程', page(rows));
       expect(out).toHaveLength(rows.length);
@@ -376,7 +377,8 @@ describe('BingEngine', () => {
 
     it('keeps an English result whose snippet is empty', async () => {
       // WHY: Bing sometimes shows a real answer (the TypeScript docs) with no
-      // snippet. Its title alone is Latin, so it is kept.
+      // snippet. A missing snippet is no sign of another script: the result is
+      // judged on its title, which is Latin, so it is kept.
       const out = await searchPage('typescript 5.5 release notes', page([
         ['TypeScript: Documentation - TypeScript 5.5', ''],
         ...english.slice(0, 2),
