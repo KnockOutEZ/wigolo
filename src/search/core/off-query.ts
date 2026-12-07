@@ -3,12 +3,13 @@
 // it were an answer. The off-topic referee scores with this same function.
 //
 // A set is on-topic when at least two of its top three results carry, in their
-// title or URL, half of the query's terms (rounded up, at most two), or the
-// whole name the question is about when the query has no number. A set
-// matched on a single word of a longer query, such as dictionary pages for
-// "error" against a Postgres error message, is off-topic. Matching allows for typos,
-// numeronyms and spelling variants; tokens in a script the set never shows
-// cannot be judged and are left out.
+// title or URL, half of the query's terms (rounded down, at least one, at most
+// two), or the whole name the question is about when the query has no number.
+// A set matched on a single word of a query with four or more terms, such as
+// dictionary pages for "error" against a Postgres error message, is off-topic.
+// Matching allows for typos, numeronyms, spelling variants and word forms
+// (migrate, migration); tokens in a script the set never shows cannot be
+// judged and are left out.
 
 import type { EngineOutcome } from './engine-base.js';
 import type { RawSearchResult } from '../../types.js';
@@ -19,8 +20,10 @@ export const OFF_QUERY_REASON = 'off_query';
 export const MIN_SET_SIZE = 3;
 /** How many of the top three results must carry the query. */
 const MIN_CARRIERS = 2;
-/** A carrier holds half of the query's terms, rounded up, but never needs more
- * than this: a long question is answered by a page titled with its subject. */
+/** A carrier holds half of the query's terms, rounded down, but never needs more
+ * than this: a long question is answered by a page titled with its subject.
+ * Rounding down keeps a three-word query whose pages reword two of its words
+ * ("Seoul attractions" for "seoul places to visit"). */
 const MAX_TERMS = 2;
 
 const STOPWORDS = new Set([
@@ -215,6 +218,16 @@ function oneSlip(a: string, b: string): boolean {
 
 const NUMERONYM_RE = /^([a-z])(\d+)([a-z])$/;
 
+// Word forms: migrate/migration, configure/configuration, install/installation
+// share a stem once one suffix is cut. Stems under five letters (migr-, inst-)
+// are too short to say two words are the same word.
+const SUFFIXES = ['ations', 'ation', 'ions', 'ion', 'ings', 'ing', 'ed', 'es', 'e', 's'];
+function stems(w: string): string[] {
+  return [w, ...SUFFIXES.filter((s) => w.endsWith(s)).map((s) => w.slice(0, -s.length))].filter(
+    (s) => s.length >= 5,
+  );
+}
+
 function tokenPresent(tok: string, text: string, words: Set<string>): boolean {
   if (UNSPACED_TEST_RE.test(tok)) return text.includes(tok);
   if (words.has(tok)) return true;
@@ -233,9 +246,11 @@ function tokenPresent(tok: string, text: string, words: Set<string>): boolean {
   // typos of each other, and the first letter is rarely the slip.
   const len = Array.from(tok).length;
   if (len < 5 || /\p{N}/u.test(tok)) return false;
+  const tokStems = stems(tok);
   for (const w of words) {
     if (w[0] !== tok[0]) continue;
     if (len >= 9 ? editDistance(tok, w, 2) <= 2 : oneSlip(tok, w)) return true;
+    if (stems(w).some((s) => tokStems.includes(s))) return true;
   }
   return false;
 }
@@ -259,7 +274,7 @@ export function isOffQuerySet(query: string, results: RawSearchResult[]): boolea
     const all = allTerms.flat();
     return all.length > 0 && all.every((t) => !['latin', null].includes(scriptOf(t)));
   }
-  const need = Math.min(Math.ceil(terms.length / 2), MAX_TERMS);
+  const need = Math.min(Math.max(1, Math.floor(terms.length / 2)), MAX_TERMS);
   // A page titled with the question's whole subject ("Chigorodó - Wikipedia")
   // is about it; "James (band)" is not about James Zwerg. A number in the query
   // (a version, a year, a season) gives no such credit: "Download Java" names

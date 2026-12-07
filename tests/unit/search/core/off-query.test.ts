@@ -271,13 +271,6 @@ describe('isOffQuerySet — precision (#766): junk sets are dropped', () => {
     expect(isOffQuerySet('trusts', titled(['Rusts on cars', 'Rusts and fungi', 'Iron rusts fast']))).toBe(true);
   });
 
-  it.each([
-    ['seoul places to visit', ['Seoul attractions', 'Seoul travel guide', 'Things to do in Seoul']],
-    ['서울 가볼만한 관광지', ['서울 명소', '서울 여행 추천', '서울 맛집']],
-  ])('known limit (#788): %s is dropped when its pages share one of three query words and paraphrase the rest', (q, titles) => {
-    expect(isOffQuerySet(q, titled(titles))).toBe(true);
-  });
-
   // These sets passed before #788 and were kept by the recall tests above; one
   // carrier in the top three is no longer enough.
   it.each([
@@ -467,9 +460,64 @@ describe('isOffQuerySet — a set matched on one query word is off-topic (#788)'
     expect(isOffQuerySet('typescript tutorial', set)).toBe(false);
   });
 
-  it('needs two words from a three-word query', () => {
+  it('needs two words from a four-word query', () => {
     const install = [1, 2, 3].map((i) => r(`Install Postgres ${i}`, '', `https://pg${i}.example/install-postgres`));
-    expect(isOffQuerySet('postgres jsonb nested', install)).toBe(true);
+    expect(isOffQuerySet('postgres jsonb nested query', install)).toBe(true);
+  });
+
+  // #788's must-not-fire list: answer pages that use different wording still
+  // pass. A three-word query needs one of its words per page, so pages that
+  // keep the subject and reword the rest are kept.
+  it.each([
+    ['seoul places to visit', ['Seoul attractions', 'Seoul travel guide', 'Things to do in Seoul']],
+    ['서울 가볼만한 관광지', ['서울 명소', '서울 여행 추천', '서울 맛집']],
+  ])('keeps a three-word query whose pages share one word and reword the rest: %s', (q, titles) => {
+    expect(isOffQuerySet(q, titles.map((t, i) => r(t, 'x', `https://j.test/${i}`)))).toBe(false);
+  });
+
+  it('known limit: a three-word query lets a one-word decoy set through', () => {
+    // The cost of keeping reworded three-word sets: lexically the two look the same.
+    const install = [1, 2, 3].map((i) => r(`Install Postgres ${i}`, '', `https://pg${i}.example/install-postgres`));
+    expect(isOffQuerySet('postgres jsonb nested', install)).toBe(false);
+  });
+
+  // Live top three for "eslint 8 vs 9 flat config migration" (2026-12-08): the
+  // official pages say "Migrate" and "Configuration", not "migration" and "config".
+  it('keeps pages that use another form of the query words', () => {
+    const set = top3([
+      ['Migrate to v9.x - ESLint - Pluggable JavaScript Linter', 'https://eslint.org/docs/latest/use/migrate-to-9.0.0'],
+      ['Configuration Migration Guide - ESLint - Pluggable JavaScript Linter', 'https://eslint.org/docs/latest/use/configure/migration-guide'],
+      ['eslint/docs/src/use/migrate-to-9.0.0.md at main', 'https://github.com/eslint/eslint/blob/main/docs/src/use/migrate-to-9.0.0.md'],
+    ]);
+    expect(isOffQuerySet('eslint 8 vs 9 flat config migration', set)).toBe(false);
+  });
+
+  it.each([
+    ['database schema migration tool', ['Migrate a database', 'Database migrate command', 'Schema tools']],
+    ['nginx reverse proxy configuration', ['Configure nginx', 'nginx: configure a server', 'Proxy setup']],
+    ['docker engine installation steps', ['Install Docker', 'Install Docker on Ubuntu', 'Docker docs']],
+  ])('matches word forms that share a stem: %s', (q, titles) => {
+    // Each page holds the query's first word plus one other in another form;
+    // without word forms each holds one of four terms and the set is refused.
+    expect(isOffQuerySet(q, titles.map((t, i) => r(t, '', `https://f.test/${i}`)))).toBe(false);
+  });
+
+  it('matches config inside configuration; a bare config title does not carry configuration', () => {
+    const titled3 = (titles: string[]) => titles.map((t, i) => r(t, '', `https://f.test/${i}`));
+    expect(isOffQuerySet('webpack config tutorial guide', titled3(['Webpack configuration', 'Webpack configuration options', 'Concepts']))).toBe(false);
+    // Known limit: "config" is no form of "configuration" once a suffix is cut.
+    expect(isOffQuerySet('webpack configuration tutorial guide', titled3(['Webpack config', 'Webpack config options', 'Concepts']))).toBe(true);
+  });
+
+  it.each([
+    ['database schema migration tool', ['Database migraine study', 'Database of migrants', 'Schema tools']],
+    ['docker engine installation steps', ['Docker on Instagram', 'Docker instant setup', 'Docker docs']],
+    ['eslint plugin configuration guide', ['ESLint conference talks', 'ESLint confirmed bugs', 'Rules']],
+    ['flight booking api docs', ['Flight books for pilots', 'Books about flight', 'Pilot training']],
+  ])('does not match a word that shares only a short stem: %s', (q, titles) => {
+    // Only the start is shared (migra-, insta-, conf-), or the stem left after
+    // cutting a suffix is under five letters (book- in booking and books).
+    expect(isOffQuerySet(q, titles.map((t, i) => r(t, '', `https://f.test/${i}`)))).toBe(true);
   });
 
   it('counts a two-letter language name beside a longer query word', () => {
@@ -486,7 +534,7 @@ describe('isOffQuerySet — a set matched on one query word is off-topic (#788)'
   it('counts a symbol-bearing name once, not again as its bare word', () => {
     // "clang++" must not also count as "clang": that would let one matched name
     // meet the two-term bar.
-    const q = 'clang++ template instantiation';
+    const q = 'clang++ template instantiation depth';
     const decoy = [1, 2, 3].map((i) => r(`clang++ guide ${i}`, '', `https://c.test/${i}`));
     expect(isOffQuerySet(q, decoy)).toBe(true);
     const good = [1, 2, 3].map((i) => r(`clang++ template instantiation errors ${i}`, '', `https://c.test/${i}`));
