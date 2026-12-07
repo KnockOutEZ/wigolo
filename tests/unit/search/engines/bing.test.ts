@@ -326,6 +326,16 @@ describe('BingEngine', () => {
       expect(out.map((r) => r.title)).toEqual([english[0][0]]);
     });
 
+    it('drops a mostly-Chinese result despite a relative date prefix', async () => {
+      // WHY: "3 days ago" is Bing's other date prefix; its 7 Latin letters
+      // would keep this page (16 Han letters against 10 Latin ones).
+      const out = await searchPage('sqlalchemy session execute', page([
+        ['SQLAlchemy', '3 days ago · 使用新版本执行查询并返回对象列表'],
+        english[0],
+      ]));
+      expect(out.map((r) => r.title)).toEqual([english[0][0]]);
+    });
+
     it('keeps every result of a Chinese query that names a Latin product', async () => {
       // WHY: "python 异步 编程 教程" is a Chinese query. Classed Latin by letter
       // count, it lost all 10 live Chinese results; any non-Latin letter in

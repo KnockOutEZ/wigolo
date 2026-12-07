@@ -74,7 +74,10 @@ export function dropOtherScriptResults(query: string, results: RawSearchResult[]
   if (q.latin === 0 || q.other > 0) return results;
   const kept = results.filter((r) => {
     // Bing's date prefix and "Read more" suffix are Latin on every page.
-    const snippet = r.snippet.replace(DATE_SNIPPET_PATTERN, '').replace(/\s*Read more\s*$/i, '');
+    const snippet = r.snippet
+      .replace(DATE_SNIPPET_PATTERN, '')
+      .replace(RELATIVE_DATE_PATTERN, '')
+      .replace(/\s*Read more\s*$/i, '');
     const { latin, other } = letterCounts(`${r.title} ${snippet}`);
     return other <= latin;
   });
