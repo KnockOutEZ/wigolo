@@ -1,0 +1,236 @@
+{
+  "runId": "off-topic-2026-12-07T18-30-35-689Z",
+  "set": "off-topic",
+  "date": "2026-12-07T18:32:13.580Z",
+  "version": "0.3.5+b0b6e71",
+  "build": "D:\\a\\wigolo\\wigolo\\dist",
+  "machine": {
+    "os": "win32 10.0.26100",
+    "arch": "x64",
+    "node": "v22.23.5",
+    "cpus": 4
+  },
+  "summary": {
+    "total": 30,
+    "passed": 30,
+    "failed": 0,
+    "durationMs": 97768,
+    "offtopic.offTopic": 0,
+    "offtopic.onTopic": 30,
+    "offtopic.unjudged": 0,
+    "offtopic.noResults": 0,
+    "offtopic.failed": 0
+  },
+  "tasks": [
+    {
+      "taskId": "ot-api-react-useeffect-cleanup",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 5654,
+      "outcome": "on_topic"
+    },
+    {
+      "taskId": "ot-api-tokio-spawn-blocking",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 3713,
+      "outcome": "on_topic"
+    },
+    {
+      "taskId": "ot-api-asyncio-gather",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 3449,
+      "outcome": "on_topic"
+    },
+    {
+      "taskId": "ot-api-go-context-timeout",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 3544,
+      "outcome": "on_topic"
+    },
+    {
+      "taskId": "ot-api-java-completablefuture",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 4023,
+      "outcome": "on_topic"
+    },
+    {
+      "taskId": "ot-api-ts-satisfies",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 3629,
+      "outcome": "on_topic"
+    },
+    {
+      "taskId": "ot-api-sqlalchemy-scalars",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 3506,
+      "outcome": "on_topic"
+    },
+    {
+      "taskId": "ot-api-git-rebase-onto",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 3150,
+      "outcome": "on_topic"
+    },
+    {
+      "taskId": "ot-api-postgres-jsonb-set",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 3433,
+      "outcome": "on_topic"
+    },
+    {
+      "taskId": "ot-api-pandas-merge-indicator",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 3148,
+      "outcome": "on_topic"
+    },
+    {
+      "taskId": "ot-err-js-undefined-map",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 2884,
+      "outcome": "on_topic"
+    },
+    {
+      "taskId": "ot-err-py-distutils",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 2843,
+      "outcome": "on_topic"
+    },
+    {
+      "taskId": "ot-err-rust-e0502",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 3541,
+      "outcome": "on_topic"
+    },
+    {
+      "taskId": "ot-err-git-unrelated-histories",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 2779,
+      "outcome": "on_topic"
+    },
+    {
+      "taskId": "ot-err-node-eaddrinuse",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 3332,
+      "outcome": "on_topic"
+    },
+    {
+      "taskId": "ot-err-java-heap-space",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 2868,
+      "outcome": "on_topic"
+    },
+    {
+      "taskId": "ot-err-postgres-schema-public",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 2843,
+      "outcome": "on_topic"
+    },
+    {
+      "taskId": "ot-err-npm-eresolve",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 3472,
+      "outcome": "on_topic"
+    },
+    {
+      "taskId": "ot-err-ld-lssl",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 2981,
+      "outcome": "on_topic"
+    },
+    {
+      "taskId": "ot-err-go-nil-pointer",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 3145,
+      "outcome": "on_topic"
+    },
+    {
+      "taskId": "ot-rel-postgres-17",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 2911,
+      "outcome": "on_topic"
+    },
+    {
+      "taskId": "ot-rel-node-22",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 2779,
+      "outcome": "on_topic"
+    },
+    {
+      "taskId": "ot-rel-typescript-5-5",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 2871,
+      "outcome": "on_topic"
+    },
+    {
+      "taskId": "ot-rel-django-5-0",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 2830,
+      "outcome": "on_topic"
+    },
+    {
+      "taskId": "ot-rel-go-1-22",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 2936,
+      "outcome": "on_topic"
+    },
+    {
+      "taskId": "ot-ver-python-3-12-3-13",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 2794,
+      "outcome": "on_topic"
+    },
+    {
+      "taskId": "ot-ver-react-18-19",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 3175,
+      "outcome": "on_topic"
+    },
+    {
+      "taskId": "ot-ver-java-17-21",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 2783,
+      "outcome": "on_topic"
+    },
+    {
+      "taskId": "ot-ver-vue-2-3",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 3284,
+      "outcome": "on_topic"
+    },
+    {
+      "taskId": "ot-ver-eslint-8-9",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 3468,
+      "outcome": "on_topic"
+    }
+  ]
+}

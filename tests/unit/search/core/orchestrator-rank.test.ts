@@ -431,8 +431,11 @@ describe('rare-term ranking', () => {
     verticalState.general = [
       makeEntry('e1', [
         makeResult('e1', 'https://sqlite.org/', 'SQLite Home Page', 'small fast self-contained database'),
-        makeResult('e1', 'https://sqlite.org/download.html', 'SQLite Download', 'precompiled binaries'),
+        // A second on-topic page in the engine's top three keeps the set past
+        // the off-query check, which drops a set with only one.
+        makeResult('e1', 'https://github.com/asg017/sqlite-vec', 'asg017/sqlite-vec: vector search SQLite extension', 'vec0 virtual tables'),
         makeResult('e1', 'https://alexgarcia.xyz/sqlite-vec/', 'sqlite-vec: vec0 virtual tables', 'knn query syntax for vec0 virtual tables'),
+        makeResult('e1', 'https://sqlite.org/download.html', 'SQLite Download', 'precompiled binaries'),
       ], { quality: 'high' }),
     ];
     const out = await runV1Search({ query: 'sqlite-vec vec0 virtual table knn query syntax', category: 'general' });
