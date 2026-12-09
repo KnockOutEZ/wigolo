@@ -73,6 +73,30 @@ describe('webhook delivery', () => {
     expect(Date.now() - started).toBeLessThan(2_000);
   });
 
+  it('releases the connection when the target sends headers but never ends the body', async () => {
+    let closed!: () => void;
+    const connectionClosed = new Promise<void>((r) => { closed = r; });
+    const halfOpen = http.createServer((req, res) => {
+      res.writeHead(200, { 'content-type': 'text/plain' });
+      res.write('ok');
+      req.socket.on('close', () => closed());
+    });
+    await new Promise<void>((r) => halfOpen.listen(0, '127.0.0.1', r));
+    const url = `http://127.0.0.1:${(halfOpen.address() as AddressInfo).port}/hook`;
+    try {
+      await deliverWebhook(url, { job_id: 'a' }, 30_000);
+      await expect(
+        Promise.race([
+          connectionClosed.then(() => 'closed'),
+          new Promise((r) => setTimeout(() => r('still open'), 2_000)),
+        ]),
+      ).resolves.toBe('closed');
+    } finally {
+      halfOpen.closeAllConnections();
+      await new Promise((r) => halfOpen.close(r));
+    }
+  });
+
   it('ends at its timeout when the target never answers', async () => {
     const started = Date.now();
     await expect(deliverWebhook(hookUrl, { job_id: 'a' }, 200)).rejects.toThrow(/timed out/);

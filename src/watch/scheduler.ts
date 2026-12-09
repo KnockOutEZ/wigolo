@@ -225,6 +225,8 @@ export async function deliverWebhook(
       redirect: 'manual',
       signal: scope.signal,
     });
+    // The body is never read; cancel it so the connection does not outlive the delivery.
+    res.body?.cancel().catch(() => {});
   } finally {
     timeout.cancel();
     scope.cleanup();
