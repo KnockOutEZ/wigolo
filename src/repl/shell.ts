@@ -158,13 +158,20 @@ export async function startShell(deps: ReplDeps, options: ShellOptions = {}): Pr
 
   log.info('shell started', { jsonMode, historyPath, isTty });
   say('wigolo interactive shell. Type "help" for commands, "exit" to quit.');
-  rl.prompt();
+  // Node 24+ throws ERR_USE_AFTER_CLOSE from rl.prompt() once the input has
+  // ended (piped stdin closes while the last command is still running).
+  let closed = false;
+  rl.on('close', () => { closed = true; });
+  const prompt = (): void => {
+    if (!closed) rl.prompt();
+  };
+  prompt();
 
   for await (const line of rl) {
     const trimmed = line.trim();
 
     if (!trimmed) {
-      rl.prompt();
+      prompt();
       continue;
     }
 
@@ -185,7 +192,7 @@ export async function startShell(deps: ReplDeps, options: ShellOptions = {}): Pr
 
     if (parsed.command === 'help' || parsed.command === '.help') {
       say(getHelpText());
-      rl.prompt();
+      prompt();
       continue;
     }
 
@@ -195,11 +202,11 @@ export async function startShell(deps: ReplDeps, options: ShellOptions = {}): Pr
       else if (arg === 'off') jsonMode = false;
       else {
         say('Usage: .json on|off');
-        rl.prompt();
+        prompt();
         continue;
       }
       say(`JSON output ${jsonMode ? 'on' : 'off'}.`);
-      rl.prompt();
+      prompt();
       continue;
     }
 
@@ -208,13 +215,13 @@ export async function startShell(deps: ReplDeps, options: ShellOptions = {}): Pr
       for (const entry of recent) {
         say(`  ${entry}`);
       }
-      rl.prompt();
+      prompt();
       continue;
     }
 
     if (parsed.command === '.clear') {
       say('');
-      rl.prompt();
+      prompt();
       continue;
     }
 
@@ -293,7 +300,7 @@ export async function startShell(deps: ReplDeps, options: ShellOptions = {}): Pr
       say(`Error: ${msg}`);
     }
 
-    rl.prompt();
+    prompt();
   }
 
   log.info('shell input stream ended', { failures });
