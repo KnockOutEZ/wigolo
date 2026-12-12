@@ -30,7 +30,33 @@ const agentapigate = (): Sponsor => {
   return s;
 };
 
+const byteful = (): Sponsor => {
+  const s = getSponsor('byteful');
+  if (!s) throw new Error('byteful sponsor missing from the registry');
+  return s;
+};
+
 describe('sponsor registry', () => {
+  it('keeps the Byteful destination exactly as the sponsor supplied it', () => {
+    // Byteful reports on utm_source=github and their own medium/campaign; the
+    // hop must forward those untouched and only add utm_content.
+    const s = byteful();
+    expect(s.url).toBe(
+      'https://byteful.com/?utm_source=github&utm_medium=github-sponsor&utm_campaign=wigolo_github_sponsorship',
+    );
+    const tagged = new URL(sponsorTargetUrl(s, 'readme-top'));
+    expect(tagged.origin + tagged.pathname).toBe('https://byteful.com/');
+    expect(tagged.searchParams.get('utm_source')).toBe('github');
+    expect(tagged.searchParams.get('utm_medium')).toBe('github-sponsor');
+    expect(tagged.searchParams.get('utm_campaign')).toBe('wigolo_github_sponsorship');
+    expect(tagged.searchParams.get('utm_content')).toBe('readme-top');
+  });
+
+  it('carries the Byteful discount code users were promised', () => {
+    // WIGOLO10 is part of the agreed copy; dropping it breaks the offer.
+    expect(byteful().description).toContain('WIGOLO10');
+  });
+
   it('keeps the destination the sponsor actually contracted for', () => {
     // These two UTMs were specified by the sponsor and their reporting keys on
     // them. If a future edit rewrites the URL, their attribution silently goes

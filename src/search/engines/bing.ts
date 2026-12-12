@@ -23,6 +23,9 @@ const bingSession = new EngineSession({
   headers: { 'Accept-Language': 'en-US,en;q=0.9' },
 });
 
+/** The session each answer came from. A plain-request answer has none. */
+const answeredBy = new WeakMap<RawSearchResult[], object>();
+
 export function _resetBingSessionForTests(): Promise<void> {
   return bingSession.discard();
 }
@@ -123,9 +126,10 @@ export class BingEngine implements SearchEngine {
   name = 'bing';
 
   /** A session that got off-topic pages gets them for every later query, so
-   * the next request warms a new one. */
-  onOffQuery(): Promise<void> {
-    return bingSession.discard();
+   * the next request warms a new one. One already replaced is left alone. */
+  onOffQuery(answer: RawSearchResult[]): boolean {
+    const session = answeredBy.get(answer);
+    return session !== undefined && bingSession.discardIfCurrent(session);
   }
 
   async search(query: string, options: SearchEngineOptions = {}): Promise<RawSearchResult[]> {
@@ -150,11 +154,11 @@ export class BingEngine implements SearchEngine {
 
     const parsed = this.parseResults(response.text, maxResults);
     const kept = dropOtherScriptResults(query, parsed);
+    if (response.session) answeredBy.set(kept, response.session);
     // A set mostly in another script is what a stuck session serves. What is
     // left is often too small for the off-topic check, the usual renewal path.
-    if (kept.length * 2 < parsed.length) {
+    if (kept.length * 2 < parsed.length && this.onOffQuery(kept)) {
       log.info('Bing set mostly in another script; renewing its session', { query });
-      this.onOffQuery().catch((err) => log.warn('Bing session renewal failed', { error: String(err) }));
     }
     return kept;
   }

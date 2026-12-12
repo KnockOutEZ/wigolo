@@ -4,7 +4,7 @@ import type {
   RawSearchResult,
 } from '../../types.js';
 import { createLogger } from '../../logger.js';
-import { getEngineTransport, readEngineBody } from '../../fetch/tls-session.js';
+import { dispatchTransport, readEngineBody, type EngineTransport } from '../../fetch/tls-session.js';
 import type { CappableResponse } from '../../fetch/read-capped.js';
 import {
   readEngineRecord,
@@ -562,14 +562,15 @@ export async function runEnginesParallel(
     };
     // A reserve starts from a timer callback, where an engine that throws
     // before returning its promise would otherwise go uncaught.
-    const settled = new Promise<RawSearchResult[]>((resolve) => resolve(entry.engine.search(query, engineOptions)))
+    const dispatch: { transport?: EngineTransport } = {};
+    const settled = dispatchTransport.run(dispatch, async () => entry.engine.search(query, engineOptions))
       .then(
         (results): EngineOutcome => ({
           engine: name,
           ok: true,
           results,
           latencyMs: Date.now() - start,
-          ...(getEngineTransport(name) === 'degraded' ? { transport: 'degraded' as const } : {}),
+          ...(dispatch.transport === 'degraded' ? { transport: 'degraded' as const } : {}),
         }),
         (err): EngineOutcome => {
           const message = err instanceof Error ? err.message : String(err);
@@ -586,7 +587,7 @@ export async function runEnginesParallel(
                   ...(err.reason ? { restReason: err.reason } : {}),
                   ...(err instanceof ThrottledError ? { paced: true } : {}),
                 }
-              : getEngineTransport(name) === 'degraded'
+              : dispatch.transport === 'degraded'
                 ? { transport: 'degraded' as const }
                 : {}),
           };
@@ -644,7 +645,7 @@ export async function runEnginesParallel(
             // flight and may still be running.
             latencyMs: Date.now() - start,
             timedOut: true,
-            ...(getEngineTransport(name) === 'degraded' ? { transport: 'degraded' as const } : {}),
+            ...(dispatch.transport === 'degraded' ? { transport: 'degraded' as const } : {}),
           }
         : (r as EngineOutcome);
     });
