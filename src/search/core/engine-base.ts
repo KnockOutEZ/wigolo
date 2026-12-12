@@ -75,6 +75,11 @@ export interface EngineEntry {
   reserve?: boolean;
 }
 
+/** Answered (even with nothing), only missed the soft deadline, or was paced out. */
+export function healthyOutcome(o: EngineOutcome): boolean {
+  return o.ok || o.timedOut === true || o.paced === true;
+}
+
 export interface EngineOutcome {
   engine: string;
   ok: boolean;

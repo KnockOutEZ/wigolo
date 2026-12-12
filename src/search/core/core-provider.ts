@@ -16,7 +16,7 @@ import type {
   StageResult,
 } from '../../types.js';
 import { runV1Search, type OrchestratorOutput } from './orchestrator.js';
-import { SEARCH_ENGINE_DEADLINE_MS, type EngineOutcome } from './engine-base.js';
+import { healthyOutcome, SEARCH_ENGINE_DEADLINE_MS, type EngineOutcome } from './engine-base.js';
 import { applyContextRank } from './context-rank.js';
 import { dedupAgainstRecentUrls } from './recent-cache-dedup.js';
 import { foldRerankIntoOrdering } from './rerank-fold.js';
@@ -396,9 +396,15 @@ export class CoreSearchProvider implements SearchProvider {
       // At most one session renewal per engine across this search's dispatches.
       const offQueryRenewed = new Set<string>();
 
+      // A variant reports once: at its browser gate, or on completion if it
+      // never reached that gate (including a vertical's general fallback).
+      const reportHealth: Array<(healthy: boolean) => void> = [];
+      const directHealth = dispatchQueries.map(() => new Promise<boolean>(resolve => reportHealth.push(resolve)));
+      const allRefused = Promise.all(directHealth).then(health => !health.some(Boolean));
       const dispatches = await Promise.all(
-        dispatchQueries.map((q) =>
-          runV1Search({
+        dispatchQueries.map(async (q, i) => {
+          const report = reportHealth[i];
+          const out = await runV1Search({
             query: q,
             category,
             fromDate: input.from_date,
@@ -416,8 +422,17 @@ export class CoreSearchProvider implements SearchProvider {
             // A fast search is engines only: it never waits on a browser.
             skipLastResort: ctx.skipLastResort || depth === 'fast',
             offQueryRenewed,
-          }),
-        ),
+            allowLastResort: () => {
+              report(false);
+              return allRefused;
+            },
+          }).catch((error: unknown) => {
+            report(true); // A failed dispatch cannot establish that every engine refused.
+            throw error;
+          });
+          report(out.outcomes?.some(healthyOutcome) ?? false);
+          return out;
+        }),
       );
 
       if (rewrite) autoRewrites.push(rewrite);

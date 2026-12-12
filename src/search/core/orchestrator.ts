@@ -13,6 +13,7 @@ import {
   type Vertical,
 } from './intent-router.js';
 import {
+  healthyOutcome,
   runEnginesParallel,
   SEARCH_ENGINE_DEADLINE_MS,
   type EngineEntry,
@@ -228,6 +229,8 @@ export interface OrchestratorInput {
   /** When true, the last-resort engines never run. Set by a caller that has
    * its own fallback ready (hybrid mode with a ready sidecar). */
   skipLastResort?: boolean;
+  /** Wait for the other variants' direct engines before starting a browser. */
+  allowLastResort?: () => Promise<boolean>;
   /** Epoch ms by which every wave of this call must be done. Pass the same
    * value to each call of one search. Defaults to now +
    * {@link SEARCH_ENGINE_DEADLINE_MS}. */
@@ -377,11 +380,6 @@ function withOffQueryReason(
     degraded: true,
     reasons: reasons.includes(OFF_QUERY_REASON) ? reasons : [...reasons, OFF_QUERY_REASON],
   };
-}
-
-/** Answered (even with nothing), only missed the soft deadline, or was paced out. */
-function healthyOutcome(o: EngineOutcome): boolean {
-  return o.ok || o.timedOut === true || o.paced === true;
 }
 
 export async function runV1Search(
@@ -821,7 +819,8 @@ export async function runV1Search(
   // soft deadline or was paced out is healthy, and the lane stays shut: pacing
   // is shared by every search in a process, so a burst paces every engine out.
   // The lane's set goes through the same off-topic check.
-  const usedLastResort = lastResortEntries.length > 0 && !allOutcomes.some(healthyOutcome);
+  const usedLastResort = lastResortEntries.length > 0 && !allOutcomes.some(healthyOutcome)
+    && (!input.allowLastResort || await input.allowLastResort());
   if (usedLastResort) {
     log.info('no engine gave a usable set, running the last-resort lane', {
       vertical,

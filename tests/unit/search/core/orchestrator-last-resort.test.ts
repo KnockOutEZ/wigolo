@@ -186,6 +186,35 @@ describe('last-resort lane', () => {
     expect(outs.some((o) => o.pool_degraded?.reasons.includes('last_resort'))).toBe(false);
   }, 15_000);
 
+  // A refusal for one variant must not make the caller wait for a browser
+  // while the original query is still getting relevant direct answers.
+  const rustError = 'rust error[E0502] cannot borrow';
+  it.each([
+    ['automatic rewrite', rustError],
+    ['query array', ['E0502', rustError]],
+  ] as const)('keeps the browser closed across the whole search (%s)', async (_case, query) => {
+    const l = lane();
+    const asked = new Set<string>();
+    roster.general = ['bing', 'duckduckgo', 'wikipedia'].map(name => ({
+      quality: 'medium',
+      engine: { name, search: async (q: string) => {
+        asked.add(q);
+        if (!q.includes('cannot borrow')) throw new Error('403');
+        await new Promise(resolve => setTimeout(resolve, 40));
+        return [{ title: 'Rust error E0502: cannot borrow', snippet: 'Rust borrowing rules',
+          url: 'https://doc.rust-lang.org/error_codes/E0502.html', relevance_score: 1, engine: name }];
+      } },
+    }));
+    roster.general.push(l.entry);
+    const out = await new CoreSearchProvider().search({
+      query: typeof query === 'string' ? query : [...query], category: 'general',
+      include_content: false, force_refresh: true,
+    }, {} as SearchContext);
+    expect(asked.size).toBe(2);
+    expect(out.ok && out.data.results.map(r => r.url)).toContain('https://doc.rust-lang.org/error_codes/E0502.html');
+    expect(l.spy).not.toHaveBeenCalled();
+  });
+
   // Hybrid mode with a ready sidecar has its own fallback.
   it('does not run when the caller asked to skip it', async () => {
     const l = lane();
