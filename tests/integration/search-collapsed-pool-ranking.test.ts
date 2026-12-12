@@ -49,7 +49,7 @@ const ctx = { router: undefined as never, samplingServer: undefined as never, en
 
 async function search(query: string, rows: Row[]) {
   verticalState.general = collapsedPool(rows);
-  const out = await new CoreSearchProvider().search({ query, force_refresh: true }, ctx);
+  const out = await new CoreSearchProvider().search({ query, category: 'general', force_refresh: true }, ctx);
   expect(out.ok).toBe(true);
   if (!out.ok) throw new Error('search failed');
   expect(out.data.engine_pool?.degraded).toBe(true);
@@ -125,6 +125,20 @@ beforeEach(() => {
 });
 
 describe('default search on a collapsed pool (one engine answering, no model)', () => {
+  it('keeps the lone engine rescue when only Python matches the migration query', async () => {
+    const url = 'https://devdocs.io/python';
+    const data = await search('Python 3 migration guide', [[url, 'Python documentation', 'Python reference']]);
+    expect(data.results.map((r) => r.url)).toEqual([url]);
+    expect(data.results[0].evidence_score?.components.lexical_alignment).toBeCloseTo(0.3333, 4);
+    expect(data.status).toBe('partial');
+  });
+
+  it('rejects zero overlap even when the lone engine has no alternative', async () => {
+    const data = await search('Python 3 migration guide', [['https://garden.example/', 'Herbs', 'Basil']]);
+    expect(data.results).toEqual([]);
+    expect(data.engine_pool?.reasons).toContain('no_lexical_match');
+  });
+
   it.each([
     ['java CompletableFuture thenCompose vs thenApply', COMPLETABLE_FUTURE],
     ['git rebase --onto example', REBASE_ONTO],
