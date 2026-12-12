@@ -5,6 +5,7 @@ const CJK_RE = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=H
 const CJK_RUN = String.raw`[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\u30FC]+`;
 const TOKEN_PART_RE = new RegExp(String.raw`[\p{Script=Latin}\p{N}]+|${CJK_RUN}`, 'gu');
 const SITE_TERM_RE = new RegExp(String.raw`[\p{Script=Latin}\p{N}]+(?:[-_][\p{Script=Latin}\p{N}]+|\.\d+)*|${CJK_RUN}`, 'gu');
+const CODE_MARKER_RE = /[\p{N}_]/u;
 const MAX_INPUT_CODE_UNITS = 4096;
 const MAX_TOKENS = 256;
 
@@ -16,13 +17,19 @@ export function tokenizeRankingText(text: string, mode: 'ranking' | 'site' = 'ra
   const tokens: string[] = [];
   // Bound input before lowercasing, regex matching, or Array.from so an oversized query
   // cannot allocate complete intermediate arrays or overflow the RegExp stack before the token cap applies.
-  const boundedText = text.slice(0, MAX_INPUT_CODE_UNITS).toLowerCase();
-  const parts = boundedText.match(mode === 'site' ? SITE_TERM_RE : TOKEN_PART_RE) ?? [];
+  const boundedText = text.slice(0, MAX_INPUT_CODE_UNITS);
+  const parts = mode === 'site'
+    ? boundedText.match(SITE_TERM_RE)
+    : boundedText.toLowerCase().match(TOKEN_PART_RE);
 
-  for (const part of parts) {
+  for (const part of parts ?? []) {
     if (tokens.length >= MAX_TOKENS) break;
     if (LATIN_OR_DIGIT_RE.test(part)) {
-      tokens.push(part);
+      if (part.includes('-') && !CODE_MARKER_RE.test(part) && part !== part.toUpperCase()) {
+        tokens.push(...part.toLowerCase().split('-', MAX_TOKENS - tokens.length));
+      } else {
+        tokens.push(part.toLowerCase());
+      }
       continue;
     }
     if (!CJK_RE.test(part)) continue;
