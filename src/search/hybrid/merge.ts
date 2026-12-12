@@ -1,3 +1,4 @@
+import { copyScript, mergeScript } from '../bing-script.js';
 import { normalizeUrl } from '../../cache/store.js';
 import { normalizeResultUrl } from '../url-unwrap.js';
 import {
@@ -55,7 +56,10 @@ function collectKeyedResults(
     const key = canonicalKey(r.url);
     keys.push(key);
     const existing = byKey.get(key);
-    byKey.set(key, existing ? preferred(existing, r) : r);
+    const best = existing ? preferred(existing, r) : r;
+    const row = copyScript({ ...best }, r);
+    if (existing) mergeScript(row, existing);
+    byKey.set(key, row);
   }
   return keys;
 }
@@ -81,10 +85,10 @@ export function mergeResults(
   for (const [key, score] of sorted) {
     const base = byKey.get(key);
     if (!base) continue;
-    ordered.push({
+    ordered.push(copyScript({
       ...base,
       relevance_score: maxScore > 0 ? score / maxScore : base.relevance_score,
-    });
+    }, base));
   }
 
   const cap =

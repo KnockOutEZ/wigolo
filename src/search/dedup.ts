@@ -1,3 +1,4 @@
+import { copyScript, mergeScript } from './bing-script.js';
 import { normalizeUrl } from '../cache/store.js';
 import type { RawSearchResult } from '../types.js';
 import { normalizeResultUrl } from './url-unwrap.js';
@@ -8,7 +9,6 @@ export interface MergedSearchResult {
   snippet: string;
   relevance_score: number;
   engines: string[];
-  _bingLatinQuery?: boolean;
   published_date?: string;
 }
 
@@ -28,12 +28,11 @@ export function deduplicateResults(results: RawSearchResult[]): MergedSearchResu
     const existing = urlMap.get(normalized);
 
     if (existing) {
+      mergeScript(existing, raw);
       if (result.relevance_score > existing.relevance_score) {
         existing.relevance_score = result.relevance_score;
         existing.title = result.title;
         existing.snippet = result.snippet;
-        if (result._bingLatinQuery === undefined) delete existing._bingLatinQuery;
-        else existing._bingLatinQuery = result._bingLatinQuery;
       }
       if (result.published_date && !existing.published_date) {
         existing.published_date = result.published_date;
@@ -42,15 +41,14 @@ export function deduplicateResults(results: RawSearchResult[]): MergedSearchResu
         existing.engines.push(result.engine);
       }
     } else {
-      urlMap.set(normalized, {
+      urlMap.set(normalized, copyScript({
         title: result.title,
         url: result.url,
         snippet: result.snippet,
         relevance_score: result.relevance_score,
         engines: [result.engine],
-        ...(result._bingLatinQuery !== undefined ? { _bingLatinQuery: result._bingLatinQuery } : {}),
         ...(result.published_date ? { published_date: result.published_date } : {}),
-      });
+      }, raw));
     }
   }
 

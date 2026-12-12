@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { initDatabase, closeDatabase } from '../../../../src/cache/db.js';
+import { getDatabase, initDatabase, closeDatabase } from '../../../../src/cache/db.js';
 import type { EngineEntry } from '../../../../src/search/core/engine-base.js';
 import { makeFakeBackend } from '../../../helpers/fake-tls-session.js';
 
@@ -100,6 +100,50 @@ describe('a Bing session that served an off-topic set is renewed', () => {
   }
 
   const guides = ['基础', '进阶'].map((level) => 'SQLAlchemy session ' + level + '数据库会话管理事务处理和连接池配置详细使用指南');
+  it.each([{ query: ['error TS2345 如何解决'] }, { query: 'error TS2345 如何解决' }])(
+    'keeps the guide because the bare error code inherits its caller script (%j)', async ({ query }) => {
+      const guide = 'TS2345 类型错误的原因和解决方法详细指南';
+      bing((url) => bingPage(new URL(url).searchParams.get('q') === '"TS2345"' ? [guide] : []));
+      const out = await new CoreSearchProvider().search(
+        { query, search_depth: 'fast', force_refresh: true },
+        { engines: [new BingEngine()], router: {} as never },
+      );
+      expect(out.ok && out.data.results.map((r) => r.title)).toEqual([guide]);
+    });
+
+  const shared = '3000 端口冲突的排查方法';
+  for (const path of ['core', 'legacy', 'hybrid']) {
+    it.each([['port 3000', '端口 3000'], ['端口 3000', 'port 3000']])(
+      path + ' keeps a shared guide because one caller uses Han (%s first)', async (a, b) => {
+        bing(() => bingPage([shared]));
+        const core = new CoreSearchProvider();
+        const legacy = new LegacySearxngProvider();
+        const provider = path === 'core' ? core : path === 'legacy' ? legacy : new HybridSearchProvider(core, legacy);
+        const out = await provider.search(
+          { query: [a, b], language: 'zh', search_depth: 'fast', force_refresh: true },
+          { engines: [new BingEngine()], router: {} as never },
+        );
+        expect(out.ok && out.data.results.map((r) => r.title)).toEqual([shared]);
+      });
+  }
+
+  it('keeps the guide because a second engine independently returned its URL', async () => {
+    bing(() => bingPage([shared]));
+    const duck = {
+      name: 'duckduckgo',
+      async search() {
+        return [{ title: shared, url: 'https://site0.example/page', snippet: shared,
+          engine: 'duckduckgo', relevance_score: 1 }];
+      },
+    };
+    rosters.general.push({ engine: duck, quality: 'medium' });
+    const out = await new CoreSearchProvider().search(
+      { query: 'port 3000', search_depth: 'fast', force_refresh: true },
+      { engines: [new BingEngine(), duck], router: {} as never },
+    );
+    expect(out.ok && out.data.results.map((r) => r.title)).toEqual([shared]);
+  });
+
   async function datedSearch() {
     const titles = [...guides, 'Chocolate birthday cake recipe'];
     bing(() => {
@@ -141,6 +185,9 @@ describe('a Bing session that served an off-topic set is renewed', () => {
     try {
       const seed = await provider.search({ ...options, query: ['port 3000', '端口 3000'] }, ctx);
       expect(seed.ok && seed.data.results.map((r) => r.title)).toEqual([base]);
+      const cached = getDatabase().prepare('SELECT results FROM search_cache').get() as { results: string };
+      expect(cached.results).toContain(guide);
+      expect(cached.results).not.toContain('_bingLatinQuery');
       const literal = await provider.search({ ...options, query }, ctx);
       expect(literal.ok && literal.data.results.map((r) => r.title)).toContain(guide);
       expect(literal.ok && literal.data.results.some((r) => r.cached)).toBe(false);

@@ -216,6 +216,10 @@ export function initDatabase(dbPath: string): Database.Database {
     );
   `);
 
+  if (!db.prepare("SELECT 1 FROM pragma_table_info('search_cache') WHERE name = 'script_flags'").get()) {
+    db.exec('ALTER TABLE search_cache ADD COLUMN script_flags BLOB');
+  }
+
   // Embedding columns migration
   try {
     const columns = db.pragma('table_info(url_cache)') as Array<{ name: string }>;

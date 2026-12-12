@@ -15,7 +15,7 @@ import type {
   SearchResultItem,
   StageResult,
 } from '../../types.js';
-import { finishSearch, latinOnly } from '../bing-script.js';
+import { copyScript, finishSearch, latinOnly, markDispatch, mergeScript, scriptByUrl } from '../bing-script.js';
 import { runV1Search, type OrchestratorOutput } from './orchestrator.js';
 import { SEARCH_ENGINE_DEADLINE_MS, type EngineOutcome } from './engine-base.js';
 import { applyContextRank } from './context-rank.js';
@@ -165,7 +165,9 @@ function fuseRankedLists(lists: RawSearchResult[][]): RawSearchResult[] {
       const r = list[rank];
       const prev = scores.get(r.url) ?? 0;
       scores.set(r.url, prev + 1 / (RRF_K + rank + 1));
-      if (!firstSeen.has(r.url)) firstSeen.set(r.url, r);
+      const first = firstSeen.get(r.url);
+      if (first) mergeScript(first, r);
+      else firstSeen.set(r.url, r);
     }
   }
   const maxScore = Math.max(0, ...scores.values());
@@ -174,10 +176,10 @@ function fuseRankedLists(lists: RawSearchResult[][]): RawSearchResult[] {
     .map(([url, score]) => {
       const base = firstSeen.get(url);
       if (!base) return undefined;
-      return {
+      return copyScript({
         ...base,
         relevance_score: maxScore > 0 ? score / maxScore : 0,
-      };
+      }, base);
     })
     .filter((r): r is RawSearchResult => r !== undefined);
 }
@@ -351,7 +353,7 @@ export class CoreSearchProvider implements SearchProvider {
           const textLimit = readPages ? (readPlan.exact ? (readPlan.limit ?? 0) : filtered.length) : 0;
           items = filtered.map((r, i) => {
             const item = { ...r, cached: true, cached_at: cached.searched_at };
-            return i < textLimit ? item : withoutPageText(item);
+            return copyScript(i < textLimit ? item : withoutPageText(item), r);
           });
           enginesUsed = cached.engines_used;
           servedFromCache = true;
@@ -381,7 +383,8 @@ export class CoreSearchProvider implements SearchProvider {
     if (!servedFromCache && !ultraFastMiss) {
       // A caller who passes several queries supplied their own variants.
       const rewrite = category !== 'images' && queries.length === 1 ? chooseRewrite(queries[0]) : null;
-      const dispatchQueries = rewrite ? [...queries, rewrite] : [...queries];
+      const dispatchQueries = rewrite ? [...queries, rewrite] : queries;
+      const callers = rewrite ? [...queries, queries[0]] : queries;
       if (rewrite) log.debug('query rewrite firing', { original: queries[0], rewrite });
 
       // Recall backfill: the orchestrator slices to the
@@ -400,10 +403,10 @@ export class CoreSearchProvider implements SearchProvider {
       const offQueryRenewed = ctx.offQueryRenewed ?? new Set<string>();
 
       const dispatches = await Promise.all(
-        dispatchQueries.map((q) =>
+        dispatchQueries.map((q, i) =>
           runV1Search({
             query: q,
-            originalQuery: rewrite ? queries[0] : q,
+            originalQuery: callers[i],
             category,
             fromDate: input.from_date,
             toDate: input.to_date,
@@ -428,16 +431,12 @@ export class CoreSearchProvider implements SearchProvider {
       queriesExecuted.length = 0;
       queriesExecuted.push(...dispatchQueries.filter((_, i) => reachedAnEngine(dispatches[i])));
 
-      dispatches.forEach((dispatch, i) => {
-        const latin = latinOnly(dispatchQueries[i]);
-        for (const row of dispatch.results) {
-          if (row.engine === 'bing') row._bingLatinQuery = latin;
-        }
+      const lists = dispatches.map((dispatch, i) => {
+        const latin = latinOnly(callers[i]);
+        return dispatch.results.map(row => markDispatch(row, latin));
       });
-      const fused =
-        dispatches.length === 1
-          ? dispatches[0].results
-          : fuseRankedLists(dispatches.map((d) => d.results));
+      const fused = lists.length === 1 ? lists[0] : fuseRankedLists(lists);
+      const restoreScript = scriptByUrl(fused);
 
       const enginesUsedSet = new Set<string>();
       for (const d of dispatches) {
@@ -666,8 +665,7 @@ export class CoreSearchProvider implements SearchProvider {
       const maxResults = input.max_results ?? DEFAULT_MAX_RESULTS;
       items = processed.slice(0, maxResults).map((r) => {
         const freshness = computeFreshnessSignal(r.url, r.published_date);
-        return {
-          ...(r._bingLatinQuery !== undefined ? { _bingLatinQuery: r._bingLatinQuery } : {}),
+        return restoreScript({
           title: r.title,
           url: r.url,
           snippet: r.snippet,
@@ -688,7 +686,7 @@ export class CoreSearchProvider implements SearchProvider {
             ? { width: r.width, height: r.height }
             : {}),
           ...(r._score_breakdown ? { _score_breakdown: r._score_breakdown } : {}),
-        };
+        });
       });
 
       searchElapsed = Date.now() - start;

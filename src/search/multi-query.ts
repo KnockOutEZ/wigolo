@@ -1,6 +1,6 @@
 import type { RawSearchResult, SearchEngine, SearchEngineOptions } from '../types.js';
 import type { MergedSearchResult } from './dedup.js';
-import { latinOnly } from './bing-script.js';
+import { latinOnly, markDispatch } from './bing-script.js';
 import { normalizeUrl } from '../cache/store.js';
 import { getConfig } from '../config.js';
 import { createLogger } from '../logger.js';
@@ -115,7 +115,7 @@ export async function fanOutSearch(
         try {
           const results = await engine.search(query, engineOptions);
           for (const r of results) {
-            allResults.push(r.engine === 'bing' ? { ...r, _bingLatinQuery: latinOnly(query) } : r);
+            allResults.push(markDispatch(r, latinOnly(query)));
             enginesUsed.add(engine.name);
           }
         } catch (err) {

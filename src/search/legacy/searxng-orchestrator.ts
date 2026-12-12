@@ -1,4 +1,4 @@
-import { finishSearch, latinOnly } from '../bing-script.js';
+import { finishSearch, latinOnly, markDispatch, scriptByUrl } from '../bing-script.js';
 import type {
   SearchInput,
   SearchOutput,
@@ -260,7 +260,7 @@ async function runLegacyBatch(input: SearchInput, ctx: SearchContext): Promise<S
         cached: true,
         cached_at: cached.searched_at,
         ...(cached.stale ? { stale: true } : {}),
-      }));
+      })).map(scriptByUrl(cached.results));
       const _elapsedMq1 = Date.now() - start;
       const output: SearchOutput = {
         results: stamped,
@@ -352,6 +352,7 @@ async function runLegacyBatch(input: SearchInput, ctx: SearchContext): Promise<S
     const exactMatchUrlsMq = collectExactMatchUrls(filteredRaw, exactPhrases);
 
     let merged = deduplicateResults(filteredRaw);
+    const restoreScript = scriptByUrl(merged);
 
     merged = applyAllFilters(merged, {
       includeDomains: input.include_domains,
@@ -374,8 +375,7 @@ async function runLegacyBatch(input: SearchInput, ctx: SearchContext): Promise<S
     if (mode !== 'cache') merged = await validateLinks(merged);
     merged = merged.slice(0, maxResults);
 
-    const results: SearchResultItem[] = merged.map(m => ({
-      ...(m._bingLatinQuery !== undefined ? { _bingLatinQuery: m._bingLatinQuery } : {}),
+    const results: SearchResultItem[] = merged.map(m => restoreScript({
       title: m.title,
       url: m.url,
       snippet: m.snippet,
@@ -475,7 +475,7 @@ async function runLegacyBatch(input: SearchInput, ctx: SearchContext): Promise<S
       cached: true,
       cached_at: cached.searched_at,
       ...(cached.stale ? { stale: true } : {}),
-    }));
+    })).map(scriptByUrl(cached.results));
     const _elapsedSq1 = Date.now() - start;
     const output: SearchOutput = {
       results: stamped,
@@ -555,7 +555,7 @@ async function runLegacyBatch(input: SearchInput, ctx: SearchContext): Promise<S
           category: input.category,
         });
         for (const r of results) {
-          allRaw.push(r.engine === 'bing' ? { ...r, _bingLatinQuery: latinOnly(queryStr) } : r);
+          allRaw.push(markDispatch(r, latinOnly(queryStr)));
           enginesUsed.add(engine.name);
         }
       } catch (err) {
@@ -592,6 +592,7 @@ async function runLegacyBatch(input: SearchInput, ctx: SearchContext): Promise<S
   const exactMatchUrlsSq = collectExactMatchUrls(filteredAllRaw, exactPhrases);
 
   let merged = deduplicateResults(filteredAllRaw);
+  const restoreScript = scriptByUrl(merged);
 
   merged = applyAllFilters(merged, {
     includeDomains: input.include_domains,
@@ -614,8 +615,7 @@ async function runLegacyBatch(input: SearchInput, ctx: SearchContext): Promise<S
 
   merged = merged.slice(0, maxResults);
 
-  const results: SearchResultItem[] = merged.map(m => ({
-    ...(m._bingLatinQuery !== undefined ? { _bingLatinQuery: m._bingLatinQuery } : {}),
+  const results: SearchResultItem[] = merged.map(m => restoreScript({
     title: m.title,
     url: m.url,
     snippet: m.snippet,

@@ -1,4 +1,4 @@
-import { filterBingResults } from '../bing-script.js';
+import { filterBingResults, noteMixedEngines } from '../bing-script.js';
 import type {
   EnginePoolHealth,
   EvidenceScore,
@@ -647,6 +647,7 @@ async function runBatch(input: OrchestratorInput, opts: RunV1SearchOptions): Pro
   // exact_match phrase awareness: canonical keys whose contributing engine's
   // title+snippet contained the exact phrase. Hoisted so the post-fusion
   // exact-phrase filter can read it; repopulated on each scoreOutcomes call.
+  const nonBingUrls = new Set<string>();
   const urlExactMatchHit = new Set<string>();
 
   // Fuse + score a set of engine outcomes into a sorted result list.
@@ -660,6 +661,7 @@ async function runBatch(input: OrchestratorInput, opts: RunV1SearchOptions): Pro
     const urlToResult = new Map<string, RawSearchResult>();
     const urlPrimaryCount = new Map<string, number>();
     const urlSecondaryCount = new Map<string, number>();
+    nonBingUrls.clear();
     urlExactMatchHit.clear();
     // An engine asked both with and without the `site:` group can return one
     // URL twice. Count each (engine, canonical-url) pair ONCE (first, best-
@@ -685,6 +687,7 @@ async function runBatch(input: OrchestratorInput, opts: RunV1SearchOptions): Pro
         const base = weight / (RRF_K + rank);
         const recMul = wantsRecency ? recencyMultiplier(r.published_date) : 1.0;
         const key = canonKey(r.url);
+        if (r.engine !== 'bing') nonBingUrls.add(key);
         const engineUrlKey = `${engineName} ${key}`;
         if (countedByEngine.has(engineUrlKey)) {
           // Same engine already contributed this URL in an earlier wave —
@@ -965,6 +968,10 @@ async function runBatch(input: OrchestratorInput, opts: RunV1SearchOptions): Pro
       'vertical degraded; engineFilter matches no general engine — skipping fallback to keep the filter restricted',
       { from: vertical },
     );
+  }
+
+  for (const row of results) {
+    if (row.engine === 'bing' && nonBingUrls.has(canonKey(row.url))) noteMixedEngines(row);
   }
 
   poolDegraded = withOffQueryReason(results, allOutcomes, poolDegraded);

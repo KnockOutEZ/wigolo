@@ -576,8 +576,6 @@ export interface FreshnessSignal {
 }
 
 export interface SearchResultItem {
-  /** Internal provenance retained through fusion and caching, removed on output. */
-  _bingLatinQuery?: boolean;
   title: string;
   url: string;
   snippet: string;
@@ -986,8 +984,6 @@ export interface EvidenceScore {
 }
 
 export interface RawSearchResult {
-  /** Internal provenance retained through fusion and caching, removed on output. */
-  _bingLatinQuery?: boolean;
   title: string;
   url: string;
   snippet: string;

@@ -1,3 +1,4 @@
+import { copyScript } from './bing-script.js';
 import type { SearchInput, SearchOutput, SearchResultItem } from '../types.js';
 
 export const MAX_READ = 3;
@@ -70,6 +71,6 @@ export function capMergedPageReads(input: SearchInput, results: SearchResultItem
       return r;
     }
     const { markdown_content, fetch_failed, content_truncated, content_from_snippet, ...rest } = r;
-    return rest;
+    return copyScript(rest, r);
   });
 }
