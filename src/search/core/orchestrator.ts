@@ -1,3 +1,4 @@
+import { filterBingResults, noteMixedEngines } from '../bing-script.js';
 import type {
   EnginePoolHealth,
   EvidenceScore,
@@ -13,6 +14,7 @@ import {
   type Vertical,
 } from './intent-router.js';
 import {
+  renewOffQuerySession,
   runEnginesParallel,
   SEARCH_ENGINE_DEADLINE_MS,
   type EngineEntry,
@@ -195,6 +197,7 @@ function applyFreshnessWindow(
 
 export interface OrchestratorInput {
   query: string;
+  originalQuery?: string;
   category?: Vertical;
   fromDate?: string;
   toDate?: string;
@@ -227,7 +230,7 @@ export interface OrchestratorInput {
    * value to each call of one search. Defaults to now +
    * {@link SEARCH_ENGINE_DEADLINE_MS}. */
   deadlineAt?: number;
-  /** Engines whose off-query hook already ran in this search. Pass the same
+  /** Engines whose answering session was discarded in this search. Pass the same
    * set to each call of one search so no engine renews twice in it. */
   offQueryRenewed?: Set<string>;
 }
@@ -319,6 +322,7 @@ function dedupWithinEngine(results: RawSearchResult[]): RawSearchResult[] {
 }
 
 interface RunV1SearchOptions {
+  rawResults?: boolean;
   _isFallback?: boolean;
 }
 
@@ -378,6 +382,17 @@ export async function runV1Search(
   input: OrchestratorInput,
   opts: RunV1SearchOptions = {},
 ): Promise<OrchestratorOutput> {
+  const out = await runBatch(input, opts);
+  if (opts.rawResults) return out;
+  const filter = (rows: RawSearchResult[]) => filterBingResults(input.originalQuery ?? input.query, rows);
+  return {
+    ...out,
+    results: filter(out.results),
+    outcomes: out.outcomes.map((o) => o.engine === 'bing' ? { ...o, results: filter(o.results) } : o),
+  };
+}
+
+async function runBatch(input: OrchestratorInput, opts: RunV1SearchOptions): Promise<OrchestratorOutput> {
   const query = typeof input.query === 'string' ? input.query.trim() : '';
   const deadlineAt = input.deadlineAt ?? Date.now() + SEARCH_ENGINE_DEADLINE_MS;
   const timeLeft = () => deadlineAt - Date.now();
@@ -474,6 +489,9 @@ export async function runV1Search(
   }
 
   const options: SearchEngineOptions = {
+    rawResults: true,
+    originalQuery: input.originalQuery ?? query,
+    offQueryRenewed,
     maxResults: input.maxResults ?? DEFAULT_MAX_RESULTS,
     timeoutMs: input.timeoutMs ?? DEFAULT_TIMEOUT_MS,
     language: input.language,
@@ -494,12 +512,18 @@ export async function runV1Search(
     }
   };
 
-  // What the search keeps of one engine's raw set: the off-query guard, then
-  // the domain, date-window and exact-phrase filters the merged list goes
-  // through below. Agreement reads sets this way, so it never rests on results
-  // the search throws away.
-  const keptForAgreement = (settled: readonly EngineOutcome[], dated = true): EngineOutcome[] =>
-    guardOffQuery(query, [...settled]).map((o) => ({
+  // Agreement, fill and final ranking all revisit the same engine answers.
+  const checked = new Map<EngineOutcome, EngineOutcome>();
+  const checkAnswer = (answer: EngineOutcome): EngineOutcome => {
+    const cached = checked.get(answer);
+    if (cached) return cached;
+    const [guarded] = guardOffQuery(query, [answer]);
+    checked.set(answer, guarded);
+    return guarded;
+  };
+
+  const applyCallerFilters = (answers: readonly EngineOutcome[], dated = true): EngineOutcome[] =>
+    answers.map((o) => ({
       ...o,
       results: applyDomainFilters(o.results, input.includeDomains, input.excludeDomains).filter(
         (r) =>
@@ -563,7 +587,8 @@ export async function runV1Search(
     // A request with less than this left would be cut off before it answered.
     if (poolLeftMs !== undefined && poolLeftMs < MIN_WAVE_MS) return [];
     // As applyFreshnessWindow does, the date window gives way when it would drop every result.
-    const count = keptCount(keptForAgreement(settled)) || keptCount(keptForAgreement(settled, false));
+    const answers = settled.map(checkAnswer);
+    const count = keptCount(applyCallerFilters(answers)) || keptCount(applyCallerFilters(answers, false));
     const wanted = count < requestedMax ? [...broadEntries] : [];
     // A topic pool with nothing at all is left to the fallback to general below.
     if (count > 0 && count < starvationFloor) wanted.push(...generalEntries);
@@ -578,7 +603,7 @@ export async function runV1Search(
     softDeadlineMs: Math.min(ENGINE_POOL_SOFT_DEADLINE_MS, timeLeft()),
     chronicSoftDeadlineMs: ENGINE_POOL_CHRONIC_SOFT_DEADLINE_MS,
     enough: (settled) => {
-      const kept = keptForAgreement(settled);
+      const kept = applyCallerFilters(settled.map(checkAnswer));
       return keptCount(kept) >= requestedMax && independentAgreement(query, kept);
     },
     graceMs: AGREEMENT_GRACE_MS,
@@ -587,14 +612,12 @@ export async function runV1Search(
     fill,
     onStart: (e) => dispatchedEntries.push(e),
   });
-  const outcomes = guardOffQuery(query, answered);
+  const outcomes = answered.map(checkAnswer);
   // An engine whose set was dropped resets through its hook, once per search;
   // the query is not retried here. A plain-request answer had no session.
   outcomes.forEach((o, i) => {
-    const hook = dispatchedEntries[i]?.engine.onOffQuery;
-    if (!o.offQuery || !hook || offQueryRenewed.has(o.engine)) return;
-    if (!hook(answered[i].results)) return;
-    offQueryRenewed.add(o.engine);
+    const engine = dispatchedEntries[i]?.engine;
+    if (!o.offQuery || !engine || !renewOffQuerySession(engine, answered[i].results, offQueryRenewed)) return;
     log.info('engine answered off the query; renewing its session', { engine: o.engine });
   });
   // The first engines and any started reserves make up the pool whose health
@@ -624,6 +647,7 @@ export async function runV1Search(
   // exact_match phrase awareness: canonical keys whose contributing engine's
   // title+snippet contained the exact phrase. Hoisted so the post-fusion
   // exact-phrase filter can read it; repopulated on each scoreOutcomes call.
+  const nonBingUrls = new Set<string>();
   const urlExactMatchHit = new Set<string>();
 
   // Fuse + score a set of engine outcomes into a sorted result list.
@@ -637,6 +661,7 @@ export async function runV1Search(
     const urlToResult = new Map<string, RawSearchResult>();
     const urlPrimaryCount = new Map<string, number>();
     const urlSecondaryCount = new Map<string, number>();
+    nonBingUrls.clear();
     urlExactMatchHit.clear();
     // An engine asked both with and without the `site:` group can return one
     // URL twice. Count each (engine, canonical-url) pair ONCE (first, best-
@@ -662,6 +687,7 @@ export async function runV1Search(
         const base = weight / (RRF_K + rank);
         const recMul = wantsRecency ? recencyMultiplier(r.published_date) : 1.0;
         const key = canonKey(r.url);
+        if (r.engine !== 'bing') nonBingUrls.add(key);
         const engineUrlKey = `${engineName} ${key}`;
         if (countedByEngine.has(engineUrlKey)) {
           // Same engine already contributed this URL in an earlier wave —
@@ -926,7 +952,7 @@ export async function runV1Search(
     }
     if (!skipFallback) {
       log.info('vertical degraded, falling back to general', { from: vertical });
-      const fb = await runV1Search({ ...input, category: 'general', deadlineAt, offQueryRenewed }, { _isFallback: true });
+      const fb = await runBatch({ ...input, category: 'general', deadlineAt, offQueryRenewed }, { _isFallback: true });
       // Keep every engine this vertical dispatched (failures, skips, off-query
       // drops and empty answers) so the response reports what really ran; the
       // reason follows the combined result.
@@ -942,6 +968,10 @@ export async function runV1Search(
       'vertical degraded; engineFilter matches no general engine — skipping fallback to keep the filter restricted',
       { from: vertical },
     );
+  }
+
+  for (const row of results) {
+    if (row.engine === 'bing' && nonBingUrls.has(canonKey(row.url))) noteMixedEngines(row);
   }
 
   poolDegraded = withOffQueryReason(results, allOutcomes, poolDegraded);
