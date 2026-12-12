@@ -108,16 +108,34 @@ describe('core-provider relevance-score floor (final-ordering seam)', () => {
     expect(out).toMatchObject({ ok: true, data: { status } });
   });
 
-  it('preserves symbol names outside echoes because punctuation can distinguish languages', () => {
-    const page = { ...res('https://example.test/', 1, 'Guide'), snippet: '“C# features”… Use C# with .NET.' };
-    expect(rankedEvidence(['C# features'], [page])[0].snippet).toBe('use c# with .net');
+  it.each([
+    { query: 'rust', snippet: 'How mutable references work in Rust.' },
+    { query: 'microservices', snippet: 'A guide to deploying micro-services.' },
+    { query: 'rust', snippet: 'Search results for rust: how the borrow checker works' },
+    { query: 'rust', snippet: 'Related searches: Rust — ownership explained' },
+  ])('keeps three pages because "$snippet" carries real evidence for $query', async ({ query, snippet }) => {
+    const pages = ['Guide', 'Examples', 'Introduction'].map((title, i) => ({
+      ...res(`https://example.test/${i}`, 1 - i / 10, title), snippet,
+    }));
+    runV1Search.mockResolvedValue(dispatchOf(pages));
+    const out = await new CoreSearchProvider().search(
+      { query, max_results: 3, force_refresh: true }, { router: undefined } as never,
+    );
+    expect(out).toMatchObject({
+      ok: true, data: { status: 'ok', results: pages.map(({ url, snippet }) => ({ url, snippet })) },
+    });
   });
 
-  it('removes every caller echo because one snippet can repeat several searches', () => {
-    const page = { ...res('https://example.test/', 1, 'Guide'), snippet: 'Rust! Vue 3, vue 3… RUST. Examples' };
-    expect(rankedEvidence(['rust', 'Ｖｕｅ   3?'], [page])[0]).toMatchObject({
-      title: 'Guide examples', snippet: 'examples',
-    });
+  it('preserves original evidence because symbols and punctuation affect matching', () => {
+    const snippet = '“C# features”… Use C# with .NET.';
+    const page = { ...res('https://example.test/', 1, 'Guide'), snippet };
+    expect(rankedEvidence(['C# features'], [page])[0]).toMatchObject({ title: `Guide ${snippet}`, snippet });
+  });
+
+  it.each(['', ' Examples'])('checks all callers because repeated searches alone add no evidence ("%s")', suffix => {
+    const snippet = 'Rust! Vue 3, vue 3… RUST.' + suffix;
+    const page = { ...res('https://example.test/', 1, 'Guide'), snippet };
+    expect(rankedEvidence(['rust', 'Ｖｕｅ   3?'], [page])[0].snippet).toBe(suffix ? snippet : '');
   });
 
   it('keeps pages when a caller variant has no judgeable terms', async () => {

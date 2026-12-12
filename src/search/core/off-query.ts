@@ -257,28 +257,41 @@ function tokenPresent(tok: string, text: string, words: Set<string>): boolean {
   return false;
 }
 
-const SYMBOL_OR_PUNCTUATION = new RegExp(String.raw`(${SYMBOL_RE.source})|\p{P}`, 'gu');
+const SYMBOL_OR_PUNCTUATION = new RegExp(String.raw`(${SYMBOL_RE.source})|[\p{P}|]`, 'gu');
 
-function normalizeSnippet(text: string): string {
+function normalizeEcho(text: string): string {
   return normalise(text)
     .replace(SYMBOL_OR_PUNCTUATION, (_, symbol: string | undefined) => symbol ?? ' ')
     .replace(/\s+/gu, ' ').trim();
 }
 
+const SEARCH_LABELS = new Set([
+  'search', 'results', 'result', 'for', 'showing', 'about', 'related', 'searches',
+  'query', 'top', 'page', 'images', 'videos', 'news',
+]);
+
+function isPureEcho(snippet: string, echoes: string[]): boolean {
+  const normalized = normalizeEcho(snippet);
+  let rest = normalized;
+  for (const echo of echoes) {
+    rest = rest.replaceAll(echo, (match, start: number) => {
+      const end = start + match.length;
+      const whole = (!start || rest[start - 1] === ' ') && (end === rest.length || rest[end] === ' ');
+      return whole || UNSPACED_TEST_RE.test(match) ? ' ' : match;
+    });
+  }
+  if (rest === normalized) return false;
+  return rest.replace(/ +/g, ' ')
+    .replace(/\b(?:you searched for|showing matches for|see more results)\b/g, ' ')
+    .split(' ').every(word => !word || SEARCH_LABELS.has(word));
+}
+
 export function rankedEvidence(queries: string[], pages: PageEvidence[]): PageEvidence[] {
-  const echoes = queries.map(normalizeSnippet).filter(Boolean).sort((a, b) => b.length - a.length);
+  const echoes = queries.map(normalizeEcho).filter(Boolean).sort((a, b) => b.length - a.length);
   return pages.map(page => {
-    let snippet = normalizeSnippet(page.snippet ?? '');
-    for (const echo of echoes) {
-      // A plural like "mountain lions" adds evidence beyond "mountain lion".
-      snippet = snippet.replaceAll(echo, (match, start: number) => {
-        const end = start + match.length;
-        const whole = (!start || snippet[start - 1] === ' ') && (end === snippet.length || snippet[end] === ' ');
-        return whole || UNSPACED_TEST_RE.test(match) ? ' ' : match;
-      });
-    }
-    snippet = snippet.replace(/ +/g, ' ').trim();
-    return { ...page, snippet, title: [page.title, snippet].join(' ') };
+    const original = page.snippet ?? '';
+    const snippet = isPureEcho(original, echoes) ? '' : original;
+    return { ...page, snippet, title: `${page.title ?? ''} ${snippet}` };
   });
 }
 
