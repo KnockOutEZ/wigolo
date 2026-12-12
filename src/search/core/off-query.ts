@@ -5,7 +5,7 @@
 // A set is on-topic when at least two of its top three results carry, in their
 // title or URL, half of the query's terms (rounded down, at least one, at most
 // two), or the whole subject when the query has no number. A snippet that
-// contains the full query also counts.
+// carries every query term also counts.
 // A set matched on a single word of a query with four or more terms, such as
 // dictionary pages for "error" against a Postgres error message, is off-topic.
 // Matching allows for typos, numeronyms, spelling variants and word forms
@@ -231,7 +231,7 @@ function stems(w: string): string[] {
   );
 }
 
-function tokenPresent(tok: string, text: string, words: Set<string>): boolean {
+function tokenPresent(tok: string, text: string, words: Set<string>, allowSubstring = true): boolean {
   if (UNSPACED_TEST_RE.test(tok)) return text.includes(tok);
   if (words.has(tok)) return true;
   // k8s = kubernetes, i18n = internationalization; low counts (e2e, b2b, k3s)
@@ -244,7 +244,7 @@ function tokenPresent(tok: string, text: string, words: Set<string>): boolean {
   }
   // Short Latin tokens (new, os, api) only as whole words: "new" is not "news".
   if (/^\p{Script=Latin}{1,3}$/u.test(tok)) return false;
-  if (text.includes(tok)) return true;
+  if (allowSubstring && text.includes(tok)) return true;
   // Engines silently correct typos (pyhton, javascirpt). Numbers are never
   // typos of each other, and the first letter is rarely the slip.
   const len = Array.from(tok).length;
@@ -269,20 +269,22 @@ export function isOffQuerySet(query: string | string[], results: ResultText[]): 
     return s === null || SCRIPTS.find(([n]) => n === s)![1].test(visible);
   };
   const variants = Array.isArray(query) ? query : [query];
-  const matches = variants.map((variant) => pageMatcher(variant, readable));
+  const matches = variants.map((variant) => pageMatcher(variant, readable)).filter((match) => match !== null);
+  if (!matches.length) return false;
   const carries = (page: ResultText) => matches.some((match) => match(page));
   return results.slice(0, 3).filter(carries).length < MIN_CARRIERS;
 }
 
-function pageMatcher(query: string, readable: (token: string) => boolean): (page: ResultText) => boolean {
+function pageMatcher(query: string, readable: (token: string) => boolean): ((page: ResultText) => boolean) | null {
   const { main: allTerms, short } = queryTerms(query);
+  if (!allTerms.length) return null;
   const terms = allTerms.map((g) => g.filter(readable)).filter((g) => g.length > 0);
   // ...except that a query written only in non-Latin scripts whose set shows none
   // of them is an engine answering in the wrong language with unrelated pages.
   // A query with any Latin token is judged on what the set can show.
   if (terms.length === 0) {
     const all = allTerms.flat();
-    const wrongLanguage = all.length > 0 && all.every((t) => !['latin', null].includes(scriptOf(t)));
+    const wrongLanguage = all.every((t) => !['latin', null].includes(scriptOf(t)));
     return () => !wrongLanguage;
   }
   const need = Math.min(Math.max(1, Math.floor(terms.length / 2)), MAX_TERMS);
@@ -292,10 +294,15 @@ function pageMatcher(query: string, readable: (token: string) => boolean): (page
   // Java but not Java 17 or 21.
   const subjectWords = /\p{N}/u.test(query) ? new Set<string>() : subjectTokens(query);
   const subject = terms.filter((g) => g.some((t) => subjectWords.has(t)));
-  const phrase = normalise(query.trim().replace(/^"|"$/g, ''));
+  const snippetTerms = [...allTerms, ...short].flat();
   return (r) => {
     // Partial query echoes in snippets are common even on unrelated pages.
-    if (normalise(r.snippet ?? '').includes(phrase)) return true;
+    if (r.snippet) {
+      const snippet = normalise(r.snippet);
+      const words = new Set(snippet.split(SPLIT_RE));
+      for (const symbol of snippet.match(SYMBOL_RE) ?? []) words.add(symbol);
+      if (snippetTerms.every((tok) => tokenPresent(tok, snippet, words, false))) return true;
+    }
     // Hyphenated compounds in titles also match their joined form; URLs are
     // left alone (en-US is not a word).
     const title = normalise(r.title ?? '');

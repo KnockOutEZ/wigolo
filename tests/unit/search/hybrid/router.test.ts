@@ -195,6 +195,19 @@ describe('HybridSearchProvider', () => {
       });
     });
 
+    it.each([
+      { why: 'crust cannot vouch for rust', query: 'rust', snippet: 'Bake until the crust is golden brown' },
+      { why: 'a stopword variant cannot vouch for recipes', query: ['The Who discography', 'The Who'], snippet: 'Kitchen tips' },
+    ])('refuses baking pages because $why', async ({ query, snippet }) => {
+      const results = ['bread', 'pizza', 'bagels'].map((title, i) => ({
+        ...makeResult(title, `https://bakery.example/${i}`), snippet,
+      }));
+      const out = await search({ query }, { results });
+      expect(out).toMatchObject({
+        ok: true, data: { status: 'failed', reason: 'off_query', results: [] },
+      });
+    });
+
     it('keeps the top three when each fallback page answers a different caller variant', async () => {
       const query = ['cougar', 'puma', 'mountain lion'];
       const results = query.map((term, i) => makeResult(`${term} habitat`, `https://wildlife.example/${i}`, 1 - i / 10));

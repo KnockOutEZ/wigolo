@@ -411,7 +411,17 @@ describe('isOffQuerySet — a set matched on one query word is off-topic (#788)'
     expect(isOffQuerySet('rust tokio spawn_blocking vs spawn', set)).toBe(true);
   });
 
-  it('reads titles and URLs only: a query word in every snippet does not rescue the set', () => {
+  it('cannot judge a set when every variant consists of stopwords', () => {
+    expect(isOffQuerySet(['The Who', 'who is the'], JUNK)).toBe(false);
+  });
+
+  it('credits word forms in snippets only when all query terms are present', () => {
+    const pages = JUNK.map(page => ({ ...page, snippet: 'A guide to database migration.' }));
+    expect(isOffQuerySet('migrate database', pages)).toBe(false);
+    expect(isOffQuerySet('migrate database schema', pages)).toBe(true);
+  });
+
+  it('refuses a partial query echo in every snippet', () => {
     // Engines echo the query into snippets; the issue's reading counts what the page is titled.
     const set = [1, 2, 3].map((i) =>
       r('Error - Wikipedia', 'permission denied for schema public in postgres', `https://wiki.test/error/${i}`),

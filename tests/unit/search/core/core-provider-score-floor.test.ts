@@ -70,6 +70,22 @@ describe('core-provider relevance-score floor (final-ordering seam)', () => {
     }
   });
 
+  it.each([
+    { why: 'crust cannot vouch for rust', query: 'rust', snippet: 'Bake until the crust is golden brown' },
+    { why: 'a stopword variant cannot vouch for recipes', query: ['The Who discography', 'The Who'], snippet: 'Kitchen tips' },
+  ])('refuses baking pages because $why', async ({ query, snippet }) => {
+    const results = ['bread', 'pizza', 'bagels'].map((title, i) => ({
+      ...res(`https://bakery.example/${i}`, 1 - i / 10, title), snippet,
+    }));
+    runV1Search.mockResolvedValueOnce(dispatchOf(results)).mockResolvedValue(dispatchOf([]));
+    const out = await new CoreSearchProvider().search(
+      { query, max_results: 3, force_refresh: true }, { router: undefined } as never,
+    );
+    expect(out).toMatchObject({
+      ok: true, data: { status: 'failed', reason: 'off_query', results: [] },
+    });
+  });
+
   it('keeps the top three when each page answers a different caller variant', async () => {
     const query = ['cougar', 'puma', 'mountain lion'];
     runV1Search.mockImplementation(async ({ query: term }) => {
