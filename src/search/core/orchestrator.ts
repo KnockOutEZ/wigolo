@@ -196,6 +196,7 @@ function applyFreshnessWindow(
 
 export interface OrchestratorInput {
   query: string;
+  originalQuery?: string;
   category?: Vertical;
   fromDate?: string;
   toDate?: string;
@@ -475,7 +476,7 @@ export async function runV1Search(
   }
 
   const options: SearchEngineOptions = {
-    originalQuery: query,
+    originalQuery: input.originalQuery ?? query,
     offQueryRenewed,
     maxResults: input.maxResults ?? DEFAULT_MAX_RESULTS,
     timeoutMs: input.timeoutMs ?? DEFAULT_TIMEOUT_MS,

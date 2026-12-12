@@ -1012,7 +1012,7 @@ export interface RawSearchResult {
 }
 
 export interface SearchEngineOptions {
-  /** Caller text before the orchestrator adds search operators. */
+  /** Caller text before automatic rewrites and search operators. */
   originalQuery?: string;
   /** Shared by all dispatches of one search, including rewrites and fallbacks. */
   offQueryRenewed?: Set<string>;

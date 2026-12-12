@@ -50,9 +50,9 @@ const ON_TOPIC = bingPage([
   'Python asyncio docs',
 ]);
 
-function bing(searchBody: () => string) {
+function bing(searchBody: (url: string) => string) {
   const fake = makeFakeBackend((url) =>
-    url === HOME ? { status: 200, body: '', setCookie: 'MUID=warm' } : { status: 200, body: searchBody() },
+    url === HOME ? { status: 200, body: '', setCookie: 'MUID=warm' } : { status: 200, body: searchBody(url) },
   );
   _setTlsBackendForTests(fake.backend);
   return fake;
@@ -94,6 +94,32 @@ describe('a Bing session that served an off-topic set is renewed', () => {
     expect(pathsOn(fake, 1)).toEqual(['/', '/search']);
     // One warm-up visit, then the query, on the new session.
     expect(pathsOn(fake, 2)).toEqual(['/', '/search']);
+  });
+
+  it('rejects three decoys before script filtering can hide the third result from the topic check', async () => {
+    const fake = bing(() => bingPage(['Weather tomorrow', '巧克力蛋糕食谱', 'Cheap flights']));
+
+    const out = await runV1Search({ query: QUERY });
+
+    expect(out.results).toEqual([]);
+    expect(out.outcomes[0]).toMatchObject({ engine: 'bing', ok: false, offQuery: true, results: [] });
+    expect(fake.closed).toEqual([1]);
+  });
+
+  it('keeps a Chinese answer when an automatic rewrite removes the Chinese part of the query', async () => {
+    const title = 'TS2345 参数类型不兼容的原因和解决方法';
+    const fake = bing((url) => bingPage(new URL(url).searchParams.get('q') === '"TS2345"' ? [title] : []));
+
+    const out = await new CoreSearchProvider().search(
+      { query: 'error TS2345 如何解决', search_depth: 'fast', include_content: false, force_refresh: true },
+      { engines: [], router: {} as never },
+    );
+
+    expect(out.ok).toBe(true);
+    if (!out.ok) return;
+    expect(out.data.queries_executed).toContain('TS2345');
+    expect(out.data.results.map((r) => r.title)).toEqual([title]);
+    expect(fake.closed).toEqual([]);
   });
 
   it('a second off-topic set in the same search does not renew again', async () => {
@@ -228,12 +254,9 @@ describe('a Bing session that served an off-topic set is renewed', () => {
   });
 
   it('a set mostly in another script than an English query renews the session', async () => {
-    // WHY: a stuck session can serve unrelated Chinese and Russian pages. The
-    // script filter (#810) drops them inside the engine, leaving fewer than
-    // the 3 results the off-topic check needs, so that check never fires and
-    // the stuck session would be kept for every later query.
+    // The full set passes the topic check, so only script drops can trigger renewal.
     let body = bingPage([
-      '红烧肉的家常做法大全', '今日天气预报查询', 'Купить авиабилеты дёшево', '最新电视剧排行榜', 'Рецепт настоящего борща', 'Cheap flights',
+      'Python 异步编程入门教程', 'Python asyncio', 'asyncio 异步任务管理的使用方法', '最新电视剧排行榜', 'Рецепт настоящего борща',
     ]);
     const fake = bing(() => body);
 
