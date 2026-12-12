@@ -332,29 +332,33 @@ Each argument is a `report.json` file or a run folder. It takes a second and dow
 
 Some numbers are gates: if one of them gets worse by more than its tolerance, or is missing from one side, the command exits 1. A gated number that got worse by no more than its tolerance is marked `within tolerance` and does not change the exit code. Every other number is shown and marked but does not change the exit code. Timings are not gated.
 
-Each tolerance is the largest change seen between two runs of the published 0.3.5 made on 2026-12-02 on one machine: the set runs, `referee:size` and `referee:runtime` on the developer Mac, twice each, and two runs each of the `search-qa` and `off-topic` sets on the manual CI workflow (runs 46784159699 and 46784177050 for `search-qa`, 46784195246 and 46784215523 for `off-topic`). Install size also counts the committed 0.3.5 report, because the two 2026-12-02 installs were the same size to the byte. Tasks passed and failed move more on a large set than on a small one, so their tolerance is set per set; a set that was never rerun (`surface`) gets 0. When the two reports come from different sets, the smaller tolerance applies. The gate list in [`benchmarks/referee/gates.ts`](../benchmarks/referee/gates.ts) records each one with its source.
+On 2026-12-12 the manual Referee workflow ran twice per set on Ubuntu, macOS and Windows at the same main commit, `3de7b763`. Both rounds used the stricter off-topic check after ranking. The table uses the largest absolute change between rounds on the same OS.
 
-The tolerances were measured on two kinds of machine only: an Apple silicon Mac (macOS, arm64) and the GitHub-hosted CI runners (Ubuntu x64, macOS arm64, Windows x64). They apply to every machine.
+| Set | Round A | Round B | Ubuntu A → B | macOS A → B | Windows A → B |
+| --- | --- | --- | --- | --- | --- |
+| `search-qa` passed / found | 49032692084 | 49033736283 | 12 → 29 / 6 → 18 | 15 → 14 / 8 → 7 | 30 → 12 / 18 → 7 |
+| `off-topic` passed | 49032704107 | 49033747526 | 21 → 20 | 20 → 17 | 20 → 21 |
+
+**Search-qa is report-only.** On Windows, 18 fewer questions passed out of 100 as empty searches rose from 70 to 88. On Ubuntu, empty searches fell from 88 to 71 and `searchqa.found` tripled from 6 to 18. A gate that allowed those swings could hide a large loss. Compare still marks changes in `passed`, `failed` and `searchqa.found`. Check `noResults` and the engine warnings in the traces before attributing a change to the build. The counts alone cannot show whether only one engine answered and the check refused its results.
+
+Other sets retain their 2026-12-02 tolerances from two runs of 0.3.5 on the developer Mac. Install size also includes the committed 0.3.5 report. [The rules](../benchmarks/referee/gates.ts) apply on every machine. For different sets, the smaller applicable task tolerance wins. An unmeasured set such as `surface` gets 0.
 
 | Gate | Set | Tolerance | Source |
 | --- | --- | --- | --- |
-| `passed`, `failed` | `search-qa` (100 tasks) | 3 | CI Ubuntu passed 97 and 94. CI macOS 95 and 96, CI Windows 95 and 94, developer Mac 27 and 26. |
-| `passed`, `failed` | `off-topic` (30 tasks) | 1 | CI Ubuntu 27 and 27, CI macOS 27 and 27, CI Windows 27 and 26, developer Mac 13 and 14. |
+| `passed`, `failed` | `search-qa` (100 tasks) | report-only | Windows moved by 18 tasks on the same build. |
+| `passed`, `failed` | `off-topic` (30 tasks) | 3 | macOS passed 20 then 17. Ubuntu and Windows moved by one each. |
 | `passed`, `failed` | `fetch-docs-news` (25 tasks) | 1 | Developer Mac passed 23 and 22. |
 | `passed`, `failed` | `fetch-apps-shops` (25 tasks) | 1 | Developer Mac passed 19 and 20. |
 | `passed`, `failed` | `runtime` (4 tasks) | 0 | Developer Mac passed 4 and 4. |
 | `passed`, `failed` | `size` (4 tasks) | 0 | Developer Mac passed 4 and 4. |
 | `passed`, `failed` | every other set | 0 | Never rerun, so kept exact. |
 | `fetch.correct` | all sets | 1 | Developer Mac: `fetch-docs-news` 15 and 14, `fetch-apps-shops` 14 and 15. |
-| `searchqa.found` | all sets | 11 | CI Ubuntu found 14 and 3, with the same search engine answering nearly every question in both runs. CI macOS 8 and 5, CI Windows 3 and 5, developer Mac 0 and 0. |
 | `size.installBytes` | all sets | 2,972 bytes | Developer Mac: the committed 0.3.5 report 754,806,244 bytes, both 2026-12-02 installs 754,809,216 bytes. Two installs of 0.3.4 differed by 1,157 bytes. |
 | `fetch.wrongAsSuccess` | all sets | 0 | Kept exact: a wrong page returned as a success is never noise. It did not move between runs. |
-| `offtopic.offTopic` | all sets | 0 | Kept exact: an off-topic set returned as results is never noise. It was 0 in every run. |
+| `offtopic.offTopic` | all sets | 0 | Both rounds returned zero off-topic sets on all three systems. One extra off-topic set fails compare. |
 | `runtime.leftoverProcesses` | all sets | 0 | Kept exact: a process left running is a defect. It was 0 in every run. |
 
-**Limits.** A tolerance comes from two runs, not from many, so a change just outside it can still be noise, and a real change inside it is hidden. The committed 0.3.5 reports, recorded two days earlier, differ from the 2026-12-02 runs by more than the tolerance in places: CI Ubuntu `search-qa` passed 99 against 94 and found 15 against 3, CI Windows `off-topic` passed 29 against 26, and the developer Mac `runtime` passed 3 against 4 (its search step got no results). A compare against those reports can exit 1 with no change in wigolo, so read such a change before calling it a regression. The `searchqa.found` tolerance is wide: while search engines answer different machines differently, compare cannot tell a drop of up to 11 found questions from noise, so a compare that exits 0 does not show that found did not drop; read the `searchqa.found` delta. Two runs of the same build also differ in their timings, and compare marks those changes too. Read a change against the limits of that number before calling it a regression. It does not check that the two reports come from the same machine.
-
-**The tolerances predate the stricter off-topic check** and are not changed by it; re-measuring them is tracked in [#921](https://github.com/KnockOutEZ/wigolo/issues/921). For the committed baseline, two runs of one build on one machine differed by up to 6 search-qa tasks passed (CI macOS 93 and 87), 2 found questions and 3 off-topic tasks passed. Runs of a first version of the check earlier that day differed by up to 42 and 90 search-qa tasks passed, 28 and 57 found questions, and 12 off-topic tasks passed. That spread is wider than the tolerances above, so a compare of either set against the 2026-12-07 reports can exit 1, or exit 0, with no change in wigolo. Read `noResults` and the engine warnings in the traces before calling a change a regression.
+**Limits.** Two rounds per OS give one comparison each. A change outside the measured spread can still be noise, and a real regression can fall inside it. Compare does not check that the reports came from the same machine. Use the same runner type and inspect the deltas even when compare exits 0.
 
 ## Search time limits
 
