@@ -13,6 +13,7 @@ import {
   type Vertical,
 } from './intent-router.js';
 import {
+  healthyOutcome,
   runEnginesParallel,
   SEARCH_ENGINE_DEADLINE_MS,
   type EngineEntry,
@@ -96,6 +97,8 @@ const ENGINE_POOL_SOFT_DEADLINE_MS = 3_500;
 // perma-failing engine's straggler cost on every call while a healthy or
 // transiently-slow engine keeps the full pool deadline. Generic + data-driven.
 const ENGINE_POOL_CHRONIC_SOFT_DEADLINE_MS = 1_200;
+// A last-resort engine starts a browser, so it gets its own, longer wait.
+const LAST_RESORT_SOFT_DEADLINE_MS = 16_000;
 /** A wave that cannot wait this long for its engines is not started: their
  * requests would be cut off before they could answer. */
 export const MIN_WAVE_MS = 1_000;
@@ -223,6 +226,15 @@ export interface OrchestratorInput {
    * name matches an entry (case-insensitive) are dispatched. Wired from
    * SearchInput.search_engines via the MCP schema and CLI --search-engines. */
   engineFilter?: string[];
+  /** When true, the last-resort engines never run. Set by a caller that has
+   * its own fallback ready (hybrid mode with a ready sidecar). */
+  skipLastResort?: boolean;
+  /** Also check browser results against the caller’s query after an automatic rewrite. */
+  originalQuery?: string;
+  /** Wait for the other variants' direct engines before starting a browser. */
+  allowLastResort?: () => Promise<boolean>;
+  /** The provider needs the full browser set for verification after fusion. */
+  deferBrowserLimit?: boolean;
   /** Epoch ms by which every wave of this call must be done. Pass the same
    * value to each call of one search. Defaults to now +
    * {@link SEARCH_ENGINE_DEADLINE_MS}. */
@@ -238,6 +250,7 @@ export interface OrchestratorOutput {
   enginesUsed: string[];
   outcomes: EngineOutcome[];
   degraded: boolean;
+  warning?: string;
   /** Set when the engine pool degraded during this dispatch — e.g. a thin
    * vertical starved and was backfilled from the general pool. Carries the
    * merged engine count + the reasons that fired. Consumed by core-provider,
@@ -319,7 +332,7 @@ function dedupWithinEngine(results: RawSearchResult[]): RawSearchResult[] {
 }
 
 interface RunV1SearchOptions {
-  _isFallback?: boolean;
+  priorDirectOutcomes?: readonly EngineOutcome[];
 }
 
 function withoutOptIn(entries: EngineEntry[]): EngineEntry[] {
@@ -473,6 +486,14 @@ export async function runV1Search(
     }
   }
 
+  // Last-resort engines wait until the rest of the search has failed.
+  const priorDirect = opts.priorDirectOutcomes ?? [];
+  const onlyLastResort = priorDirect.length === 0 && named && entries.every(e => e.lastResort);
+  const lastResortEntries = input.skipLastResort
+    ? []
+    : entries.filter((e) => e.lastResort === true);
+  entries = entries.filter((e) => e.lastResort !== true);
+
   const options: SearchEngineOptions = {
     maxResults: input.maxResults ?? DEFAULT_MAX_RESULTS,
     timeoutMs: input.timeoutMs ?? DEFAULT_TIMEOUT_MS,
@@ -557,7 +578,7 @@ export async function runV1Search(
       : (engineAllowlist && engineAllowlist.length > 0
           ? applyEngineAllowlist(getGeneralEngines(), engineAllowlist)
           : withoutOptIn(getGeneralEngines()).filter((e) => !e.reserve)
-        ).filter((e) => !asked.has(e.engine.name.toLowerCase()));
+        ).filter((e) => e.lastResort !== true && !asked.has(e.engine.name.toLowerCase()));
   const starvationFloor = Math.min(requestedMax, STARVATION_FLOOR);
   const fill = (settled: readonly EngineOutcome[], poolLeftMs: number | undefined): EngineEntry[] => {
     // A request with less than this left would be cut off before it answered.
@@ -800,8 +821,46 @@ export async function runV1Search(
     };
   }
 
-  const maxResults = requestedMax;
-  let results = merged.slice(0, maxResults);
+  // Every direct engine refused: it failed, was resting or had its set dropped
+  // as off-topic. An engine that answered (even with nothing), only missed the
+  // soft deadline or was paced out is healthy, and the lane stays shut: pacing
+  // is shared by every search in a process, so a burst paces every engine out.
+  // The lane's set goes through the same off-topic check.
+  const allDirectRefused = (priorDirect.length > 0 || allOutcomes.length > 0)
+    && !priorDirect.some(healthyOutcome)
+    && !allOutcomes.some(healthyOutcome);
+  const usedLastResort = lastResortEntries.length > 0
+    && allDirectRefused
+    && (!input.allowLastResort || await input.allowLastResort());
+  if (usedLastResort) {
+    log.info('no engine gave a usable set, running the last-resort lane', {
+      vertical,
+      engines: lastResortEntries.map((e) => e.engine.name),
+    });
+    // Its own wait, not the call deadline: without the lane this search returns nothing.
+    const rendered = await runEnginesParallel(lastResortEntries, primaryDispatchQuery, options, {
+      softDeadlineMs: LAST_RESORT_SOFT_DEADLINE_MS,
+    });
+    const lane = guardOffQuery(query, rendered.map(o => ({
+      ...o,
+      results: applyDomainFilters(o.results, input.includeDomains, input.excludeDomains),
+    })));
+    allOutcomes.push(...(input.originalQuery ? guardOffQuery(input.originalQuery, lane) : lane));
+    dispatchedEntries.push(...lastResortEntries);
+    merged = scoreOutcomes(allOutcomes, dispatchedEntries);
+    merged = applyDomainFilters(merged, input.includeDomains, input.excludeDomains);
+    merged = applyFreshnessWindow(merged, effectiveFromDate, effectiveToDate);
+    if (exactPhrase) {
+      merged = merged.filter((r) => {
+        const key = canonKey(r.url);
+        if (urlExactMatchHit.has(key)) return true;
+        const hay = `${r.title} ${r.snippet}`.toLowerCase();
+        return hay.includes(exactPhrase);
+      });
+    }
+  }
+
+  let results = usedLastResort && input.deferBrowserLimit ? merged : merged.slice(0, requestedMax);
 
   // Pool COLLAPSE signal (distinct from a benign start of the general pool):
   // the primary wave left fewer than half the dispatched engines healthy — the
@@ -810,8 +869,9 @@ export async function runV1Search(
   // downstream zero-lexical junk-floor gates; a thin-vertical starvation
   // re-dispatch (which recovered genuine recall) must NOT. Surfaced as a
   // dedicated reason so the core-provider floor can gate on it precisely.
-  const poolCollapsed =
-    primaryCounted > 0 && primaryHealthy < poolHealthFloor(primaryCounted);
+  // The fallback may have no direct engines of its own.
+  const poolCollapsed = allDirectRefused ||
+    (primaryCounted > 0 && primaryHealthy < poolHealthFloor(primaryCounted));
   if (poolCollapsed) {
     const reasons = poolDegraded?.reasons ?? [];
     poolDegraded = {
@@ -848,6 +908,14 @@ export async function runV1Search(
       total: poolDegraded?.total ?? primaryCounted,
       degraded: true,
       reasons: reasons.includes('thin_pool') ? reasons : [...reasons, 'thin_pool'],
+    };
+  }
+  if (usedLastResort) {
+    poolDegraded = {
+      healthy: allOutcomes.filter((o) => o.ok && o.results.length > 0).length,
+      total: poolCount(allOutcomes),
+      degraded: true,
+      reasons: [...(poolDegraded?.reasons ?? []), 'last_resort'],
     };
   }
   if (results.length > 0) {
@@ -907,7 +975,7 @@ export async function runV1Search(
   // search would be confused to receive HTML-page results, so a degraded
   // image vertical surfaces empty + engine_warnings rather than silently
   // morphing into a general search.
-  if (degraded && vertical !== 'general' && vertical !== 'images' && !opts._isFallback) {
+  if (degraded && vertical !== 'general' && vertical !== 'images' && !opts.priorDirectOutcomes) {
     // Keep a RECOGNIZED engineFilter restricted across the fallback. If the
     // filter matched configured engines in this vertical but none of them
     // exist in the general roster, recursing would re-enter the allowlist
@@ -926,7 +994,16 @@ export async function runV1Search(
     }
     if (!skipFallback) {
       log.info('vertical degraded, falling back to general', { from: vertical });
-      const fb = await runV1Search({ ...input, category: 'general', deadlineAt, offQueryRenewed }, { _isFallback: true });
+      // The same search: a vertical engine that was healthy keeps the lane shut there.
+      const fb = await runV1Search(
+        {
+          ...input,
+          category: 'general',
+          deadlineAt,
+          offQueryRenewed,
+        },
+        { priorDirectOutcomes: allOutcomes },
+      );
       // Keep every engine this vertical dispatched (failures, skips, off-query
       // drops and empty answers) so the response reports what really ran; the
       // reason follows the combined result.
@@ -952,6 +1029,7 @@ export async function runV1Search(
     enginesUsed,
     outcomes: allOutcomes,
     degraded,
+    ...(onlyLastResort ? { warning: 'Select at least one direct engine. Browser search runs only after all direct engines refuse.' } : {}),
     ...(poolDegraded ? { pool_degraded: poolDegraded } : {}),
   };
 }

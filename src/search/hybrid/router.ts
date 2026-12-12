@@ -45,7 +45,12 @@ export class HybridSearchProvider implements SearchProvider {
     input: SearchInput,
     ctx: SearchContext,
   ): Promise<StageResult<SearchOutput>> {
-    const coreResult = await this.core.search(input, ctx);
+    // A ready sidecar is this mode's fallback, so core does not wait on the
+    // browser lane first. Without one, core keeps the lane.
+    const coreResult = await this.core.search(
+      input,
+      this.searxngAvailable ? { ...ctx, skipLastResort: true } : ctx,
+    );
     if (!coreResult.ok) {
       log.warn('core search failed; not running fallback', {
         error: coreResult.error,

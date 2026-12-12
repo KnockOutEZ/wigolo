@@ -7,6 +7,7 @@ import { join, resolve } from 'node:path';
 import {
   launchInstalledChrome,
   locateInstalledChrome,
+  locateInstalledEdge,
   type InstalledChrome,
   type LauncherDeps,
 } from '../../../src/fetch/installed-chrome.js';
@@ -176,6 +177,10 @@ describe('launchInstalledChrome: isolation from the user\'s own Chrome', () => {
     ['--no-default-browser-check'],
     ['--disable-component-update'],
     ['--Disable-Component-Update=0'],
+    // Pages would load with the renderer sandbox off. Where a browser cannot
+    // start with it on, it does not start.
+    ['--no-sandbox'],
+    ['--disable-setuid-sandbox'],
     ['https://example.com/'],
     ['-user-data-dir=/tmp/x'],
     // A bare `--` ends the switch list, so every safety switch after it would be read as a URL.
@@ -371,6 +376,13 @@ describe('launchInstalledChrome: teardown', () => {
     expect(readdirSync(tmpRoot)).toEqual([]);
   });
 
+  // The caller needs to know which installed browser failed before fallback.
+  it('names Edge when it exits during start', async () => {
+    process.env.FAKE_CHROME_MODE = 'exit';
+    const res = await launchInstalledChrome({ browserName: 'Edge' }, deps());
+    expect(res.ok ? '' : res.detail).toContain('Edge exited during start');
+  });
+
   it('a Chrome that never opens its debugging port is killed after the timeout', async () => {
     process.env.FAKE_CHROME_MODE = 'hang';
     const t0 = Date.now();
@@ -553,5 +565,43 @@ describe('locateInstalledChrome', () => {
     });
     expect(found).toBeNull();
     expect(performance.now() - t0).toBeLessThan(50);
+  });
+});
+
+// The search lane prefers Edge: from datacenter addresses Bing answers it and
+// refuses Chrome. Found the same way as Chrome, by its own app ID on macOS.
+describe('locateInstalledEdge', () => {
+  function edgeApp(dir: string, name: string, id: string): string {
+    const root = join(dir, name);
+    mkdirSync(join(root, 'Contents', 'MacOS'), { recursive: true });
+    writeFileSync(
+      join(root, 'Contents', 'Info.plist'),
+      `<plist><dict><key>CFBundleExecutable</key><string>Microsoft Edge</string><key>CFBundleIdentifier</key><string>${id}</string></dict></plist>`,
+    );
+    const bin = join(root, 'Contents', 'MacOS', 'Microsoft Edge');
+    writeFileSync(bin, '');
+    return bin;
+  }
+
+  it('finds Edge at a fixed install path', async () => {
+    const fixed = join(work, 'msedge');
+    writeFileSync(fixed, '');
+    expect(await locateInstalledEdge({ fixedPaths: [join(work, 'nope'), fixed], appDirs: [] })).toBe(fixed);
+  });
+
+  it('finds Edge by its app ID, and does not take Chrome for it', async () => {
+    const apps = join(work, 'Applications');
+    mkdirSync(apps);
+    edgeApp(apps, 'A Chrome.app', 'com.google.Chrome');
+    const bin = edgeApp(apps, 'Work Edge.app', 'com.microsoft.edgemac');
+    expect(await locateInstalledEdge({ fixedPaths: [], appDirs: [apps] })).toBe(bin);
+    expect(await locateInstalledChrome({ fixedPaths: [], appDirs: [apps] })).toBe(join(apps, 'A Chrome.app', 'Contents', 'MacOS', 'Microsoft Edge'));
+  });
+
+  it('ignores Edge preview channels, which were not measured', async () => {
+    const apps = join(work, 'Applications');
+    mkdirSync(apps);
+    edgeApp(apps, 'Microsoft Edge Beta.app', 'com.microsoft.edgemac.Beta');
+    expect(await locateInstalledEdge({ fixedPaths: [], appDirs: [apps] })).toBeNull();
   });
 });

@@ -1,0 +1,466 @@
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import type { RawSearchResult, SearchEngine, SearchOutput, StageResult } from '../../../../src/types.js';
+import type { SearchContext } from '../../../../src/providers/search-provider.js';
+import {
+  BreakerOpenError,
+  ThrottledError,
+  wrapWithRetryAndBreaker,
+  type EngineEntry,
+} from '../../../../src/search/core/engine-base.js';
+
+const roster: { general: EngineEntry[]; code: EngineEntry[] } = { general: [], code: [] };
+
+vi.mock('../../../../src/search/core/verticals/general.js', () => ({
+  getGeneralEngines: () => roster.general,
+  _resetGeneralEnginesForTest: () => {},
+}));
+vi.mock('../../../../src/search/core/verticals/code.js', () => ({
+  getCodeEngines: () => roster.code,
+  _resetCodeEnginesForTest: () => {},
+}));
+
+const { runV1Search } = await import('../../../../src/search/core/orchestrator.js');
+const { CoreSearchProvider } = await import('../../../../src/search/core/core-provider.js');
+const { HybridSearchProvider } = await import('../../../../src/search/hybrid/router.js');
+
+const QUERY = 'rust borrow checker lifetimes';
+
+function onTopic(engine: string): RawSearchResult[] {
+  return [1, 2, 3, 4].map((i) => ({
+    title: `Rust borrow checker lifetimes guide ${i}`,
+    url: `https://${engine}.example/rust-${i}`,
+    snippet: 'How the Rust borrow checker reasons about lifetimes.',
+    relevance_score: 1,
+    engine,
+  }));
+}
+
+function offTopic(engine: string): RawSearchResult[] {
+  return ['Best Buy deals', 'Weather today', 'Celebrity news', 'Cheap flights'].map((t, i) => ({
+    title: t,
+    url: `https://${engine}.example/other-${i}`,
+    snippet: `${t} and more.`,
+    relevance_score: 1,
+    engine,
+  }));
+}
+
+type Behaviour = 'ok' | 'fail' | 'rest' | 'off' | 'empty' | 'slow' | 'paced';
+
+// Past the pool's 3.5 s soft deadline, well inside the engine's own timeout.
+const SLOW_MS = 4_500;
+
+function engine(name: string, behaviour: Behaviour): { entry: EngineEntry; spy: ReturnType<typeof vi.fn> } {
+  const spy = vi.fn(async (): Promise<RawSearchResult[]> => {
+    if (behaviour === 'fail') throw new Error(`${name} returned 403`);
+    if (behaviour === 'rest') throw new BreakerOpenError(name, 60_000, 'challenge');
+    if (behaviour === 'paced') throw new ThrottledError(name, 2_000);
+    if (behaviour === 'off') return offTopic(name);
+    if (behaviour === 'empty') return [];
+    if (behaviour === 'slow') {
+      await new Promise((r) => setTimeout(r, SLOW_MS));
+    }
+    return onTopic(name);
+  });
+  const e: SearchEngine = { name, search: spy };
+  return { entry: { engine: e, weight: 1, quality: 'medium' }, spy };
+}
+
+function lane(behaviour: Behaviour = 'ok'): { entry: EngineEntry; spy: ReturnType<typeof vi.fn> } {
+  const l = engine('bing_browser', behaviour);
+  return { entry: { ...l.entry, lastResort: true }, spy: l.spy };
+}
+
+beforeEach(() => {
+  roster.general = [];
+  roster.code = [];
+});
+
+describe('last-resort lane', () => {
+  it('runs when every direct engine failed, and its results are returned', async () => {
+    const l = lane();
+    roster.general = [engine('bing', 'fail').entry, engine('duckduckgo', 'fail').entry, l.entry];
+    const out = await runV1Search({ query: QUERY, category: 'general' });
+    expect(l.spy).toHaveBeenCalledTimes(1);
+    expect(out.results.length).toBeGreaterThan(0);
+    expect(out.results.every((r) => r.url.startsWith('https://bing_browser.example/'))).toBe(true);
+    expect(out.enginesUsed).toEqual(['bing_browser']);
+    expect(out.degraded).toBe(false);
+    // The response says the last-resort lane was used.
+    expect(out.pool_degraded?.reasons).toContain('last_resort');
+    expect(out.outcomes.map((o) => o.engine)).toEqual(['bing', 'duckduckgo', 'bing_browser']);
+  });
+
+  function useDirectBing(results: RawSearchResult[]) {
+    const bing = engine('bing', 'ok');
+    bing.spy.mockResolvedValue(results.map(r => ({ ...r, engine: 'bing' })));
+    roster.general = [bing.entry, engine('duckduckgo', 'fail').entry, engine('brave', 'fail').entry];
+  }
+
+  it('preserves direct Bing scores when the pool has collapsed', async () => {
+    const l = lane();
+    roster.general = [engine('bing', 'fail').entry, engine('duckduckgo', 'fail').entry, l.entry];
+    const out = await runV1Search({ query: QUERY, category: 'general' });
+    expect(out.pool_degraded?.reasons).toContain('pool_collapsed');
+    expect(out.results).toHaveLength(4);
+    useDirectBing(onTopic('bing_browser'));
+    const direct = await runV1Search({ query: QUERY, category: 'general' });
+    expect(direct.pool_degraded?.reasons).toContain('pool_collapsed');
+    expect(out.results.map(r => [r.title, r.relevance_score])).toEqual(
+      direct.results.map(r => [r.title, r.relevance_score]),
+    );
+  });
+
+  it('runs when every direct engine is resting', async () => {
+    const l = lane();
+    roster.general = [engine('bing', 'rest').entry, engine('duckduckgo', 'rest').entry, l.entry];
+    const out = await runV1Search({ query: QUERY, category: 'general' });
+    expect(l.spy).toHaveBeenCalledTimes(1);
+    expect(out.enginesUsed).toEqual(['bing_browser']);
+  });
+
+  it('runs when the direct sets were dropped as off-topic or failed', async () => {
+    const l = lane();
+    roster.general = [engine('bing', 'off').entry, engine('duckduckgo', 'fail').entry, l.entry];
+    const out = await runV1Search({ query: QUERY, category: 'general' });
+    expect(l.spy).toHaveBeenCalledTimes(1);
+    expect(out.enginesUsed).toEqual(['bing_browser']);
+  });
+
+  // The lane is a last resort: never asked while a direct engine answers.
+  // An answer with no results is still an answer: Wikipedia returns nothing
+  // for most long-tail queries, and a typo or a narrow search must not start
+  // a browser.
+  it.each<[Behaviour, Behaviour]>([
+    ['ok', 'fail'],
+    ['fail', 'ok'],
+    ['ok', 'rest'],
+    ['ok', 'off'],
+    ['empty', 'fail'],
+    ['empty', 'rest'],
+    ['off', 'empty'],
+    ['empty', 'empty'],
+  ])('never runs while a direct engine is healthy (%s, %s)', async (a, b) => {
+    const l = lane();
+    roster.general = [engine('bing', a).entry, engine('duckduckgo', b).entry, l.entry];
+    const out = await runV1Search({ query: QUERY, category: 'general' });
+    expect(l.spy).not.toHaveBeenCalled();
+    expect(out.outcomes.some((o) => o.engine === 'bing_browser')).toBe(false);
+    expect(out.pool_degraded?.reasons ?? []).not.toContain('last_resort');
+  });
+
+  // An engine still in flight at the soft deadline is slow, not refusing.
+  it('never runs when a direct engine only missed the soft deadline', async () => {
+    const l = lane();
+    roster.general = [engine('bing', 'slow').entry, engine('duckduckgo', 'fail').entry, l.entry];
+    const out = await runV1Search({ query: QUERY, category: 'general' });
+    expect(out.outcomes.find((o) => o.engine === 'bing')?.timedOut).toBe(true);
+    expect(l.spy).not.toHaveBeenCalled();
+    expect(out.pool_degraded?.reasons ?? []).not.toContain('last_resort');
+  }, 15_000);
+
+  // Pacing is shared by every search in a process, so a burst of searches
+  // paces every engine out together. A paced engine is healthy, only busy:
+  // starting a browser then would only add a slow search to the burst.
+  it.each<[Behaviour, Behaviour]>([
+    ['paced', 'paced'],
+    ['paced', 'fail'],
+    ['rest', 'paced'],
+    ['paced', 'off'],
+  ])('never runs when a direct engine was only paced out (%s, %s)', async (a, b) => {
+    const l = lane();
+    roster.general = [engine('bing', a).entry, engine('duckduckgo', b).entry, l.entry];
+    const out = await runV1Search({ query: QUERY, category: 'general' });
+    expect(out.outcomes.some((o) => o.paced === true)).toBe(true);
+    expect(l.spy).not.toHaveBeenCalled();
+    expect(out.pool_degraded?.reasons ?? []).not.toContain('last_resort');
+  });
+
+  it('never runs in a burst of searches that paces out every healthy engine', async () => {
+    const l = lane();
+    const healthy = ['burst-a', 'burst-b', 'burst-c'].map((name) => {
+      const e = engine(name, 'ok');
+      return { ...e.entry, engine: wrapWithRetryAndBreaker(e.entry.engine, { minIntervalMs: 1_000, retryAttempts: 1 }) };
+    });
+    roster.general = [...healthy, l.entry];
+    const outs = await Promise.all(
+      Array.from({ length: 12 }, () => runV1Search({ query: QUERY, category: 'general' })),
+    );
+    // The burst really paced every engine out of some searches.
+    const direct = (o: (typeof outs)[number]) => o.outcomes.filter((x) => x.engine !== 'bing_browser');
+    expect(outs.some((o) => direct(o).length === 3 && direct(o).every((x) => x.paced === true))).toBe(true);
+    expect(l.spy).not.toHaveBeenCalled();
+    expect(outs.some((o) => o.pool_degraded?.reasons.includes('last_resort'))).toBe(false);
+  }, 15_000);
+
+  // A refusal for one variant must not make the caller wait for a browser
+  // while the original query is still getting relevant direct answers.
+  const rustError = 'rust error[E0502] cannot borrow';
+  it.each([
+    ['automatic rewrite', rustError],
+    ['query array', ['E0502', rustError]],
+  ] as const)('keeps the browser closed across the whole search (%s)', async (_case, query) => {
+    const l = lane();
+    const asked = new Set<string>();
+    roster.general = ['bing', 'duckduckgo', 'wikipedia'].map(name => ({
+      quality: 'medium',
+      engine: { name, search: async (q: string) => {
+        asked.add(q);
+        if (!q.includes('cannot borrow')) throw new Error('403');
+        await new Promise(resolve => setTimeout(resolve, 40));
+        return [{ title: 'Rust error E0502: cannot borrow', snippet: 'Rust borrowing rules',
+          url: 'https://doc.rust-lang.org/error_codes/E0502.html', relevance_score: 1, engine: name }];
+      } },
+    }));
+    roster.general.push(l.entry);
+    const out = await new CoreSearchProvider().search({
+      query: typeof query === 'string' ? query : [...query], category: 'general',
+      include_content: false, force_refresh: true,
+    }, {} as SearchContext);
+    expect(asked.size).toBe(2);
+    expect(out.ok && out.data.results.map(r => r.url)).toContain('https://doc.rust-lang.org/error_codes/E0502.html');
+    expect(l.spy).not.toHaveBeenCalled();
+  });
+
+  it('prevents the automatic E0502 rewrite from restoring lighting catalogs rejected for Rust', async () => {
+    const search = vi.fn(async () => [1, 2, 3].map(i => ({
+      title: `E0502 lighting catalog ${i}`, snippet: 'Lighting fixtures',
+      url: `https://lights.example/E0502/${i}`, engine: 'bing_browser', relevance_score: 1,
+    })));
+    roster.general = [engine('bing', 'fail').entry,
+      { engine: { name: 'bing_browser', search }, quality: 'medium', lastResort: true }];
+    const out = await new CoreSearchProvider().search({
+      query: rustError, category: 'general', include_content: false, force_refresh: true,
+    }, {} as SearchContext);
+    expect(search).toHaveBeenCalledTimes(2);
+    expect(out.ok && out.data.results).toEqual([]);
+    expect(out.ok && out.data.engine_pool?.reasons).toContain('off_query');
+  });
+
+  it.each(['success', 'timeout'])('counts the code refusal even when the browser is alone in the fallback (%s)', async outcome => {
+    const query = 'java CompletableFuture thenCompose vs thenApply';
+    const direct = engine('stackoverflow', 'fail');
+    const browser = lane();
+    const results = onTopic('bing_browser').map((result, i) => ({
+      ...result, title: `${query} example ${i}`, snippet: query,
+    }));
+    if (outcome === 'timeout') browser.spy.mockRejectedValue(new Error('Browser timed out'));
+    else browser.spy.mockResolvedValue(results);
+    roster.code = [direct.entry];
+    roster.general = [engine('bing', 'fail').entry, browser.entry];
+    const out = await new CoreSearchProvider().search({
+      query, category: 'code', search_engines: ['stackoverflow', 'bing_browser'],
+      include_content: false, force_refresh: true,
+    }, {} as SearchContext);
+    expect(direct.spy).toHaveBeenCalled();
+    expect(browser.spy).toHaveBeenCalledTimes(1);
+    if (outcome === 'timeout') {
+      expect(out.ok && out.data.results).toEqual([]);
+      expect(out.ok && (out.data.warning ?? '')).not.toMatch(/direct engine/i);
+      return;
+    }
+    useDirectBing(results);
+    const control = await new CoreSearchProvider().search({
+      query, category: 'general', include_content: false, force_refresh: true,
+    }, {} as SearchContext);
+    const urls = control.ok && control.data.results.map(r => r.url);
+    expect(urls).toEqual([results[0].url]);
+    expect(out.ok && out.data.results).toEqual([]);
+    expect(out.ok && out.data.reason).toBe('off_query');
+  });
+
+  it('requires a direct refusal even when the caller selects only the browser', async () => {
+    const direct = engine('bing', 'fail');
+    const browser = lane();
+    roster.general = [direct.entry, browser.entry];
+    const out = await new CoreSearchProvider().search({
+      query: QUERY, category: 'general', search_engines: ['bing_browser'],
+      include_content: false, force_refresh: true,
+    }, {} as SearchContext);
+    expect(direct.spy).not.toHaveBeenCalled();
+    expect(browser.spy).not.toHaveBeenCalled();
+    expect(out.ok && out.data.warning).toMatch(/direct engine/i);
+  });
+
+  // Hybrid mode with a ready sidecar has its own fallback.
+  it('does not run when the caller asked to skip it', async () => {
+    const l = lane();
+    roster.general = [engine('bing', 'fail').entry, engine('duckduckgo', 'fail').entry, l.entry];
+    const out = await runV1Search({ query: QUERY, category: 'general', skipLastResort: true });
+    expect(l.spy).not.toHaveBeenCalled();
+    expect(out.results).toEqual([]);
+  });
+
+  // The same off-topic check as every engine: a decoy set from the lane is
+  // dropped, not returned.
+  it('drops an off-topic set from the lane', async () => {
+    const l = lane('off');
+    roster.general = [engine('bing', 'fail').entry, l.entry];
+    const out = await runV1Search({ query: QUERY, category: 'general' });
+    expect(l.spy).toHaveBeenCalledTimes(1);
+    expect(out.results).toEqual([]);
+    expect(out.outcomes.find((o) => o.engine === 'bing_browser')?.offQuery).toBe(true);
+  });
+
+  it('reports the lane failure when it cannot run either', async () => {
+    const failing = engine('bing_browser', 'fail');
+    roster.general = [engine('bing', 'fail').entry, { ...failing.entry, lastResort: true }];
+    const out = await runV1Search({ query: QUERY, category: 'general' });
+    const o = out.outcomes.find((x) => x.engine === 'bing_browser');
+    expect(o?.ok).toBe(false);
+    expect(o?.error).toContain('403');
+    expect(out.degraded).toBe(true);
+  });
+
+  // A caller who picked engines gets only those.
+  it('does not run when the caller named other engines', async () => {
+    const l = lane();
+    roster.general = [engine('bing', 'fail').entry, engine('duckduckgo', 'fail').entry, l.entry];
+    await runV1Search({ query: QUERY, category: 'general', engineFilter: ['duckduckgo'] });
+    expect(l.spy).not.toHaveBeenCalled();
+  });
+
+  // A thin vertical that found a little is topped up from the general pool;
+  // that top-up is not a last resort and must not start a browser.
+  it('is not part of a starved vertical\'s top-up from the general pool', async () => {
+    const l = lane();
+    const one = engine('github-code', 'ok');
+    roster.code = [{ ...one.entry, engine: { name: 'github-code', search: async () => (await one.entry.engine.search('', {})).slice(0, 1) } }];
+    const bing = engine('bing', 'ok');
+    roster.general = [bing.entry, l.entry];
+    await runV1Search({ query: QUERY, category: 'code' });
+    expect(bing.spy).toHaveBeenCalled();
+    expect(l.spy).not.toHaveBeenCalled();
+  });
+
+  it('is not part of the first wave', async () => {
+    const l = lane();
+    const bing = engine('bing', 'ok');
+    roster.general = [bing.entry, l.entry];
+    await runV1Search({ query: QUERY, category: 'general' });
+    expect(bing.spy).toHaveBeenCalledTimes(1);
+    expect(l.spy).not.toHaveBeenCalled();
+  });
+
+  // A vertical that comes back empty falls back to the general pool, and the
+  // lane runs there.
+  it('runs on the general fallback of a vertical that found nothing', async () => {
+    const l = lane();
+    roster.code = [engine('github-code', 'fail').entry];
+    roster.general = [engine('bing', 'fail').entry, l.entry];
+    const out = await runV1Search({ query: QUERY, category: 'code' });
+    expect(l.spy).toHaveBeenCalledTimes(1);
+    expect(out.enginesUsed).toEqual(['bing_browser']);
+  });
+
+  // The general fallback is part of the same search: a vertical engine that
+  // answered, was slow or was paced out is healthy and keeps the lane shut
+  // there too.
+  it.each<Behaviour>(['empty', 'paced', 'slow'])(
+    'never runs on the general fallback after a vertical engine was healthy (%s)',
+    async (codeBehaviour) => {
+      const l = lane();
+      roster.code = [engine('github-code', codeBehaviour).entry];
+      roster.general = [engine('bing', 'fail').entry, engine('duckduckgo', 'rest').entry, l.entry];
+      const out = await runV1Search({ query: QUERY, category: 'code' });
+      expect(out.outcomes.some((o) => o.engine === 'bing')).toBe(true);
+      expect(l.spy).not.toHaveBeenCalled();
+      expect(out.pool_degraded?.reasons ?? []).not.toContain('last_resort');
+    },
+    15_000,
+  );
+
+  // The lane starts a browser, which can take longer than the 7 s every
+  // direct engine shares. Without the lane the search returns nothing, so the
+  // lane keeps its own 16 s wait instead of the search deadline.
+  it('keeps its own wait past the whole-search deadline', async () => {
+    const spy = vi.fn(async (): Promise<RawSearchResult[]> => {
+      await new Promise((r) => setTimeout(r, 8_500));
+      return onTopic('bing_browser');
+    });
+    roster.general = [
+      engine('bing', 'fail').entry,
+      engine('duckduckgo', 'fail').entry,
+      { engine: { name: 'bing_browser', search: spy }, weight: 1, quality: 'medium', lastResort: true },
+    ];
+    const started = Date.now();
+    const out = await runV1Search({ query: QUERY, category: 'general', deadlineAt: started + 7_000 });
+    expect(Date.now() - started).toBeGreaterThan(7_000);
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(out.enginesUsed).toEqual(['bing_browser']);
+    expect(out.results).toHaveLength(4);
+  }, 20_000);
+
+  // search_depth "fast" promises engines only, in about a second. The lane
+  // starts a browser and can take 16 s, so a fast search never opens it.
+  describe('by search depth', () => {
+    const ctx = { engines: [], router: {} } as unknown as SearchContext;
+
+    it('never runs on a fast search, even when every direct engine refused', async () => {
+      const l = lane();
+      roster.general = [engine('bing', 'fail').entry, engine('duckduckgo', 'rest').entry, l.entry];
+      const out = await new CoreSearchProvider().search(
+        { query: QUERY, include_content: false, search_depth: 'fast' },
+        ctx,
+      );
+      expect(l.spy).not.toHaveBeenCalled();
+      expect(out.ok && out.data.engines_used).toEqual([]);
+    });
+
+    it('still runs on a balanced search when every direct engine refused', async () => {
+      const l = lane();
+      roster.general = [engine('bing', 'fail').entry, engine('duckduckgo', 'rest').entry, l.entry];
+      const out = await new CoreSearchProvider().search(
+        { query: QUERY, include_content: false, search_depth: 'balanced' },
+        ctx,
+      );
+      expect(l.spy).toHaveBeenCalledTimes(1);
+      expect(out.ok && out.data.engines_used).toEqual(['bing_browser']);
+    });
+  });
+
+  // Hybrid mode asks its sidecar when core comes back empty. With the sidecar
+  // ready, core must not first spend up to 16 s on the browser lane.
+  describe('in hybrid mode', () => {
+    const ctx = { engines: [], router: {} } as unknown as SearchContext;
+
+    function sidecar() {
+      const search = vi.fn(async (): Promise<StageResult<SearchOutput>> => ({
+        ok: true,
+        data: {
+          results: [{ title: 'Rust lifetimes', url: 'https://sidecar.example/rust', snippet: '', relevance_score: 0.9 }],
+          query: QUERY,
+          engines_used: ['sidecar'],
+          total_time_ms: 1,
+        },
+      }));
+      return { name: 'searxng' as const, search };
+    }
+
+    it('skips the lane and asks the ready sidecar', async () => {
+      const l = lane();
+      roster.general = [engine('bing', 'fail').entry, engine('duckduckgo', 'fail').entry, l.entry];
+      const sx = sidecar();
+      const out = await new HybridSearchProvider(new CoreSearchProvider(), sx, true).search(
+        { query: QUERY, include_content: false },
+        ctx,
+      );
+      expect(l.spy).not.toHaveBeenCalled();
+      expect(sx.search).toHaveBeenCalledTimes(1);
+      expect(out.ok && out.data.results.map((r) => r.url)).toEqual(['https://sidecar.example/rust']);
+    });
+
+    it('keeps the lane when the sidecar is not available', async () => {
+      const l = lane();
+      roster.general = [engine('bing', 'fail').entry, engine('duckduckgo', 'fail').entry, l.entry];
+      const sx = sidecar();
+      const out = await new HybridSearchProvider(new CoreSearchProvider(), sx, false).search(
+        { query: QUERY, include_content: false },
+        ctx,
+      );
+      expect(l.spy).toHaveBeenCalledTimes(1);
+      expect(sx.search).not.toHaveBeenCalled();
+      expect(out.ok && out.data.engines_used).toEqual(['bing_browser']);
+    });
+  });
+});

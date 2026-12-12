@@ -1,4 +1,4 @@
-import { beforeEach, afterEach } from 'vitest';
+import { beforeEach, afterEach, vi } from 'vitest';
 import { mkdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -63,6 +63,20 @@ if (!process.env.WIGOLO_SEARCH) {
 if (!process.env.WIGOLO_STEALTH_DRIVER) {
   process.env.WIGOLO_STEALTH_DRIVER = 'playwright';
 }
+
+// The last-resort search lane starts the browser installed on the machine.
+// Tests that run the real engine roster with every engine failing would reach
+// it, and on a CI runner (Edge and Chrome installed) search Bing for real.
+// The suite sees a machine with no browser unless a test passes its own
+// browser lookups, as the lane's own tests do.
+vi.mock('../src/search/engines/bing-browser.js', async (importOriginal) => {
+  const real = await importOriginal<typeof import('../src/search/engines/bing-browser.js')>();
+  return {
+    ...real,
+    createBrowserLane: (deps: Parameters<typeof real.createBrowserLane>[0] = {}) =>
+      real.createBrowserLane({ locateEdge: async () => null, locateChrome: async () => null, ...deps }),
+  };
+});
 
 // Isolate CI-detection env vars from the host. Production code in
 // `src/cli/config.ts` and `src/cli/tui/theme/motion-guard.ts` (correctly)
