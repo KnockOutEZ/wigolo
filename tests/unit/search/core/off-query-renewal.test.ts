@@ -229,13 +229,59 @@ describe('a Bing session that served an off-topic set is renewed', () => {
     expect(out.ok && out.data.results.map((r) => r.title)).toEqual([shared]);
   });
 
-  function datedBing() {
-    const titles = [...guides, 'Chocolate birthday cake recipe'];
+  function datedBing(rows = guides) {
+    const titles = [...rows, 'Chocolate birthday cake recipe'];
     return bing(() => {
       let i = 0;
       return bingPage(titles).replace(/<p>/g, () => '<p>' + (i++ < 2 ? 'Dec 1, 2026' : 'Jan 1, 2019') + ' · ');
     });
   }
+
+  async function readGuides(rows: string[]) {
+    datedBing(rows);
+    const { fetchContentForResults } = await import('../../../../src/search/content-fetch.js');
+    vi.mocked(fetchContentForResults).mockImplementationOnce(async items => {
+      for (const item of items) {
+        item.markdown_content = 'SQLAlchemy session management uses a transaction to commit changes to the database.';
+      }
+    });
+    const out = await new CoreSearchProvider().search(
+      { query: 'sqlalchemy session', from_date: '2026-11-12', search_engines: ['bing'],
+        search_depth: 'balanced', read: 2, citation_format: 'anthropic_tags', force_refresh: true },
+      { engines: [new BingEngine()], router: {} as never },
+    );
+    if (!out.ok) throw new Error(out.error);
+    return out.data;
+  }
+
+  it('reports failure when the last visible row disappears because a fallback failure is absent from core telemetry', async () => {
+    const { markDispatch, finishSearch } = await import('../../../../src/search/bing-script.js');
+    const row = markDispatch({ engine: 'bing', title: shared, snippet: '', url: page, relevance_score: 1 }, true);
+    const out = finishSearch('port 3000', { ok: true, data: {
+      query: 'port 3000', results: [row], status: 'partial', reason: 'some_engines_failed',
+      total_time_ms: 1, engines_used: ['bing'],
+    } });
+    expect(out.ok && out.data).toMatchObject({ results: [], status: 'failed', reason: 'some_engines_failed' });
+  });
+
+  it('reports an empty search because neither dated guide is visible to the reader', async () => {
+    const data = await readGuides(guides);
+    expect(data).toMatchObject({ results: [], status: 'empty', reason: 'no_results' });
+    expect(data.evidence).toBeUndefined();
+    expect(data.citations).toBeUndefined();
+    expect(data.citations_xml).toBeUndefined();
+  });
+
+  it('keeps only the visible guide in passages and XML so readers can follow every citation', async () => {
+    const data = await readGuides([guides[0], 'SQLAlchemy session tutorial']);
+    const url = 'https://site1.example/page';
+    expect(data.results.map(r => r.url)).toEqual([url]);
+    expect(data.status).toBe('ok');
+    expect(data.evidence?.map(e => e.url)).toEqual([url]);
+    expect(data.citations?.map(c => c.url)).toEqual([url]);
+    expect(data.citations_xml).toContain(url);
+    expect(data.citations_xml).not.toContain('site0.example');
+  });
 
   async function datedSearch() {
     datedBing();
@@ -275,7 +321,7 @@ describe('a Bing session that served an off-topic set is renewed', () => {
       const cold = await provider.search(input, ctx);
       const calls = fake.calls.length;
       const warm = await provider.search(input, ctx);
-      expect(cold.ok && cold.data).toMatchObject({ results: [], fallback_signal: null, status: 'ok' });
+      expect(cold.ok && cold.data).toMatchObject({ results: [], fallback_signal: null, status: 'empty', reason: 'no_results' });
       expect(warm.ok && warm.data).toMatchObject({
         results: guides.map(title => ({ title, cached: true })), fallback_signal: null, status: 'ok',
       });

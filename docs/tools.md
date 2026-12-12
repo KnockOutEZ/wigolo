@@ -12,6 +12,8 @@ Common knobs shared by most tools: `max_tokens_out` (token-budget cap on total o
 
 Multi-engine web search: query variants dispatched in parallel across direct engine adapters, fused with reciprocal-rank fusion, and reranked by the on-device ML reranker. A search returns title, URL and snippet for each result and does not open the result pages. Set `read: N` to read the top N pages (at most 3) as well and get scored evidence excerpts with citations.
 
+For queries written entirely in Latin script, fresh searches hide results supplied only by Bing when most letters in the title and snippet use another script. A cached response matches what was stored. It can include pages that a fresh search would hide because the cache does not record which engines supplied each result. Use `force_refresh: true` to search again.
+
 | Param | Type | Notes |
 | --- | --- | --- |
 | `query` | string \| string[] | Array form runs variants in parallel, dedupes, reranks together. |

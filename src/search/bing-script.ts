@@ -1,6 +1,9 @@
+import { renderCitationsXml } from './evidence.js';
+import { withSearchStatus } from './status.js';
 import { createLogger } from '../logger.js';
 import type { RawSearchResult, SearchOutput, SearchResultItem, StageResult } from '../types.js';
 
+const HYPHEN_RELATIVE_DATE = /^\d+(?:\s+(?:second|minute|hour|day|week|month|year)s?\s+ago|\s+(?:секунд[уы]?|минут[уы]?|час(?:а|ов)?|день|дня|дней|недел[юиь]|месяц(?:а|ев)?|года?|лет)\s+назад|\s*(?:秒|分钟|分鐘|分|小时|小時|時間|天|日|周|週|个月|個月|年)前)\s+-\s+/iu;
 const SCRIPT_DATE_PREFIX = /^(?:(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\s+\d{1,2},\s+\d{4}|\d+\s+(?:second|minute|hour|day|week|month|year)s?\s+ago)\s+[·—]\s+/i;
 
 function letterCounts(text: string): { latin: number; other: number } {
@@ -16,7 +19,7 @@ export function latinOnly(query: string): boolean {
 
 export function otherScript(result: Pick<RawSearchResult, 'title' | 'snippet'>): boolean {
   const snippet = result.snippet
-    .replace(SCRIPT_DATE_PREFIX, '')
+    .replace(HYPHEN_RELATIVE_DATE.test(result.snippet) ? HYPHEN_RELATIVE_DATE : SCRIPT_DATE_PREFIX, '')
     .replace(/(?:\.\.\.|…)\s*Read more\s*$/i, '');
   const { latin, other } = letterCounts(result.title + ' ' + snippet);
   return other > latin;
@@ -56,8 +59,11 @@ export function mergeScript(target: object, contributor: object): void {
 }
 
 export function filterBingResults(query: string, results: RawSearchResult[]): RawSearchResult[] {
-  if (!latinOnly(query)) return results;
-  return results.filter((r) => !isBingEngine(r.engine) || mixedEngines.has(r) || !otherScript(r));
+  const kept = latinOnly(query)
+    ? results.filter((r) => !isBingEngine(r.engine) || mixedEngines.has(r) || !otherScript(r))
+    : results;
+  log.debug('Bing script filter', { dropped: results.length - kept.length });
+  return kept;
 }
 
 export function finalResults<T extends SearchResultItem>(query: string | string[], results: T[]): T[] {
@@ -65,9 +71,35 @@ export function finalResults<T extends SearchResultItem>(query: string | string[
   return results.filter(row => !bingOnly.has(row) || !(latin ?? bingOnly.get(row)) || !otherScript(row));
 }
 
-export function finishSearch(query: string | string[], result: StageResult<SearchOutput>): StageResult<SearchOutput> {
+export function finishSearch(
+  query: string | string[],
+  result: StageResult<SearchOutput>,
+  earlyDrops = 0,
+): StageResult<SearchOutput> {
   if (!result.ok) return result;
   const results = finalResults(query, result.data.results);
-  log.debug('Bing script filter', { dropped: result.data.results.length - results.length });
-  return { ...result, data: { ...result.data, results } };
+  const dropped = result.data.results.length - results.length;
+  log.debug('Bing script filter', { dropped: earlyDrops + dropped });
+  if (!dropped) return result;
+
+  const data = { ...result.data, results };
+  const visible = new Set(results.map(r => r.url));
+  if (data.evidence) {
+    data.evidence = data.evidence.filter(e => visible.has(e.url));
+    if (!data.evidence.length) delete data.evidence;
+  }
+  if (data.citations) {
+    data.citations = data.citations.filter(c => visible.has(c.url));
+    if (!data.citations.length) delete data.citations;
+  }
+  if (data.citations_xml) {
+    if (data.citations) data.citations_xml = renderCitationsXml(data.citations);
+    else delete data.citations_xml;
+  }
+  if (results.length) return { ...result, data };
+
+  // Partial means at least one success and one failure, even when the
+  // fallback or legacy engines are absent from core telemetry.
+  const counts = data.status === 'partial' ? { total: 2, failed: 1 } : undefined;
+  return withSearchStatus({ ...result, data }, counts);
 }

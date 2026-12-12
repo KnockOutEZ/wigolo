@@ -311,6 +311,7 @@ export class CoreSearchProvider implements SearchProvider {
       }),
     });
 
+    const scriptFilterStats = ctx.scriptFilterStats ?? { dropped: 0 };
     let items: SearchResultItem[] = [];
     let enginesUsed: string[] = [];
     let allDegraded = false;
@@ -697,6 +698,7 @@ export class CoreSearchProvider implements SearchProvider {
       const candidates = hasBrowser
         ? finalResults(input.query, floored.kept.map(r => restoreScript({ ...r })))
         : floored.kept;
+      scriptFilterStats.dropped += floored.kept.length - candidates.length;
       const browserOnly = hasBrowser && candidates.every(r => r.engine === 'bing_browser');
       const unverified = browserOnly && (
         candidates.length < MIN_SET_SIZE || queries.every(q => isOffQuerySet(q, candidates))
@@ -972,6 +974,6 @@ export class CoreSearchProvider implements SearchProvider {
       return finishSearch(input.query, { ok: true, data: { status: 'failed', reason: 'off_query', ...data } });
     }
     const result = withSearchStatus({ ok: true, data });
-    return ctx.deferResultFilter ? result : finishSearch(input.query, result);
+    return ctx.deferResultFilter ? result : finishSearch(input.query, result, scriptFilterStats.dropped);
   }
 }

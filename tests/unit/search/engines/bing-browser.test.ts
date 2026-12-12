@@ -16,6 +16,11 @@ import type { CdpTransport } from '../../../../src/fetch/cdp-direct.js';
 import { resetConfig } from '../../../../src/config.js';
 import { beginShutdown, _resetShutdownForTest } from '../../../../src/util/shutdown.js';
 
+const debug = vi.hoisted(() => vi.fn());
+vi.mock('../../../../src/logger.js', () => ({
+  createLogger: () => ({ debug, info: vi.fn(), warn: vi.fn(), error: vi.fn() }),
+}));
+
 const HEADLESS_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/158.0.0.0 Safari/537.36 Edg/158.0.0.0';
 const HINTS = {
@@ -292,6 +297,14 @@ describe('BingBrowserEngine', () => {
     async function titles(page: string, direct: boolean, excludedDomains: string[] = []) {
       return (await search(page, direct, excludedDomains, query)).results.map(r => r.title);
     }
+
+    it('counts browser rows hidden before verification so the final log includes early drops', async () => {
+      debug.mockClear();
+      await search(weather, false, [], 'rust ownership');
+      expect(debug.mock.calls.filter(([msg]) => msg === 'Bing script filter')).toEqual([
+        ['Bing script filter', { dropped: 3 }],
+      ]);
+    });
 
     it('rejects generic Java links when the script filter removes both relevant answers', async () => {
       const forecast = '明天多云转晴，局部地区有大雨'.repeat(6);
