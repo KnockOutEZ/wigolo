@@ -104,7 +104,7 @@ Weak results get flagged as junk by wigolo's own scorer. Failed engines are repo
 
 | Tool | What it does |
 |------|--------------|
-| 🔎 `search` | Multi-engine web search (18 direct adapters) with rank fusion, ML reranking, and an explainable per-result score. Pass a query **array** for parallel breadth. Scope by domain and time range, match an exact phrase, or return image results. |
+| 🔎 `search` | Multi-engine web search (18 direct adapters) with rank fusion and an explainable per-result score. Set `search_depth` to `deep` to opt into model reranking. Pass a query **array** for parallel breadth. Scope by domain and time range, match an exact phrase, or return image results. |
 | 📄 `fetch` | Load one URL through a tiered router that auto-escalates from plain HTTP to a headless browser engine on anti-bot challenges or SPA shells. Clean markdown + metadata + links. Handles PDFs, a single-heading `section`, authenticated sessions, and page actions (click / type / scroll / screenshot). |
 | 🕸️ `crawl` | Multi-page crawl — BFS, DFS, sitemap, or map-only. Per-domain rate limits, robots.txt respect, boilerplate dedup. |
 | 🧩 `extract` | Structured data from a page: tables, metadata, JSON-LD, brand identity, named schemas (Article / Recipe / Product / …), or any custom JSON Schema. |
@@ -122,7 +122,7 @@ wigolo isn't a free stand-in for the paid tools — it's built to match them. It
 
 - **Built for agents.** One MCP call fans out many queries across many engines in parallel, which a serial host tool-loop can't replicate. Every result carries transparent per-result scoring, and output is budget-aware.
 - **Honest output.** Stale cache, failed fetches, degraded backends, and truncation are surfaced in the result. When a bot-protected page can't be read, you get a labeled `blocked_by_challenge` failure, not a challenge shell returned as content.
-- **$0 per query, free to re-query.** Default search talks to public engines through direct adapters; the reranker and embeddings run on-device. Every response is cached, so asking again is instant and costs nothing.
+- **$0 per query, free to re-query.** Default search talks to public engines through direct adapters and ranks results without a model. Deep search can rerank results on-device. Every response is cached, so asking again is instant and costs nothing.
 - **Private by default.** Cache, embeddings, models, and config live under `~/.wigolo/`. Nothing reaches a third party unless you explicitly opt into an LLM for synthesis.
 
 Here's what one real result looks like, dissected. It includes the failed engine and the weak result, because those are part of the answer too:
@@ -285,7 +285,7 @@ flowchart TD
     C --> T2["cache · find_similar · research · agent"]
 
     T1 --> F["⚙️ Fetch router<br/>tiered escalation, learned per domain"]
-    T1 --> S["⚙️ Search<br/>18 engines → rank fusion → ML rerank<br/><i>explainable evidence score</i>"]
+    T1 --> S["⚙️ Search<br/>18 engines → rank fusion<br/>Optional model reranking for deep search<br/><i>explainable evidence score</i>"]
     T2 --> DB[("🗄️ Local cache<br/>keyword + vector index")]
     T2 --> ML["🧠 On-device ML<br/>embeddings + reranker"]
 
