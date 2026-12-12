@@ -215,6 +215,34 @@ describe('last-resort lane', () => {
     expect(l.spy).not.toHaveBeenCalled();
   });
 
+  it('prevents the automatic E0502 rewrite from restoring lighting catalogs rejected for Rust', async () => {
+    const search = vi.fn(async () => [1, 2, 3].map(i => ({
+      title: `E0502 lighting catalog ${i}`, snippet: 'Lighting fixtures',
+      url: `https://lights.example/E0502/${i}`, engine: 'bing_browser', relevance_score: 1,
+    })));
+    roster.general = [engine('bing', 'fail').entry,
+      { engine: { name: 'bing_browser', search }, quality: 'medium', lastResort: true }];
+    const out = await new CoreSearchProvider().search({
+      query: rustError, category: 'general', include_content: false, force_refresh: true,
+    }, {} as SearchContext);
+    expect(search).toHaveBeenCalledTimes(2);
+    expect(out.ok && out.data.results).toEqual([]);
+    expect(out.ok && out.data.engine_pool?.reasons).toContain('off_query');
+  });
+
+  it('requires a direct refusal even when the caller selects only the browser', async () => {
+    const direct = engine('bing', 'fail');
+    const browser = lane();
+    roster.general = [direct.entry, browser.entry];
+    const out = await new CoreSearchProvider().search({
+      query: QUERY, category: 'general', search_engines: ['bing_browser'],
+      include_content: false, force_refresh: true,
+    }, {} as SearchContext);
+    expect(direct.spy).not.toHaveBeenCalled();
+    expect(browser.spy).not.toHaveBeenCalled();
+    expect(out.ok && out.data.warning).toMatch(/direct engine/i);
+  });
+
   // Hybrid mode with a ready sidecar has its own fallback.
   it('does not run when the caller asked to skip it', async () => {
     const l = lane();

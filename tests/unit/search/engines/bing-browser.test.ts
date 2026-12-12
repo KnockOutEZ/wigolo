@@ -68,7 +68,8 @@ function harness(cfg: {
   /** Polls of a loaded Bing page before its results show. */
   resultsAfterPolls?: number;
   hintsReadable?: boolean;
-  hintsHang?: boolean;
+  identityFailure?: 'navigation' | 'read' | 'override' | 'rejection';
+  partialPage?: string;
   firstResultHost?: string;
 } = {}): Harness {
   const sent: Harness['sent'] = [];
@@ -121,7 +122,12 @@ function harness(cfg: {
           switch (method) {
             case 'Browser.getVersion':
               return { userAgent: cfg.version ?? HEADLESS_UA };
+            case 'Network.setUserAgentOverride':
+              if (cfg.identityFailure === 'override') return new Promise(() => {});
+              if (cfg.identityFailure === 'rejection') throw new Error('Network.setUserAgentOverride: Invalid parameters');
+              return {};
             case 'Page.navigate':
+              if (cfg.identityFailure === 'navigation' && params?.url === 'chrome://version') return new Promise(() => {});
               if (cfg.navDelayMs) await new Promise((r) => setTimeout(r, cfg.navDelayMs));
               pending = String(params?.url);
               commitIn = cfg.commitAfterPolls ?? 0;
@@ -141,25 +147,26 @@ function harness(cfg: {
                 pending = null;
               }
               if (expr.includes('getHighEntropyValues')) {
-                if (cfg.hintsHang) return new Promise(() => {});
+                if (cfg.identityFailure === 'read') return new Promise(() => {});
                 const readable = cfg.hintsReadable !== false && location.startsWith('chrome://');
                 return { result: { value: readable ? JSON.stringify(HINTS) : '' } };
               }
               const onBing = location.startsWith('https://www.bing.com/');
               const early = onBing && bingPolls++ < (cfg.resultsAfterPolls ?? 0);
               const firstHost = onBing && bingPolls === 1 && cfg.firstResultHost;
+              const partial = onBing && bingPolls === 1 && cfg.partialPage;
               const html = firstHost
                 ? bingPage([['Wrong site', 'https://wrong.example/', '']])
                 : onBing
                 ? early
                   ? '<html><body><ol id="b_results"></ol></body></html>'
-                  : (cfg.page ?? RUST_PAGE)
+                  : (partial || cfg.page || RUST_PAGE)
                 : '<html><body>version</body></html>';
               return {
                 result: {
                   value: JSON.stringify({
                     host: firstHost || new URL(location.startsWith('http') ? location : 'chrome://version').hostname,
-                    ready: 'complete',
+                    ready: partial ? 'interactive' : 'complete',
                     results: onBing && html.includes('b_algo'),
                     html,
                   }),
@@ -179,12 +186,15 @@ function harness(cfg: {
 describe('BingBrowserEngine', () => {
   // #788 needs at least three candidates to recognize a page of generic Java links.
   // Asking for one answer must not let the first download link escape that check.
-  it('rejects the full Java decoy page when the caller asks for one result', async () => {
-    const h = harness({ page: bingPage([
-      ['Download Java', 'https://www.java.com/en/download/', ''],
-      ['Java | Oracle', 'https://www.java.com/', ''],
-      ['Java Documentation - Get Started - Oracle Help Center', 'https://docs.oracle.com/en/java/', ''],
-    ]) });
+  it.each([false, true])('rejects the Java decoy before limiting to one result (partial first poll: %s)', async (partial) => {
+    const h = harness({
+      partialPage: partial ? bingPage([['Download Java', 'https://www.java.com/en/download/', '']]) : undefined,
+      page: bingPage([
+        ['Download Java', 'https://www.java.com/en/download/', ''],
+        ['Java | Oracle', 'https://www.java.com/', ''],
+        ['Java Documentation - Get Started - Oracle Help Center', 'https://docs.oracle.com/en/java/', ''],
+      ]),
+    });
     const browser = new BingBrowserEngine(h.deps);
     const roster = vi.spyOn(general, 'getGeneralEngines').mockReturnValue([
       { engine: { name: 'bing', search: async () => { throw new Error('403'); } }, quality: 'medium' },
@@ -204,20 +214,22 @@ describe('BingBrowserEngine', () => {
   });
 
   // A pending optional read must leave enough of the lane budget to get the page.
-  it('returns usable results when one client-hints read stalls', async () => {
-    vi.useFakeTimers();
-    try {
-      const h = harness({ hintsHang: true });
-      const started = Date.now();
-      const result = new BingBrowserEngine(h.deps).search('rust ownership').then(rows => {
-        expect(rows.map(r => r.url)).toContain('https://doc.rust-lang.org/book/');
-        expect(Date.now() - started).toBeLessThan(3_000);
-      });
-      await Promise.all([expect(result).resolves.toBeUndefined(), vi.advanceTimersByTimeAsync(16_000)]);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
+  it.each(['navigation', 'read', 'override', 'rejection'] as const)(
+    'keeps optional identity failures out of search results and errors (%s)', async identityFailure => {
+      vi.useFakeTimers();
+      try {
+        const h = harness({ identityFailure });
+        const started = Date.now();
+        const result = new BingBrowserEngine(h.deps).search('rust ownership').then(rows => {
+          expect(rows.map(r => r.url)).toContain('https://doc.rust-lang.org/book/');
+          expect(Date.now() - started).toBeLessThan(3_000);
+        });
+        await Promise.all([expect(result).resolves.toBeUndefined(), vi.advanceTimersByTimeAsync(16_000)]);
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
 
   // A redirect to a lookalike must not supply the result page.
   it('waits past a result page on a lookalike host', async () => {
