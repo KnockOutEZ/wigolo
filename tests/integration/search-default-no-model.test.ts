@@ -7,6 +7,7 @@ import type { EngineEntry } from '../../src/search/core/engine-base.js';
 // a default call must never reach either provider factory, even with the
 // shipped reranker setting ('onnx') in force.
 
+let reranker = 'onnx';
 const verticalState: { general: EngineEntry[] } = { general: [] };
 vi.mock('../../src/search/core/verticals/general.js', () => ({
   getGeneralEngines: () => verticalState.general,
@@ -27,7 +28,7 @@ vi.mock('../../src/providers/embed-provider.js', () => ({ getEmbedProvider }));
 
 vi.mock('../../src/config.js', async (importOriginal) => {
   const real = await importOriginal<typeof import('../../src/config.js')>();
-  return { ...real, getConfig: () => ({ ...real.getConfig(), reranker: 'onnx' }) };
+  return { ...real, getConfig: () => ({ ...real.getConfig(), reranker }) };
 });
 
 const { CoreSearchProvider } = await import('../../src/search/core/core-provider.js');
@@ -43,6 +44,7 @@ function entry(name: string, results: RawSearchResult[]): EngineEntry {
 const ctx = { router: undefined as never, samplingServer: undefined as never, engines: [], backendStatus: undefined as never };
 
 beforeEach(() => {
+  reranker = 'onnx';
   getRerankProvider.mockClear();
   getEmbedProvider.mockClear();
   _resetBreakersForTest();
@@ -85,5 +87,21 @@ describe('default search ranks without a model', () => {
     );
     expect(out.ok).toBe(true);
     expect(getRerankProvider).toHaveBeenCalled();
+  });
+});
+
+describe.each(['garden herb tutorial', 'node import package tutorial'])('with %s alternatives', (alternative) => {
+  it.each([3, 4, 5, 6])('keeps exact error matches ahead of other sites at limit %i', async (max_results) => {
+    reranker = 'none';
+    const query = 'ERR_MODULE_NOT_FOUND node import package';
+    const docs = [1, 2, 3].map((i) => `https://docs.example/${i}`);
+    verticalState.general = ['bing', 'brave'].map((engine) => entry(engine, [
+      ...docs.map((url, i) => result(engine, url, `${query} ${i + 1}`)),
+      ...[1, 2].map((i) => result(engine, `https://${engine}${i}.example/about`, `${alternative} ${i}`)),
+    ]));
+
+    const out = await new CoreSearchProvider().search({ query, max_results, force_refresh: true }, ctx);
+    if (!out.ok) throw new Error('search failed');
+    expect(out.data.results.slice(0, 3).map((r) => r.url)).toEqual(docs);
   });
 });

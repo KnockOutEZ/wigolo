@@ -247,6 +247,10 @@ describe('applyLexicalFloor', () => {
     expect(dropped).toEqual([]);
   });
 
+  it('keeps the inclusive 0.4 boundary without the two-word rescue', () => {
+    expect(applyLexicalFloor([0.4], (score) => score, () => 1).kept).toEqual([0.4]);
+  });
+
   it('drops results under 0.4 even when they hold the highest score (no top-1 exemption)', () => {
     const results = [
       { url: 'https://junk.example/', relevance_score: 0.04, lex: 0.39, words: 2 },

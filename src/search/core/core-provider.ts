@@ -383,6 +383,10 @@ export class CoreSearchProvider implements SearchProvider {
     if (!servedFromCache && !ultraFastMiss) {
       // A caller who passes several queries supplied their own variants.
       const rewrite = category !== 'images' && queries.length === 1 ? chooseRewrite(queries[0]) : null;
+      const errorIntentTokens = queries.length === 1 ? extractErrorTokens(queries[0]) : [];
+      const exemptFromSiteCap = errorIntentTokens.length
+        ? (r: RawSearchResult) => resultMatchesErrorToken(r, errorIntentTokens)
+        : undefined;
       const dispatchQueries = rewrite ? [...queries, rewrite] : queries;
       const callers = rewrite ? [...queries, queries[0]] : queries;
       if (rewrite) log.debug('query rewrite firing', { original: queries[0], rewrite });
@@ -407,6 +411,7 @@ export class CoreSearchProvider implements SearchProvider {
           runV1Search({
             query: q,
             defaultRanking,
+            exemptFromSiteCap,
             originalQuery: callers[i],
             category,
             fromDate: input.from_date,
@@ -611,8 +616,6 @@ export class CoreSearchProvider implements SearchProvider {
       // recall variant: an array caller supplies their own phrasings (which may
       // mix error and non-error sub-queries), so damping the merged pool on one
       // sub-query's token would suppress on-topic results from its siblings.
-      const errorIntentTokens =
-        queries.length === 1 ? extractErrorTokens(queries[0]) : [];
       // URLs the damp marked as misses: the lexical floor below has no score
       // to trim them on, so it drops them itself.
       const errorTokenMisses = new Set<string>();
@@ -689,7 +692,9 @@ export class CoreSearchProvider implements SearchProvider {
         poolReasons.add('no_lexical_match');
       }
       processed = floored.kept;
-      if (defaultRanking) processed = capPerSite(processed, MAX_RESULTS_PER_SITE);
+      if (defaultRanking) {
+        processed = capPerSite(processed, MAX_RESULTS_PER_SITE, exemptFromSiteCap);
+      }
 
       const maxResults = input.max_results ?? DEFAULT_MAX_RESULTS;
       items = processed.slice(0, maxResults).map((r) => {

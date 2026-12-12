@@ -198,6 +198,7 @@ function applyFreshnessWindow(
 
 export interface OrchestratorInput {
   defaultRanking?: boolean;
+  exemptFromSiteCap?: (result: RawSearchResult) => boolean;
   query: string;
   originalQuery?: string;
   category?: Vertical;
@@ -907,7 +908,9 @@ async function runBatch(input: OrchestratorInput, opts: RunV1SearchOptions): Pro
   }
   // Cap per site after the threshold and before the cut, so other sites'
   // results are still in the list and dropped results take no slot.
-  if (defaultRanking) results = capPerSite(results, MAX_RESULTS_PER_SITE).slice(0, maxResults);
+  if (defaultRanking) {
+    results = capPerSite(results, MAX_RESULTS_PER_SITE, input.exemptFromSiteCap).slice(0, maxResults);
+  }
 
   if (breakdowns) {
     results = results.map((r) => {

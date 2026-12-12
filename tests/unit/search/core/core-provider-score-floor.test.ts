@@ -170,6 +170,9 @@ describe('non-default ranking keeps the score floor and order', () => {
       { router: undefined } as never,
     );
     expect(out.ok && out.data.results.map((r) => r.url)).toEqual(urls);
-    expect(runV1Search).toHaveBeenLastCalledWith(expect.objectContaining({ defaultRanking: false }));
+    expect(runV1Search).toHaveBeenLastCalledWith(
+      expect.objectContaining({ defaultRanking: false }),
+      { rawResults: true },
+    );
   });
 });
