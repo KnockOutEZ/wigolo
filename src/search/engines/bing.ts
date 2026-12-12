@@ -1,8 +1,9 @@
+import { filterBingResults, latinOnly, otherScript } from '../bing-script.js';
 import { parseHTML } from 'linkedom';
 import type { SearchEngine, SearchEngineOptions, RawSearchResult } from '../../types.js';
 import { createLogger } from '../../logger.js';
 import { EngineSession } from '../../fetch/tls-session.js';
-import { engineHttpError } from '../core/engine-base.js';
+import { engineHttpError, renewOffQuerySession } from '../core/engine-base.js';
 
 const log = createLogger('search');
 
@@ -78,7 +79,7 @@ function parseDateFromSnippet(snippet: string): string | undefined {
     else if (unit.startsWith('minute')) now.setMinutes(now.getMinutes() - amount);
     else if (unit.startsWith('week')) now.setDate(now.getDate() - amount * 7);
     else if (unit.startsWith('month')) now.setMonth(now.getMonth() - amount);
-    return now.toISOString();
+    return isNaN(now.getTime()) ? undefined : now.toISOString();
   }
 
   return undefined;
@@ -137,9 +138,17 @@ export class BingEngine implements SearchEngine {
 
     if (response.status < 200 || response.status >= 300) throw engineHttpError('Bing', response);
 
-    const results = this.parseResults(response.text, maxResults);
-    if (response.session) answeredBy.set(results, response.session);
-    return results;
+    const parsed = this.parseResults(response.text, maxResults);
+    if (response.session) answeredBy.set(parsed, response.session);
+    const caller = options.originalQuery ?? query;
+    if (latinOnly(caller) && parsed.filter(otherScript).length * 2 > parsed.length &&
+        renewOffQuerySession(this, parsed, options.offQueryRenewed)) {
+      log.info('Bing set mostly in another script; renewing its session', { query });
+    }
+    if (options.rawResults) return parsed;
+    const kept = filterBingResults(caller, parsed);
+    if (response.session) answeredBy.set(kept, response.session);
+    return kept;
   }
 
   parseResults(html: string, maxResults = Infinity): RawSearchResult[] {

@@ -570,9 +570,7 @@ describe('HybridSearchProvider', () => {
     });
   });
 
-  // A ready sidecar is the fallback, so core is told to skip its browser lane
-  // rather than spend up to 16 s on it before the sidecar is asked.
-  it('passes the context through, telling core to skip its lane when the sidecar is ready', async () => {
+  it('skips the browser with a ready sidecar and shares contributors between providers because either can cap a match, but isolates searches', async () => {
     const core = mockProvider('core', () =>
       ok({
         results: [makeResult('only', 'https://example.com/a', 0.8)],
@@ -585,8 +583,13 @@ describe('HybridSearchProvider', () => {
 
     await hybrid.search({ query: 'q', include_domains: ['example.com'] }, ctx);
 
-    expect(core.search).toHaveBeenCalledWith(expect.anything(), { ...ctx, skipLastResort: true });
-    expect(sx.search).toHaveBeenCalledWith(expect.anything(), ctx);
+    const callContext = core.search.mock.calls[0][1];
+    expect(callContext).toEqual({ ...ctx, skipLastResort: true, offQueryRenewed: new Set(), deferResultFilter: true, scriptSources: expect.any(Map) });
+    expect(sx.search.mock.calls[0][1]).toBe(callContext);
+
+    await hybrid.search({ query: 'q', include_domains: ['example.com'] }, ctx);
+    expect(core.search.mock.calls[1][1].scriptSources).not.toBe(callContext.scriptSources);
+    expect(core.search.mock.calls[1][1].offQueryRenewed).not.toBe(callContext.offQueryRenewed);
   });
 
   it('keeps core\'s lane when the sidecar is not available', async () => {
@@ -596,7 +599,7 @@ describe('HybridSearchProvider', () => {
 
     await hybrid.search({ query: 'q' }, ctx);
 
-    expect(core.search).toHaveBeenCalledWith(expect.anything(), ctx);
+    expect(core.search).toHaveBeenCalledWith(expect.anything(), expect.objectContaining(ctx));
     expect(core.search.mock.calls[0][1].skipLastResort).toBeUndefined();
   });
 });

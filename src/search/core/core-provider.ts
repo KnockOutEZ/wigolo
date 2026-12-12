@@ -15,6 +15,8 @@ import type {
   SearchResultItem,
   StageResult,
 } from '../../types.js';
+import { finishSearch, latinOnly, markDispatch } from '../bing-script.js';
+import { scriptByUrl } from '../dedup.js';
 import { runV1Search, type OrchestratorOutput } from './orchestrator.js';
 import { healthyOutcome, SEARCH_ENGINE_DEADLINE_MS, type EngineOutcome } from './engine-base.js';
 import { applyContextRank } from './context-rank.js';
@@ -380,7 +382,8 @@ export class CoreSearchProvider implements SearchProvider {
     if (!servedFromCache && !ultraFastMiss) {
       // A caller who passes several queries supplied their own variants.
       const rewrite = category !== 'images' && queries.length === 1 ? chooseRewrite(queries[0]) : null;
-      const dispatchQueries = rewrite ? [...queries, rewrite] : [...queries];
+      const dispatchQueries = rewrite ? [...queries, rewrite] : queries;
+      const callers = rewrite ? [...queries, queries[0]] : queries;
       if (rewrite) log.debug('query rewrite firing', { original: queries[0], rewrite });
 
       // Recall backfill: the orchestrator slices to the
@@ -396,7 +399,7 @@ export class CoreSearchProvider implements SearchProvider {
       // One engine deadline for this search, shared by every dispatch.
       const engineDeadlineAt = Date.now() + SEARCH_ENGINE_DEADLINE_MS;
       // At most one session renewal per engine across this search's dispatches.
-      const offQueryRenewed = new Set<string>();
+      const offQueryRenewed = ctx.offQueryRenewed ?? new Set<string>();
 
       // A variant reports once: at its browser gate, or on completion if it
       // never reached that gate (including a vertical's general fallback).
@@ -408,7 +411,7 @@ export class CoreSearchProvider implements SearchProvider {
           const report = reportHealth[i];
           const out = await runV1Search({
             query: q,
-            originalQuery: i >= queries.length ? queries[0] : undefined,
+            originalQuery: callers[i],
             category,
             fromDate: input.from_date,
             toDate: input.to_date,
@@ -430,7 +433,7 @@ export class CoreSearchProvider implements SearchProvider {
               report(false);
               return allRefused;
             },
-          }).catch((error: unknown) => {
+          }, { rawResults: true }).catch((error: unknown) => {
             report(true); // A failed dispatch cannot establish that every engine refused.
             throw error;
           });
@@ -445,10 +448,17 @@ export class CoreSearchProvider implements SearchProvider {
       queriesExecuted.length = 0;
       queriesExecuted.push(...dispatchQueries.filter((_, i) => reachedAnEngine(dispatches[i])));
 
-      const fused =
-        dispatches.length === 1
-          ? dispatches[0].results
-          : fuseRankedLists(dispatches.map((d) => d.results));
+      const sources = ctx.scriptSources ?? new Map<string, object>();
+      const lists = dispatches.map((dispatch, i) => {
+        const latin = latinOnly(callers[i]);
+        // Outcomes still include contributors below the dispatch cap.
+        for (const outcome of dispatch.outcomes ?? []) {
+          scriptByUrl(outcome.results.map(row => markDispatch(row, latin)), sources);
+        }
+        return dispatch.results.map(row => markDispatch(row, latin));
+      });
+      const fused = lists.length === 1 ? lists[0] : fuseRankedLists(lists);
+      const restoreScript = scriptByUrl(lists.flat(), sources);
 
       const enginesUsedSet = new Set<string>();
       for (const d of dispatches) {
@@ -688,7 +698,7 @@ export class CoreSearchProvider implements SearchProvider {
       }
       items = selected.map((r) => {
         const freshness = computeFreshnessSignal(r.url, r.published_date);
-        return {
+        return restoreScript({
           title: r.title,
           url: r.url,
           snippet: r.snippet,
@@ -709,7 +719,7 @@ export class CoreSearchProvider implements SearchProvider {
             ? { width: r.width, height: r.height }
             : {}),
           ...(r._score_breakdown ? { _score_breakdown: r._score_breakdown } : {}),
-        };
+        });
       });
 
       searchElapsed = Date.now() - start;
@@ -939,6 +949,7 @@ export class CoreSearchProvider implements SearchProvider {
       }
     }
 
-    return withSearchStatus({ ok: true, data });
+    const result = withSearchStatus({ ok: true, data });
+    return ctx.deferResultFilter ? result : finishSearch(input.query, result);
   }
 }

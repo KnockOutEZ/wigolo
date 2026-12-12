@@ -1,3 +1,4 @@
+import { finishSearch } from '../bing-script.js';
 import type {
   SearchProvider,
   SearchContext,
@@ -45,12 +46,18 @@ export class HybridSearchProvider implements SearchProvider {
     input: SearchInput,
     ctx: SearchContext,
   ): Promise<StageResult<SearchOutput>> {
-    // A ready sidecar is this mode's fallback, so core does not wait on the
-    // browser lane first. Without one, core keeps the lane.
-    const coreResult = await this.core.search(
-      input,
-      this.searxngAvailable ? { ...ctx, skipLastResort: true } : ctx,
-    );
+    return finishSearch(input.query, await this.searchBatch(input, ctx));
+  }
+
+  private async searchBatch(input: SearchInput, ctx: SearchContext): Promise<StageResult<SearchOutput>> {
+    const callContext = {
+      ...ctx,
+      ...(this.searxngAvailable && { skipLastResort: true }),
+      offQueryRenewed: new Set<string>(),
+      deferResultFilter: true,
+      scriptSources: new Map<string, object>(),
+    };
+    const coreResult = await this.core.search(input, callContext);
     if (!coreResult.ok) {
       log.warn('core search failed; not running fallback', {
         error: coreResult.error,
@@ -96,7 +103,7 @@ export class HybridSearchProvider implements SearchProvider {
 
     let searxngResult: StageResult<SearchOutput>;
     try {
-      searxngResult = await this.searxng.search(input, ctx);
+      searxngResult = await this.searxng.search(input, callContext);
     } catch (err) {
       log.warn('searxng fallback threw; returning core result', {
         error: String(err),
@@ -119,6 +126,7 @@ export class HybridSearchProvider implements SearchProvider {
 
     const merged = mergeResults(coreResult.data, searxngResult.data, {
       maxResults: input.max_results,
+      scriptSources: callContext.scriptSources,
     });
 
     const totalTime = Math.max(
