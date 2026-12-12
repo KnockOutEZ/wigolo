@@ -695,8 +695,11 @@ export class CoreSearchProvider implements SearchProvider {
         : processed;
       const sharedWordsOf = (r: RawSearchResult): number =>
         Math.max(...queries.map((q) => sharedQueryWords(q, r.title, r.snippet, r.url)));
+      // Browser fallback verifies a set after score filtering. Removing weak
+      // pages individually first can leave too few pages to verify the set.
+      const browserFallback = processed.some(r => r.engine === 'bing_browser');
       const floored =
-        defaultRanking && poolIsDegraded && !rescored
+        defaultRanking && poolIsDegraded && !rescored && !browserFallback
           ? applyLexicalFloor(lexicalPool, lexicalAlignmentOf, sharedWordsOf)
           : applyScoreFloor(processed, floor, {
               perEngineKeep: 1,

@@ -370,9 +370,9 @@ describe('BingBrowserEngine', () => {
       expect(data.results.map(r => r.url)).toEqual(links.slice(0, limit).map(a => a[1]));
     });
 
-    it('keeps the direct answer but cannot verify a single browser survivor', async () => {
+    it('keeps both matching direct answers but cannot verify a single browser survivor', async () => {
       const direct = await titles(mixed, true);
-      expect(direct).toEqual([answers[0][0]]);
+      expect(direct).toEqual(answers.map(([title]) => title));
       expect(await titles(mixed, false)).toEqual([]);
     });
 

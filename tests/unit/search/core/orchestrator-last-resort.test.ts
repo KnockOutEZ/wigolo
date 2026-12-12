@@ -224,7 +224,6 @@ describe('last-resort lane', () => {
     const java = 'how does Java handle asynchronous exceptions';
     it.each([
       {
-        // Snippets clear the lexical floor without changing the title and URL intent check.
         collision: 'case folding',
         first: [java, java + ' in threads'],
         second: [java.toLowerCase(), java.toLowerCase() + ' in threads'],
@@ -232,7 +231,7 @@ describe('last-resort lane', () => {
           ['Download Java', 'https://www.java.com/en/download/'],
           ['Java | Oracle', 'https://www.java.com/'],
           ['Java Documentation', 'https://docs.oracle.com/en/java/'],
-        ].map(([title, url]) => ({ title, url, snippet: 'Asynchronous exceptions', engine: 'bing_browser', relevance_score: 1 })),
+        ].map(([title, url]) => ({ title, url, snippet: '', engine: 'bing_browser', relevance_score: 1 })),
       },
       {
         collision: 'joining caller phrasings',
@@ -327,8 +326,9 @@ describe('last-resort lane', () => {
     const query = 'java CompletableFuture thenCompose vs thenApply';
     const direct = engine('stackoverflow', 'fail');
     const browser = lane();
-    // Supply one page explicitly so the browser set is too small to verify.
-    const results = [{ ...onTopic('bing_browser')[0], title: query, snippet: query }];
+    const results = onTopic('bing_browser').map((result, i) => ({
+      ...result, title: `${query} example ${i}`, snippet: query,
+    }));
     if (outcome === 'timeout') browser.spy.mockRejectedValue(new Error('Browser timed out'));
     else browser.spy.mockResolvedValue(results);
     roster.code = [direct.entry];
@@ -349,7 +349,7 @@ describe('last-resort lane', () => {
       query, category: 'general', include_content: false, force_refresh: true,
     }, {} as SearchContext);
     const urls = control.ok && control.data.results.map(r => r.url);
-    expect(urls).toEqual([results[0].url]);
+    expect(urls).toEqual(results.map(r => r.url));
     expect(out.ok && out.data.results).toEqual([]);
     expect(out.ok && out.data.reason).toBe('off_query');
   });
