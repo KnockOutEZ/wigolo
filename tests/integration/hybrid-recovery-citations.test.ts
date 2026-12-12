@@ -1,3 +1,4 @@
+import { applyRequestedCitations } from '../../src/search/evidence.js';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { cacheSearchResults } from '../../src/cache/store.js';
 import { isOffQuerySet } from '../../src/search/core/off-query.js';
@@ -60,9 +61,47 @@ afterAll(() => closeDatabase());
 const core = new CoreSearchProvider();
 const hybrid = new HybridSearchProvider(core, new LegacySearxngProvider());
 
+it('keeps both ranked lists because only their fused top three contain two Vue guides', async () => {
+  const ranked = [unrelated[0], guides[0], unrelated[1]];
+  const fallback = [guides[2], { ...unrelated[1], url: 'https://example.com/pizza' }, unrelated[2]];
+  const provider = new HybridSearchProvider(core, {
+    name: 'searxng',
+    search: async () => ({
+      ok: true, data: { query, results: fallback, engines_used: ['docs'], total_time_ms: 1 },
+    }),
+  });
+  const input = { query, max_results: 3, agent_context: { text: 'Vue guides' }, force_refresh: true };
+  const dispatched = [...guides, ...unrelated];
+  const rank = vi.spyOn(rerank, 'applyContextRank').mockResolvedValue(ranked);
+  try {
+    const result = await payload(provider, input, dispatched);
+    expect(result.results.map(({ url, relevance_score }) => [url, relevance_score])).toEqual([
+      [unrelated[0].url, 1],
+      [guides[2].url, 1],
+      [guides[0].url, (1 / 62) / (1 / 61)],
+    ]);
+    expect(await payload(core, { ...input, force_refresh: false }, dispatched)).toMatchObject({
+      status: 'failed', reason: 'off_query', results: [],
+    });
+  } finally {
+    rank.mockRestore();
+  }
+});
+
+it('links newly requested citations to passages when the response has evidence alone', async () => {
+  const output = await payload(core, { query, read: 1, force_refresh: true }, guides);
+  delete output.citations;
+  applyRequestedCitations('json', output);
+  expect(output.evidence?.length).toBeGreaterThan(0);
+  const passage = output.evidence![0];
+  expect(output.citations).toContainEqual(expect.objectContaining({
+    url: passage.url, citation_id: passage.citation_id,
+  }));
+});
+
 it('recovers through fallback because a successful engine can lose all relevant pages from the ranked top three', async () => {
   const dispatched = [...guides.slice(0, 2), ...unrelated];
-  const ranked = [...unrelated, ...guides.slice(0, 2)];
+  const ranked = [...unrelated, ...guides.slice(0, 2)].map(page => ({ ...page, relevance_score: 0.8 }));
   expect(isOffQuerySet(query, dispatched)).toBe(false);
   expect(isOffQuerySet(query, ranked)).toBe(true);
   const rank = vi.spyOn(rerank, 'applyContextRank').mockResolvedValueOnce(ranked);
@@ -72,8 +111,7 @@ it('recovers through fallback because a successful engine can lose all relevant 
     expect(rank).toHaveBeenCalled();
     expect(recovered).toMatchObject({
       status: 'ok', fallback_signal: 'all_engines_failed',
-      engine_pool: { reasons: ['off_query'] },
-      results: guides.map(({ url }) => ({ url })),
+      results: [guides[0], guides[1], ...unrelated, guides[2]].map(({ url }) => ({ url })),
     });
   } finally {
     rank.mockRestore();
@@ -88,7 +126,7 @@ describe.each([0, 1])('fallback recovery with read: %i', (read) => {
         const format = mode === 'list' ? undefined : mode;
         const input = { query, read, format, citation_format, include_full_markdown: true, force_refresh: true };
         const direct = await payload(core, input, guides);
-        const recovered = await payload(hybrid, input, unrelated);
+        const recovered = await payload(hybrid, input, []);
         expect(recovered).toMatchObject({ status: 'ok', fallback_signal: 'all_engines_failed' });
         expect(direct.citations?.map(c => c.url)).toEqual(guides.map(page => page.url));
         expect(recovered.citations).toEqual(direct.citations);
@@ -104,7 +142,7 @@ describe.each([0, 1])('fallback recovery with read: %i', (read) => {
 });
 
 it('lets a caller resolve every recovered citation ID to a passage from its source', async () => {
-  const recovered = await payload(hybrid, { query, read: 1, citation_format: 'json', force_refresh: true }, unrelated);
+  const recovered = await payload(hybrid, { query, read: 1, citation_format: 'json', force_refresh: true }, []);
   expect(recovered.citations).toHaveLength(3);
   for (const citation of recovered.citations!) {
     expect(citation.citation_id).toBeTruthy();
@@ -123,7 +161,7 @@ it('keeps citations and passages traceable to the pages that survive the hybrid 
   });
   const recovered = await payload(overfull, {
     query, read: 1, max_results: 3, citation_format: 'anthropic_tags', force_refresh: true,
-  }, unrelated);
+  }, []);
   const kept = guides.map(page => page.url);
   expect(recovered.results.map(page => page.url)).toEqual(kept);
   expect(recovered.citations?.map(c => c.url)).toEqual(kept);
@@ -152,12 +190,12 @@ describe('Tunja and Motavita comparison', () => {
     { query: query.toLowerCase() },
     { query: [variant.toLowerCase(), 'puma'] },
   ])('keeps the generated pages because lowercase $query must recover through fallback', async ({ query }) => {
-    const result = await payload(hybrid, { query, force_refresh: true }, unrelated, context);
+    const result = await payload(hybrid, { query, force_refresh: true }, [], context);
     expect(result).toMatchObject({ status: 'ok', results: pages.map(({ url }) => ({ url })) });
   });
 
   it('keeps the ranked pages because only the generated Motavita query names their subject alone', async () => {
-    const result = await payload(hybrid, { query, force_refresh: true }, unrelated, context);
+    const result = await payload(hybrid, { query, force_refresh: true }, [], context);
     expect(result).toMatchObject({ status: 'ok', results: pages.map(({ url }) => ({ url })) });
   });
 
@@ -178,7 +216,7 @@ function fallbackKey(query: string | string[]) {
 }
 
 it('reuses accepted hybrid results because capitalization shares a fallback cache key', async () => {
-  const written = await payload(hybrid, { query, force_refresh: true }, unrelated);
+  const written = await payload(hybrid, { query, force_refresh: true }, []);
   expect(written.status).toBe('ok');
   const hit = await payload(hybrid, { query: 'Vue Composition API' }, []);
   expect(hit).toMatchObject({ status: 'ok', results: guides.map(({ url }) => ({ url, cached: true })) });
@@ -189,7 +227,7 @@ it('caches fallback pages independently when core refuses its own pages', async 
   const context = { ...ctx, engines: [{ name: 'docs', search: async () => unrelated }] };
   const results = unrelated.map(({ url }) => ({ url }));
   expect(await payload(hybrid, { query, force_refresh: true }, unrelated, context)).toMatchObject({ status: 'ok', results });
-  expect(await payload(hybrid, { query }, unrelated, context)).toMatchObject({
+  expect(await payload(hybrid, { query }, [], context)).toMatchObject({
     status: 'ok', results: results.map(page => ({ ...page, cached: true })),
   });
 });

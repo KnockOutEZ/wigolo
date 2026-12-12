@@ -69,10 +69,7 @@ export class HybridSearchProvider implements SearchProvider {
       return coreResult;
     }
 
-    // Ranking can discard a successful engine's pages along with the top-result signal.
-    const fired = evaluateSignals(input, rankedRefusal
-      ? { ...coreResult.data, engine_outcomes: undefined }
-      : coreResult.data);
+    const fired = rankedRefusal ? ['all_engines_failed'] : evaluateSignals(input, coreResult.data);
 
     if (fired.length === 0) {
       log.debug('no fallback signal fired; returning core result');

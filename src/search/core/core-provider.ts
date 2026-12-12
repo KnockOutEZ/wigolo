@@ -697,12 +697,16 @@ export class CoreSearchProvider implements SearchProvider {
       );
       let selected = unverified ? [] : candidates.slice(0, maxResults);
       // Only actual exclusions can hide evidence from the original fusion order.
-      if (!input.exact_match && isOffQuerySet(queries, selected) &&
-          (!excludedRecent || isOffQuerySet(queries, fused))) {
-        selected = [];
-        poolReasons.add(OFF_QUERY_REASON);
-        ctx.onRankedRefusal?.();
-        allDegraded = true;
+      const rankedRefusal = !input.exact_match && isOffQuerySet(queries, selected) &&
+        (!excludedRecent || isOffQuerySet(queries, fused));
+      if (rankedRefusal) {
+        if (ctx.onRankedRefusal) {
+          ctx.onRankedRefusal();
+        } else {
+          selected = [];
+          poolReasons.add(OFF_QUERY_REASON);
+          allDegraded = true;
+        }
       }
       const laneRejected = dispatches.some(d => d.outcomes?.some(o => o.engine === 'bing_browser' && o.offQuery));
       if (unverified || (candidates.length === 0 && laneRejected)) {
@@ -789,7 +793,7 @@ export class CoreSearchProvider implements SearchProvider {
         contentFetched = true;
       }
 
-      if (selected.some(r => r.engine !== 'bing_browser')) {
+      if (!rankedRefusal && selected.some(r => r.engine !== 'bing_browser')) {
         try {
           cacheSearchResults(cacheKey, items, enginesUsed);
         } catch (err) {

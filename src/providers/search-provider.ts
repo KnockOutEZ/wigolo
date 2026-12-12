@@ -17,6 +17,7 @@ const log = createLogger('providers');
 export interface SearchContext {
   /** Engines whose answering session was discarded during this hybrid call. */
   offQueryRenewed?: Set<string>;
+  /** Hybrid retains the ranked pages for fusion and requests fallback instead of clearing them. */
   onRankedRefusal?: () => void;
   deferResultFilter?: boolean;
   /** Contributions before either hybrid provider caps its results. */
