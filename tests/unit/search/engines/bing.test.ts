@@ -337,6 +337,21 @@ describe('BingEngine', () => {
       expect(out.map((r) => r.title)).toEqual([english[0][0]]);
     });
 
+    it('counts prose because only the middle dot marks a relative date prefix', async () => {
+      const out = await searchPage('sqlalchemy', page([
+        ['SQLAlchemy', '2 years ago 使用新版本执行查询并返回对象列表'],
+      ]));
+      expect(out).toHaveLength(1);
+    });
+
+    it('keeps the page undated when a day count exceeds the date range', async () => {
+      const out = await searchPage('sqlalchemy', page([
+        ['SQLAlchemy', '999999999 days ago · Release notes'],
+      ]));
+      expect(out).toHaveLength(1);
+      expect(out[0].published_date).toBeUndefined();
+    });
+
     const units = ['second', 'minute', 'hour', 'day', 'week', 'month', 'year'];
     it.each(['', ...units.flatMap((unit) => [`1 ${unit} ago · `, `2 ${unit}s ago · `])])(
       'drops a mostly-Chinese result because "%s" contributes no page letters',

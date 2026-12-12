@@ -281,7 +281,9 @@ export class CoreSearchProvider implements SearchProvider {
     // Cache key includes filter params (sub-ticket 2.3) — without this,
     // include_domains / max_results / exclude_domains are silently ignored
     // on cache hits.
-    const cacheKey = buildSearchCacheKey(queries.join(' | '), {
+    const cacheKey = buildSearchCacheKey(isArray ? JSON.stringify(queries) : queries[0], {
+      // A literal query can itself be JSON, but only lists filter each query separately.
+      mode: isArray ? 'core-list' : undefined,
       category: input.category,
       include_domains: input.include_domains,
       exclude_domains: input.exclude_domains,

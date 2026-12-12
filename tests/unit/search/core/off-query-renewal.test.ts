@@ -36,9 +36,9 @@ const { _resetEngineTransports } = await import('../../../../src/fetch/tls-sessi
 const QUERY = 'python asyncio taskgroup';
 const HOME = 'https://www.bing.com/';
 
-function bingPage(titles: string[]): string {
+function bingPage(titles: string[], firstSnippet?: string): string {
   const items = titles
-    .map((t, i) => `<li class="b_algo"><h2><a href="https://site${i}.example/page">${t}</a></h2><div class="b_caption"><p>${t}.</p></div></li>`)
+    .map((t, i) => `<li class="b_algo"><h2><a href="https://site${i}.example/page">${t}</a></h2><div class="b_caption"><p>${i === 0 && firstSnippet ? firstSnippet : t + '.'}</p></div></li>`)
     .join('');
   return `<html><body><ol id="b_results">${items}</ol></body></html>`;
 }
@@ -75,6 +75,41 @@ describe('a Bing session that served an off-topic set is renewed', () => {
     await _resetBingSessionForTests();
     _setTlsBackendForTests(null);
     _resetEngineTransports();
+  });
+
+  it('isolates a literal mixed-script search because a list filters each query separately', async () => {
+    const guide = '3000 端口冲突的排查方法';
+    const base = 'port 3000 configuration';
+    bing((url) => bingPage(new URL(url).searchParams.get('q') === '端口 3000' ? [] : [base, guide]));
+    const provider = new CoreSearchProvider();
+    const ctx = { engines: [new BingEngine()], router: {} as never };
+    const options = { search_depth: 'fast' as const, include_content: false };
+
+    initDatabase(':memory:');
+    try {
+      const seed = await provider.search({ ...options, query: ['port 3000', '端口 3000'] }, ctx);
+      expect(seed.ok && seed.data.results.map((r) => r.title)).toEqual([base]);
+      const literal = await provider.search({ ...options, query: 'port 3000 | 端口 3000' }, ctx);
+      expect(literal.ok && literal.data.results.map((r) => r.title)).toContain(guide);
+    } finally {
+      closeDatabase();
+    }
+  });
+
+  it('keeps the survey in a 30-day window because the opening sentence dates the research', async () => {
+    const titles = ['Python TaskGroup adoption survey', 'Python TaskGroup release notes'];
+    bing(() => bingPage(titles, "2 years ago we began tracking Python TaskGroup adoption. Here are this month's results."));
+    const fromDate = new Date(Date.now() - 30 * 86400000).toISOString().slice(0, 10);
+    const out = await runV1Search({ query: 'Python TaskGroup', fromDate, engineFilter: ['bing'] });
+    expect(out.results.map((r) => r.title).sort()).toEqual(titles);
+    expect(out.results.find((r) => r.title === titles[0])?.published_date).toBeUndefined();
+  });
+
+  it('keeps both fossil pages because a prehistoric event is not a publication date', async () => {
+    const titles = ['Early human fossils in Africa', 'Early human fossils timeline'];
+    bing(() => bingPage(titles, '300000 years ago modern humans lived in Africa.'));
+    const out = await runV1Search({ query: 'early human fossils', engineFilter: ['bing'] });
+    expect(out.results.map((r) => r.title).sort()).toEqual(titles);
   });
 
   it('an off-topic set discards the session, and the next request makes one home-page visit on a new session', async () => {
