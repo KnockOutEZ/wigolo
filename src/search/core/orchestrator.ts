@@ -597,7 +597,7 @@ export async function runV1Search(
     chronicSoftDeadlineMs: ENGINE_POOL_CHRONIC_SOFT_DEADLINE_MS,
     enough: (settled) => {
       const kept = keptForAgreement(settled);
-      return keptCount(kept) >= requestedMax && independentAgreement(query, kept, { topicChecked: true });
+      return keptCount(kept) >= requestedMax && independentAgreement(query, kept);
     },
     graceMs: AGREEMENT_GRACE_MS,
     reserves: reserveEntries,
