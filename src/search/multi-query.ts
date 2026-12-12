@@ -1,4 +1,4 @@
-import { queryKey } from './query.js';
+import { normalizeQueryVariants, queryKey } from './query.js';
 import { dispatchQuery } from './dispatch.js';
 import type { RawSearchResult, SearchEngine, SearchEngineOptions } from '../types.js';
 import type { MergedSearchResult } from './dedup.js';
@@ -11,18 +11,13 @@ const log = createLogger('search');
 const RRF_K = 60;
 
 export function normalizeQueries(queries: string[]): string[] {
+  return dispatchQueries(queries).map(queryKey);
+}
+
+export function dispatchQueries(queries: string[]): string[] {
   try {
     const config = getConfig();
-    const seen = new Set<string>();
-    const normalized: string[] = [];
-
-    for (const raw of queries) {
-      const q = queryKey(raw);
-      if (q.length === 0) continue;
-      if (seen.has(q)) continue;
-      seen.add(q);
-      normalized.push(q);
-    }
+    const normalized = normalizeQueryVariants(queries);
 
     if (normalized.length > config.multiQueryMax) {
       log.warn('multi-query array exceeds max, truncating', {
@@ -34,7 +29,7 @@ export function normalizeQueries(queries: string[]): string[] {
 
     return normalized;
   } catch (err) {
-    log.error('normalizeQueries failed', { error: String(err) });
+    log.error('dispatchQueries failed', { error: String(err) });
     return [];
   }
 }

@@ -17,7 +17,8 @@ import { rerankResults } from '../rerank.js';
 import { applyAllFilters } from '../filters.js';
 import { runSynthesis } from '../answer-synthesis.js';
 import { applyEvidenceDefault } from '../evidence.js';
-import { normalizeQueries, fanOutSearch, synthesizeIntent, expandIfSingle } from '../multi-query.js';
+import { queryKey } from '../query.js';
+import { dispatchQueries, fanOutSearch, synthesizeIntent, expandIfSingle } from '../multi-query.js';
 import { withSearchStatus, type EngineCounts } from '../status.js';
 import { filterByLanguageWithFallback } from '../language-filter.js';
 import { hasRecencyIntent } from '../reranker/recency.js';
@@ -225,7 +226,8 @@ export async function runSearxngSearch(
 
   // --- Multi-query path ---
   if (isMultiQuery) {
-    const normalizedQueries = normalizeQueries(normalizedQuery as string[]);
+    const variants = dispatchQueries(normalizedQuery as string[]);
+    const normalizedQueries = variants.map(queryKey);
 
     if (normalizedQueries.length === 0) {
       return {
@@ -307,7 +309,7 @@ export async function runSearxngSearch(
     await emit(1, 5, `Running ${normalizedQueries.length} search queries across engines...`);
 
     const { results: rawResults, enginesUsed, errors, attempted } = await fanOutSearch(
-      normalizedQueries,
+      variants,
       mode === 'cache' ? activeEngines.slice(0, 1) : activeEngines,
       {
         maxResults,

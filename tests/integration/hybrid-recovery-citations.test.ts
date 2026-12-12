@@ -1,4 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { cacheSearchResults } from '../../src/cache/store.js';
+import { legacyCacheKey } from '../../src/search/legacy/searxng-orchestrator.js';
+import { expandIfSingle, normalizeQueries } from '../../src/search/multi-query.js';
 import { closeDatabase, initDatabase } from '../../src/cache/db.js';
 import type { SearchContext, SearchProvider } from '../../src/providers/search-provider.js';
 import { CoreSearchProvider } from '../../src/search/core/core-provider.js';
@@ -39,12 +42,12 @@ const ctx: SearchContext = {
   },
 };
 
-async function payload(provider: SearchProvider, input: SearchInput, corePages: RawSearchResult[]) {
+async function payload(provider: SearchProvider, input: SearchInput, corePages: RawSearchResult[], context = ctx) {
   runV1Search.mockResolvedValue({
     results: corePages, enginesUsed: ['docs'], degraded: false,
     outcomes: [{ engine: 'docs', ok: true, results: corePages, latencyMs: 1 }],
   });
-  const result = await provider.search(input, ctx);
+  const result = await provider.search(input, context);
   if (!result.ok) throw new Error(result.error_reason);
   return JSON.parse(buildSearchContentBlocks(input, result.data)[0].text) as SearchOutput & { stream?: string };
 }
@@ -105,4 +108,40 @@ it('keeps citations and passages traceable to the pages that survive the hybrid 
   expect(recovered.evidence?.map(passage => passage.url)).toEqual(kept);
   expect(recovered.citations_xml?.match(/<source /g)).toHaveLength(3);
   expect(recovered.citations_xml).not.toContain(extra.url);
+});
+
+it('keeps the ranked pages because only the generated Motavita query names their subject alone', async () => {
+  const variant = 'the founding dates of Motavita municipality';
+  const query = 'Compare the founding dates of Tunja municipality and ' + variant;
+  const pages = [
+    ['Wikipedia', 'https://en.wikipedia.org/wiki/Motavita'],
+    ['Wikidata', 'https://www.wikidata.org/wiki/Q1577790'],
+    ['Reference.org', 'https://reference.org/facts/Motavita/AAk3ge9b'],
+  ].map(([site, url], i) => ({
+    title: 'Motavita - ' + site, url, snippet: '', engine: 'docs', relevance_score: 1 - i / 10,
+  }));
+  const result = await payload(hybrid, { query, force_refresh: true }, unrelated, {
+    ...ctx,
+    engines: [{ name: 'docs', search: async term => term.toLowerCase() === variant.toLowerCase() ? pages : [] }],
+  });
+  expect(result).toMatchObject({ status: 'ok', results: pages.map(({ url }) => ({ url })) });
+});
+
+function readUntaggedRow(query: string | string[], titles: string[]) {
+  cacheSearchResults(
+    legacyCacheKey(normalizeQueries(expandIfSingle(query)), { query }, 'default'),
+    titles.map((title, i) => ({ ...unrelated[i], title })), ['docs'],
+  );
+  return payload(hybrid, { query }, []);
+}
+
+it.each([{ query: ['rust'] }, { query: 'rust' }])('refuses cached bread because $query has only one caller query', async ({ query }) => {
+  const result = await readUntaggedRow(query, ['Sourdough', 'Focaccia', 'Brioche']);
+  expect(result).toMatchObject({ status: 'failed', reason: 'off_query', results: [] });
+});
+
+it('keeps cached albums because either caller query could have supplied them', async () => {
+  const titles = ['Tommy', 'Quadrophenia', "Who's Next"];
+  const result = await readUntaggedRow(['The Who discography', 'The Who'], titles);
+  expect(result.results).toMatchObject(titles.map(title => ({ title, cached: true })));
 });
