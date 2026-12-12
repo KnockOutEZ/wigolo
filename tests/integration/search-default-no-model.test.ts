@@ -147,6 +147,14 @@ describe.each([
   ['Python 3 migration guide', 'Python 3', 'migration-guide/', 'Python 2 migration guide'],
   ['Vue 3 migration guide', 'Vue 3', 'migration-guide/', 'Vue 2 migration guide'],
   [moduleQuery, 'ERR_MODULE_NOT_FOUND', 'node-import-package/', 'ERR_PACKAGE_NOT_FOUND node import package'],
+  ['Python 3 migration guide', 'Python', 'python-3-migration-guide/', 'Python 2 migration guide'],
+  ['Vue 3 migration guide', 'Vue', 'vue-3-migration-guide/', 'Vue 2 migration guide'],
+  ['Python 3 migration guide', 'Python 3', 'migration-guide-2025/', 'Python 2 migration guide'],
+  ['Python 3 migration guide', 'Python 3', 'migration-guide-v2/', 'Python 2 migration guide'],
+  ['Python 3 migration guide', 'Python 3', 'migration_guide/', 'Python 2 migration guide'],
+  ['Python 3 migration guide', 'Python 3 MIGRATION-GUIDE', '', 'Python 2 migration guide'],
+  [moduleQuery, 'ERR_MODULE_NOT_FOUND', 'node-import-package-2025/', 'ERR_PACKAGE_NOT_FOUND node import package'],
+  [moduleQuery.toLowerCase(), 'err_module_not_found', 'node-import-package-2025/', 'err_package_not_found node import package'],
 ])('for %s in title "%s" and path /%s', (query, title, path, alternative) => {
   it.each([3, 4, 5, 6])('keeps full matches first when slug words complete the query at limit %i', async (max_results) => {
     const docs = matchingDocs(title, alternative, path);
