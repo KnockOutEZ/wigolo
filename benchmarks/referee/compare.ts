@@ -49,14 +49,15 @@ export function compareReports(a: Report, b: Report): Comparison {
     const x = na[metric];
     const y = nb[metric];
     if (x === undefined && y === undefined) return [];
-    const gated = rule?.gate ?? false;
+    const tolerance = rule?.gate ? toleranceFor(rule.tolerance, a.set, b.set) : 'report-only';
+    const gated = tolerance !== 'report-only';
     if (x === undefined || y === undefined) {
       return [{ metric, a: x, b: y, mark: gated ? 'regression' : '', gated }];
     }
     const delta = y - x;
     const worse = rule && (rule.direction === 'higher-better' ? delta < 0 : delta > 0);
     const better = rule && (rule.direction === 'higher-better' ? delta > 0 : delta < 0);
-    if (worse && rule.gate && Math.abs(delta) <= toleranceFor(rule.tolerance, a.set, b.set)) {
+    if (worse && gated && Math.abs(delta) <= tolerance) {
       return [{ metric, a: x, b: y, delta, mark: 'within tolerance', gated }];
     }
     return [{ metric, a: x, b: y, delta, mark: worse ? 'regression' : better ? 'improvement' : '', gated }];
