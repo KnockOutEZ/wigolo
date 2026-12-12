@@ -233,6 +233,8 @@ export interface OrchestratorInput {
   originalQuery?: string;
   /** Wait for the other variants' direct engines before starting a browser. */
   allowLastResort?: () => Promise<boolean>;
+  /** The provider needs the full browser set for verification after fusion. */
+  deferBrowserLimit?: boolean;
   /** Epoch ms by which every wave of this call must be done. Pass the same
    * value to each call of one search. Defaults to now +
    * {@link SEARCH_ENGINE_DEADLINE_MS}. */
@@ -858,8 +860,7 @@ export async function runV1Search(
     }
   }
 
-  const maxResults = requestedMax;
-  let results = merged.slice(0, maxResults);
+  let results = usedLastResort && input.deferBrowserLimit ? merged : merged.slice(0, requestedMax);
 
   // Pool COLLAPSE signal (distinct from a benign start of the general pool):
   // the primary wave left fewer than half the dispatched engines healthy — the

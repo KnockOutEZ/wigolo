@@ -48,7 +48,7 @@ import {
 import { getConfig } from '../../config.js';
 import { createLogger } from '../../logger.js';
 import type { Citation } from '../../types.js';
-import { isOffQuerySet, OFF_QUERY_REASON } from './off-query.js';
+import { isOffQuerySet, MIN_SET_SIZE, OFF_QUERY_REASON } from './off-query.js';
 import { withSearchStatus } from '../status.js';
 
 const log = createLogger('search');
@@ -413,6 +413,7 @@ export class CoreSearchProvider implements SearchProvider {
             fromDate: input.from_date,
             toDate: input.to_date,
             maxResults: dispatchMaxResults,
+            deferBrowserLimit: true,
             language: input.language,
             includeDomains: input.include_domains,
             excludeDomains: input.exclude_domains,
@@ -673,17 +674,17 @@ export class CoreSearchProvider implements SearchProvider {
         poolReasons.add('no_lexical_match');
       }
       const maxResults = input.max_results ?? DEFAULT_MAX_RESULTS;
-      let selected = floored.kept.slice(0, maxResults);
-      // Fusion can combine several pages too small to judge individually.
-      const browserOnly = selected.length > 0 && selected.every(r => r.engine === 'bing_browser');
-      if (browserOnly && dispatchQueries.every(q => isOffQuerySet(q, selected))) {
-        selected = [];
-        poolReasons.add(OFF_QUERY_REASON);
-      }
+      const candidates = floored.kept;
+      const browserOnly = candidates.length > 0 && candidates.every(r => r.engine === 'bing_browser');
+      const unverified = browserOnly && (
+        candidates.length < MIN_SET_SIZE || queries.every(q => isOffQuerySet(q, candidates))
+      );
+      const selected = unverified ? [] : candidates.slice(0, maxResults);
       const laneRejected = dispatches.some(d => d.outcomes?.some(o => o.engine === 'bing_browser' && o.offQuery));
-      if (selected.length === 0 && (browserOnly || laneRejected)) {
+      if (unverified || (candidates.length === 0 && laneRejected)) {
+        poolReasons.add(OFF_QUERY_REASON);
         allDegraded = true;
-        dispatchWarning = 'Browser results did not match the query and were discarded.';
+        dispatchWarning = 'The last-resort browser search found no results it could verify for your query.';
       }
       items = selected.map((r) => {
         const freshness = computeFreshnessSignal(r.url, r.published_date);
