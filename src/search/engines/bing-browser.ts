@@ -303,7 +303,12 @@ export class BingBrowserEngine implements SearchEngine {
       return results.map((item, i) => bingResult(item, i, results.length, this.name));
     } catch (err) {
       // The pool may have stopped waiting already; the reason still reaches the log.
-      log.warn('browser lane failed', { error: err instanceof Error ? err.message : String(err) });
+      const message = err instanceof Error ? err.message : String(err);
+      if (/WebSocket|\bCDP\b/i.test(message)) {
+        log.debug('browser lane connection failed', { error: message });
+        throw new Error('browser lane: lost the connection to the browser', { cause: err });
+      }
+      log.warn('browser lane failed', { error: message });
       throw err;
     } finally {
       // Bounded: a hung connection must not keep the browser from being closed.
