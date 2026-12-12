@@ -592,10 +592,10 @@ export async function runV1Search(
   // the query is not retried here. A plain-request answer had no session.
   outcomes.forEach((o, i) => {
     const hook = dispatchedEntries[i]?.engine.onOffQuery;
-    if (!o.offQuery || !hook || o.transport === 'degraded' || offQueryRenewed.has(o.engine)) return;
+    if (!o.offQuery || !hook || offQueryRenewed.has(o.engine)) return;
+    if (!hook(answered[i].results)) return;
     offQueryRenewed.add(o.engine);
     log.info('engine answered off the query; renewing its session', { engine: o.engine });
-    hook(answered[i].results).catch((err) => log.warn('engine session renewal failed', { engine: o.engine, error: String(err) }));
   });
   // The first engines and any started reserves make up the pool whose health
   // is judged below; fill engines only add answers.

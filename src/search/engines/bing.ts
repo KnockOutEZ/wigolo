@@ -96,9 +96,9 @@ export class BingEngine implements SearchEngine {
 
   /** A session that got off-topic pages gets them for every later query, so
    * the next request warms a new one. One already replaced is left alone. */
-  async onOffQuery(answer: RawSearchResult[]): Promise<void> {
+  onOffQuery(answer: RawSearchResult[]): boolean {
     const session = answeredBy.get(answer);
-    if (session) await bingSession.discard(session);
+    return session !== undefined && bingSession.discardIfCurrent(session);
   }
 
   async search(query: string, options: SearchEngineOptions = {}): Promise<RawSearchResult[]> {

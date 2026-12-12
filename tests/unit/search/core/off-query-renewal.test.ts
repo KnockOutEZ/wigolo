@@ -287,6 +287,65 @@ describe('a Bing session that served an off-topic set is renewed', () => {
     }
   });
 
+  it('a stale site-scoped answer leaves the renewal available for the broad fill', async () => {
+    // Another search can replace the session before the site-scoped answer arrives.
+    // The fill can then be the first answer in this search that actually needs a discard.
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const fake = makeFakeBackend(async (url) => {
+      if (url === HOME) return { status: 200, body: '' };
+      if (new URL(url).searchParams.get('q')?.includes('site:')) await gate;
+      return { status: 200, body: OFF_TOPIC };
+    });
+    _setTlsBackendForTests(fake.backend);
+    rosters.general = [{ engine: new BingEngine(), weight: 1, quality: 'medium' }];
+
+    const scoped = runV1Search({ query: QUERY, includeDomains: ['docs.python.org'] });
+    try {
+      await vi.waitFor(() => expect(pathsOn(fake, 1)).toEqual(['/', '/search']));
+      await runV1Search({ query: QUERY });
+      await vi.waitFor(() => expect(fake.closed).toEqual([1]));
+    } finally {
+      release();
+    }
+    const out = await scoped;
+
+    expect(out.outcomes.filter((o) => o.engine === 'bing' && o.offQuery)).toHaveLength(2);
+    expect(pathsOn(fake, 2)).toEqual(['/', '/search']);
+    await vi.waitFor(() => expect(fake.closed).toEqual([1, 2]));
+  });
+
+  it('a plain answer logs no renewal when a concurrent request uses a session', async () => {
+    // The fallback can finish after another request has overwritten Bing's last transport.
+    // Only the dropped answer knows whether it has a session to renew.
+    logInfo.mockClear();
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const plainFetch = vi.fn(async () => {
+      await gate;
+      return new Response(OFF_TOPIC);
+    });
+    vi.stubGlobal('fetch', plainFetch);
+    _setTlsBackendForTests({ fetch: vi.fn() });
+    rosters.general = [{ engine: new BingEngine(), weight: 1, quality: 'medium' }];
+    const plain = runV1Search({ query: QUERY });
+    try {
+      await vi.waitFor(() => expect(plainFetch).toHaveBeenCalledOnce());
+      const fake = bing(() => ON_TOPIC);
+      await runV1Search({ query: QUERY });
+      expect(pathsOn(fake, 1)).toEqual(['/', '/search']);
+      release();
+      const out = await plain;
+
+      expect(out.outcomes.find((o) => o.engine === 'bing')?.offQuery).toBe(true);
+      expect(fake.closed).toEqual([]);
+      expect(logInfo.mock.calls.map(([msg]) => msg)).not.toContain('engine answered off the query; renewing its session');
+    } finally {
+      release();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('a site-scoped search renews Bing when its broad fill answers off-topic', async () => {
     // WHY: a site-scoped search that finds too few pages asks the same engines
     // again without the site: group, through a wrapper. If that wrapper drops
