@@ -765,7 +765,7 @@ export class CoreSearchProvider implements SearchProvider {
         contentFetched = true;
       }
 
-      if (items.length > 0) {
+      if (selected.some(r => r.engine !== 'bing_browser')) {
         try {
           cacheSearchResults(cacheKey, items, enginesUsed);
         } catch (err) {
