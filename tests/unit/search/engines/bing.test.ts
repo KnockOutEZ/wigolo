@@ -6,6 +6,7 @@ import { BingEngine, _resetBingSessionForTests } from '../../../../src/search/en
 import { _setTlsBackendForTests } from '../../../../src/fetch/tls-tier.js';
 import { _resetEngineTransports, getEngineTransport, profileUserAgent } from '../../../../src/fetch/tls-session.js';
 import { runEnginesParallel, wrapWithRetryAndBreaker } from '../../../../src/search/core/engine-base.js';
+import { isDatedOutOfWindow } from '../../../../src/search/core/time-range.js';
 import { resetConfig } from '../../../../src/config.js';
 import type { SearchEngineOptions } from '../../../../src/types.js';
 import { makeFakeBackend } from '../../../helpers/fake-tls-session.js';
@@ -256,6 +257,208 @@ describe('BingEngine', () => {
       expect(url.searchParams.has('cc')).toBe(false);
       // The plain request names the same Windows Chrome browser the session would.
       expect((init.headers as Record<string, string>)['User-Agent']).toBe(profileUserAgent('chrome_142', 'windows'));
+    });
+  });
+
+  describe('results in another script', () => {
+    // A Bing page whose results carry these titles and snippets.
+    function page(rows: Array<[title: string, snippet: string]>): string {
+      const items = rows.map(([title, snippet], i) =>
+        `<li class="b_algo"><h2><a href="https://example${i}.test/">${title}</a></h2><div class="b_caption"><p>${snippet}</p></div></li>`,
+      );
+      return `<html><body><ol id="b_results">${items.join('')}</ol></body></html>`;
+    }
+
+    async function searchPage(query: string, html: string) {
+      _setTlsBackendForTests(makeFakeBackend(() => ({ status: 200, body: html })).backend);
+      return new BingEngine().search(query);
+    }
+
+    beforeEach(async () => {
+      await _resetBingSessionForTests();
+    });
+    afterEach(cleanup);
+
+    const english: Array<[string, string]> = Array.from({ length: 7 }, (_, i) => [
+      `SQLAlchemy session.execute guide part ${i + 1}`,
+      'Use Session.execute with select() and call scalars() to get ORM objects.',
+    ]);
+    const han: Array<[string, string]> = [
+      ['SQLAlchemy 2.0 中文文档 会话执行', '使用 select 语句和 scalars 方法获取对象列表的完整说明'],
+      ['session.execute 用法详解', '本文介绍如何在新版本中执行查询并返回标量结果'],
+      ['scalars() 返回值说明 CSDN博客', '查询结果转换为对象的常见问题与解决方法汇总'],
+    ];
+
+    const cyrillic: Array<[string, string]> = [
+      ['SQLAlchemy: выполнение запросов в сессии', 'Как вызвать метод и получить список объектов через новый интерфейс'],
+    ];
+
+    it('keeps all 7 English results and drops all 3 Han results for an English query', async () => {
+      const out = await searchPage('sqlalchemy 2.0 session.execute select scalars', page([...english, ...han]));
+      expect(out.map((r) => r.title)).toEqual(english.map(([t]) => t));
+    });
+
+    it('drops the Han and Cyrillic results of an English query and keeps the 7 English ones', async () => {
+      // WHY: even in its on-topic shape, Bing mixes Chinese and Russian pages
+      // into English sets (1 to 4 per set in 3 to 7 of 20 probe sets). The
+      // reader of an English query cannot use them, and they take its places.
+      // Each dropped page names SQLAlchemy in Latin, but most of its letters are not Latin.
+      const out = await searchPage('sqlalchemy 2.0 session.execute select scalars', page([
+        ...english.slice(0, 3), han[0], ...english.slice(3, 5), han[1], cyrillic[0], ...english.slice(5),
+      ]));
+      expect(out.map((r) => r.title)).toEqual(english.map(([t]) => t));
+    });
+
+    it('keeps a result with an exact tie of Latin and non-Latin letters', async () => {
+      // The title and snippet each contribute three letters. Neither script dominates.
+      const out = await searchPage('SQL guide', page([['SQL', '数据库']]));
+      expect(out.map((r) => r.title)).toEqual(['SQL']);
+    });
+
+    it('keeps English results that carry a stray CJK brand name', async () => {
+      // WHY: English pages quote names in their own script (a ramen chain).
+      // A few such letters do not make a page unreadable to an English
+      // reader, so only a page mostly in another script is dropped.
+      const rows: Array<[string, string]> = [
+        ['Ichiran (一蘭) ramen review: is it worth the queue?', 'We tried the solo booths at the Shibuya branch and ranked the broth.'],
+        ['Best ramen in Tokyo for first-timers', 'From 一蘭 to Afuri, the shops worth a detour and what to order.'],
+      ];
+      const out = await searchPage('best ramen tokyo', page(rows));
+      expect(out).toHaveLength(rows.length);
+    });
+
+    const survey = "December 3, 2025–December 12, 2026 is the observation period covered by this week's Python TaskGroup survey.";
+
+    it.each([
+      [survey, undefined],
+      ['Dec 3, 2025 · ', new Date(2025, 11, 3).toISOString()],
+      ['December 3, 2025 — ', undefined],
+      ['2025-12-03 - ', '2025-12-03T00:00:00.000Z'],
+      ['2 years ago · ', undefined],
+      ['Top 10, 2025 —', undefined],
+    ])('preserves parseDateFromSnippet for "%s" because script counting must not change publication dates', (snippet, expected) => {
+      const [result] = new BingEngine().parseResults(page([['Survey', snippet]]), 1);
+      expect(result.published_date).toBe(expected);
+    });
+
+    it('keeps the survey because its observation period does not date the article', async () => {
+      const out = await searchPage('Python TaskGroup', page([['Python TaskGroup survey', survey]]));
+      expect(out.filter((r) => !isDatedOutOfWindow(r.published_date, '2026-11-12', undefined))).toHaveLength(1);
+    });
+
+    it.each([
+      ['beijing eats', 'Beijing Eats', 'Top 10, 2025 — 北京十大餐厅排名及订位攻略'],
+      ['reading habits', '如何养成阅读习惯', 'How to read more'],
+      ['survey dates', '调查时间范围', 'December 3, 2025–北京'],
+      ['seed dispersal', '种子与花粉的传播距离对比', 'Why seeds spread more'],
+    ])('keeps %s because the snippet contains prose that resembles Bing metadata', async (query, title, snippet) => {
+      const out = await searchPage(query, page([[title, snippet]]));
+      expect(out.map((r) => r.title)).toEqual([title]);
+    });
+
+    it.each(['Dec 3, 2025 —', 'December 3, 2025 —', '2 years ago ·', '2 years ago —'])(
+      'ignores "%s" because Bing adds the date regardless of page language',
+      async (prefix) => {
+        const out = await searchPage('sqlalchemy', page([
+          ['SQLAlchemy', `${prefix} 使用新版本执行查询并返回`],
+          english[0],
+        ]));
+        expect(out.map((r) => r.title)).toEqual([english[0][0]]);
+      },
+    );
+
+    it.each(['...', '…'])('ignores "%s Read more" because Bing adds it to truncated snippets', async (ellipsis) => {
+      const out = await searchPage('sqlalchemy session execute', page([
+        ['SQLAlchemy', `Jan 15, 2025 · 使用新版本执行查询并返回${ellipsis} Read more`],
+        english[0],
+      ]));
+      expect(out.map((r) => r.title)).toEqual([english[0][0]]);
+    });
+
+    it('counts prose because the relative date has no Bing separator', async () => {
+      const out = await searchPage('sqlalchemy', page([
+        ['SQLAlchemy', '2 years ago 使用新版本执行查询并返回对象列表'],
+      ]));
+      expect(out).toHaveLength(1);
+    });
+
+    it('keeps the page undated when a day count exceeds the date range', async () => {
+      const out = await searchPage('sqlalchemy', page([
+        ['SQLAlchemy', '999999999 days ago · Release notes'],
+      ]));
+      expect(out).toHaveLength(1);
+      expect(out[0].published_date).toBeUndefined();
+    });
+
+    const units = ['second', 'minute', 'hour', 'day', 'week', 'month', 'year'];
+    it.each(['', ...units.flatMap((unit) => [`1 ${unit} ago · `, `2 ${unit}s ago · `])])(
+      'drops a mostly-Chinese result because "%s" contributes no page letters',
+      async (prefix) => {
+        const out = await searchPage('sqlalchemy session execute', page([
+          ['SQLAlchemy', `${prefix}使用新版本执行查询并返回对象列表`],
+          english[0],
+        ]));
+        expect(out.map((r) => r.title)).toEqual([english[0][0]]);
+      },
+    );
+
+    it('keeps every result of a Chinese query that names a Latin product', async () => {
+      // WHY: "python 异步 编程 教程" is a Chinese query with as many Latin
+      // letters as Han ones. Classed Latin by letter count, it lost all 10 live
+      // Chinese results, which read like these; any non-Latin letter in the
+      // query makes it non-Latin, and a non-Latin query keeps its set.
+      const rows: Array<[string, string]> = [
+        ['Python 异步编程入门教程_协程与事件循环详解', '本文从零讲解协程、事件循环和任务的基本用法，并附上完整的示例代码'],
+        ['Python异步编程完全指南 - 知乎', '异步编程是什么？为什么要用它？一文看懂并发与并行的区别'],
+        ['廖雪峰的官方网站 异步编程教程', '用简单的例子说明如何编写异步代码，以及新手最常犯的错误'],
+      ];
+      const out = await searchPage('python 异步 编程 教程', page(rows));
+      expect(out).toHaveLength(rows.length);
+    });
+
+    it('keeps the results of a Russian query that carry Latin product names', async () => {
+      // WHY: Russian pages about Python quote its API in Latin (asyncio,
+      // async/await). An 80% same-script rule lost 5 of 10 good live pages
+      // for this query; a Cyrillic query now keeps its set.
+      const rows: Array<[string, string]> = [
+        ['Asyncio в Python: полное руководство', 'Разбираем async/await, asyncio.run, asyncio.gather и event loop на примерах'],
+        ['Python asyncio: async def, await, Task, Future', 'Учебник по asyncio с примерами кода'],
+        ['Асинхронное программирование в Python', 'Корутины, задачи и цикл событий простыми словами'],
+      ];
+      const out = await searchPage('асинхронное программирование python учебник', page(rows));
+      expect(out).toHaveLength(rows.length);
+    });
+
+    it('keeps the Han-script results of a Han-script query, Latin site names included', async () => {
+      // WHY: #810's Done-when. For a Chinese query the Chinese pages are the
+      // answer; an 80% same-script rule lost 4 of 10 live ones to site names.
+      const rows: Array<[string, string]> = [
+        ['北京天气预报 一周天气', '北京今天多云转晴，气温三到十二度，北风二级'],
+        ['Beijing Weather Forecast - 北京天气 - AccuWeather', 'Hourly and 10-day forecast, 空气质量 AQI'],
+        ['北京天气 十五天预报', '查看北京未来十五天的天气变化和穿衣建议'],
+      ];
+      const out = await searchPage('北京 天气 预报', page(rows));
+      expect(out).toHaveLength(rows.length);
+    });
+
+    it('keeps an English result whose snippet is empty', async () => {
+      // WHY: Bing sometimes shows a real answer (the TypeScript docs) with no
+      // snippet. A missing snippet is no sign of another script: the result is
+      // judged on its title, which is Latin, so it is kept.
+      const out = await searchPage('typescript 5.5 release notes', page([
+        ['TypeScript: Documentation - TypeScript 5.5', ''],
+        ...english.slice(0, 2),
+      ]));
+      expect(out.map((r) => r.title)).toContain('TypeScript: Documentation - TypeScript 5.5');
+      expect(out).toHaveLength(3);
+    });
+
+    it('leaves the set unchanged when the query has only digits and symbols', async () => {
+      // WHY: a query like an error code or port number has no script, so
+      // there is nothing to judge a result's script against.
+      const rows = [...english.slice(0, 2), ...han];
+      const out = await searchPage(':::3000 127.0.0.1:8080', page(rows));
+      expect(out).toHaveLength(rows.length);
     });
   });
 

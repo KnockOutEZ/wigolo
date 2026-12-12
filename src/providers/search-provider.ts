@@ -15,6 +15,9 @@ const log = createLogger('providers');
  * can remain a thin pass-through.
  */
 export interface SearchContext {
+  /** Engines whose answering session was discarded during this hybrid call. */
+  offQueryRenewed?: Set<string>;
+  deferResultFilter?: boolean;
   engines: SearchEngine[];
   router: SmartRouter;
   backendStatus?: BackendStatus;

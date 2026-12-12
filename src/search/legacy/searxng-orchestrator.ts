@@ -1,3 +1,4 @@
+import { finishSearch, latinOnly, markCachedResults, markDispatch } from '../bing-script.js';
 import type {
   SearchInput,
   SearchOutput,
@@ -9,7 +10,7 @@ import type {
 } from '../../types.js';
 import type { SmartRouter } from '../../fetch/router.js';
 import type { SearchContext } from '../../providers/search-provider.js';
-import { deduplicateResults } from '../dedup.js';
+import { deduplicateResults, scriptByUrl } from '../dedup.js';
 import { decomposeQuery } from '../query.js';
 import { validateLinks } from '../validator.js';
 import { rerankResults } from '../rerank.js';
@@ -129,6 +130,12 @@ export async function runSearxngSearch(
   input: SearchInput,
   ctx: SearchContext,
 ): Promise<StageResult<SearchOutput>> {
+  const result = await runLegacyBatch(input, ctx);
+  if (result.ok) markCachedResults(input.query, result.data);
+  return ctx.deferResultFilter ? result : finishSearch(input.query, result);
+}
+
+async function runLegacyBatch(input: SearchInput, ctx: SearchContext): Promise<StageResult<SearchOutput>> {
   const { engines, router, backendStatus, samplingServer, onProgress } = ctx;
   const mode = resolveMode(input.mode);
   const start = Date.now();
@@ -309,6 +316,8 @@ export async function runSearxngSearch(
       normalizedQueries,
       mode === 'cache' ? activeEngines.slice(0, 1) : activeEngines,
       {
+        originalQuery: autoExpanded ? displayQuery : undefined,
+        offQueryRenewed: ctx.offQueryRenewed,
         maxResults,
         timeRange: input.time_range,
         language: input.language,
@@ -344,6 +353,7 @@ export async function runSearxngSearch(
     const exactMatchUrlsMq = collectExactMatchUrls(filteredRaw, exactPhrases);
 
     let merged = deduplicateResults(filteredRaw);
+    const restoreScript = scriptByUrl(merged);
 
     merged = applyAllFilters(merged, {
       includeDomains: input.include_domains,
@@ -366,7 +376,7 @@ export async function runSearxngSearch(
     if (mode !== 'cache') merged = await validateLinks(merged);
     merged = merged.slice(0, maxResults);
 
-    const results: SearchResultItem[] = merged.map(m => ({
+    const results: SearchResultItem[] = merged.map(m => restoreScript({
       title: m.title,
       url: m.url,
       snippet: m.snippet,
@@ -528,10 +538,14 @@ export async function runSearxngSearch(
   const hasFilterAttrition = !!(input.include_domains?.length || input.exclude_domains?.length);
   const overfetchFactor = hasFilterAttrition ? 3 : 2;
 
+  const offQueryRenewed = ctx.offQueryRenewed ?? new Set<string>();
   const searchPromises = effectiveEngines.flatMap(engine =>
     subQueries.map(async (query) => {
       try {
         const results = await engine.search(query, {
+          originalQuery: queryStr,
+          rawResults: true,
+          offQueryRenewed,
           maxResults: maxResults * overfetchFactor,
           timeRange: input.time_range,
           language: input.language,
@@ -542,7 +556,7 @@ export async function runSearxngSearch(
           category: input.category,
         });
         for (const r of results) {
-          allRaw.push(r);
+          allRaw.push(markDispatch(r, latinOnly(queryStr)));
           enginesUsed.add(engine.name);
         }
       } catch (err) {
@@ -579,6 +593,7 @@ export async function runSearxngSearch(
   const exactMatchUrlsSq = collectExactMatchUrls(filteredAllRaw, exactPhrases);
 
   let merged = deduplicateResults(filteredAllRaw);
+  const restoreScript = scriptByUrl(merged);
 
   merged = applyAllFilters(merged, {
     includeDomains: input.include_domains,
@@ -601,7 +616,7 @@ export async function runSearxngSearch(
 
   merged = merged.slice(0, maxResults);
 
-  const results: SearchResultItem[] = merged.map(m => ({
+  const results: SearchResultItem[] = merged.map(m => restoreScript({
     title: m.title,
     url: m.url,
     snippet: m.snippet,

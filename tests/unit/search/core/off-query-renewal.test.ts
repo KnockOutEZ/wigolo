@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { getDatabase, initDatabase, closeDatabase } from '../../../../src/cache/db.js';
 import type { EngineEntry } from '../../../../src/search/core/engine-base.js';
 import { makeFakeBackend } from '../../../helpers/fake-tls-session.js';
 
@@ -15,6 +16,7 @@ vi.mock('../../../../src/search/core/verticals/docs.js', () => ({
   _resetDocsEnginesForTest: () => {},
 }));
 vi.mock('../../../../src/search/content-fetch.js', () => ({ fetchContentForResults: vi.fn(async () => {}) }));
+vi.mock('../../../../src/search/validator.js', () => ({ validateLinks: async (results: unknown[]) => results }));
 
 // Every logger's info line, so a test can see whether a renewal was announced.
 const logInfo = vi.hoisted(() => vi.fn());
@@ -23,6 +25,8 @@ vi.mock('../../../../src/logger.js', () => ({
 }));
 
 const { runV1Search } = await import('../../../../src/search/core/orchestrator.js');
+const { HybridSearchProvider } = await import('../../../../src/search/hybrid/router.js');
+const { LegacySearxngProvider } = await import('../../../../src/search/legacy/searxng-provider.js');
 const { CoreSearchProvider } = await import('../../../../src/search/core/core-provider.js');
 const { BingEngine, _resetBingSessionForTests } = await import('../../../../src/search/engines/bing.js');
 const { wrapWithRetryAndBreaker, _resetBreakersForTest } = await import('../../../../src/search/core/engine-base.js');
@@ -32,9 +36,9 @@ const { _resetEngineTransports } = await import('../../../../src/fetch/tls-sessi
 const QUERY = 'python asyncio taskgroup';
 const HOME = 'https://www.bing.com/';
 
-function bingPage(titles: string[]): string {
+function bingPage(titles: string[], firstSnippet?: string): string {
   const items = titles
-    .map((t, i) => `<li class="b_algo"><h2><a href="https://site${i}.example/page">${t}</a></h2><div class="b_caption"><p>${t}.</p></div></li>`)
+    .map((t, i) => `<li class="b_algo"><h2><a href="https://site${i}.example/page">${t}</a></h2><div class="b_caption"><p>${i === 0 && firstSnippet ? firstSnippet : t + '.'}</p></div></li>`)
     .join('');
   return `<html><body><ol id="b_results">${items}</ol></body></html>`;
 }
@@ -48,9 +52,9 @@ const ON_TOPIC = bingPage([
   'Python asyncio docs',
 ]);
 
-function bing(searchBody: () => string) {
+function bing(searchBody: (url: string) => string) {
   const fake = makeFakeBackend((url) =>
-    url === HOME ? { status: 200, body: '', setCookie: 'MUID=warm' } : { status: 200, body: searchBody() },
+    url === HOME ? { status: 200, body: '', setCookie: 'MUID=warm' } : { status: 200, body: searchBody(url) },
   );
   _setTlsBackendForTests(fake.backend);
   return fake;
@@ -71,6 +75,190 @@ describe('a Bing session that served an off-topic set is renewed', () => {
     await _resetBingSessionForTests();
     _setTlsBackendForTests(null);
     _resetEngineTransports();
+  });
+
+  for (const path of ['legacy', 'hybrid']) {
+    it.each([{ value: QUERY }, { value: [QUERY] }])(`${path} excludes cake because the full Bing batch fails the language check (%j)`, async ({ value }) => {
+      const weather = ['北京', '上海', '广州', '深圳'].map((city) => city + '今日天气预报和未来一周气温降雨变化情况');
+      bing(() => bingPage([...weather, 'Easy chocolate birthday cake recipe']));
+      const tutorial = 'Python asyncio TaskGroup tutorial';
+      const duck = {
+        name: 'duckduckgo',
+        async search() {
+          return [{ title: tutorial, url: 'https://docs.example/tutorial', snippet: tutorial,
+            engine: 'duckduckgo', relevance_score: 1 }];
+        },
+      };
+      const legacy = new LegacySearxngProvider();
+      const provider = path === 'legacy' ? legacy : new HybridSearchProvider(new CoreSearchProvider(), legacy);
+      const out = await provider.search(
+        { query: value, search_depth: 'fast', include_content: false, force_refresh: true },
+        { engines: [new BingEngine(), duck], router: {} as never },
+      );
+      expect(out.ok && out.data.results.map((r) => r.title)).toEqual([tutorial]);
+    });
+  }
+
+  const guides = ['基础', '进阶'].map((level) => 'SQLAlchemy session ' + level + '数据库会话管理事务处理和连接池配置详细使用指南');
+  it.each([{ query: ['error TS2345 如何解决'] }, { query: 'error TS2345 如何解决' }])(
+    'keeps the guide because the bare error code inherits its caller script (%j)', async ({ query }) => {
+      const guide = 'TS2345 类型错误的原因和解决方法详细指南';
+      bing((url) => bingPage(new URL(url).searchParams.get('q') === '"TS2345"' ? [guide] : []));
+      const out = await new CoreSearchProvider().search(
+        { query, search_depth: 'fast', force_refresh: true },
+        { engines: [new BingEngine()], router: {} as never },
+      );
+      expect(out.ok && out.data.results.map((r) => r.title)).toEqual([guide]);
+    });
+
+  const shared = '3000 端口冲突的排查方法';
+  for (const path of ['core', 'legacy', 'hybrid']) {
+    it.each([['port 3000', '端口 3000'], ['端口 3000', 'port 3000']])(
+      path + ' keeps a shared guide because one caller uses Han (%s first)', async (a, b) => {
+        bing(() => bingPage([shared]));
+        const core = new CoreSearchProvider();
+        const legacy = new LegacySearxngProvider();
+        const provider = path === 'core' ? core : path === 'legacy' ? legacy : new HybridSearchProvider(core, legacy);
+        const out = await provider.search(
+          { query: [a, b], language: 'zh', search_depth: 'fast', force_refresh: true },
+          { engines: [new BingEngine()], router: {} as never },
+        );
+        expect(out.ok && out.data.results.map((r) => r.title)).toEqual([shared]);
+      });
+  }
+
+  for (const path of ['core', 'legacy', 'hybrid', 'hybrid fallback']) {
+    const variants = ['example:443/page', 'example/page#setup', 'example/page?ref_src=bing', 'example/page/amp'];
+    it.each(variants.flatMap(url => [
+      [url, 'port 3000', '端口 3000'], [url, '端口 3000', 'port 3000'],
+    ]))(
+      path + ' keeps the capped guide because %s identifies the same Han contribution (%s first)', async (variant, a, b) => {
+        bing((url) => {
+          const page = bingPage([shared]);
+          return new URL(url).searchParams.get('q') === '端口 3000'
+            ? page.replace('example/page', variant) : page;
+        });
+        const core = new CoreSearchProvider();
+        const legacy = new LegacySearxngProvider();
+        if (path === 'hybrid fallback') rosters.general = [];
+        const provider = path === 'core' ? core : path === 'legacy' ? legacy : new HybridSearchProvider(core, legacy);
+        const out = await provider.search(
+          { query: [a, b], max_results: 1, language: 'zh', search_depth: 'fast', force_refresh: true },
+          { engines: [new BingEngine()], router: {} as never },
+        );
+        expect(out.ok && out.data.results.map((r) => r.title)).toEqual([shared]);
+      });
+  }
+
+  it('keeps the guide because a second engine independently returned its URL', async () => {
+    bing(() => bingPage([shared]));
+    const duck = {
+      name: 'duckduckgo',
+      async search() {
+        return [{ title: shared, url: 'https://site0.example/page', snippet: shared,
+          engine: 'duckduckgo', relevance_score: 1 }];
+      },
+    };
+    rosters.general.push({ engine: duck, quality: 'medium' });
+    const out = await new CoreSearchProvider().search(
+      { query: 'port 3000', search_depth: 'fast', force_refresh: true },
+      { engines: [new BingEngine(), duck], router: {} as never },
+    );
+    expect(out.ok && out.data.results.map((r) => r.title)).toEqual([shared]);
+  });
+
+  function datedBing() {
+    const titles = [...guides, 'Chocolate birthday cake recipe'];
+    return bing(() => {
+      let i = 0;
+      return bingPage(titles).replace(/<p>/g, () => '<p>' + (i++ < 2 ? 'Dec 1, 2026' : 'Jan 1, 2019') + ' · ');
+    });
+  }
+
+  async function datedSearch() {
+    datedBing();
+    const out = await new CoreSearchProvider().search(
+      { query: 'sqlalchemy session', from_date: '2026-11-12', search_engines: ['bing'],
+        search_depth: 'fast', include_content: false, force_refresh: true },
+      { engines: [new BingEngine()], router: {} as never },
+    );
+    return out.ok && out.data.results.map((r) => r.title);
+  }
+
+  it('keeps the old recipe excluded because the two guides satisfied the date window', async () => {
+    expect(await datedSearch()).toEqual([]);
+  });
+
+  it('matches the two guides returned by main when the final filter is disabled', async () => {
+    const script = await import('../../../../src/search/bing-script.js');
+    const filter = vi.spyOn(script, 'finishSearch').mockImplementation((_query, result) => result);
+    try {
+      expect(await datedSearch()).toEqual(guides);
+      expect(filter).toHaveBeenCalledOnce();
+    } finally {
+      filter.mockRestore();
+    }
+  });
+
+  it('avoids a warm hybrid fallback because the date window still contains both hidden guides', async () => {
+    const legacy = new LegacySearxngProvider();
+    const fallback = vi.spyOn(legacy, 'search');
+    const provider = new HybridSearchProvider(new CoreSearchProvider(), legacy);
+    const input = { query: 'sqlalchemy session', from_date: '2026-11-12', search_engines: ['bing'],
+      search_depth: 'fast' as const, include_content: false };
+    const ctx = { engines: [new BingEngine()], router: {} as never };
+    const fake = datedBing();
+    initDatabase(':memory:');
+    try {
+      const cold = await provider.search(input, ctx);
+      const calls = fake.calls.length;
+      const warm = await provider.search(input, ctx);
+      for (const out of [cold, warm]) {
+        expect(out.ok && out.data).toMatchObject({ results: [], fallback_signal: null, status: 'ok' });
+      }
+      expect(fallback).not.toHaveBeenCalled();
+      expect(fake.calls).toHaveLength(calls);
+      const row = getDatabase().prepare('SELECT results FROM search_cache').get() as { results: string };
+      expect(JSON.parse(row.results).map((r: { title: string }) => r.title)).toEqual(guides);
+    } finally {
+      closeDatabase();
+    }
+  });
+
+  it.each(['legacy', 'core'])('%s hides cached Bing rows because a cache hit still builds a response', async path => {
+    const provider = path === 'legacy' ? new LegacySearxngProvider() : new CoreSearchProvider();
+    const fake = bing(() => bingPage(['port 3000 configuration', shared]));
+    const input = { query: ['port 3000'], language: 'zh', search_depth: 'fast' as const, include_content: false };
+    const ctx = { engines: [new BingEngine()], router: {} as never };
+    initDatabase(':memory:');
+    try {
+      const cold = await provider.search(input, ctx);
+      const calls = fake.calls.length;
+      const warm = await provider.search(input, ctx);
+      expect(cold.ok && cold.data.results.map(r => r.title)).toEqual(['port 3000 configuration']);
+      expect(warm.ok && warm.data.results).toMatchObject([{ title: 'port 3000 configuration', cached: true }]);
+      expect(fake.calls).toHaveLength(calls);
+      const row = getDatabase().prepare('SELECT results FROM search_cache').get() as { results: string };
+      expect(JSON.parse(row.results)).toHaveLength(2);
+    } finally {
+      closeDatabase();
+    }
+  });
+
+  it('keeps the survey in a 30-day window because the opening sentence dates the research', async () => {
+    const titles = ['Python TaskGroup adoption survey', 'Python TaskGroup release notes'];
+    bing(() => bingPage(titles, "2 years ago we began tracking Python TaskGroup adoption. Here are this month's results."));
+    const fromDate = new Date(Date.now() - 30 * 86400000).toISOString().slice(0, 10);
+    const out = await runV1Search({ query: 'Python TaskGroup', fromDate, engineFilter: ['bing'] });
+    expect(out.results.map((r) => r.title).sort()).toEqual(titles);
+    expect(out.results.find((r) => r.title === titles[0])?.published_date).toBeUndefined();
+  });
+
+  it('keeps both fossil pages because a prehistoric event is not a publication date', async () => {
+    const titles = ['Early human fossils in Africa', 'Early human fossils timeline'];
+    bing(() => bingPage(titles, '300000 years ago modern humans lived in Africa.'));
+    const out = await runV1Search({ query: 'early human fossils', engineFilter: ['bing'] });
+    expect(out.results.map((r) => r.title).sort()).toEqual(titles);
   });
 
   it('an off-topic set discards the session, and the next request makes one home-page visit on a new session', async () => {
@@ -94,6 +282,178 @@ describe('a Bing session that served an off-topic set is renewed', () => {
     expect(pathsOn(fake, 2)).toEqual(['/', '/search']);
   });
 
+  it('waits for TaskGroup because removing Han pages can promote generic titles into agreement', async () => {
+    bing(() => bingPage([
+      'Python 编程语言入门教程详解',
+      'Python 开发环境安装与配置指南',
+      'Python asyncio event loops',
+      'Python asyncio futures',
+      'Python asyncio transports',
+    ]));
+    const delayed = (name: string, topics: string[], ms: number): EngineEntry => ({
+      engine: {
+        name,
+        async search() {
+          await new Promise((resolve) => setTimeout(resolve, ms));
+          return topics.map((topic, i) => ({
+            title: `Python asyncio ${topic}`, url: `https://${name}${i}.example/${topic}`,
+            snippet: '', engine: name, relevance_score: 1,
+          }));
+        },
+      },
+      quality: 'medium',
+    });
+    const topics = ['TaskGroup', 'TaskGroup-examples', 'TaskGroup-cancellation'];
+    rosters.general.push(
+      delayed('wikipedia', ['overview', 'coroutines', 'streams'], 200),
+      delayed('duckduckgo', topics, 1_100),
+    );
+
+    vi.useFakeTimers();
+    try {
+      const start = Date.now();
+      const pending = runV1Search({ query: QUERY, maxResults: 5 }).then((out) => ({ out, elapsed: Date.now() - start }));
+      await vi.advanceTimersByTimeAsync(1_100);
+      const { out, elapsed } = await pending;
+      const urls = out.results.map((r) => r.url);
+      expect.soft(urls.slice(0, 3).sort()).toEqual(topics.map((topic, i) => `https://duckduckgo${i}.example/${topic}`));
+      expect.soft(urls.filter((url) => url.includes('TaskGroup'))).toHaveLength(3);
+      expect.soft(out.outcomes.find((o) => o.engine === 'bing')?.results.map((r) => r.url)).toEqual(
+        [2, 3, 4].map((i) => `https://site${i}.example/page`),
+      );
+      expect.soft(elapsed).toBe(1_100);
+      expect(out.outcomes.find((o) => o.engine === 'duckduckgo')?.notAwaited ?? false).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  const english = [
+    'Python asyncio TaskGroup tutorial',
+    'Structured concurrency with task groups',
+    'Cancelling a group of coroutines together',
+  ];
+  const mixed = bingPage(['Python asyncio 异步编程任务组使用方法详细介绍', ...english]);
+
+  it('keeps the three English pages because removing a topic match must not change the verdict', async () => {
+    const fake = bing(() => mixed);
+    const out = await runV1Search({ query: QUERY });
+
+    expect(out.outcomes[0].results.map((r) => r.title)).toEqual(english);
+    expect(fake.closed).toEqual([]);
+  });
+
+  it('matches the core topic verdict on the parsed answer even when the survivors would fail', async () => {
+    const topic = await import('../../../../src/search/core/off-query.js');
+    const { isOffQuerySet } = topic;
+    const parsed = new BingEngine().parseResults(mixed, 10);
+    expect(isOffQuerySet(QUERY, parsed)).toBe(false);
+    expect(isOffQuerySet(QUERY, parsed.slice(1))).toBe(true);
+    bing(() => mixed);
+
+    const guard = vi.spyOn(topic, 'guardOffQuery');
+    try {
+      const out = await runV1Search({ query: QUERY, maxResults: 4 });
+
+      expect(Boolean(out.outcomes[0].offQuery)).toBe(isOffQuerySet(QUERY, parsed));
+      expect(guard).toHaveBeenCalledTimes(1);
+      expect(guard.mock.calls[0][1][0].results).toEqual(parsed);
+    } finally {
+      guard.mockRestore();
+    }
+  });
+
+  it.each(['legacy', 'hybrid'])('%s keeps generated guide results because only caller text determines script', async (path) => {
+    const base = '3000 端口配置说明';
+    const guide = '3000 端口冲突的排查方法';
+    bing((url) => {
+      const query = new URL(url).searchParams.get('q');
+      if (query === '3000') return bingPage([base]);
+      return query === '3000 guide' ? bingPage([guide]).replace('site0', 'site1') : bingPage([]);
+    });
+    const legacy = new LegacySearxngProvider();
+    const provider = path === 'legacy' ? legacy : new HybridSearchProvider(new CoreSearchProvider(), legacy);
+    const ctx = { engines: [new BingEngine()], router: {} as never };
+    const options = {
+      language: 'zh', search_depth: 'fast' as const, include_content: false,
+      // One core result across these domains triggers hybrid fallback.
+      include_domains: ['site0.example', 'site1.example'],
+    };
+    const queries = ['3000', '3000 guide', '3000 tutorial', '3000 examples', '3000 best practices'];
+
+    initDatabase(':memory:');
+    try {
+      const seed = await legacy.search({ ...options, query: queries }, ctx);
+      expect(seed.ok && seed.data.results.map((r) => r.title)).toEqual([base]);
+      const out = await provider.search({ ...options, query: '3000' }, ctx);
+      if (path === 'hybrid') expect(out.ok && out.data.fallback_signal).toBeTruthy();
+      expect(out.ok && out.data.results.map((r) => r.title).sort()).toEqual([base, guide].sort());
+      expect(out.ok && out.data.results.find(r => r.title === guide)?.cached).toBe(true);
+      const repeated = await provider.search({ ...options, query: '3000' }, ctx);
+      const cachedGuide = repeated.ok && repeated.data.results.find((r) => r.title === guide);
+      expect(cachedGuide).toMatchObject({ cached: true });
+      expect(cachedGuide).not.toHaveProperty('_bingLatinQuery');
+    } finally {
+      closeDatabase();
+    }
+  });
+
+  it('keeps a Han page found only by hybrid expansion because guide is generated text', async () => {
+    const title = '3000 端口冲突的排查方法';
+    const fake = bing((url) => bingPage(new URL(url).searchParams.get('q') === '3000 guide' ? [title] : []));
+    const provider = new HybridSearchProvider(new CoreSearchProvider(), new LegacySearxngProvider());
+
+    const out = await provider.search(
+      { query: '3000', language: 'zh', search_depth: 'fast', include_content: false, force_refresh: true },
+      { engines: [new BingEngine()], router: {} as never },
+    );
+
+    expect(fake.calls.map((c) => new URL(c.url).searchParams.get('q'))).toContain('3000 guide');
+    expect(out.ok && out.data.results.map((r) => r.title)).toEqual([title]);
+    expect(fake.closed).toEqual([]);
+  });
+
+  it('preserves the hybrid fallback verdict because only core applies the topic guard on main', async () => {
+    let searches = 0;
+    const fake = bing(() => ++searches === 1 ? bingPage([]) : OFF_TOPIC);
+    const provider = new HybridSearchProvider(new CoreSearchProvider(), new LegacySearxngProvider());
+
+    const out = await provider.search(
+      { query: [QUERY], search_depth: 'fast', include_content: false, force_refresh: true },
+      { engines: [new BingEngine()], router: {} as never },
+    );
+
+    expect(searches).toBe(2);
+    expect(out.ok && out.data.results).toHaveLength(5);
+    expect(fake.closed).toEqual([]);
+  });
+
+  it('rejects three decoys before script filtering can hide the third result from the topic check', async () => {
+    const fake = bing(() => bingPage(['Weather tomorrow', '巧克力蛋糕食谱', 'Cheap flights']));
+
+    const out = await runV1Search({ query: QUERY });
+
+    expect(out.results).toEqual([]);
+    expect(out.outcomes[0]).toMatchObject({ engine: 'bing', ok: false, offQuery: true, results: [] });
+    expect(fake.closed).toEqual([1]);
+  });
+
+  it('keeps a Chinese answer when an automatic rewrite removes the Chinese part of the query', async () => {
+    const title = 'TS2345 参数类型不兼容的原因和解决方法';
+    const fake = bing((url) => bingPage(new URL(url).searchParams.get('q') === '"TS2345"' ? [title] : []));
+
+    const out = await new CoreSearchProvider().search(
+      { query: 'error TS2345 如何解决', search_depth: 'fast', include_content: false, force_refresh: true },
+      { engines: [], router: {} as never },
+    );
+
+    expect(out.ok).toBe(true);
+    if (!out.ok) return;
+    expect(out.data.queries_executed).toContain('TS2345');
+    expect(out.data.results.map((r) => r.title)).toEqual([title]);
+    expect(fake.closed).toEqual([]);
+  });
+
   it('a second off-topic set in the same search does not renew again', async () => {
     // WHY: a renewal costs a home-page visit and a new identity. One search can
     // reach Bing more than once (here the docs pool, then its fallback to the
@@ -111,6 +471,25 @@ describe('a Bing session that served an off-topic set is renewed', () => {
     await runV1Search({ query: QUERY });
     expect(fake.createSession).toHaveBeenCalledTimes(2);
     expect(pathsOn(fake, 2)).toEqual(['/', '/search', '/search']);
+  });
+
+  it('discards exactly one session when core and the hybrid fallback both get off-topic Bing answers', async () => {
+    // Core drops an unrelated set. The fallback gets a new session whose
+    // answer would independently trigger Bing's script check.
+    const otherScript = bingPage(['今日天气预报', '最新电视剧排行榜', '巧克力蛋糕食谱']);
+    let searches = 0;
+    const fake = bing(() => ++searches === 1 ? OFF_TOPIC : otherScript);
+    const provider = new HybridSearchProvider(new CoreSearchProvider(), new LegacySearxngProvider());
+
+    const out = await provider.search(
+      { query: [QUERY], search_depth: 'fast', include_content: false, force_refresh: true },
+      { engines: [new BingEngine()], router: {} as never },
+    );
+
+    expect(out.ok && out.data.fallback_signal).toContain('all_engines_failed');
+    expect(pathsOn(fake, 1)).toEqual(['/', '/search']);
+    expect(pathsOn(fake, 2)).toEqual(['/', '/search']);
+    expect(fake.closed).toEqual([1]);
   });
 
   it('the query search and its rewrite search in one call share one renewal', async () => {
@@ -186,6 +565,85 @@ describe('a Bing session that served an off-topic set is renewed', () => {
     const onNew = fake.calls.filter((c) => c.sessionNo === 2);
     expect(onNew.map((c) => new URL(c.url).pathname)).toEqual(['/', '/search', '/search']);
     for (const c of onNew.slice(1)) expect(c.cookieSent).toBe('MUID=warm');
+  });
+
+  it('keeps a Han page for a numeric query scoped to a Latin domain', async () => {
+    const title = '3000 端口冲突的排查方法';
+    const fake = bing(() => bingPage([title]));
+    const out = await runV1Search({ query: '3000', includeDomains: ['site0.example'] });
+
+    expect(new URL(fake.calls[1].url).searchParams.get('q')).toBe('3000 site:site0.example');
+    // Check the scoped answer before an unscoped fill can recover the page.
+    expect(out.outcomes[0].results.map((r) => r.title)).toEqual([title]);
+  });
+
+  it('drops a mostly-Han page for a Latin query scoped to a Han domain and a Latin domain', async () => {
+    const fake = bing(() => bingPage(['SQL guide 数据库入门指南与常见问题解答']));
+    const out = await runV1Search({ query: 'SQL guide', includeDomains: ['site0.example', '例子.中国'] });
+
+    expect(new URL(fake.calls[1].url).searchParams.get('q')).toContain('site:例子.中国');
+    expect(out.outcomes[0].results).toEqual([]);
+  });
+
+  it('a set mostly in another script than an English query renews the session', async () => {
+    // The full set passes the topic check, so only script drops can trigger renewal.
+    let body = bingPage([
+      'Python 异步编程入门教程', 'Python asyncio', 'asyncio 异步任务管理的使用方法', '最新电视剧排行榜', 'Рецепт настоящего борща',
+    ]);
+    const fake = bing(() => body);
+
+    const first = await runV1Search({ query: QUERY });
+    expect(first.outcomes.find((o) => o.engine === 'bing')?.results).toHaveLength(1);
+
+    body = ON_TOPIC;
+    await runV1Search({ query: QUERY });
+    expect(fake.closed).toEqual([1]);
+    expect(pathsOn(fake, 2)).toEqual(['/', '/search']);
+  });
+
+  const foreignDocs = bingPage(['红烧肉的家常做法', '今日天气预报', '最新电视剧排行榜', 'Прогноз погоды']);
+
+  it('avoids general fallback because the docs batch was nonempty before presentation', async () => {
+    const fake = bing(() => foreignDocs);
+    const out = await runV1Search({ query: QUERY, category: 'docs' });
+    expect(out.results).toEqual([]);
+    expect(out.outcomes).toHaveLength(1);
+    expect(fake.createSession).toHaveBeenCalledOnce();
+    expect(fake.closed).toEqual([1]);
+  });
+
+  it('mostly-Han docs and general fallback answers discard only the first session', async () => {
+    // The missing exact phrase triggers fallback even with the full batch.
+    const fake = bing(() => foreignDocs);
+    const out = await runV1Search({ query: QUERY, category: 'docs', exactMatch: true });
+    expect(out.outcomes.filter((o) => o.engine === 'bing').map((o) => o.results)).toEqual([[], []]);
+    expect(pathsOn(fake, 1)).toEqual(['/', '/search']);
+    expect(pathsOn(fake, 2)).toEqual(['/', '/search']);
+    expect(fake.closed).toEqual([1]);
+  });
+
+  it('keeps the session when exactly half the results are dropped', async () => {
+    // Half the set still answers the query. Only a strict majority of drops
+    // warrants spending this search's renewal on the script filter.
+    const body = bingPage(['Python asyncio', '今日天气预报', 'Python TaskGroup', '最新电视剧排行榜']);
+    const fake = bing(() => body);
+
+    const out = await runV1Search({ query: QUERY });
+    expect(out.outcomes.find((o) => o.engine === 'bing')?.results).toHaveLength(2);
+    expect(fake.closed).toEqual([]);
+  });
+
+  it('a set that loses only a few results to the script filter keeps the session', async () => {
+    // WHY: on-topic English sets carry 1 to 4 Chinese or Russian pages (#810's
+    // probe). Renewing on each would pay a warm-up and a new identity for a
+    // good session, and a new session is the one most likely to go off-topic.
+    const fake = bing(() => ON_TOPIC.replace('</ol>', bingPage(['异步编程入门教程', 'Асинхронное программирование']).match(/<li.*<\/li>/)![0] + '</ol>'));
+
+    const out = await runV1Search({ query: QUERY });
+    expect(out.outcomes.find((o) => o.engine === 'bing')?.results).toHaveLength(4);
+    await runV1Search({ query: QUERY });
+    expect(fake.closed).toEqual([]);
+    expect(pathsOn(fake, 1)).toEqual(['/', '/search', '/search']);
   });
 
   it('an on-topic set keeps the session, with no extra warm-up', async () => {

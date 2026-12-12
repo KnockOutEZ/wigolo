@@ -583,10 +583,11 @@ describe('HybridSearchProvider', () => {
 
     await hybrid.search({ query: 'q', include_domains: ['example.com'] }, ctx);
 
-    expect(core.search).toHaveBeenCalledWith(
-      expect.anything(),
-      ctx,
-    );
-    expect(sx.search).toHaveBeenCalledWith(expect.anything(), ctx);
+    const callContext = core.search.mock.calls[0][1];
+    expect(callContext).toEqual({ ...ctx, offQueryRenewed: new Set(), deferResultFilter: true });
+    expect(sx.search.mock.calls[0][1]).toBe(callContext);
+
+    await hybrid.search({ query: 'q', include_domains: ['example.com'] }, ctx);
+    expect(core.search.mock.calls[1][1].offQueryRenewed).not.toBe(callContext.offQueryRenewed);
   });
 });

@@ -86,6 +86,14 @@ function oneWordSet(engine: string): RawSearchResult[] {
   ];
 }
 
+const flowerPages = (engine: string, host: string) => [1, 2, 3].map((i) => ({
+  title: `Flower delivery Moscow ${i}`,
+  url: `https://${host}/${i}/доставка-цветов-москва`,
+  snippet: 'Order flowers online.',
+  relevance_score: 1,
+  engine,
+}));
+
 function entry(name: string, results: RawSearchResult[], delayMs = 0): EngineEntry {
   return {
     engine: {
@@ -184,17 +192,10 @@ describe('strict on-topic set reading', () => {
     // script. The strict reading passes, the off-query guard drops the set, so
     // agreeing on it would cut an engine for results the search throws away.
     const q = 'доставка цветов москва';
-    const set = (engine: string, host: string) => [1, 2, 3].map((i) => ({
-      title: `Flower delivery Moscow ${i}`,
-      url: `https://${host}/${i}/доставка-цветов-москва`,
-      snippet: 'Order flowers online.',
-      relevance_score: 1,
-      engine,
-    }));
     const ok = (engine: string, results: RawSearchResult[]) => ({ engine, ok: true, results, latencyMs: 1 });
-    expect(isStrictOnTopicSet(q, set('bing', 'a.example'))).toBe(true);
-    expect(isOffQuerySet(q, set('bing', 'a.example'))).toBe(true);
-    expect(independentAgreement(q, [ok('bing', set('bing', 'a.example')), ok('wikipedia', set('wikipedia', 'b.example'))])).toBe(false);
+    expect(isStrictOnTopicSet(q, flowerPages('bing', 'a.example'))).toBe(true);
+    expect(isOffQuerySet(q, flowerPages('bing', 'a.example'))).toBe(true);
+    expect(independentAgreement(q, [ok('bing', flowerPages('bing', 'a.example')), ok('wikipedia', flowerPages('wikipedia', 'b.example'))])).toBe(false);
   });
 });
 
@@ -207,6 +208,38 @@ describe('runV1Search early return on agreement', () => {
   afterEach(() => {
     vi.useRealTimers();
     _resetBreakersForTest();
+  });
+
+  describe('excluded Cyrillic text leaves only URL matches', () => {
+    const query = 'доставка цветов москва';
+    const kept = ['bing', 'wikipedia'].map((engine) => ({
+      engine, ok: true, latencyMs: 200, results: flowerPages(engine, `${engine}.example`),
+    }));
+
+    function search() {
+      verticalState.general = kept.map(({ engine, results }) =>
+        entry(engine, [{ ...results[0], title: query, url: 'https://excluded.example/flowers' }, ...results], 200),
+      );
+      const russian = flowerPages('duckduckgo', 'ru.example').map((page, i) => ({
+        ...page, title: `${query} ${i}`, snippet: 'Заказать букет с доставкой.',
+      }));
+      verticalState.general.push(entry('duckduckgo', russian, 1_100));
+      return timed(runV1Search({ query, excludeDomains: ['excluded.example'], maxResults: 5 }));
+    }
+
+    it('waits for Russian pages because the excluded domain supplied the only Cyrillic text', async () => {
+      const { out, elapsed } = await search();
+      expect(elapsed).toBe(1_100);
+      expect(out.results.slice(0, 5).filter((r) => r.url.includes('ru.example'))).toHaveLength(2);
+    });
+
+    it('matches main’s agreement decision on the evidence left after exclusion', async () => {
+      const expected = independentAgreement(query, kept);
+      expect(expected).toBe(false);
+      const { out } = await search();
+      const slow = out.outcomes.find((o) => o.engine === 'duckduckgo');
+      expect(slow?.notAwaited ?? false).toBe(expected);
+    });
   });
 
   it('returns after the grace period once two independent engines agree', async () => {

@@ -72,6 +72,17 @@ export interface EngineEntry {
   reserve?: boolean;
 }
 
+/** A stale or plain answer leaves this search's renewal available. */
+export function renewOffQuerySession(
+  engine: SearchEngine,
+  answer: RawSearchResult[],
+  renewed?: Set<string>,
+): boolean {
+  if (renewed?.has(engine.name) || !engine.onOffQuery?.(answer)) return false;
+  renewed?.add(engine.name);
+  return true;
+}
+
 export interface EngineOutcome {
   engine: string;
   ok: boolean;

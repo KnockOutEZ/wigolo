@@ -1012,6 +1012,12 @@ export interface RawSearchResult {
 }
 
 export interface SearchEngineOptions {
+  /** Caller text before automatic rewrites and search operators. */
+  originalQuery?: string;
+  /** The enclosing search applies presentation filters after ranking. */
+  rawResults?: boolean;
+  /** Shared by all dispatches of one search, including rewrites and fallbacks. */
+  offQueryRenewed?: Set<string>;
   maxResults?: number;
   timeRange?: string;
   language?: string;
