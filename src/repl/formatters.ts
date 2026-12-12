@@ -70,7 +70,7 @@ export function formatSearchResults(output: SearchOutput): string {
 
   if (output.results.length === 0) {
     const reason = output.engine_warnings?.find(w => w.engine === 'bing_browser')?.message;
-    if (reason && !output.warning?.endsWith(reason)) {
+    if (reason && !output.warning?.includes(reason)) {
       lines.push(chalk.yellow(`  Warning: ${reason}`));
     }
     lines.push('');

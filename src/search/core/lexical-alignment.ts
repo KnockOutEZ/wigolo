@@ -60,9 +60,11 @@ function recoveryTerms(text: string): Set<string> {
 
 export function recoveryMatcher(query: string) {
   const terms = [...recoveryTerms(query)];
+  const identifiers = terms.filter(term => /[\p{Nd}_]/u.test(term));
   const required = terms.length <= 3 ? terms.length : Math.ceil(terms.length * 2 / 3);
   return (title: string, snippet: string): boolean => {
     const visible = recoveryTerms(`${title} ${snippet}`);
+    if (!identifiers.every(term => visible.has(term))) return false;
     return required > 0 && terms.filter(t => visible.has(t)).length >= required;
   };
 }

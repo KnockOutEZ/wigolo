@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { formatSearchResults } from '../../../../src/repl/formatters.js';
 import { initDatabase, closeDatabase } from '../../../../src/cache/db.js';
 import type { RawSearchResult, SearchEngine, SearchInput, SearchOutput, StageResult } from '../../../../src/types.js';
 import type { SearchContext } from '../../../../src/providers/search-provider.js';
@@ -346,6 +347,42 @@ describe('last-resort lane', () => {
     expect((await browserSearch(browser, { query })).results).toEqual([]);
   });
 
+  const identifierCases = [
+    ['python 3.12 release date', 'Python 3.11 release date'],
+    ['rust E0502 error fix', 'Rust E0308 error fix'],
+  ] as const;
+
+  function wrongIdentifierPage(title: string) {
+    const browser = lane();
+    browser.spy.mockResolvedValue(onTopic('bing_browser').slice(0, 3).map(row => ({
+      ...row, title, snippet: title,
+    })));
+    return browser;
+  }
+
+  it.each(identifierCases)('rejects three pages with the wrong identifier for %s despite high overlap', async (query, title) => {
+    const data = await browserSearch(wrongIdentifierPage(title), { query });
+    expect(data.results).toEqual([]);
+  });
+
+  it.each(identifierCases)('keeps the wrong identifier out of CLI results for %s', async (query, title) => {
+    const { runTool } = await import('../../../../src/cli/tool-run.js');
+    const providers = await import('../../../../src/providers/search-provider.js');
+    const provider = vi.spyOn(providers, 'getSearchProvider').mockResolvedValue(new CoreSearchProvider());
+    const browser = wrongIdentifierPage(title);
+    roster.general = [engine('bing', 'fail').entry, browser.entry];
+    const stdout = vi.spyOn(process.stdout, 'write').mockReturnValue(true);
+    try {
+      await runTool('search', [query, '--category=general', '--no-content', '--force-refresh', '--json']);
+      expect(browser.spy).toHaveBeenCalled();
+      const data = JSON.parse(stdout.mock.calls.map(([chunk]) => chunk).join(''));
+      expect(data).toMatchObject({ query, results: [] });
+    } finally {
+      stdout.mockRestore();
+      provider.mockRestore();
+    }
+  });
+
   it('recovers two thirds of a long query so an omitted detail does not hide relevant answers', async () => {
     const data = await browserSearch(lane(), { query: 'how do rust borrow checker lifetimes prevent errors' });
     expect(data.results.length).toBeGreaterThanOrEqual(3);
@@ -417,6 +454,7 @@ describe('last-resort lane', () => {
       const data = await browserSearch(browser, { format, search_engines });
       const reason = 'Bing refused the direct search. Browser search could not connect to the browser.';
       expect(data.warning).toBe(format ? reason + '; synthesis failed: No sources returned content for this query' : reason);
+      expect(formatSearchResults(data).split('Browser search could not connect to the browser.')).toHaveLength(2);
     });
   });
 

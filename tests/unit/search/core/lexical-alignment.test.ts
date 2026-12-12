@@ -73,6 +73,13 @@ describe('recoveryMatcher', () => {
     expect(matches('Use', term + '0')).toBe(false);
   });
 
+  it('requires each identifier even when ordinary terms already meet the coverage threshold', () => {
+    const matches = recoveryMatcher('python 3.12 foo_bar release date');
+    expect(matches('Python 3.12 release date', 'foo_baz')).toBe(false);
+    expect(matches('Python 3.120 release date', 'foo_bar')).toBe(false);
+    expect(matches('Python 3.12 release', 'foo_bar')).toBe(true);
+  });
+
   it('rounds up so three matches cannot rescue a five-term query', () => {
     const matches = recoveryMatcher('rust borrow checker lifetime rules');
     expect(matches('Rust borrow checker', '')).toBe(false);
