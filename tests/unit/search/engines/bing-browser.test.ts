@@ -1,6 +1,7 @@
 import { parseHTML } from 'linkedom';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { BingBrowserEngine, createBrowserLane, type BrowserLaneDeps } from '../../../../src/search/engines/bing-browser.js';
+import * as code from '../../../../src/search/core/verticals/code.js';
 import * as general from '../../../../src/search/core/verticals/general.js';
 import { CoreSearchProvider } from '../../../../src/search/core/core-provider.js';
 import type { SearchContext } from '../../../../src/providers/search-provider.js';
@@ -213,9 +214,34 @@ describe('BingBrowserEngine', () => {
     await expectDecoyRejected(harness(cfg), 1, 'off_query');
   });
 
+  const staticTwoLinks = pad(twoLinks.replaceAll('<div class="b_caption"><p></p></div>', ''), '</body>', 275);
+
+  it('keeps the score floor when only Stack Overflow refused before the browser fallback', async () => {
+    const h = harness({ page: staticTwoLinks });
+    const search = vi.fn().mockRejectedValue(new Error('403'));
+    const direct = vi.spyOn(code, 'getCodeEngines').mockReturnValue([
+      { engine: { name: 'stackoverflow', search }, quality: 'high' },
+    ]);
+    const fallback = vi.spyOn(general, 'getGeneralEngines').mockReturnValue([
+      { engine: new BingBrowserEngine(h.deps), lastResort: true, quality: 'medium' },
+    ]);
+    try {
+      const out = await new CoreSearchProvider().search({
+        query: 'java CompletableFuture thenCompose vs thenApply', category: 'code',
+        search_engines: ['stackoverflow', 'bing_browser'], force_refresh: true, include_content: false,
+      }, {} as SearchContext);
+      expect(search).toHaveBeenCalled();
+      expect(h.launched).toHaveLength(1);
+      expect(out.ok && out.data.results).toEqual([]);
+    } finally {
+      direct.mockRestore();
+      fallback.mockRestore();
+    }
+  });
+
   it.each([
     ['settled', { page: download, afterLoadPage: twoLinks }],
-    ['static', { page: pad(twoLinks.replaceAll('<div class="b_caption"><p></p></div>', ''), '</body>', 275) }],
+    ['static', { page: staticTwoLinks }],
   ] as const)('keeps the score floor because two links cannot establish relevance (%s)', async (_, cfg) => {
     await expectDecoyRejected(harness(cfg), 2, 'pool_collapsed');
   });
