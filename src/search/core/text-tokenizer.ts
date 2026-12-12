@@ -42,10 +42,13 @@ export function tokenizeRankingText(text: string): string[] {
 
 const SITE_WORD = String.raw`[\p{Script=Latin}\p{N}]+`;
 const VERSION_SUFFIX = String.raw`[\w-]+(?:\.[\w-]+)*`;
-const DOTTED_VERSION = String.raw`[vV]?\d+(?:\.\d+)+[\p{Script=Latin}\p{N}_]*(?:-${VERSION_SUFFIX})?(?:\+${VERSION_SUFFIX})?`;
+// Restrict dotted labels so a file extension such as .html stays outside the version.
+const RELEASE_LABEL = String.raw`(?:a|b|c|rc|alpha|beta|dev|post|pre|preview|final|build|rev|r)(?![a-z])`;
+const NUMERIC_PART = String.raw`\d[\p{Script=Latin}\p{N}_]*`;
+const DOTTED_VERSION = String.raw`v?\d+\.${NUMERIC_PART}(?:\.(?:${NUMERIC_PART}|${RELEASE_LABEL}\d*))*(?:-${VERSION_SUFFIX})?(?:\+${VERSION_SUFFIX})?`;
 const SITE_TERM_RE = new RegExp(
   String.raw`${DOTTED_VERSION}|${SITE_WORD}(?:(?:[-_]|\.(?=\d))${SITE_WORD})*|${CJK_RUN}`,
-  'gu',
+  'giu',
 );
 const DOCUMENT_TOKEN_RE = /[\p{Script=Latin}\p{N}]+(?:[-_/.][\p{Script=Latin}\p{N}]+)*/gu;
 const BOUNDARY_RE = /[-_]|(?<=[\p{Ll}\p{N}])(?=\p{Lu})|(?<=\p{Lu})(?=\p{Lu}\p{Ll})/u;

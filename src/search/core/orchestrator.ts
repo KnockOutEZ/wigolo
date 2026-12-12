@@ -766,7 +766,8 @@ async function runBatch(input: OrchestratorInput, opts: RunV1SearchOptions): Pro
       const key = canonKey(r.url);
       const base = r.relevance_score;
       const dq = domainQualityScore(r.url, vertical, query);
-      const la = lexicalAlignment(input.objective ?? query, r.title, r.snippet, defaultRanking ? r.url : undefined);
+      const includeUrl = defaultRanking && r.engine !== 'bing_browser';
+      const la = lexicalAlignment(input.objective ?? query, r.title, r.snippet, includeUrl ? r.url : undefined);
       const primaryCount = urlPrimaryCount.get(key) ?? 0;
       const secondaryCount = urlSecondaryCount.get(key) ?? 0;
       const isSecondaryOnly = primaryCount === 0 && secondaryCount > 0;
@@ -870,6 +871,7 @@ async function runBatch(input: OrchestratorInput, opts: RunV1SearchOptions): Pro
   const usedLastResort = lastResortEntries.length > 0
     && allDirectRefused
     && (!input.allowLastResort || await input.allowLastResort());
+  let browserDomainsEmpty = false;
   if (usedLastResort) {
     log.info('no engine gave a usable set, running the last-resort lane', {
       vertical,
@@ -883,6 +885,8 @@ async function runBatch(input: OrchestratorInput, opts: RunV1SearchOptions): Pro
       ...o,
       results: applyDomainFilters(o.results, input.includeDomains, input.excludeDomains),
     })));
+    browserDomainsEmpty = rendered.some(o => o.engine === 'bing_browser' && o.results.length > 0)
+      && lane.every(o => o.ok && !o.results.length);
     allOutcomes.push(...(input.originalQuery ? guardOffQuery(input.originalQuery, lane) : lane));
     dispatchedEntries.push(...lastResortEntries);
     merged = scoreOutcomes(allOutcomes, dispatchedEntries);
@@ -1069,6 +1073,7 @@ async function runBatch(input: OrchestratorInput, opts: RunV1SearchOptions): Pro
     enginesUsed,
     outcomes: allOutcomes,
     degraded,
+    ...(browserDomainsEmpty ? { warning: 'Browser search found results, but your domain filters excluded all of them.' } : {}),
     ...(onlyLastResort ? { warning: 'Select at least one direct engine. Browser search runs only after all direct engines refuse.' } : {}),
     ...(poolDegraded ? { pool_degraded: poolDegraded } : {}),
   };

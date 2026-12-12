@@ -91,6 +91,22 @@ function classifyError(message: string | undefined): { code: string; httpStatus:
   return { code: 'error', httpStatus: null };
 }
 
+function browserWarning(error = ''): string {
+  if (/no installed Edge or Chrome/i.test(error)) return 'Browser search found no installed Edge or Chrome. No browser was downloaded.';
+  if (/no installed browser started/i.test(error)) return 'Browser search could not start an installed browser.';
+  if (/proxy/i.test(error)) return 'Browser search could not use the configured proxy.';
+  if (/could not connect/i.test(error)) return 'Browser search could not connect to the browser.';
+  if (/lost its connection/i.test(error)) return 'Browser search lost its connection.';
+  if (/ERR_NAME_NOT_RESOLVED|ENOTFOUND|getaddrinfo|dns/i.test(error)) return 'Browser search could not find the address for Bing.';
+  if (/timed out waiting to start/i.test(error)) return 'Browser search timed out before the browser could start.';
+  if (/timed out waiting for the browser/i.test(error)) return 'Browser search timed out waiting for the browser to respond.';
+  if (/timed out|timeout/i.test(error)) return 'Browser search timed out waiting for results.';
+  if (/navigation failed/i.test(error)) return 'Browser search could not load Bing.';
+  if (/challenge/i.test(error)) return 'Bing asked the browser to complete a verification check.';
+  if (error.startsWith('off_query')) return 'Browser search found no results it could verify for your query.';
+  return 'Browser search could not complete the search.';
+}
+
 /**
  * Build the top-level `engine_warnings` array from `engine_telemetry`.
  *
@@ -112,10 +128,11 @@ export function buildEngineWarnings(
   for (const t of telemetry) {
     if (t.outcome !== 'error') continue;
     const { code, httpStatus } = classifyError(t.error);
+    const message = t.name === 'bing_browser' ? browserWarning(t.error) : t.error;
     const warning: EngineWarning = {
       engine: t.name,
       code,
-      ...(t.error ? { message: t.error } : {}),
+      ...(message ? { message } : {}),
     };
     // Auth-shaped failures get the documented env-var hint when the engine
     // appears in the registry. Stick to 401/403 for HTTP outcomes — other
