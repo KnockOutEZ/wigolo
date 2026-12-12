@@ -23,7 +23,7 @@ import { applyContextRank } from './context-rank.js';
 import { dedupAgainstRecentUrls } from './recent-cache-dedup.js';
 import { foldRerankIntoOrdering } from './rerank-fold.js';
 import { applyLexicalFloor, applyScoreFloor, DEFAULT_SEARCH_SCORE_FLOOR } from './score-floor.js';
-import { sharedQueryWords } from './lexical-alignment.js';
+import { hasLexicalTerms, sharedQueryWords } from './lexical-alignment.js';
 import { capPerSite, MAX_RESULTS_PER_SITE } from './site-cap.js';
 import { recencyDemotion, hasTemporalIntent } from './recency-boost.js';
 import {
@@ -236,6 +236,12 @@ function skipReason(o: EngineOutcome): NonNullable<EngineTelemetry['reason']> {
   if (o.notAwaited) return 'not_needed';
   if (o.paced) return 'paced';
   return o.restReason ?? 'breaker_open';
+}
+
+function isRankedOffQuery(queries: string[], results: RawSearchResult[]): boolean {
+  return isOffQuerySet(queries, results.map(page => ({
+    ...page, title: `${page.title ?? ''} ${page.snippet ?? ''}`,
+  })));
 }
 
 export class CoreSearchProvider implements SearchProvider {
@@ -584,9 +590,12 @@ export class CoreSearchProvider implements SearchProvider {
         processed = await applyContextRank(processed, queries[0], contextText);
       }
 
+      const beforeExclusion = processed.length;
       if (input.agent_context?.recent_urls?.length) {
         processed = dedupAgainstRecentUrls(processed, input.agent_context.recent_urls);
       }
+
+      const excludedRecent = processed.length < beforeExclusion;
 
       // Cross-encoder rerank-fold: the LAST reorder, after
       // all cross-query merges + context-rank. Deep only: the default ranking
@@ -697,7 +706,8 @@ export class CoreSearchProvider implements SearchProvider {
       // Browser fallback verifies a set after score filtering. Removing weak
       // pages individually first can leave too few pages to verify the set.
       const browserFallback = processed.some(r => r.engine === 'bing_browser');
-      const useLexicalFloor = defaultRanking && poolIsDegraded && !rescored && !browserFallback;
+      const useLexicalFloor = defaultRanking && poolIsDegraded && !rescored && !browserFallback
+        && queries.every(hasLexicalTerms);
       const scored = applyScoreFloor(useLexicalFloor ? lexicalPool : processed, floor, {
         perEngineKeep: 1,
         degraded: poolIsDegraded,
@@ -722,7 +732,14 @@ export class CoreSearchProvider implements SearchProvider {
         candidates.length < MIN_SET_SIZE || queries.every(q => isOffQuerySet(q, candidates))
       );
       const ranked = defaultRanking ? capPerSite(candidates, MAX_RESULTS_PER_SITE, queries) : candidates;
-      const selected = unverified ? [] : ranked.slice(0, maxResults);
+      let selected = unverified ? [] : ranked.slice(0, maxResults);
+      // Hybrid defers filtering until after fusion and must see the original ranked pages.
+      if (!ctx.deferResultFilter && !input.exact_match && isRankedOffQuery(queries, selected) &&
+          (!excludedRecent || isOffQuerySet(queries, fused))) {
+        selected = [];
+        poolReasons.add(OFF_QUERY_REASON);
+        allDegraded = true;
+      }
       const laneRejected = dispatches.some(d => d.outcomes?.some(o => o.engine === 'bing_browser' && o.offQuery));
       if (unverified || (candidates.length === 0 && laneRejected)) {
         poolReasons.add(OFF_QUERY_REASON);
@@ -982,6 +999,9 @@ export class CoreSearchProvider implements SearchProvider {
       }
     }
 
+    if (!ctx.deferResultFilter && !items.length && poolReasons.has(OFF_QUERY_REASON)) {
+      return finishSearch(input.query, { ok: true, data: { status: 'failed', reason: 'off_query', ...data } });
+    }
     const result = withSearchStatus({ ok: true, data });
     return ctx.deferResultFilter ? result : finishSearch(input.query, result);
   }

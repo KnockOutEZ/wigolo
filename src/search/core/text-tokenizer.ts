@@ -42,7 +42,7 @@ export function tokenizeRankingText(text: string): string[] {
 
 const SITE_TERM_RE = new RegExp(String.raw`[\p{Script=Latin}\p{N}]+(?:[-_][\p{Script=Latin}\p{N}]+|\.\d+)*|${CJK_RUN}`, 'gu');
 const DOCUMENT_TOKEN_RE = /[\p{Script=Latin}\p{N}]+(?:[-_/.][\p{Script=Latin}\p{N}]+)*/gu;
-const BOUNDARY_RE = /[-_/.]|(?<=[\p{Ll}\p{N}])(?=\p{Lu})|(?<=\p{Lu})(?=\p{Lu}\p{Ll})/u;
+const BOUNDARY_RE = /[-_]|(?<=[\p{Ll}\p{N}])(?=\p{Lu})|(?<=\p{Lu})(?=\p{Lu}\p{Ll})/u;
 const ERROR_CODE_RE = /^(?:err(?:or)?[-_].+|[a-z]{1,4}\d{3,})$/i;
 const VERSION_RE = /^(?:v\d+|\d+\.\d+)(?:\.\d+)*(?:[-_].+)?$/i;
 
