@@ -118,7 +118,7 @@ export function legacyCacheKey(query: string | string[], input: SearchInput, mod
     exact_match: input.exact_match,
     search_engines: input.search_engines,
     mode,
-    search_depth: input.search_depth === 'deep' ? 'deep' : 'balanced',
+    search_depth: input.search_depth === 'deep' ? 'deep' : undefined,
   });
 }
 
