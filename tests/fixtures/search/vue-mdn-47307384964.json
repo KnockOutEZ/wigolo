@@ -1,0 +1,102 @@
+[
+  {
+    "title": "animation-composition CSS property",
+    "url": "https://developer.mozilla.org/en-US/docs/Web/CSS/Reference/Properties/animation-composition",
+    "snippet": "The animation-composition CSS property specifies the composite operation to use when multiple animations affect the same property simultaneously.",
+    "relevance_score": 0.375,
+    "evidence_score": {
+      "final": 0.375,
+      "components": {
+        "base_rrf": 0.060625,
+        "context_cosine": 0,
+        "domain_quality": 1,
+        "lexical_alignment": 0.25,
+        "recency_boost": 1,
+        "engine_consensus": 1,
+        "rare_terms": 1,
+        "cross_encoder": 0.5
+      },
+      "explanation": "base=0.061, domain=1.00, lex=0.25, engines=1, xenc=0.50"
+    }
+  },
+  {
+    "title": "CompositionEvent: locale property",
+    "url": "https://developer.mozilla.org/en-US/docs/Web/API/CompositionEvent/locale",
+    "snippet": "The locale read-only property of the\nCompositionEvent interface returns the locale of current input method\n(for example, the keyboard layout locale if the composition is associated with an Input method editor).",
+    "relevance_score": 0.36591604211164913,
+    "evidence_score": {
+      "final": 0.36591604211164913,
+      "components": {
+        "base_rrf": 0.06015151515151515,
+        "context_cosine": 0,
+        "domain_quality": 1,
+        "lexical_alignment": 0.25,
+        "recency_boost": 1,
+        "engine_consensus": 1,
+        "rare_terms": 1,
+        "cross_encoder": 0.5
+      },
+      "explanation": "base=0.060, domain=1.00, lex=0.25, engines=1, xenc=0.50"
+    }
+  },
+  {
+    "title": "Performance Monitoring: RUM vs. synthetic monitoring",
+    "url": "https://developer.mozilla.org/en-US/docs/Web/Performance/Guides/Rum-vs-Synthetic",
+    "snippet": "Synthetic monitoring and real user monitoring (RUM) are two approaches for monitoring and providing insight into web performance. RUM and synthetic monitoring provide for different views of performance and have benefits, good use cases and shortfalls. RUM is generally best suited for understanding long-term trends whereas synthetic monitoring is very well suited to regression testing and mitigating shorter-term performance issues during development. In this article we define and compare these two performance monitoring approaches.",
+    "relevance_score": 0.34930537625866426,
+    "evidence_score": {
+      "final": 0.34930537625866426,
+      "components": {
+        "base_rrf": 0.05928571428571428,
+        "context_cosine": 0,
+        "domain_quality": 1,
+        "lexical_alignment": 0.25,
+        "recency_boost": 1,
+        "engine_consensus": 1,
+        "rare_terms": 1,
+        "cross_encoder": 0.5
+      },
+      "explanation": "base=0.059, domain=1.00, lex=0.25, engines=1, xenc=0.50"
+    }
+  },
+  {
+    "title": "CompositionEvent: CompositionEvent() constructor",
+    "url": "https://developer.mozilla.org/en-US/docs/Web/API/CompositionEvent/CompositionEvent",
+    "snippet": "The CompositionEvent() constructor creates a new CompositionEvent object.",
+    "relevance_score": 0.15417225991571956,
+    "evidence_score": {
+      "final": 0.15417225991571956,
+      "components": {
+        "base_rrf": 0.06139344262295082,
+        "context_cosine": 0,
+        "domain_quality": 1,
+        "lexical_alignment": 0,
+        "recency_boost": 1,
+        "engine_consensus": 1,
+        "rare_terms": 1,
+        "cross_encoder": 0.5
+      },
+      "explanation": "base=0.061, domain=1.00, lex=0.00, engines=1, xenc=0.50"
+    }
+  },
+  {
+    "title": "CompositionEvent",
+    "url": "https://developer.mozilla.org/en-US/docs/Web/API/CompositionEvent",
+    "snippet": "The DOM CompositionEvent represents events that occur due to the user indirectly entering text.",
+    "relevance_score": 0.15011402214518585,
+    "evidence_score": {
+      "final": 0.15011402214518585,
+      "components": {
+        "base_rrf": 0.061129032258064514,
+        "context_cosine": 0,
+        "domain_quality": 1,
+        "lexical_alignment": 0,
+        "recency_boost": 1,
+        "engine_consensus": 1,
+        "rare_terms": 1,
+        "cross_encoder": 0.5
+      },
+      "explanation": "base=0.061, domain=1.00, lex=0.00, engines=1, xenc=0.50"
+    }
+  }
+]

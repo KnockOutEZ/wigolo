@@ -14,8 +14,8 @@ vi.mock('../../../../src/config.js', () => ({ getConfig }));
 
 const { CoreSearchProvider } = await import('../../../../src/search/core/core-provider.js');
 
-function res(url: string, score: number, engine: string): RawSearchResult {
-  return { title: url, url, snippet: 's', relevance_score: score, engine };
+function res(url: string, score: number, engine: string, title = url): RawSearchResult {
+  return { title, url, snippet: 's', relevance_score: score, engine };
 }
 
 function dispatchOf(results: RawSearchResult[]) {
@@ -47,7 +47,7 @@ describe('core-provider kept-0 floor (dominant vertical vs correct general-engin
     );
     const provider = new CoreSearchProvider();
     const out = await provider.search(
-      { query: 'ambiguous docs phrase', search_depth: 'fast', include_content: false },
+      { query: 'ambiguous glossary phrase', search_depth: 'fast', include_content: false },
       { router: undefined } as never,
     );
     expect(out.ok).toBe(true);
@@ -70,8 +70,8 @@ describe('core-provider kept-0 floor (dominant vertical vs correct general-engin
     // correct-entity results that landed JUST below the floor, not any junk.
     runV1Search.mockResolvedValue(
       dispatchOf([
-        res('https://developer.mozilla.org/a', 0.95, 'mdn'),
-        res('https://developer.mozilla.org/b', 0.85, 'mdn'),
+        res('https://developer.mozilla.org/a', 0.95, 'mdn', 'Docs overview'),
+        res('https://developer.mozilla.org/b', 0.85, 'mdn', 'Docs examples'),
         res('https://off-topic-junk.example/x', 0.006, 'bing'),
         res('https://off-topic-junk.example/y', 0.004, 'bing'),
       ]),
@@ -93,8 +93,8 @@ describe('core-provider kept-0 floor (dominant vertical vs correct general-engin
   it('does NOT rescue when the general engine already has an above-floor survivor', async () => {
     runV1Search.mockResolvedValue(
       dispatchOf([
-        res('https://developer.mozilla.org/a', 0.95, 'mdn'),
-        res('https://correct.example/top', 0.6, 'bing'),
+        res('https://developer.mozilla.org/a', 0.95, 'mdn', 'Docs overview'),
+        res('https://correct.example/top', 0.6, 'bing', 'Docs reference'),
         res('https://correct.example/junk', 0.01, 'bing'),
       ]),
     );
