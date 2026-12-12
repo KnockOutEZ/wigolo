@@ -427,13 +427,6 @@ export function buildSearchCacheKey(
   return `${query} ${JSON.stringify(fingerprint)}`;
 }
 
-function readSearchResults(json: string): SearchResultItem[] {
-  // Older builds stored private dispatch labels alongside the public fields.
-  const pages: (SearchResultItem & { _dispatch?: unknown })[] = JSON.parse(json);
-  for (const page of pages) delete page._dispatch;
-  return pages;
-}
-
 export function cacheSearchResults(
   query: string,
   results: SearchResultItem[],
@@ -484,7 +477,7 @@ export function getCachedSearchResults(
       if (now - expiresMs > staleMaxMs) return null;
       return {
         query: row.query,
-        results: readSearchResults(row.results),
+        results: JSON.parse(row.results) as SearchResultItem[],
         engines_used: JSON.parse(row.engines_used) as string[],
         searched_at: row.searched_at,
         stale: true,
@@ -494,7 +487,7 @@ export function getCachedSearchResults(
 
   return {
     query: row.query,
-    results: readSearchResults(row.results),
+    results: JSON.parse(row.results) as SearchResultItem[],
     engines_used: JSON.parse(row.engines_used) as string[],
     searched_at: row.searched_at,
   };
