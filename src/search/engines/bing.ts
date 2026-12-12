@@ -23,6 +23,9 @@ const bingSession = new EngineSession({
   headers: { 'Accept-Language': 'en-US,en;q=0.9' },
 });
 
+/** The session each answer came from. A plain-request answer has none. */
+const answeredBy = new WeakMap<RawSearchResult[], object>();
+
 export function _resetBingSessionForTests(): Promise<void> {
   return bingSession.discard();
 }
@@ -92,9 +95,10 @@ export class BingEngine implements SearchEngine {
   name = 'bing';
 
   /** A session that got off-topic pages gets them for every later query, so
-   * the next request warms a new one. */
-  onOffQuery(): Promise<void> {
-    return bingSession.discard();
+   * the next request warms a new one. One already replaced is left alone. */
+  onOffQuery(answer: RawSearchResult[]): boolean {
+    const session = answeredBy.get(answer);
+    return session !== undefined && bingSession.discardIfCurrent(session);
   }
 
   async search(query: string, options: SearchEngineOptions = {}): Promise<RawSearchResult[]> {
@@ -117,7 +121,9 @@ export class BingEngine implements SearchEngine {
 
     if (response.status < 200 || response.status >= 300) throw engineHttpError('Bing', response);
 
-    return this.parseResults(response.text, maxResults);
+    const results = this.parseResults(response.text, maxResults);
+    if (response.session) answeredBy.set(results, response.session);
+    return results;
   }
 
   parseResults(html: string, maxResults: number): RawSearchResult[] {

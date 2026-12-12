@@ -92,6 +92,8 @@ export interface EngineSessionResponse {
   headers: Record<string, string>;
   text: string;
   transport: 'session' | 'plain';
+  /** Identifies the session that sent the request. Absent for a plain request. */
+  session?: object;
 }
 
 interface LiveSession {
@@ -215,13 +217,14 @@ export class EngineSession {
     try {
       const init = { method: req.method ?? 'GET', body: req.body, headers, signal: combined.signal };
       if (shouldProxyHop(url)) return await this.plainFetch(url, init);
-      let live: LiveSession;
+      let current: { live: LiveSession; token: object };
       try {
-        live = await raceAbort(this.current(combined.signal), combined.signal);
+        current = await raceAbort(this.current(combined.signal), combined.signal);
       } catch (err) {
         if (!(err instanceof TlsTierUnavailableError)) throw err;
         return await this.plainFetch(url, init);
       }
+      const { live, token } = current;
       live.lastUsedAt = Date.now();
       const resp = await live.session.fetch(url, init);
       engineTransports.set(this.opts.engine, 'session');
@@ -232,6 +235,7 @@ export class EngineSession {
         headers: respHeaders,
         text: await raceAbort(readEngineBody(resp, respHeaders['content-length']), combined.signal),
         transport: 'session',
+        session: token,
       };
     } finally {
       combined.cleanup();
@@ -255,11 +259,18 @@ export class EngineSession {
     }
   }
 
+  /** Claim the matching session synchronously, even if closing it takes longer. */
+  discardIfCurrent(answeredBy: object): boolean {
+    if (this.live !== answeredBy) return false;
+    void this.discard();
+    return true;
+  }
+
   /** Drop the current session; the next request mints and warms a new one. */
   async discard(): Promise<void> {
     const live = this.live;
-    this.live = null;
     if (!live) return;
+    this.live = null;
     try {
       await (await live).session.close();
     } catch {
@@ -267,7 +278,7 @@ export class EngineSession {
     }
   }
 
-  private async current(signal: AbortSignal): Promise<LiveSession> {
+  private async current(signal: AbortSignal): Promise<{ live: LiveSession; token: object }> {
     const existing = this.live;
     if (existing) {
       const live = await raceAbort(existing, signal).catch((err) => {
@@ -281,7 +292,7 @@ export class EngineSession {
         now - live.createdAt < (this.opts.lifetimeMs ?? DEFAULT_LIFETIME_MS) &&
         now - live.lastUsedAt < IDLE_REMINT_MS
       ) {
-        return live;
+        return { live, token: existing };
       }
       // Stale, idle, or failed. Swap synchronously so concurrent callers share one re-mint.
       if (this.live === existing) {
@@ -297,7 +308,7 @@ export class EngineSession {
     });
     const fresh = await minting;
     // discard() ran while this mint was pending and closed it; take a new one.
-    return this.live === minting ? fresh : this.current(signal);
+    return this.live === minting ? { live: fresh, token: minting } : this.current(signal);
   }
 
   /** Shared by every caller waiting on it, so it runs under its own time bound,
