@@ -277,20 +277,22 @@ describe('read stops at the search deadline', () => {
     expect(second.markdown_content ?? '').not.toContain(PAGE_TEXT);
   });
 
-  it('a browser start that outlasts the search deadline does not hold the search', async () => {
+  it('a browser start that outlasts the search deadline does not hold the search', async ({ onTestFinished }) => {
     process.env.SEARCH_TOTAL_TIMEOUT_MS = '400';
     process.env.SEARCH_STAGE_BUDGET_BALANCED_MS = '60000';
     resetConfig();
     const router = spyRouter();
     router.prewarmBrowser.mockImplementation(() => new Promise<void>(() => {}));
 
-    const t0 = Date.now();
-    const r = await new CoreSearchProvider().search({ query: 'deadline prewarm hangs', read: 2 }, { router } as never);
-    const elapsed = Date.now() - t0;
+    vi.useFakeTimers();
+    onTestFinished(() => { vi.useRealTimers(); });
+    const search = new CoreSearchProvider().search({ query: 'deadline prewarm hangs', read: 2 }, { router } as never);
+    await vi.advanceTimersByTimeAsync(400);
+    const r = await search;
 
     expect(r.ok).toBe(true);
     if (!r.ok) return;
-    expect(elapsed).toBeLessThan(2000);
+    expect(router.prewarmBrowser).toHaveBeenCalledOnce();
     expect(router.fetch).not.toHaveBeenCalled();
     expect(r.data.results[0].fetch_failed).toBe('total_timeout');
     expect(r.data.results[1].fetch_failed).toBe('total_timeout');
