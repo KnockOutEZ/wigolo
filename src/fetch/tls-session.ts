@@ -13,6 +13,7 @@
  * recorded as degraded for engine telemetry.
  */
 
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { getConfig } from '../config.js';
 import { createLogger } from '../logger.js';
 import { anySignal } from '../util/abort.js';
@@ -53,6 +54,15 @@ const BROWSER_NAMING_HEADER = /^(user-agent|sec-ch-ua(-.*)?)$/i;
 export type EngineTransport = 'session' | 'degraded';
 
 const engineTransports = new Map<string, EngineTransport>();
+
+/** The transport used by this engine dispatch, including retries. */
+export const dispatchTransport = new AsyncLocalStorage<{ transport?: EngineTransport }>();
+
+function recordTransport(engine: string, transport: EngineTransport): void {
+  const dispatch = dispatchTransport.getStore();
+  if (dispatch) dispatch.transport = transport;
+  engineTransports.set(engine, transport);
+}
 
 /** Last transport an engine's session used; 'degraded' means the plain fallback. */
 export function getEngineTransport(engine: string): EngineTransport | undefined {
@@ -226,8 +236,8 @@ export class EngineSession {
       }
       const { live, token } = current;
       live.lastUsedAt = Date.now();
+      recordTransport(this.opts.engine, 'session');
       const resp = await live.session.fetch(url, init);
-      engineTransports.set(this.opts.engine, 'session');
       const respHeaders = headersToRecord(resp.headers);
       return {
         status: resp.status,
@@ -357,7 +367,7 @@ export class EngineSession {
     if (getEngineTransport(this.opts.engine) !== 'degraded') {
       log.warn('engine session tier unavailable or proxied; using a plain request', { engine: this.opts.engine });
     }
-    engineTransports.set(this.opts.engine, 'degraded');
+    recordTransport(this.opts.engine, 'degraded');
     const resp = await fetch(url, { ...init, headers: { ...headers, 'User-Agent': this.fallbackUserAgent } });
     const out: Record<string, string> = {};
     resp.headers.forEach((v, k) => {
