@@ -104,7 +104,7 @@ export async function fanOutSearch(
       const batch = tasks.slice(i, i + concurrency);
       const promises = batch.map(async ({ engine, query }) => {
         try {
-          const results = await engine.search(query, engineOptions);
+          const results = await engine.search(queryKey(query), engineOptions);
           for (const r of results) {
             allResults.push({ ...r, [dispatchQuery]: query });
             enginesUsed.add(engine.name);
