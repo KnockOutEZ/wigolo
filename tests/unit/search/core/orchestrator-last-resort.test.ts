@@ -331,6 +331,26 @@ describe('last-resort lane', () => {
     expect(data.results.map(r => r.url)).toEqual(rows.slice(0, data.results.length).map(r => r.url));
   });
 
+  it.each([
+    ['rust ownership', ['Rust paint', 'Rust removal spray', 'Rust converter primer']],
+    ['java concurrency', ['Java coffee beans', 'Java coffee beans dark roast', 'Java coffee beans whole']],
+    ['rust ownership rules', Array(3).fill('Rust ownership')],
+    ['rust borrow checker lifetimes', Array(3).fill('Rust borrow')],
+    ['python 3.12', Array(3).fill('Python 3.11')],
+  ] as const)('rejects partial matches for %s so a shared topic cannot rescue decoys', async (query, titles) => {
+    const browser = lane();
+    browser.spy.mockResolvedValue(titles.map((title, i) => ({
+      title, snippet: title, engine: 'bing_browser', relevance_score: 1,
+      url: `https://shop${i}.example/article`,
+    })));
+    expect((await browserSearch(browser, { query })).results).toEqual([]);
+  });
+
+  it('recovers two thirds of a long query so an omitted detail does not hide relevant answers', async () => {
+    const data = await browserSearch(lane(), { query: 'how do rust borrow checker lifetimes prevent errors' });
+    expect(data.results.length).toBeGreaterThanOrEqual(3);
+  });
+
   it('does not rescue a weak fourth link alongside three strong matches', async () => {
     const browser = lane();
     const answers = onTopic('bing_browser').slice(0, 3);

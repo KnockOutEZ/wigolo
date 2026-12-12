@@ -46,3 +46,19 @@ export function lexicalAlignment(query: string, title: string, snippet: string):
   }
   return overlap / qTokens.size;
 }
+
+// Keep identifiers and versions intact when deciding whether to bypass the score floor.
+function recoveryTerms(text: string): Set<string> {
+  const tokens = text.slice(0, 4096).normalize('NFKC').toLowerCase()
+    .match(/\.net\b|[\p{L}\p{N}]+(?:[._-][\p{L}\p{N}]+)*(?:\+\+|#)?/gu) ?? [];
+  return new Set(tokens.filter(t => !STOPWORDS.has(t) && t !== 'vs'));
+}
+
+export function recoveryMatcher(query: string) {
+  const terms = [...recoveryTerms(query)];
+  const required = terms.length <= 3 ? terms.length : Math.ceil(terms.length * 2 / 3);
+  return (title: string, snippet: string): boolean => {
+    const visible = recoveryTerms(`${title} ${snippet}`);
+    return required > 0 && terms.filter(t => visible.has(t)).length >= required;
+  };
+}

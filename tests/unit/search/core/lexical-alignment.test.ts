@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { lexicalAlignment } from '../../../../src/search/core/lexical-alignment.js';
+import { lexicalAlignment, recoveryMatcher } from '../../../../src/search/core/lexical-alignment.js';
 
 describe('lexicalAlignment', () => {
   it('returns 0 when title and snippet share no query tokens', () => {
@@ -63,5 +63,19 @@ describe('lexicalAlignment', () => {
 
     expect(relevant).toBeGreaterThan(0);
     expect(relevant).toBeGreaterThan(irrelevant);
+  });
+});
+
+describe('recoveryMatcher', () => {
+  it.each(['foo_bar', 'thenCompose', 'v3.12', 'E0502'])('requires the whole %s so fragments cannot rescue a result', term => {
+    const matches = recoveryMatcher('how to use ' + term);
+    expect(matches('Use', term)).toBe(true);
+    expect(matches('Use', term + '0')).toBe(false);
+  });
+
+  it('rounds up so three matches cannot rescue a five-term query', () => {
+    const matches = recoveryMatcher('rust borrow checker lifetime rules');
+    expect(matches('Rust borrow checker', '')).toBe(false);
+    expect(matches('Rust borrow checker', 'lifetime')).toBe(true);
   });
 });

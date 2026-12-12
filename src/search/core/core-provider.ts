@@ -51,6 +51,7 @@ import { getConfig } from '../../config.js';
 import { normaliseEngineList } from '../../util/engine-list.js';
 import { createLogger } from '../../logger.js';
 import type { Citation } from '../../types.js';
+import { recoveryMatcher } from './lexical-alignment.js';
 import { isOffQuerySet, MIN_SET_SIZE, OFF_QUERY_REASON } from './off-query.js';
 import { withSearchStatus } from '../status.js';
 
@@ -711,8 +712,11 @@ export class CoreSearchProvider implements SearchProvider {
       if (dispatches.length === 1 && floored.kept.length < MIN_SET_SIZE &&
           processed.length >= MIN_SET_SIZE && processed.every(r => r.engine === 'bing_browser' &&
             r.evidence_score?.components.cross_encoder === undefined)) {
-        const matches = processed.filter(r => lexicalAlignmentOf(r) >= 0.5 && r.relevance_score >= configuredThreshold);
-        if (matches.length >= MIN_SET_SIZE) floored.kept = matches;
+        const carriesQuery = recoveryMatcher(displayQuery);
+        const matches = processed.filter(r =>
+          r.relevance_score >= configuredThreshold && carriesQuery(r.title, r.snippet),
+        );
+        if (matches.length >= MIN_SET_SIZE && !isOffQuerySet(displayQuery, matches)) floored.kept = matches;
       }
       const hasBrowser = floored.kept.some(r => r.engine === 'bing_browser');
       const candidates = hasBrowser
