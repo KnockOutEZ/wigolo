@@ -16,7 +16,7 @@ import type {
   StageResult,
 } from '../../types.js';
 import { copyScript, finishSearch, latinOnly, markDispatch, mergeScript, scriptByUrl } from '../bing-script.js';
-import { canonicalResultUrl } from '../dedup.js';
+import { canonicalizeUrl } from './canonical-url.js';
 import { runV1Search, type OrchestratorOutput } from './orchestrator.js';
 import { SEARCH_ENGINE_DEADLINE_MS, type EngineOutcome } from './engine-base.js';
 import { applyContextRank } from './context-rank.js';
@@ -167,7 +167,7 @@ function fuseRankedLists(lists: RawSearchResult[][]): RawSearchResult[] {
       const r = list[rank];
       const prev = scores.get(r.url) ?? 0;
       scores.set(r.url, prev + 1 / (RRF_K + rank + 1));
-      const { key } = canonicalResultUrl(r.url);
+      const key = canonicalizeUrl(r.url);
       const first = contributors.get(key);
       if (first) mergeScript(first, r);
       else contributors.set(key, r);

@@ -128,12 +128,15 @@ describe('a Bing session that served an off-topic set is renewed', () => {
   }
 
   for (const path of ['core', 'hybrid']) {
-    it.each([['port 3000', '端口 3000'], ['端口 3000', 'port 3000']])(
-      path + ' keeps the capped guide because the default port identifies the same Han contribution (%s first)', async (a, b) => {
+    const variants = ['example:443/page', 'example/page#setup', 'example/page?ref_src=bing', 'example/page/amp'];
+    it.each(variants.flatMap(url => [
+      [url, 'port 3000', '端口 3000'], [url, '端口 3000', 'port 3000'],
+    ]))(
+      path + ' keeps the capped guide because %s identifies the same Han contribution (%s first)', async (variant, a, b) => {
         bing((url) => {
           const page = bingPage([shared]);
           return new URL(url).searchParams.get('q') === '端口 3000'
-            ? page.replace('example/page', 'example:443/page') : page;
+            ? page.replace('example/page', variant) : page;
         });
         const core = new CoreSearchProvider();
         const provider = path === 'core' ? core : new HybridSearchProvider(core, new LegacySearxngProvider());
