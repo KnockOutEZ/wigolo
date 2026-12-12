@@ -56,8 +56,7 @@ export class HybridSearchProvider implements SearchProvider {
     if (!result.ok || !finished.ok || !result.data.answer || !result.data.citations?.length) return finished;
 
     const data = finished.data;
-    const visible = new Set(data.results.map(row => key(row.url)));
-    if (result.data.citations.every(c => visible.has(key(c.url)))) return finished;
+    if (data.citations?.length === result.data.citations.length) return finished;
 
     const fallback = buildStructuredFallback(data.results, data.query);
     if (fallback.answer) {

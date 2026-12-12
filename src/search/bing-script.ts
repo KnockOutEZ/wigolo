@@ -90,7 +90,10 @@ export function finishSearch(
   earlyDrops = 0,
   resultKey: (url: string) => string = url => url,
 ): StageResult<SearchOutput> {
-  if (!result.ok) return result;
+  if (!result.ok) {
+    if (result.error === 'no_results') log.debug('Bing script filter', { dropped: earlyDrops });
+    return result;
+  }
   const results = finalResults(query, result.data.results);
   const dropped = result.data.results.length - results.length;
   log.debug('Bing script filter', { dropped: earlyDrops + dropped });
@@ -104,9 +107,13 @@ export function finishSearch(
     if (!data.evidence.length) delete data.evidence;
   }
   if (data.citations) {
-    data.citations = data.answer
-      ? data.citations.filter(c => retained(c).length > 0)
-      : data.citations.flatMap(retained);
+    if (data.answer) {
+      const removed = new Set(result.data.results.map(row => resultKey(row.url)));
+      for (const row of results) removed.delete(resultKey(row.url));
+      data.citations = data.citations.filter(c => !removed.has(resultKey(c.url)));
+    } else {
+      data.citations = data.citations.flatMap(retained);
+    }
     if (!data.citations.length) delete data.citations;
   }
   if (data.citations_xml) {
