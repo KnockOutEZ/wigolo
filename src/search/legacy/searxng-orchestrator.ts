@@ -1,4 +1,4 @@
-import { finishSearch, latinOnly, markCachedResults, markDispatch } from '../bing-script.js';
+import { finishSearch, latinOnly, markDispatch } from '../bing-script.js';
 import type {
   SearchInput,
   SearchOutput,
@@ -131,7 +131,6 @@ export async function runSearxngSearch(
   ctx: SearchContext,
 ): Promise<StageResult<SearchOutput>> {
   const result = await runLegacyBatch(input, ctx);
-  if (result.ok) markCachedResults(input.query, result.data);
   return ctx.deferResultFilter ? result : finishSearch(input.query, result);
 }
 
@@ -353,7 +352,7 @@ async function runLegacyBatch(input: SearchInput, ctx: SearchContext): Promise<S
     const exactMatchUrlsMq = collectExactMatchUrls(filteredRaw, exactPhrases);
 
     let merged = deduplicateResults(filteredRaw);
-    const restoreScript = scriptByUrl(merged);
+    const restoreScript = scriptByUrl([...rawResults, ...merged], ctx.scriptSources);
 
     merged = applyAllFilters(merged, {
       includeDomains: input.include_domains,
@@ -593,7 +592,7 @@ async function runLegacyBatch(input: SearchInput, ctx: SearchContext): Promise<S
   const exactMatchUrlsSq = collectExactMatchUrls(filteredAllRaw, exactPhrases);
 
   let merged = deduplicateResults(filteredAllRaw);
-  const restoreScript = scriptByUrl(merged);
+  const restoreScript = scriptByUrl([...allRaw, ...merged], ctx.scriptSources);
 
   merged = applyAllFilters(merged, {
     includeDomains: input.include_domains,

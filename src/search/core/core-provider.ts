@@ -15,7 +15,7 @@ import type {
   SearchResultItem,
   StageResult,
 } from '../../types.js';
-import { finishSearch, latinOnly, markCachedResults, markDispatch } from '../bing-script.js';
+import { finishSearch, latinOnly, markDispatch } from '../bing-script.js';
 import { scriptByUrl } from '../dedup.js';
 import { runV1Search, type OrchestratorOutput } from './orchestrator.js';
 import { SEARCH_ENGINE_DEADLINE_MS, type EngineOutcome } from './engine-base.js';
@@ -428,12 +428,17 @@ export class CoreSearchProvider implements SearchProvider {
       queriesExecuted.length = 0;
       queriesExecuted.push(...dispatchQueries.filter((_, i) => reachedAnEngine(dispatches[i])));
 
+      const sources = ctx.scriptSources ?? new Map<string, object>();
       const lists = dispatches.map((dispatch, i) => {
         const latin = latinOnly(callers[i]);
+        // Outcomes still include contributors below the dispatch cap.
+        for (const outcome of dispatch.outcomes ?? []) {
+          scriptByUrl(outcome.results.map(row => markDispatch(row, latin)), sources);
+        }
         return dispatch.results.map(row => markDispatch(row, latin));
       });
       const fused = lists.length === 1 ? lists[0] : fuseRankedLists(lists);
-      const restoreScript = scriptByUrl(lists.flat());
+      const restoreScript = scriptByUrl(lists.flat(), sources);
 
       const enginesUsedSet = new Set<string>();
       for (const d of dispatches) {
@@ -914,7 +919,6 @@ export class CoreSearchProvider implements SearchProvider {
     }
 
     const result = withSearchStatus({ ok: true, data });
-    if (servedFromCache && result.ok) markCachedResults(input.query, result.data);
     return ctx.deferResultFilter ? result : finishSearch(input.query, result);
   }
 }

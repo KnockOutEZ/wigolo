@@ -50,7 +50,12 @@ export class HybridSearchProvider implements SearchProvider {
   }
 
   private async searchBatch(input: SearchInput, ctx: SearchContext): Promise<StageResult<SearchOutput>> {
-    const callContext = { ...ctx, offQueryRenewed: new Set<string>(), deferResultFilter: true };
+    const callContext = {
+      ...ctx,
+      offQueryRenewed: new Set<string>(),
+      deferResultFilter: true,
+      scriptSources: new Map<string, object>(),
+    };
     const coreResult = await this.core.search(input, callContext);
     if (!coreResult.ok) {
       log.warn('core search failed; not running fallback', {
@@ -120,6 +125,7 @@ export class HybridSearchProvider implements SearchProvider {
 
     const merged = mergeResults(coreResult.data, searxngResult.data, {
       maxResults: input.max_results,
+      scriptSources: callContext.scriptSources,
     });
 
     const totalTime = Math.max(

@@ -1,5 +1,5 @@
 import { copyScript, mergeScript } from '../bing-script.js';
-import { canonicalResultUrl } from '../dedup.js';
+import { canonicalResultUrl, scriptByUrl } from '../dedup.js';
 import {
   buildRankMap,
   reciprocalRankFusion,
@@ -15,6 +15,7 @@ const RRF_K = 60;
 
 export interface MergeOptions {
   maxResults?: number;
+  scriptSources?: Map<string, object>;
 }
 
 export interface MergeOutcome {
@@ -63,6 +64,8 @@ export function mergeResults(
   const coreKeys = collectKeyedResults(core, byKey);
   const searxngKeys = collectKeyedResults(searxng, byKey);
 
+  const restoreScript = scriptByUrl([...byKey.values()], options.scriptSources);
+
   const lists: Map<string, number>[] = [];
   if (coreKeys.length > 0) lists.push(buildRankMap(coreKeys));
   if (searxngKeys.length > 0) lists.push(buildRankMap(searxngKeys));
@@ -75,10 +78,10 @@ export function mergeResults(
   for (const [key, score] of sorted) {
     const base = byKey.get(key);
     if (!base) continue;
-    ordered.push(copyScript({
+    ordered.push(restoreScript({
       ...base,
       relevance_score: maxScore > 0 ? score / maxScore : base.relevance_score,
-    }, base));
+    }));
   }
 
   const cap =

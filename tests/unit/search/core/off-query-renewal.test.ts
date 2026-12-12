@@ -150,6 +150,68 @@ describe('a Bing session that served an off-topic set is renewed', () => {
       });
   }
 
+  const page = 'https://site0.example/page';
+  const variants = ['#setup', '#:~:text=port', '?ref_src=ddg', '/amp'];
+  function duckGuide(suffix: string, onlyQuery?: string) {
+    return {
+      name: 'duckduckgo',
+      async search(query: string) {
+        if (onlyQuery && query !== onlyQuery) return [];
+        return [{ title: shared, url: page + suffix, snippet: shared,
+          engine: 'duckduckgo', relevance_score: 1 }];
+      },
+    };
+  }
+
+  it.each(variants)('keeps the core guide because fallback also found it at %s before the hybrid cap', async suffix => {
+    bing(() => bingPage([shared]));
+    const provider = new HybridSearchProvider(new CoreSearchProvider(), new LegacySearxngProvider());
+    const out = await provider.search(
+      { query: ['port 3000'], language: 'zh', include_domains: ['site0.example'], max_results: 1, search_depth: 'fast', force_refresh: true },
+      { engines: [duckGuide(suffix)], router: {} as never },
+    );
+    expect(out.ok && out.data.engines_used).toContain('duckduckgo');
+    expect(out.ok && out.data.results).toMatchObject([{ url: page, title: shared }]);
+  });
+
+  it('keeps the guide because fallback found it below its own result cap', async () => {
+    bing(() => bingPage([shared]));
+    const duck = duckGuide('/amp');
+    const fallback = new LegacySearxngProvider();
+    const search = vi.spyOn(fallback, 'search');
+    const provider = new HybridSearchProvider(new CoreSearchProvider(), fallback);
+    const out = await provider.search(
+      { query: ['port 3000'], language: 'zh', include_domains: ['site0.example'],
+        max_results: 1, search_depth: 'fast', force_refresh: true },
+      { engines: [{ ...duck, async search(query: string) {
+        const [guide] = await duck.search(query);
+        return [{ ...guide, title: 'port 3000', url: page + '2' }, { ...guide, relevance_score: 0.1 }];
+      } }], router: {} as never },
+    );
+    const capped = await search.mock.results[0].value;
+    expect(capped.data.results).toMatchObject([{ url: page + '2' }]);
+    expect(out.ok && out.data.results).toMatchObject([{ url: page, title: shared }]);
+  });
+
+  it.each(variants)('keeps the warm guide because the cache loses the second query contribution at %s', async suffix => {
+    bing(() => bingPage([shared]));
+    const duck = duckGuide(suffix, 'port 3000 setup');
+    rosters.general.push({ engine: duck, quality: 'medium' });
+    const provider = new CoreSearchProvider();
+    const input = { query: ['port 3000', 'port 3000 setup'], language: 'zh', max_results: 1,
+      search_depth: 'fast' as const, include_content: false };
+    const ctx = { engines: [new BingEngine(), duck], router: {} as never };
+    initDatabase(':memory:');
+    try {
+      const cold = await provider.search(input, ctx);
+      const warm = await provider.search(input, ctx);
+      expect(cold.ok && cold.data.results).toMatchObject([{ url: page, title: shared }]);
+      expect(warm.ok && warm.data.results).toMatchObject([{ url: page, title: shared, cached: true }]);
+    } finally {
+      closeDatabase();
+    }
+  });
+
   it('keeps the guide because a second engine independently returned its URL', async () => {
     bing(() => bingPage([shared]));
     const duck = {
@@ -213,9 +275,10 @@ describe('a Bing session that served an off-topic set is renewed', () => {
       const cold = await provider.search(input, ctx);
       const calls = fake.calls.length;
       const warm = await provider.search(input, ctx);
-      for (const out of [cold, warm]) {
-        expect(out.ok && out.data).toMatchObject({ results: [], fallback_signal: null, status: 'ok' });
-      }
+      expect(cold.ok && cold.data).toMatchObject({ results: [], fallback_signal: null, status: 'ok' });
+      expect(warm.ok && warm.data).toMatchObject({
+        results: guides.map(title => ({ title, cached: true })), fallback_signal: null, status: 'ok',
+      });
       expect(fallback).not.toHaveBeenCalled();
       expect(fake.calls).toHaveLength(calls);
       const row = getDatabase().prepare('SELECT results FROM search_cache').get() as { results: string };
@@ -225,7 +288,7 @@ describe('a Bing session that served an off-topic set is renewed', () => {
     }
   });
 
-  it.each(['legacy', 'core'])('%s hides cached Bing rows because a cache hit still builds a response', async path => {
+  it.each(['legacy', 'core'])('%s keeps cached guides because stored rows lack per-query attribution', async path => {
     const provider = path === 'legacy' ? new LegacySearxngProvider() : new CoreSearchProvider();
     const fake = bing(() => bingPage(['port 3000 configuration', shared]));
     const input = { query: ['port 3000'], language: 'zh', search_depth: 'fast' as const, include_content: false };
@@ -236,7 +299,9 @@ describe('a Bing session that served an off-topic set is renewed', () => {
       const calls = fake.calls.length;
       const warm = await provider.search(input, ctx);
       expect(cold.ok && cold.data.results.map(r => r.title)).toEqual(['port 3000 configuration']);
-      expect(warm.ok && warm.data.results).toMatchObject([{ title: 'port 3000 configuration', cached: true }]);
+      expect(warm.ok && warm.data.results).toMatchObject([
+        { title: 'port 3000 configuration', cached: true }, { title: shared, cached: true },
+      ]);
       expect(fake.calls).toHaveLength(calls);
       const row = getDatabase().prepare('SELECT results FROM search_cache').get() as { results: string };
       expect(JSON.parse(row.results)).toHaveLength(2);

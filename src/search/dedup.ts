@@ -23,13 +23,12 @@ export function canonicalResultUrl(input: string) {
 }
 
 // Share contributors before the cap without changing ranking or stored URLs.
-export function scriptByUrl(rows: { url: string }[]) {
-  const sources = new Map<string, object>();
+export function scriptByUrl(rows: { url: string }[], sources = new Map<string, object>()) {
   for (const row of rows) {
     const url = canonicalizeUrl(row.url);
     const first = sources.get(url);
     if (first) mergeScript(first, row);
-    else sources.set(url, row);
+    else sources.set(url, copyScript({}, row));
   }
   return <T extends { url: string }>(item: T): T => copyScript(item, sources.get(canonicalizeUrl(item.url)) ?? item);
 }
