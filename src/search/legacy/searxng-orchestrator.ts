@@ -100,14 +100,22 @@ function legacyEngineCounts(attempted: number, errors: string[]): EngineCounts {
   return { total: Math.max(attempted, failed), failed };
 }
 
+function checksGeneratedPages(query: string | string[], input: SearchInput, mode: Mode): boolean {
+  return mode !== 'cache' && typeof input.query === 'string' && !input.exact_match &&
+    Array.isArray(query) && hasGeneratedSuffix(query);
+}
+
 // Stored sets are filtered and capped, so the key carries every option that
 // shapes the set; a narrower request's set never answers a broader one, and a
 // hit needs no re-filtering. The mode is always set, so a legacy key never
 // equals a bare query: rows from older builds (query-only keys) are never read
 // and age out with their TTL. JSON keeps a query list apart from a string
 // that contains " | ", and a string apart from a list.
-export function legacyCacheKey(query: string | string[], input: SearchInput, mode: Mode): string {
-  return buildSearchCacheKey(JSON.stringify(query), {
+export function legacyCacheKey(
+  query: string | string[], input: SearchInput, mode: Mode, route: 'standalone' | 'hybrid' = 'standalone',
+): string {
+  const checked = route === 'standalone' && checksGeneratedPages(query, input, mode);
+  return buildSearchCacheKey(JSON.stringify(checked ? { checked: query } : query), {
     category: input.category,
     include_domains: input.include_domains,
     exclude_domains: input.exclude_domains,
@@ -245,22 +253,16 @@ async function runLegacyBatch(input: SearchInput, ctx: SearchContext): Promise<S
     const displayQuery = autoExpanded && typeof input.query === 'string'
       ? input.query
       : normalizedQueries[0];
-    const checkSuffixes = autoExpanded && !ctx.deferResultFilter && !input.exact_match &&
-      hasGeneratedSuffix(normalizedQueries);
-    const sharedKey = legacyCacheKey(normalizedQueries, input, mode);
-    const cacheKey = checkSuffixes ? 'checked:' + sharedKey : sharedKey;
+    const checkSuffixes = !ctx.deferResultFilter && checksGeneratedPages(normalizedQueries, input, mode);
+    const cacheKey = legacyCacheKey(normalizedQueries, input, mode, ctx.deferResultFilter ? 'hybrid' : 'standalone');
 
     const staleMaxSeconds = mode === 'cache' ? config.fastStaleMaxHours * 3600 : 0;
     let cached = input.force_refresh ? null : getCachedSearchResults(cacheKey, { staleMaxSeconds });
-    // Shared rows lack dispatch labels. Refresh only when a rewrite could have admitted a page.
+    // Shared rows have no dispatch labels. Every page must qualify before reuse.
     if (checkSuffixes && !input.force_refresh && !cached && !includeContent) {
+      const sharedKey = legacyCacheKey(normalizedQueries, input, mode, 'hybrid');
       const shared = getCachedSearchResults(sharedKey, { staleMaxSeconds });
-      const suffixes = normalizedQueries.slice(1).map(q => q.slice(normalizedQueries[0].length + 1));
-      const rewriteOnly = shared?.results.some(page => {
-        const text = [page.title, page.snippet, page.url].join(' ').toLowerCase();
-        return suffixes.some(suffix => text.includes(suffix)) && !matchesCaller(displayQuery, page);
-      });
-      if (!rewriteOnly) cached = shared;
+      if (shared?.results.every(page => matchesCaller(displayQuery, page))) cached = shared;
     }
     if (cached && !includeContent) {
       log.info('serving multi-query search results from cache', {

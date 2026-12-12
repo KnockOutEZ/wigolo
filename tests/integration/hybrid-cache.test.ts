@@ -89,7 +89,7 @@ describe('Tunja and Motavita comparison', () => {
 });
 
 function fallbackKey(query: string | string[]) {
-  return legacyCacheKey(normalizeQueries(expandIfSingle(query)), { query }, 'default');
+  return legacyCacheKey(normalizeQueries(expandIfSingle(query)), { query }, 'default', 'hybrid');
 }
 
 it('reuses accepted hybrid results because capitalization shares a fallback cache key', async () => {
@@ -179,11 +179,17 @@ it.each(['core', 'hybrid'])('%s preserves exact matches because the phrase filte
   expect(result).toMatchObject({ status: 'ok', results: pages.map(({ url }) => ({ url })) });
 });
 
-it('keeps only matching rewrite pages because a hybrid cache entry may also contain bread', async () => {
-  const pages = ['Bread guide', 'Rust guide', 'Pizza guide'].map((title, i) => ({ ...unrelated[i], title }));
-  const context = { ...ctx, engines: [{ name: 'docs', search: async (q: string) => q === 'rust guide' ? pages : [] }] };
-  const fallback = await payload(hybrid, { query: 'rust', force_refresh: true }, [], context);
-  expect(fallback.results.map(page => page.title)).toEqual(pages.map(page => page.title));
-  const standalone = await payload(new LegacySearxngProvider(), { query: 'rust' }, [], context);
-  expect(standalone.results.map(page => page.title)).toEqual(['Rust guide']);
+it.each([
+  { query: 'rust', titles: ['Sourdough', 'Rust ownership', 'Brioche'] },
+  { query: 'python', titles: ['Bread guide', 'Python guide', 'Pizza guide'] },
+])('checks $query rewrite pages because hybrid may cache them without the suffix', async ({ query, titles }) => {
+  const pages = titles.map((title, i) => ({ ...unrelated[i], title }));
+  const search = vi.fn(async (q: string) => q === query + ' guide' ? pages : []);
+  const context = { ...ctx, engines: [{ name: 'docs', search }] };
+  const fallback = await payload(hybrid, { query, force_refresh: true }, [], context);
+  expect(fallback.results.map(page => page.title)).toEqual(titles);
+  search.mockClear();
+  const standalone = await payload(new LegacySearxngProvider(), { query }, [], context);
+  expect(search).toHaveBeenCalled();
+  expect(standalone.results.map(page => page.title)).toEqual([titles[1]]);
 });
