@@ -326,6 +326,25 @@ describe('BingEngine', () => {
       expect(out).toHaveLength(rows.length);
     });
 
+    it.each([
+      ['beijing eats', 'Beijing Eats', 'Top 10, 2025 — 北京十大餐厅排名及订位攻略'],
+      ['seed dispersal', '种子与花粉的传播距离对比', 'Why seeds spread more'],
+    ])('keeps %s because the snippet contains prose that resembles Bing metadata', async (query, title, snippet) => {
+      const out = await searchPage(query, page([[title, snippet]]));
+      expect(out.map((r) => r.title)).toEqual([title]);
+    });
+
+    it.each(['Dec 3, 2025 —', 'December 3, 2025 —', '2 years ago ·'])(
+      'ignores "%s" because Bing adds the date regardless of page language',
+      async (prefix) => {
+        const out = await searchPage('sqlalchemy', page([
+          ['SQLAlchemy', `${prefix} 使用新版本执行查询并返回`],
+          english[0],
+        ]));
+        expect(out.map((r) => r.title)).toEqual([english[0][0]]);
+      },
+    );
+
     it('drops a mostly-Chinese result despite the Latin date prefix and Read more suffix Bing adds', async () => {
       // WHY: Bing adds "Jan 15, 2025 ·" and "Read more" to snippets in every
       // language. This page has 12 Han letters against 10 Latin ones of its

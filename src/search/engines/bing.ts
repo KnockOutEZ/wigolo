@@ -56,7 +56,7 @@ export function decodeBingTrackerUrl(href: string): string {
 }
 
 // Date patterns commonly found in Bing result snippets: "Jan 15, 2025", "2025-01-15", "3 days ago"
-const DATE_SNIPPET_PATTERN = /^(\w{3}\s+\d{1,2},\s+\d{4}|\d{4}-\d{2}-\d{2})\s*[·—–-]/;
+const DATE_SNIPPET_PATTERN = /^((?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\s+\d{1,2},\s+\d{4}|\d{4}-\d{2}-\d{2})\s*[·—–-]/i;
 const RELATIVE_DATE_PATTERN = /^(\d+)\s+(day|hour|minute|week|month)s?\s+ago/i;
 const RELATIVE_SCRIPT_PREFIX = /^\d+\s+(?:second|minute|hour|day|week|month|year)s?\s+ago\s+·\s+/i;
 
@@ -81,7 +81,7 @@ export function dropOtherScriptResults(query: string, results: RawSearchResult[]
     const snippet = r.snippet
       .replace(DATE_SNIPPET_PATTERN, '')
       .replace(RELATIVE_SCRIPT_PREFIX, '')
-      .replace(/\s*Read more\s*$/i, '');
+      .replace(/(?:^|[\s\p{P}])Read more\s*$/iu, '');
     const { latin, other } = letterCounts(`${r.title} ${snippet}`);
     return other <= latin;
   });

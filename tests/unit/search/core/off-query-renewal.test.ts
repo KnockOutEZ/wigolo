@@ -77,7 +77,7 @@ describe('a Bing session that served an off-topic set is renewed', () => {
     _resetEngineTransports();
   });
 
-  it('isolates a literal mixed-script search because a list filters each query separately', async () => {
+  it.each(['port 3000 | 端口 3000', '["port 3000","端口 3000"]'])('isolates "%s" because a list filters each query separately', async (query) => {
     const guide = '3000 端口冲突的排查方法';
     const base = 'port 3000 configuration';
     bing((url) => bingPage(new URL(url).searchParams.get('q') === '端口 3000' ? [] : [base, guide]));
@@ -89,7 +89,7 @@ describe('a Bing session that served an off-topic set is renewed', () => {
     try {
       const seed = await provider.search({ ...options, query: ['port 3000', '端口 3000'] }, ctx);
       expect(seed.ok && seed.data.results.map((r) => r.title)).toEqual([base]);
-      const literal = await provider.search({ ...options, query: 'port 3000 | 端口 3000' }, ctx);
+      const literal = await provider.search({ ...options, query }, ctx);
       expect(literal.ok && literal.data.results.map((r) => r.title)).toContain(guide);
     } finally {
       closeDatabase();
