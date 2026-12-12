@@ -317,97 +317,6 @@ describe('last-resort lane', () => {
     return result.data;
   }
 
-  it.each([
-    ['rust ownership', 3], ['rust ownership', 10], ['java CompletableFuture thenCompose vs thenApply', 10],
-  ] as const)('keeps enough matching answers to verify one %s search with %i links', async (query, count) => {
-    const browser = lane();
-    const rows = Array.from({ length: count }, (_, i) => ({
-      title: `${query} guide ${i}`, snippet: query, engine: 'bing_browser',
-      url: `https://guide${i}.example/article`, relevance_score: 1,
-    }));
-    browser.spy.mockResolvedValue(rows);
-    const data = await browserSearch(browser, { query });
-    expect(browser.spy).toHaveBeenCalledTimes(1);
-    expect(data.results.length).toBeGreaterThanOrEqual(3);
-    expect(data.results.map(r => r.url)).toEqual(rows.slice(0, data.results.length).map(r => r.url));
-  });
-
-  it.each([
-    ['rust ownership', ['Rust paint', 'Rust removal spray', 'Rust converter primer']],
-    ['java concurrency', ['Java coffee beans', 'Java coffee beans dark roast', 'Java coffee beans whole']],
-    ['rust ownership rules', Array(3).fill('Rust ownership')],
-    ['rust borrow checker lifetimes', Array(3).fill('Rust borrow')],
-    ['rust ownership transfer rules', Array(3).fill('Car ownership transfer rules')],
-    ['mercury planet surface temperature', Array(3).fill('Mars planet surface temperature')],
-    ['python list sort descending', Array(3).fill('Python list sort ascending')],
-    ['java CompletableFuture thenCompose vs thenApply', Array(3).fill('Java CompletableFuture thenCompose vs thenCombine')],
-    ['python 3.12', Array(3).fill('Python 3.11')],
-  ] as const)('rejects partial matches for %s so a shared topic cannot rescue decoys', async (query, titles) => {
-    const browser = lane();
-    browser.spy.mockResolvedValue(titles.map((title, i) => ({
-      title, snippet: title, engine: 'bing_browser', relevance_score: 1,
-      url: `https://shop${i}.example/article`,
-    })));
-    expect((await browserSearch(browser, { query })).results).toEqual([]);
-  });
-
-  const identifierCases = [
-    ['python 3.12 release date', 'Python 3.11 release date'],
-    ['rust E0502 error fix', 'Rust E0308 error fix'],
-  ] as const;
-
-  function wrongIdentifierPage(title: string) {
-    const browser = lane();
-    browser.spy.mockResolvedValue(onTopic('bing_browser').slice(0, 3).map(row => ({
-      ...row, title, snippet: title,
-    })));
-    return browser;
-  }
-
-  it.each(identifierCases)('rejects three pages with the wrong identifier for %s despite high overlap', async (query, title) => {
-    const data = await browserSearch(wrongIdentifierPage(title), { query });
-    expect(data.results).toEqual([]);
-  });
-
-  it.each(identifierCases)('keeps the wrong identifier out of CLI results for %s', async (query, title) => {
-    const { runTool } = await import('../../../../src/cli/tool-run.js');
-    const providers = await import('../../../../src/providers/search-provider.js');
-    const provider = vi.spyOn(providers, 'getSearchProvider').mockResolvedValue(new CoreSearchProvider());
-    const browser = wrongIdentifierPage(title);
-    roster.general = [engine('bing', 'fail').entry, browser.entry];
-    const stdout = vi.spyOn(process.stdout, 'write').mockReturnValue(true);
-    try {
-      await runTool('search', [query, '--category=general', '--no-content', '--force-refresh', '--json']);
-      expect(browser.spy).toHaveBeenCalled();
-      const data = JSON.parse(stdout.mock.calls.map(([chunk]) => chunk).join(''));
-      expect(data).toMatchObject({ query, results: [] });
-    } finally {
-      stdout.mockRestore();
-      provider.mockRestore();
-    }
-  });
-
-  it('rejects broad lifetime guides when the caller also asks about preventing errors', async () => {
-    const data = await browserSearch(lane(), { query: 'how do rust borrow checker lifetimes prevent errors' });
-    expect(data.results).toEqual([]);
-  });
-
-  it('recovers pages when the URL supplies the missing subject of the title and snippet', async () => {
-    const browser = lane();
-    browser.spy.mockResolvedValue(onTopic('bing_browser').slice(0, 3).map(row => ({
-      ...row, title: 'Borrow checker', snippet: 'Lifetimes',
-    })));
-    expect((await browserSearch(browser)).results).toHaveLength(3);
-  });
-
-  it('does not rescue a weak fourth link alongside three strong matches', async () => {
-    const browser = lane();
-    const answers = onTopic('bing_browser').slice(0, 3);
-    browser.spy.mockResolvedValue([...answers, { ...offTopic('bing_browser')[0], title: 'Rust paint' }]);
-    const data = await browserSearch(browser);
-    expect(data.results.map(r => r.url)).toEqual(answers.map(r => r.url));
-  });
-
   it.each([true, false])('keeps a successful browser summary despite a rejected rewrite (original succeeds=%s)', async first => {
     const browser = lane();
     const good = onTopic('bing_browser').map(r => ({ ...r, title: rustError }));
@@ -439,7 +348,7 @@ describe('last-resort lane', () => {
     function expectWarning(data: SearchOutput, reason: RegExp) {
       expect(data.results).toEqual([]);
       expect(data.warning).toMatch(reason);
-      if (format) expect(data.warning).toMatch(/synthesis failed: No sources returned content for this query$/);
+      if (format) expect(data.warning).toMatch(/Synthesis failed: No sources returned content for this query$/);
     }
 
     it('explains when domain exclusions remove every browser answer', async () => {
@@ -457,21 +366,28 @@ describe('last-resort lane', () => {
       expectWarning(data, /browser.*titles.*snippets.*query/i);
     });
 
-    it.each([
+    describe.each([
       { search_engines: ['bing', 'bing_browser'] },
       { search_engines: [' Bing ', ' Bing_Browser '] },
-    ])('names both failed attempts so callers know both selected engines ran ($search_engines)', async ({ search_engines }) => {
-      const browser = lane();
-      browser.spy.mockRejectedValue(new Error('browser lane: could not connect to the browser'));
-      const data = await browserSearch(browser, { format, search_engines });
-      const reason = 'Bing refused the direct search. Browser search could not connect to the browser.';
-      expect(data.warning).toBe(format ? reason + '; synthesis failed: No sources returned content for this query' : reason);
-      expect(formatSearchResults(data).split('Browser search could not connect to the browser.')).toHaveLength(2);
+    ])('with $search_engines', ({ search_engines }) => {
+      it.each([
+        { failure: 'off-query', message: 'Browser search found no results it could verify for your query.' },
+        { failure: 'connection', message: 'Browser search could not connect to the browser.' },
+      ])('explains each selected failure once even after synthesis ($failure)', async ({ failure, message }) => {
+        const browser = lane('off');
+        if (failure === 'connection') browser.spy.mockRejectedValue(new Error('browser lane: could not connect to the browser'));
+        const data = await browserSearch(browser, { format, search_engines });
+        const reason = 'Bing refused the direct search. ' + message;
+        expect(data.warning).toBe(format ? reason + ' Synthesis failed: No sources returned content for this query' : reason);
+        const text = formatSearchResults(data);
+        expect(text.split('Bing refused')).toHaveLength(2);
+        expect(text.match(/could verify|could not connect/gi)).toHaveLength(1);
+      });
     });
   });
 
   it('verifies the full browser page before a one-answer limit can hide its supporting links', async () => {
-    const data = await browserSearch(lane(), { max_results: 1 });
+    const data = await browserSearch(lane(), { query: [QUERY, 'rust borrow checker'], max_results: 1 });
     expect(data.results.map(r => r.url)).toEqual([onTopic('bing_browser')[0].url]);
   });
 
@@ -534,7 +450,8 @@ describe('last-resort lane', () => {
     }, {} as SearchContext);
     const urls = control.ok && control.data.results.map(r => r.url);
     expect(urls).toEqual([results[0].url]);
-    expect(out.ok && out.data.results.map(r => r.url)).toEqual(results.map(r => r.url));
+    expect(out.ok && out.data.results).toEqual([]);
+    expect(out.ok && out.data.reason).toBe('off_query');
   });
 
   it('requires a direct refusal even when the caller selects only the browser', async () => {

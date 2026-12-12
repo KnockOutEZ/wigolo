@@ -554,6 +554,8 @@ export interface EngineTelemetry {
  * `hint` field names the var so users can fix the gap quickly.
  */
 export interface EngineWarning {
+  /** The top-level warning already explains this failure. */
+  in_warning?: boolean;
   engine: string;
   /** Stable failure code: 'http_4xx' / 'http_5xx' / 'http_<code>' / generic
    * 'error' for non-HTTP failures (DNS, abort, timeout). */

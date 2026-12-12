@@ -51,7 +51,6 @@ import { getConfig } from '../../config.js';
 import { normaliseEngineList } from '../../util/engine-list.js';
 import { createLogger } from '../../logger.js';
 import type { Citation } from '../../types.js';
-import { recoveryMatcher } from './lexical-alignment.js';
 import { isOffQuerySet, MIN_SET_SIZE, OFF_QUERY_REASON } from './off-query.js';
 import { withSearchStatus } from '../status.js';
 
@@ -317,6 +316,7 @@ export class CoreSearchProvider implements SearchProvider {
     let enginesUsed: string[] = [];
     let allDegraded = false;
     const dispatchWarnings = new Set<string>();
+    const browserFailures = new Map<string, string>();
     let searchElapsed = 0;
     let fetchElapsed = 0;
     let contentFetched = false;
@@ -716,17 +716,6 @@ export class CoreSearchProvider implements SearchProvider {
         }
       }
       const maxResults = input.max_results ?? DEFAULT_MAX_RESULTS;
-      // A lone browser has no other engine votes to lift its raw scores.
-      // Keep a strongly matching set for verification without changing scores.
-      if (dispatches.length === 1 && floored.kept.length < MIN_SET_SIZE &&
-          processed.length >= MIN_SET_SIZE && processed.every(r => r.engine === 'bing_browser' &&
-            r.evidence_score?.components.cross_encoder === undefined)) {
-        const carriesQuery = recoveryMatcher(displayQuery);
-        const matches = processed.filter(r =>
-          r.relevance_score >= configuredThreshold && carriesQuery(r.title, r.snippet, r.url),
-        );
-        if (matches.length >= MIN_SET_SIZE && !isOffQuerySet(displayQuery, matches)) floored.kept = matches;
-      }
       const hasBrowser = floored.kept.some(r => r.engine === 'bing_browser');
       const candidates = hasBrowser
         ? finalResults(input.query, floored.kept.map(r => restoreScript({ ...r })))
@@ -747,7 +736,7 @@ export class CoreSearchProvider implements SearchProvider {
       if (unverified || (candidates.length === 0 && laneRejected)) {
         poolReasons.add(OFF_QUERY_REASON);
         allDegraded = true;
-        dispatchWarnings.add('The last-resort browser search found no results it could verify for your query.');
+        browserFailures.set(OFF_QUERY_REASON, 'The last-resort browser search found no results it could verify for your query.');
       }
       items = selected.map((r) => {
         const freshness = computeFreshnessSignal(r.url, r.published_date);
@@ -930,16 +919,18 @@ export class CoreSearchProvider implements SearchProvider {
     }
 
     if (allDegraded) {
+      const browser = engineWarnings.find(w => w.engine === 'bing_browser');
       const selected = normaliseEngineList(input.search_engines);
       if (!items.length && selected?.includes('bing') && selected.includes('bing_browser')) {
         const direct = engineWarnings.find(w => w.engine === 'bing');
-        const browser = engineWarnings.find(w => w.engine === 'bing_browser');
         if (direct && browser) {
           const reason = direct.code === 'http_403' ? 'Bing refused the direct search.' : 'The direct Bing search failed.';
-          dispatchWarnings.add(reason + ' ' + browser.message);
+          dispatchWarnings.add(reason);
+          if (browser.message) browserFailures.set(browser.code, browser.message);
         }
       }
-      data.warning = [...dispatchWarnings].join(' ') || 'all engines failed or no results';
+      if (browser && browserFailures.has(browser.code)) browser.in_warning = true;
+      data.warning = [...dispatchWarnings, ...browserFailures.values()].join(' ') || 'all engines failed or no results';
     }
 
     if (ultraFastMiss) {
@@ -971,8 +962,11 @@ export class CoreSearchProvider implements SearchProvider {
       }
       const synthesisWarning = synthResult.ok
         ? synthResult.data.warning
-        : `synthesis failed: ${synthResult.error_reason}`;
-      if (synthesisWarning) data.warning = [data.warning, synthesisWarning].filter(Boolean).join('; ');
+        : `Synthesis failed: ${synthResult.error_reason}`;
+      if (synthesisWarning) {
+        const prefix = data.warning?.replace(/[.]?$/, '. ');
+        data.warning = (prefix ?? '') + synthesisWarning;
+      }
 
       if (input.format === 'stream_answer') {
         data.streaming = true;

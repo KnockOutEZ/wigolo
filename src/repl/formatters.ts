@@ -69,9 +69,9 @@ export function formatSearchResults(output: SearchOutput): string {
   }
 
   if (output.results.length === 0) {
-    const reason = output.engine_warnings?.find(w => w.engine === 'bing_browser')?.message;
-    if (reason && !output.warning?.includes(reason)) {
-      lines.push(chalk.yellow(`  Warning: ${reason}`));
+    const browser = output.engine_warnings?.find(w => w.engine === 'bing_browser');
+    if (browser?.message && !browser.in_warning) {
+      lines.push(chalk.yellow(`  Warning: ${browser.message}`));
     }
     lines.push('');
     lines.push(chalk.dim('  No results found'));

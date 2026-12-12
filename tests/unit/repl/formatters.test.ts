@@ -94,7 +94,7 @@ describe('formatSearchResults', () => {
     const message = 'Browser search timed out waiting for results.';
     const text = stripAnsi(formatSearchResults({
       ...searchOutput, results: [], warning: `Bing refused the direct search. ${message}`,
-      engine_warnings: [{ engine: 'bing_browser', code: 'error', message }],
+      engine_warnings: [{ engine: 'bing_browser', code: 'error', message, in_warning: true }],
     }));
     expect(text.split(message)).toHaveLength(2);
   });
