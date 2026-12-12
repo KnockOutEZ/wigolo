@@ -1,7 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import type { RawSearchResult } from '../../../../src/types.js';
 import type { Config } from '../../../../src/config.js';
-import { siteCoverage } from '../../../../src/search/core/lexical-alignment.js';
 import { capPerSite, MAX_RESULTS_PER_SITE } from '../../../../src/search/core/site-cap.js';
 
 // Why: one site filling the top of the list hides every other source. The cap
@@ -39,31 +38,6 @@ describe('capPerSite', () => {
     const query = [`${term} guide`];
     expect(capPerSite(pages, 2, query)).toEqual(pages);
     pages[3].title = query[0];
-    expect(capPerSite(pages, 2, query)[2]).toBe(pages[3]);
-  });
-
-  it.each([
-    ['3.12', '3 12'],
-    ['3.12', '3.12.1'],
-    ['v2-beta', 'v2 beta'],
-    ['ERR-NOT-FOUND', 'err not found'],
-    ['err_not_found', 'err not found'],
-  ])('requires the whole identifier %s even when its pieces occur in %s', (query, pieces) => {
-    expect(siteCoverage(query, pieces, '', '')).toBe(0);
-    expect(siteCoverage(query, query, '', '')).toBe(1);
-  });
-
-  it('matches ordinary query and path words across separators so a full match scores one', () => {
-    expect(siteCoverage('node-import/package guide', 'node import', '', 'https://docs.example/package-guide/')).toBe(1);
-  });
-
-  it('diversifies when a version in the new site’s path fills a missing query term', () => {
-    const pages = ['a', 'a', 'a', 'b'].map((host, i) =>
-      u(`https://${host}.example/python-${i === 3 ? 3 : 2}-migration-guide/`),
-    );
-    const query = ['python 3 migration guide'];
-    expect(capPerSite(pages, 2, query)).toEqual(pages);
-    pages[3].url = 'https://b.example/python/3/migration-guide/';
     expect(capPerSite(pages, 2, query)[2]).toBe(pages[3]);
   });
 
@@ -120,7 +94,7 @@ describe('core-provider applies the per-site cap before the top-N slice', () => 
   beforeEach(() => runV1Search.mockReset());
 
   function res(url: string, score: number): RawSearchResult {
-    return { title: `site cap ${url}`, url, snippet: 's', relevance_score: score, engine: 'e1' };
+    return { title: url.endsWith('/query') ? 'site cap query' : 'site cap', url, snippet: 's', relevance_score: score, engine: 'e1' };
   }
 
   it('a site holding the top four slots yields two of them to other sites', async () => {

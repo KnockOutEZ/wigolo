@@ -254,6 +254,10 @@ describe.each([
 ])('for %s in title "%s" and path /%s', checkTopThree);
 
 describe.each([
+  ['Python 3.12.0 migration guide', 'Python 3.12.0 migration', '', 'Python 1!3.12.0 migration guide'],
+  ['ENOENT node file fix', 'ENOENT node file', '', 'ENOENT_EXTRA node file fix'],
+  ['eai-again node dns fix', 'eai-again node dns', '', 'eai-fail node dns fix try again'],
+  ['R programming guide', 'R programming', '', 'C programming guide'],
   ['Python 3.12.0 migration guide', 'Python 3.12.0 migration', '', 'Python 3.12.0rc1 migration guide'],
   ['Python 3.12.0 migration guide', 'Python 3.12.0 migration', '', 'Python 3.12.0.rc1 migration guide'],
   ['Python 3.12.0 migration guide', 'Python 3.12.0 migration', '', 'Python 3.12.0.dev1 migration guide'],
