@@ -56,9 +56,10 @@ export function decodeBingTrackerUrl(href: string): string {
 }
 
 // Date patterns commonly found in Bing result snippets: "Jan 15, 2025", "2025-01-15", "3 days ago"
-const DATE_SNIPPET_PATTERN = /^((?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\s+\d{1,2},\s+\d{4}|\d{4}-\d{2}-\d{2})\s*[·—–-]/i;
+const DATE_SNIPPET_PATTERN = /^(\w{3}\s+\d{1,2},\s+\d{4}|\d{4}-\d{2}-\d{2})\s*[·—–-]/;
 const RELATIVE_DATE_PATTERN = /^(\d+)\s+(day|hour|minute|week|month)s?\s+ago/i;
-const RELATIVE_SCRIPT_PREFIX = /^\d+\s+(?:second|minute|hour|day|week|month|year)s?\s+ago\s+·\s+/i;
+
+const SCRIPT_DATE_PREFIX = /^(?:(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\s+\d{1,2},\s+\d{4}|\d+\s+(?:second|minute|hour|day|week|month|year)s?\s+ago)\s+[·—]\s+/i;
 
 function letterCounts(text: string): { latin: number; other: number } {
   const letters = text.match(/\p{L}/gu) ?? [];
@@ -79,9 +80,8 @@ export function dropOtherScriptResults(query: string, results: RawSearchResult[]
   const kept = results.filter((r) => {
     // Bing's date prefix and "Read more" suffix are Latin on every page.
     const snippet = r.snippet
-      .replace(DATE_SNIPPET_PATTERN, '')
-      .replace(RELATIVE_SCRIPT_PREFIX, '')
-      .replace(/(?:^|[\s\p{P}])Read more\s*$/iu, '');
+      .replace(SCRIPT_DATE_PREFIX, '')
+      .replace(/(?:\.\.\.|…)\s*Read more\s*$/i, '');
     const { latin, other } = letterCounts(`${r.title} ${snippet}`);
     return other <= latin;
   });
@@ -117,7 +117,7 @@ function parseDateFromSnippet(snippet: string): string | undefined {
     else if (unit.startsWith('minute')) now.setMinutes(now.getMinutes() - amount);
     else if (unit.startsWith('week')) now.setDate(now.getDate() - amount * 7);
     else if (unit.startsWith('month')) now.setMonth(now.getMonth() - amount);
-    return isNaN(now.getTime()) ? undefined : now.toISOString();
+    return now.toISOString();
   }
 
   return undefined;
@@ -187,7 +187,15 @@ export class BingEngine implements SearchEngine {
       if (href && title) {
         // Bing sometimes shows dates in a <span class="news_dt"> or generic date text
         const dateEl = item.querySelector('.news_dt, span[aria-label]');
-        const published_date = parseDateFromEl(dateEl) ?? parseDateFromSnippet(snippetEl?.textContent ?? '');
+        let published_date = parseDateFromEl(dateEl);
+        if (!published_date) {
+          try {
+            published_date = parseDateFromSnippet(snippetEl?.textContent ?? '');
+          } catch (error) {
+            // A relative date outside the Date range cannot be serialized.
+            if (!(error instanceof RangeError)) throw error;
+          }
+        }
 
         results.push({
           title,

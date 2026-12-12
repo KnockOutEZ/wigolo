@@ -6,6 +6,7 @@ import { BingEngine, _resetBingSessionForTests } from '../../../../src/search/en
 import { _setTlsBackendForTests } from '../../../../src/fetch/tls-tier.js';
 import { _resetEngineTransports, getEngineTransport, profileUserAgent } from '../../../../src/fetch/tls-session.js';
 import { runEnginesParallel, wrapWithRetryAndBreaker } from '../../../../src/search/core/engine-base.js';
+import { isDatedOutOfWindow } from '../../../../src/search/core/time-range.js';
 import { resetConfig } from '../../../../src/config.js';
 import type { SearchEngineOptions } from '../../../../src/types.js';
 import { makeFakeBackend } from '../../../helpers/fake-tls-session.js';
@@ -326,15 +327,36 @@ describe('BingEngine', () => {
       expect(out).toHaveLength(rows.length);
     });
 
+    const survey = "December 3, 2025–December 12, 2026 is the observation period covered by this week's Python TaskGroup survey.";
+
+    it.each([
+      [survey, undefined],
+      ['Dec 3, 2025 · ', new Date(2025, 11, 3).toISOString()],
+      ['December 3, 2025 — ', undefined],
+      ['2025-12-03 - ', '2025-12-03T00:00:00.000Z'],
+      ['2 years ago · ', undefined],
+      ['Top 10, 2025 —', undefined],
+    ])('preserves parseDateFromSnippet for "%s" because script counting must not change publication dates', (snippet, expected) => {
+      const [result] = new BingEngine().parseResults(page([['Survey', snippet]]), 1);
+      expect(result.published_date).toBe(expected);
+    });
+
+    it('keeps the survey because its observation period does not date the article', async () => {
+      const out = await searchPage('Python TaskGroup', page([['Python TaskGroup survey', survey]]));
+      expect(out.filter((r) => !isDatedOutOfWindow(r.published_date, '2026-11-12', undefined))).toHaveLength(1);
+    });
+
     it.each([
       ['beijing eats', 'Beijing Eats', 'Top 10, 2025 — 北京十大餐厅排名及订位攻略'],
+      ['reading habits', '如何养成阅读习惯', 'How to read more'],
+      ['survey dates', '调查时间范围', 'December 3, 2025–北京'],
       ['seed dispersal', '种子与花粉的传播距离对比', 'Why seeds spread more'],
     ])('keeps %s because the snippet contains prose that resembles Bing metadata', async (query, title, snippet) => {
       const out = await searchPage(query, page([[title, snippet]]));
       expect(out.map((r) => r.title)).toEqual([title]);
     });
 
-    it.each(['Dec 3, 2025 —', 'December 3, 2025 —', '2 years ago ·'])(
+    it.each(['Dec 3, 2025 —', 'December 3, 2025 —', '2 years ago ·', '2 years ago —'])(
       'ignores "%s" because Bing adds the date regardless of page language',
       async (prefix) => {
         const out = await searchPage('sqlalchemy', page([
@@ -345,18 +367,15 @@ describe('BingEngine', () => {
       },
     );
 
-    it('drops a mostly-Chinese result despite the Latin date prefix and Read more suffix Bing adds', async () => {
-      // WHY: Bing adds "Jan 15, 2025 ·" and "Read more" to snippets in every
-      // language. This page has 12 Han letters against 10 Latin ones of its
-      // own, so either one counted as letters (3 or 8) would keep it.
+    it.each(['...', '…'])('ignores "%s Read more" because Bing adds it to truncated snippets', async (ellipsis) => {
       const out = await searchPage('sqlalchemy session execute', page([
-        ['SQLAlchemy', 'Jan 15, 2025 · 使用新版本执行查询并返回 Read more'],
+        ['SQLAlchemy', `Jan 15, 2025 · 使用新版本执行查询并返回${ellipsis} Read more`],
         english[0],
       ]));
       expect(out.map((r) => r.title)).toEqual([english[0][0]]);
     });
 
-    it('counts prose because only the middle dot marks a relative date prefix', async () => {
+    it('counts prose because the relative date has no Bing separator', async () => {
       const out = await searchPage('sqlalchemy', page([
         ['SQLAlchemy', '2 years ago 使用新版本执行查询并返回对象列表'],
       ]));
