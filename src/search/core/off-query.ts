@@ -316,19 +316,28 @@ export function isStrictOnTopicSet(query: string, results: RawSearchResult[]): b
   return results.slice(0, 3).filter(carries).length >= 2;
 }
 
-export function isOffQueryAfterRanking(query: string, results: (ResultText & Dispatched)[]): boolean {
-  const groups = new Map<string, ResultText[]>();
+export function isOffQueryAfterRanking(queries: readonly string[], results: (ResultText & Dispatched)[]): boolean {
+  const groups = new Map<string, { pages: ResultText[]; queries: Set<string> }>();
   for (const page of results) {
-    const source = page[dispatchQuery] ?? query;
-    const group = groups.get(source);
-    if (group) group.push(page);
-    else groups.set(source, [page]);
+    const source = page[dispatchQuery];
+    if (!source) continue;
+    // Automatic rewrites only run for a single caller query.
+    const caller = queries.length === 1 ? queries[0] : source;
+    let group = groups.get(caller);
+    if (!group) {
+      group = { pages: [], queries: new Set([caller]) };
+      groups.set(caller, group);
+    }
+    group.pages.push(page);
+    group.queries.add(source);
   }
 
   let refused = false;
-  for (const [source, pages] of groups) {
-    if (pages.length < MIN_SET_SIZE) continue;
-    if (!isOffQuerySet(source, pages)) return false;
+  for (const group of groups.values()) {
+    if (group.pages.length < MIN_SET_SIZE) continue;
+    for (const query of group.queries) {
+      if (!isOffQuerySet(query, group.pages)) return false;
+    }
     refused = true;
   }
   return refused;

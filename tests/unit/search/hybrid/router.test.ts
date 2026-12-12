@@ -189,8 +189,21 @@ describe('HybridSearchProvider', () => {
       expect(payload.notice).toBeUndefined();
     });
 
+    it('refuses bread because the original and two rewrites belong to one caller', async () => {
+      const query = 'tidal energy';
+      const sources = [query, 'tidal energy guide', 'tidal energy tutorial'];
+      const results = ['Sourdough', 'Brioche', 'Focaccia'].map((title, i) => ({
+        ...makeResult(title, `https://example.test/${i}`), [dispatchQuery]: sources[i],
+      }));
+      expect(await search({ query }, { results })).toMatchObject({
+        ok: true, data: { status: 'failed', reason: 'off_query', results: [] },
+      });
+    });
+
     it('refuses bread, pizza and bagels in the merged results for a Vue query', async () => {
-      const recipes = ['bread', 'pizza', 'bagels'].map((title) => makeResult(title, `https://example.com/${title}`));
+      const recipes = ['bread', 'pizza', 'bagels'].map(title => ({
+        ...makeResult(title, `https://example.com/${title}`), [dispatchQuery]: 'vue 2 vs vue 3 composition api',
+      }));
       expect(await search({ query: 'vue 2 vs vue 3 composition api' }, { results: recipes })).toMatchObject({
         ok: true, data: { results: [], status: 'failed', reason: 'off_query', fallback_signal: 'all_engines_failed' },
       });
@@ -206,7 +219,7 @@ describe('HybridSearchProvider', () => {
       { why: 'a stopword variant cannot vouch for recipes', query: ['The Who discography', 'The Who'], snippet: 'Kitchen tips' },
     ])('refuses pages because $why', async ({ query, snippet, titles = ['bread', 'pizza', 'bagels'] }) => {
       const results = titles.map((title, i) => ({
-        ...makeResult(title, `https://example.test/${i}`), snippet,
+        ...makeResult(title, `https://example.test/${i}`), snippet, [dispatchQuery]: typeof query === 'string' ? query : query[0],
       }));
       const out = await search({ query }, { results });
       expect(out).toMatchObject({
@@ -254,13 +267,15 @@ describe('HybridSearchProvider', () => {
   });
 
   it('drops core evidence when fusion puts off-topic pages in the top three', async () => {
-    const guide = makeResult('Vue Composition API', 'https://example.com/vue', 0.9);
+    const guide = { ...makeResult('Vue Composition API', 'https://example.com/vue', 0.9), [dispatchQuery]: 'vue composition api' };
     const core = mockProvider('core', () => ok({
       results: [guide],
       citations: [{ index: 1, url: guide.url, title: guide.title, snippet: guide.snippet }],
     }));
     const fallback = mockProvider('searxng', () => ok({
-      results: ['bread', 'pizza', 'bagels'].map((title) => makeResult(title, `https://example.com/${title}`)),
+      results: ['bread', 'pizza', 'bagels'].map(title => ({
+        ...makeResult(title, `https://example.com/${title}`), [dispatchQuery]: 'vue composition api',
+      })),
     }));
     const out = await new HybridSearchProvider(core, fallback).search({
       query: 'vue composition api', include_domains: ['example.com'],

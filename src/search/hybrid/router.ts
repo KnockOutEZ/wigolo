@@ -125,7 +125,7 @@ export class HybridSearchProvider implements SearchProvider {
     );
 
     const queries = normalizeQueryVariants(input.query);
-    if (!input.exact_match && isOffQueryAfterRanking(queries[0], merged.results)) {
+    if (!input.exact_match && isOffQueryAfterRanking(queries, merged.results)) {
       // Keep search diagnostics. Answers, images and citations from core describe an earlier set.
       const core = coreResult.data;
       const pool = core.engine_pool;

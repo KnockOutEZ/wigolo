@@ -718,15 +718,32 @@ describe('ranked dispatches', () => {
   }));
 
   it('keeps the whole set when one judgeable dispatch accepts', () => {
-    expect(isOffQueryAfterRanking('rust', [...pages('rust', 'Bread'), ...pages('puma', 'Puma')])).toBe(false);
+    expect(isOffQueryAfterRanking(['rust', 'puma'], [...pages('rust', 'Bread'), ...pages('puma', 'Puma')])).toBe(false);
   });
 
   it('two matching pages cannot rescue a refused dispatch', () => {
-    expect(isOffQueryAfterRanking('rust', [...pages('puma', 'Puma', 2), ...pages('rust', 'Bread')])).toBe(true);
+    expect(isOffQueryAfterRanking(['rust', 'puma'], [...pages('puma', 'Puma', 2), ...pages('rust', 'Bread')])).toBe(true);
   });
 
-  it('cannot judge three pages split across small dispatches', () => {
-    expect(isOffQueryAfterRanking('rust', [...pages('puma', 'Bread', 2), ...pages('rust', 'Bread', 1)])).toBe(false);
+  it('judges small rewrites together because they answer the same caller', () => {
+    expect(isOffQueryAfterRanking(['rust'], [...pages('rust guide', 'Bread', 2), ...pages('rust', 'Bread', 1)])).toBe(true);
+  });
+
+  it('ignores untagged pages without shielding a judgeable group', () => {
+    const unknown = r('Rust', '', 'https://example.test/old');
+    expect(isOffQueryAfterRanking(['rust'], [unknown, ...pages('rust', 'Bread')])).toBe(true);
+  });
+
+  it('keeps the group when a contributing rewrite explains the ranked pages', () => {
+    expect(isOffQueryAfterRanking(['useState'], [...pages('useState', 'Fishing hook', 2), ...pages('hook', 'Fishing hook', 1)])).toBe(false);
+  });
+
+  it('keeps the group when only the caller explains the ranked pages', () => {
+    expect(isOffQueryAfterRanking(['rust'], pages('hook', 'Rust'))).toBe(false);
+  });
+
+  it('cannot judge three pages split across caller variants', () => {
+    expect(isOffQueryAfterRanking(['rust', 'puma'], [...pages('puma', 'Bread', 2), ...pages('rust', 'Bread', 1)])).toBe(false);
   });
 });
 

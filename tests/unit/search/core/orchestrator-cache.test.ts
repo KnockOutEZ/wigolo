@@ -1,3 +1,4 @@
+import { HybridSearchProvider } from '../../../../src/search/hybrid/router.js';
 import { dispatchQuery } from '../../../../src/search/dispatch.js';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { initDatabase, closeDatabase } from '../../../../src/cache/db.js';
@@ -149,11 +150,42 @@ describe('CoreSearchProvider — cache key + post-lookup re-filter (sub-ticket 2
     expect(JSON.stringify(result.data.results)).not.toContain('The Who');
   });
 
-  it('refuses an off-topic ranked set saved before the returned-set check existed', async () => {
+  it.each(['core', 'hybrid'])('%s keeps albums from an older row because their caller variant is unknown', async mode => {
+    const query = ['The Who discography', 'The Who'];
+    const titles = ['Tommy', 'Quadrophenia', "Who's Next"];
+    cacheSearchResults(
+      buildSearchCacheKey(query.join(' | '), { search_depth: 'ultra-fast', reranker: getConfig().reranker }),
+      titles.map((title, i) => ({ ...cachedItems[i], title })), ['bing'],
+    );
+    const core = new CoreSearchProvider();
+    const provider = mode === 'core' ? core : new HybridSearchProvider(core, {
+      name: 'searxng',
+      search: async () => ({
+        ok: true, data: { query: query[0], results: [], engines_used: [], total_time_ms: 1 },
+      }),
+    });
+    const out = await provider.search({ query, search_depth: 'ultra-fast' }, mockCtx());
+    expect(out).toMatchObject({ ok: true, data: { results: titles.map(title => ({ title, cached: true })) } });
+  });
+
+  it('refuses unrelated pages when the original and two rewrites each contributed only one page', async () => {
+    const query = 'tidal energy';
+    const sources = [query, 'tidal energy guide', 'tidal energy tutorial'];
+    cacheSearchResults(
+      buildSearchCacheKey(query, { search_depth: 'ultra-fast', reranker: getConfig().reranker }),
+      ['Sourdough', 'Brioche', 'Focaccia'].map((title, i) => ({
+        ...cachedItems[i], title, [dispatchQuery]: sources[i],
+      })), ['bing'],
+    );
+    expect(await new CoreSearchProvider().search({ query, search_depth: 'ultra-fast' }, mockCtx()))
+      .toMatchObject({ ok: true, data: { status: 'failed', reason: 'off_query', results: [] } });
+  });
+
+  it('refuses an off-topic ranked set when the row identifies its dispatch', async () => {
     const query = 'vue 2 vs vue 3 composition api';
     cacheSearchResults(
       buildSearchCacheKey(query, { search_depth: 'ultra-fast', reranker: getConfig().reranker }),
-      cachedItems,
+      cachedItems.map(page => ({ ...page, [dispatchQuery]: query })),
       ['bing'],
     );
     expect(await new CoreSearchProvider().search({ query, search_depth: 'ultra-fast' }, mockCtx()))
