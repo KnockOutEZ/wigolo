@@ -125,7 +125,8 @@ export class HybridSearchProvider implements SearchProvider {
     );
 
     const queries = normalizeQueryVariants(input.query);
-    if (queries.every((query) => isOffQuerySet(query, merged.results))) {
+    const rewrites = coreResult.data.query_understanding?.rewrites ?? [];
+    if (isOffQuerySet([...queries, ...rewrites], merged.results)) {
       // Keep search diagnostics. Answers, images and citations from core describe an earlier set.
       const core = coreResult.data;
       const pool = core.engine_pool;

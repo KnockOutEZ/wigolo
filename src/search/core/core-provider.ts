@@ -351,7 +351,9 @@ export class CoreSearchProvider implements SearchProvider {
 
     // The rewrite this search ran, if any. Reported in
     // query_understanding.rewrites so it is not mistaken for caller input.
-    const autoRewrites: string[] = [];
+    const rewrite = category !== 'images' && queries.length === 1 ? chooseRewrite(queries[0]) : null;
+    const autoRewrites = rewrite ? [rewrite] : [];
+    const dispatchQueries = [...queries, ...autoRewrites];
     // Every query actually dispatched: the caller's queries plus the rewrite.
     // Surfaced as SearchOutput.queries_executed. Defaults to the caller's
     // queries so cache hits and ultra-fast misses still report what was asked.
@@ -359,9 +361,6 @@ export class CoreSearchProvider implements SearchProvider {
 
     const liveSearch = !servedFromCache && !ultraFastMiss;
     if (liveSearch) {
-      // A caller who passes several queries supplied their own variants.
-      const rewrite = category !== 'images' && queries.length === 1 ? chooseRewrite(queries[0]) : null;
-      const dispatchQueries = rewrite ? [...queries, rewrite] : [...queries];
       if (rewrite) log.debug('query rewrite firing', { original: queries[0], rewrite });
 
       // Recall backfill: the orchestrator slices to the
@@ -401,7 +400,6 @@ export class CoreSearchProvider implements SearchProvider {
         ),
       );
 
-      if (rewrite) autoRewrites.push(rewrite);
       // A variant every engine skipped (paced out of the time budget, or
       // resting) reached no engine, so it is not reported as run.
       queriesExecuted.length = 0;
@@ -664,8 +662,7 @@ export class CoreSearchProvider implements SearchProvider {
       });
     }
 
-    // The caller may supply alternate phrasings. Keep a ranked set that answers any of them.
-    if (queries.every((query) => isOffQuerySet(query, items))) {
+    if (isOffQuerySet(dispatchQueries, items)) {
       items = [];
       poolReasons.add(OFF_QUERY_REASON);
       allDegraded = true;

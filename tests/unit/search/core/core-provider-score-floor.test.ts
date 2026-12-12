@@ -50,6 +50,23 @@ describe('core-provider relevance-score floor (final-ordering seam)', () => {
     getConfig.mockReturnValue(cfg());
   });
 
+  it('keeps the top three when each page answers a different caller variant', async () => {
+    const query = ['cougar', 'puma', 'mountain lion'];
+    runV1Search.mockImplementation(async ({ query: term }) => {
+      const pages = ['habitat', 'diet', 'range'].map((topic, i) =>
+        res(`https://wildlife.example/${query.indexOf(term)}/${i}`, 1 - i / 10, `${term} ${topic}`),
+      );
+      expect(isOffQuerySet(term, pages)).toBe(false);
+      return dispatchOf(pages);
+    });
+    const out = await new CoreSearchProvider().search(
+      { query, max_results: 3, force_refresh: true }, { router: undefined } as never,
+    );
+    expect(out).toMatchObject({
+      ok: true, data: { status: 'ok', results: query.map((term) => ({ title: `${term} habitat` })) },
+    });
+  });
+
   it('drops the A1 near-zero tail from the returned top-N (fast tier, single dispatch)', async () => {
     // Scores mirror the post-rerank A1 distribution: 3 on-topic above the
     // floor, 2 Cambridge-dictionary results in the tier-0 near-zero band.

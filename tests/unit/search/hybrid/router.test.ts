@@ -195,6 +195,17 @@ describe('HybridSearchProvider', () => {
       });
     });
 
+    it('keeps the top three when each fallback page answers a different caller variant', async () => {
+      const query = ['cougar', 'puma', 'mountain lion'];
+      const results = query.map((term, i) => makeResult(`${term} habitat`, `https://wildlife.example/${i}`, 1 - i / 10));
+      expect(await search({ query, max_results: 3 }, { results })).toMatchObject({
+        ok: true, data: {
+          status: 'ok', fallback_signal: 'all_engines_failed',
+          results: results.map(({ title }) => ({ title })),
+        },
+      });
+    });
+
     it('keeps the merged order when fallback pages answer a caller query variant', async () => {
       const guides = [
         makeResult('Composition API FAQ', 'https://vuejs.org/faq', 0.91),

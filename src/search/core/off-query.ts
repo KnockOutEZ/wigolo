@@ -257,7 +257,7 @@ function tokenPresent(tok: string, text: string, words: Set<string>): boolean {
   return false;
 }
 
-export function isOffQuerySet(query: string, results: ResultText[]): boolean {
+export function isOffQuerySet(query: string | string[], results: ResultText[]): boolean {
   if (results.length < MIN_SET_SIZE) return false;
   // A token in a script the set's titles and snippets never use cannot be
   // judged (cross-language results), so it is not counted against the set.
@@ -267,6 +267,13 @@ export function isOffQuerySet(query: string, results: ResultText[]): boolean {
     const s = scriptOf(t);
     return s === null || SCRIPTS.find(([n]) => n === s)![1].test(visible);
   };
+  const variants = Array.isArray(query) ? query : [query];
+  const matches = variants.map((variant) => pageMatcher(variant, readable));
+  const carries = (page: ResultText) => matches.some((match) => match(page));
+  return results.slice(0, 3).filter(carries).length < MIN_CARRIERS;
+}
+
+function pageMatcher(query: string, readable: (token: string) => boolean): (page: ResultText) => boolean {
   const { main: allTerms, short } = queryTerms(query);
   const terms = allTerms.map((g) => g.filter(readable)).filter((g) => g.length > 0);
   // ...except that a query written only in non-Latin scripts whose set shows none
@@ -274,7 +281,8 @@ export function isOffQuerySet(query: string, results: ResultText[]): boolean {
   // A query with any Latin token is judged on what the set can show.
   if (terms.length === 0) {
     const all = allTerms.flat();
-    return all.length > 0 && all.every((t) => !['latin', null].includes(scriptOf(t)));
+    const wrongLanguage = all.length > 0 && all.every((t) => !['latin', null].includes(scriptOf(t)));
+    return () => !wrongLanguage;
   }
   const need = Math.min(Math.max(1, Math.floor(terms.length / 2)), MAX_TERMS);
   // A page titled with the question's whole subject ("Chigorodó - Wikipedia")
@@ -283,7 +291,7 @@ export function isOffQuerySet(query: string, results: ResultText[]): boolean {
   // Java but not Java 17 or 21.
   const subjectWords = /\p{N}/u.test(query) ? new Set<string>() : subjectTokens(query);
   const subject = terms.filter((g) => g.some((t) => subjectWords.has(t)));
-  const carries = (r: ResultText) => {
+  return (r) => {
     // Hyphenated compounds in titles also match their joined form; URLs are
     // left alone (en-US is not a word).
     const title = normalise(r.title ?? '');
@@ -296,7 +304,6 @@ export function isOffQuerySet(query: string, results: ResultText[]): boolean {
     const shortHeld = held > 0 ? short.filter(([t]) => words.has(t)).length : 0;
     return held + shortHeld >= need || (subject.length > 0 && subject.every(has));
   };
-  return results.slice(0, 3).filter(carries).length < MIN_CARRIERS;
 }
 
 /** The bar for engine agreement, stricter than {@link isOffQuerySet}: at least
