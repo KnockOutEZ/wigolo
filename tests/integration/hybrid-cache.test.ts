@@ -174,8 +174,19 @@ it('caches direct fallback pages because a rewrite returning the same URLs did n
   expect(search).not.toHaveBeenCalled();
 });
 
-it('rejects bread guides because only the generated suffix matches the pages', async () => {
-  const pages = unrelated.map(page => ({ ...page, title: page.title + ' guide' }));
+it('keeps hybrid fusion live but avoids caching a rewrite the standalone caller would reject', async () => {
+  const input = { query: 'useState' };
+  const direct = unrelated.slice(0, 2).map(page => ({ ...page, title: 'useState examples' }));
+  const fishing = { ...unrelated[2], title: 'Fishing hook guide' };
+  runV1Search.mockResolvedValueOnce({ results: direct, enginesUsed: ['docs'], degraded: false });
+  const live = await payload(core, { ...input, force_refresh: true }, [fishing], { ...ctx, deferResultFilter: true });
+  expect(live.results.map(page => page.title)).toEqual([direct[0].title, fishing.title, direct[1].title]);
+  const standalone = await payload(core, input, direct);
+  expect(standalone.results.map(page => page.url)).toEqual(direct.map(page => page.url));
+});
+
+it.each(['', 'Search results for rust guide'])('rejects bread guides because generated text is no evidence (%s)', async snippet => {
+  const pages = unrelated.map(page => ({ ...page, title: page.title + ' guide', snippet }));
   const search = vi.fn(async (term: string) => term === 'rust guide' ? pages : []);
   const result = await new LegacySearxngProvider().search({ query: 'rust', force_refresh: true }, {
     ...ctx, engines: [{ name: 'docs', search }],

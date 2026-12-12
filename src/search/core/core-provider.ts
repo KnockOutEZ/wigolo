@@ -51,7 +51,7 @@ import { getConfig } from '../../config.js';
 import { normaliseEngineList } from '../../util/engine-list.js';
 import { createLogger } from '../../logger.js';
 import type { Citation } from '../../types.js';
-import { isOffQuerySet, namesSpecies, rankedEvidence, MIN_SET_SIZE, OFF_QUERY_REASON } from './off-query.js';
+import { isOffQuerySet, matchesCaller, namesSpecies, rankedEvidence, MIN_SET_SIZE, OFF_QUERY_REASON } from './off-query.js';
 import { withSearchStatus } from '../status.js';
 
 const log = createLogger('search');
@@ -160,29 +160,27 @@ function normalizeArrayQueries(queries: string[]): string[] {
   return out;
 }
 
-function fuseRankedLists(lists: RawSearchResult[][]): RawSearchResult[] {
-  const scores = new Map<string, number>();
-  const firstSeen = new Map<string, RawSearchResult>();
-  for (const list of lists) {
-    for (let rank = 0; rank < list.length; rank++) {
-      const r = list[rank];
-      const prev = scores.get(r.url) ?? 0;
-      scores.set(r.url, prev + 1 / (RRF_K + rank + 1));
-      if (!firstSeen.has(r.url)) firstSeen.set(r.url, r);
+function fuseRankedLists(lists: RawSearchResult[][], queries: string[]) {
+  const entries = new Map<string, { page: RawSearchResult; score: number; dispatches: Set<number> }>();
+  for (const [index, list] of lists.entries()) {
+    for (const [rank, page] of list.entries()) {
+      const entry = entries.get(page.url) ?? { page, score: 0, dispatches: new Set<number>() };
+      entry.score += 1 / (RRF_K + rank + 1);
+      entry.dispatches.add(index);
+      entries.set(page.url, entry);
     }
   }
-  const maxScore = Math.max(0, ...scores.values());
-  return [...scores.entries()]
-    .sort((a, b) => b[1] - a[1])
-    .map(([url, score]) => {
-      const base = firstSeen.get(url);
-      if (!base) return undefined;
-      return {
-        ...base,
-        relevance_score: maxScore > 0 ? score / maxScore : 0,
-      };
-    })
-    .filter((r): r is RawSearchResult => r !== undefined);
+  const ranked = [...entries.values()].sort((a, b) => b.score - a.score);
+  const maxScore = ranked[0]?.score ?? 0;
+  const rejected = new Set<string>();
+  const results = ranked.map(({ page, score, dispatches }) => {
+    // Caller dispatches precede automatic rewrites. Keep provenance out of public rows.
+    if (!queries.some((_, i) => dispatches.has(i)) && !queries.some(q => matchesCaller(q, page))) {
+      rejected.add(page.url);
+    }
+    return { ...page, relevance_score: maxScore > 0 ? score / maxScore : 0 };
+  });
+  return { results, rejected };
 }
 
 // Build at most ONE quoted-phrase variant for a COMPOUND-term query. Quoting
@@ -464,7 +462,10 @@ export class CoreSearchProvider implements SearchProvider {
         }
         return dispatch.results.map(row => markDispatch(row, latin));
       });
-      const fused = lists.length === 1 ? lists[0] : fuseRankedLists(lists);
+      const { results: ranked, rejected } = lists.length === 1
+        ? { results: lists[0], rejected: new Set<string>() }
+        : fuseRankedLists(lists, queries);
+      const fused = ctx.deferResultFilter || !rejected.size ? ranked : ranked.filter(r => !rejected.has(r.url));
       const restoreScript = scriptByUrl(lists.flat(), sources);
 
       const enginesUsedSet = new Set<string>();
@@ -725,8 +726,10 @@ export class CoreSearchProvider implements SearchProvider {
       );
       let selected = unverified ? [] : candidates.slice(0, maxResults);
       // Hybrid defers filtering until after fusion and must see the original ranked pages.
-      if (!ctx.deferResultFilter && !input.exact_match && isRankedOffQuery(queries, selected, candidates) &&
-          (!excludedRecent || isOffQuerySet(queries, fused))) {
+      const rejectedAll = rejected.size > 0 && fused.length === 0;
+      const offQuery = !ctx.deferResultFilter && !input.exact_match && isRankedOffQuery(queries, selected, candidates) &&
+        (!excludedRecent || isOffQuerySet(queries, fused));
+      if (rejectedAll || offQuery) {
         selected = [];
         poolReasons.add(OFF_QUERY_REASON);
         allDegraded = true;
@@ -816,7 +819,7 @@ export class CoreSearchProvider implements SearchProvider {
         contentFetched = true;
       }
 
-      if (selected.some(r => r.engine !== 'bing_browser')) {
+      if (selected.some(r => r.engine !== 'bing_browser') && !selected.some(r => rejected.has(r.url))) {
         try {
           cacheSearchResults(cacheKey, items, enginesUsed);
         } catch (err) {

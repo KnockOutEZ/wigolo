@@ -147,6 +147,27 @@ describe('core-provider relevance-score floor (final-ordering seam)', () => {
     expect(out).toMatchObject({ ok: true, data: { status: 'ok', results: titles.map(title => ({ title })) } });
   });
 
+  it.each([
+    { why: 'the two caller matches cannot vouch for fishing', title: 'Fishing hook guide', shared: false, keep: false },
+    { why: 'the rewrite found independent caller evidence', title: 'Using useState', shared: false, keep: true },
+    { why: 'the caller also returned the fishing URL', title: 'Fishing hook guide', shared: true, keep: true },
+  ])('checks rewrite provenance because $why', async ({ title, shared, keep }) => {
+    const direct = ['useState examples', 'useState reference'].map((name, i) =>
+      res(`https://example.test/${i}`, 1, name),
+    );
+    const page = res('https://example.test/extra', 1, title);
+    runV1Search.mockResolvedValueOnce(dispatchOf(shared ? [...direct, page] : direct))
+      .mockResolvedValueOnce(dispatchOf([{ ...page }]));
+    const out = await new CoreSearchProvider().search(
+      { query: 'useState', force_refresh: true }, { router: undefined } as never,
+    );
+    expect(runV1Search.mock.calls.map(([input]) => input.query)).toEqual(['useState', 'usestate React hook']);
+    expect(out).toMatchObject({ ok: true, data: { status: 'ok' } });
+    if (!out.ok) throw new Error(out.error_reason);
+    const expected = keep ? [...direct, page] : direct;
+    expect(out.data.results.map(r => r.url).sort()).toEqual(expected.map(r => r.url).sort());
+  });
+
   it('refuses fishing pages supplied by the hook rewrite because only the caller can accept them', async () => {
     const pages = [1, 2, 3].map(i => res(`https://example.test/${i}`, 1, 'Fishing hook'));
     runV1Search.mockResolvedValueOnce(dispatchOf([])).mockResolvedValue(dispatchOf(pages));

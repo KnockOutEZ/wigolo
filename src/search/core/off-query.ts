@@ -295,8 +295,8 @@ export function rankedEvidence(queries: string[], pages: PageEvidence[]): PageEv
   });
 }
 
-export function matchesCaller(query: string, page: PageEvidence): boolean {
-  const [evidence] = rankedEvidence([query], [page]);
+export function matchesCaller(query: string, page: PageEvidence, echoes = [query]): boolean {
+  const [evidence] = rankedEvidence(echoes, [page]);
   return carrierFor(query, visibleText(evidence))(evidence);
 }
 

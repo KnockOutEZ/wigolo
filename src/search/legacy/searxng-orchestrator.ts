@@ -328,7 +328,7 @@ async function runLegacyBatch(input: SearchInput, ctx: SearchContext): Promise<S
             directUrls.add(canonicalResultUrl(page.url).key);
             return true;
           }
-          return ctx.deferResultFilter || matchesCaller(displayQuery, page);
+          return ctx.deferResultFilter || matchesCaller(displayQuery, page, normalizedQueries);
         } : undefined,
         originalQuery: autoExpanded ? displayQuery : undefined,
         offQueryRenewed: ctx.offQueryRenewed,
@@ -421,7 +421,7 @@ async function runLegacyBatch(input: SearchInput, ctx: SearchContext): Promise<S
     // and drop the failure from the status and warning.
     // Hybrid may serve a rewrite live, but a shared hit bypasses standalone filtering.
     const cacheable = !checkSuffixes || !ctx.deferResultFilter || results.every(page =>
-      directUrls.has(canonicalResultUrl(page.url).key) || matchesCaller(displayQuery, page),
+      directUrls.has(canonicalResultUrl(page.url).key) || matchesCaller(displayQuery, page, normalizedQueries),
     );
     if (cacheable && results.length > 0 && errors.length === 0) {
       try {
