@@ -1,6 +1,5 @@
 import { copyScript, mergeScript } from '../bing-script.js';
-import { normalizeUrl } from '../../cache/store.js';
-import { normalizeResultUrl } from '../url-unwrap.js';
+import { canonicalResultUrl } from '../dedup.js';
 import {
   buildRankMap,
   reciprocalRankFusion,
@@ -24,15 +23,6 @@ export interface MergeOutcome {
   engine_outcomes?: EngineOutcomeSummary[];
 }
 
-function canonicalKey(url: string): string {
-  const unwrapped = normalizeResultUrl(url);
-  try {
-    return normalizeUrl(unwrapped);
-  } catch {
-    return unwrapped;
-  }
-}
-
 function preferred(
   existing: SearchResultItem,
   candidate: SearchResultItem,
@@ -53,7 +43,7 @@ function collectKeyedResults(
 ): string[] {
   const keys: string[] = [];
   for (const r of source.results) {
-    const key = canonicalKey(r.url);
+    const { key } = canonicalResultUrl(r.url);
     keys.push(key);
     const existing = byKey.get(key);
     const best = existing ? preferred(existing, r) : r;

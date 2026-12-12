@@ -127,6 +127,24 @@ describe('a Bing session that served an off-topic set is renewed', () => {
       });
   }
 
+  for (const path of ['core', 'hybrid']) {
+    it.each([['port 3000', '端口 3000'], ['端口 3000', 'port 3000']])(
+      path + ' keeps the capped guide because the default port identifies the same Han contribution (%s first)', async (a, b) => {
+        bing((url) => {
+          const page = bingPage([shared]);
+          return new URL(url).searchParams.get('q') === '端口 3000'
+            ? page.replace('example/page', 'example:443/page') : page;
+        });
+        const core = new CoreSearchProvider();
+        const provider = path === 'core' ? core : new HybridSearchProvider(core, new LegacySearxngProvider());
+        const out = await provider.search(
+          { query: [a, b], max_results: 1, language: 'zh', search_depth: 'fast', force_refresh: true },
+          { engines: [new BingEngine()], router: {} as never },
+        );
+        expect(out.ok && out.data.results.map((r) => r.title)).toEqual([shared]);
+      });
+  }
+
   it('keeps the guide because a second engine independently returned its URL', async () => {
     bing(() => bingPage([shared]));
     const duck = {

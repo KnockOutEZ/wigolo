@@ -16,6 +16,7 @@ import type {
   StageResult,
 } from '../../types.js';
 import { copyScript, finishSearch, latinOnly, markDispatch, mergeScript, scriptByUrl } from '../bing-script.js';
+import { canonicalResultUrl } from '../dedup.js';
 import { runV1Search, type OrchestratorOutput } from './orchestrator.js';
 import { SEARCH_ENGINE_DEADLINE_MS, type EngineOutcome } from './engine-base.js';
 import { applyContextRank } from './context-rank.js';
@@ -159,27 +160,31 @@ function normalizeArrayQueries(queries: string[]): string[] {
 
 function fuseRankedLists(lists: RawSearchResult[][]): RawSearchResult[] {
   const scores = new Map<string, number>();
-  const firstSeen = new Map<string, RawSearchResult>();
+  const firstSeen = new Map<string, { base: RawSearchResult; source: RawSearchResult }>();
+  const contributors = new Map<string, RawSearchResult>();
   for (const list of lists) {
     for (let rank = 0; rank < list.length; rank++) {
       const r = list[rank];
       const prev = scores.get(r.url) ?? 0;
       scores.set(r.url, prev + 1 / (RRF_K + rank + 1));
-      const first = firstSeen.get(r.url);
+      const { key } = canonicalResultUrl(r.url);
+      const first = contributors.get(key);
       if (first) mergeScript(first, r);
-      else firstSeen.set(r.url, r);
+      else contributors.set(key, r);
+      if (!firstSeen.has(r.url)) firstSeen.set(r.url, { base: r, source: first ?? r });
     }
   }
   const maxScore = Math.max(0, ...scores.values());
   return [...scores.entries()]
     .sort((a, b) => b[1] - a[1])
     .map(([url, score]) => {
-      const base = firstSeen.get(url);
-      if (!base) return undefined;
+      const entry = firstSeen.get(url);
+      if (!entry) return undefined;
+      const { base, source } = entry;
       return copyScript({
         ...base,
         relevance_score: maxScore > 0 ? score / maxScore : 0,
-      }, base);
+      }, source);
     })
     .filter((r): r is RawSearchResult => r !== undefined);
 }

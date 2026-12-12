@@ -12,19 +12,21 @@ export interface MergedSearchResult {
   published_date?: string;
 }
 
+export function canonicalResultUrl(input: string) {
+  const url = normalizeResultUrl(input);
+  try {
+    return { url, key: normalizeUrl(url) };
+  } catch {
+    return { url, key: url };
+  }
+}
+
 export function deduplicateResults(results: RawSearchResult[]): MergedSearchResult[] {
   const urlMap = new Map<string, MergedSearchResult>();
 
   for (const raw of results) {
-    const unwrappedUrl = normalizeResultUrl(raw.url);
-    const result = unwrappedUrl !== raw.url ? { ...raw, url: unwrappedUrl } : raw;
-    let normalized: string;
-    try {
-      normalized = normalizeUrl(result.url);
-    } catch {
-      normalized = result.url;
-    }
-
+    const { url, key: normalized } = canonicalResultUrl(raw.url);
+    const result = url !== raw.url ? { ...raw, url } : raw;
     const existing = urlMap.get(normalized);
 
     if (existing) {
