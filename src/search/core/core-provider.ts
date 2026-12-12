@@ -15,6 +15,7 @@ import type {
   SearchResultItem,
   StageResult,
 } from '../../types.js';
+import { finishSearch, latinOnly } from '../bing-script.js';
 import { runV1Search, type OrchestratorOutput } from './orchestrator.js';
 import { SEARCH_ENGINE_DEADLINE_MS, type EngineOutcome } from './engine-base.js';
 import { applyContextRank } from './context-rank.js';
@@ -417,7 +418,7 @@ export class CoreSearchProvider implements SearchProvider {
             engineFilter: input.search_engines,
             deadlineAt: engineDeadlineAt,
             offQueryRenewed,
-          }),
+          }, { rawResults: true }),
         ),
       );
 
@@ -427,6 +428,12 @@ export class CoreSearchProvider implements SearchProvider {
       queriesExecuted.length = 0;
       queriesExecuted.push(...dispatchQueries.filter((_, i) => reachedAnEngine(dispatches[i])));
 
+      dispatches.forEach((dispatch, i) => {
+        const latin = latinOnly(dispatchQueries[i]);
+        for (const row of dispatch.results) {
+          if (row.engine === 'bing') row._bingLatinQuery = latin;
+        }
+      });
       const fused =
         dispatches.length === 1
           ? dispatches[0].results
@@ -660,6 +667,7 @@ export class CoreSearchProvider implements SearchProvider {
       items = processed.slice(0, maxResults).map((r) => {
         const freshness = computeFreshnessSignal(r.url, r.published_date);
         return {
+          ...(r._bingLatinQuery !== undefined ? { _bingLatinQuery: r._bingLatinQuery } : {}),
           title: r.title,
           url: r.url,
           snippet: r.snippet,
@@ -910,6 +918,7 @@ export class CoreSearchProvider implements SearchProvider {
       }
     }
 
-    return withSearchStatus({ ok: true, data });
+    const result = withSearchStatus({ ok: true, data });
+    return ctx.deferResultFilter ? result : finishSearch(input.query, result);
   }
 }

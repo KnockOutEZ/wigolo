@@ -1,3 +1,4 @@
+import { finishSearch } from '../bing-script.js';
 import type {
   SearchProvider,
   SearchContext,
@@ -45,7 +46,11 @@ export class HybridSearchProvider implements SearchProvider {
     input: SearchInput,
     ctx: SearchContext,
   ): Promise<StageResult<SearchOutput>> {
-    const callContext = { ...ctx, offQueryRenewed: new Set<string>() };
+    return finishSearch(input.query, await this.searchBatch(input, ctx));
+  }
+
+  private async searchBatch(input: SearchInput, ctx: SearchContext): Promise<StageResult<SearchOutput>> {
+    const callContext = { ...ctx, offQueryRenewed: new Set<string>(), deferResultFilter: true };
     const coreResult = await this.core.search(input, callContext);
     if (!coreResult.ok) {
       log.warn('core search failed; not running fallback', {

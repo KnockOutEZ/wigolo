@@ -1,3 +1,4 @@
+import { finishSearch, latinOnly } from '../bing-script.js';
 import type {
   SearchInput,
   SearchOutput,
@@ -105,10 +106,7 @@ function legacyEngineCounts(attempted: number, errors: string[]): EngineCounts {
 // and age out with their TTL. JSON keeps a query list apart from a string
 // that contains " | ", and a string apart from a list.
 export function legacyCacheKey(query: string | string[], input: SearchInput, mode: Mode): string {
-  // Generated suffixes do not count toward the caller's script.
-  const originalQuery = typeof input.query === 'string' ? input.query : undefined;
-  const key = Array.isArray(query) ? { query, originalQuery } : query;
-  return buildSearchCacheKey(JSON.stringify(key), {
+  return buildSearchCacheKey(JSON.stringify(query), {
     category: input.category,
     include_domains: input.include_domains,
     exclude_domains: input.exclude_domains,
@@ -132,6 +130,11 @@ export async function runSearxngSearch(
   input: SearchInput,
   ctx: SearchContext,
 ): Promise<StageResult<SearchOutput>> {
+  const result = await runLegacyBatch(input, ctx);
+  return ctx.deferResultFilter ? result : finishSearch(input.query, result);
+}
+
+async function runLegacyBatch(input: SearchInput, ctx: SearchContext): Promise<StageResult<SearchOutput>> {
   const { engines, router, backendStatus, samplingServer, onProgress } = ctx;
   const mode = resolveMode(input.mode);
   const start = Date.now();
@@ -372,6 +375,7 @@ export async function runSearxngSearch(
     merged = merged.slice(0, maxResults);
 
     const results: SearchResultItem[] = merged.map(m => ({
+      ...(m._bingLatinQuery !== undefined ? { _bingLatinQuery: m._bingLatinQuery } : {}),
       title: m.title,
       url: m.url,
       snippet: m.snippet,
@@ -533,12 +537,14 @@ export async function runSearxngSearch(
   const hasFilterAttrition = !!(input.include_domains?.length || input.exclude_domains?.length);
   const overfetchFactor = hasFilterAttrition ? 3 : 2;
 
+  const offQueryRenewed = ctx.offQueryRenewed ?? new Set<string>();
   const searchPromises = effectiveEngines.flatMap(engine =>
     subQueries.map(async (query) => {
       try {
         const results = await engine.search(query, {
           originalQuery: queryStr,
-          offQueryRenewed: ctx.offQueryRenewed,
+          rawResults: true,
+          offQueryRenewed,
           maxResults: maxResults * overfetchFactor,
           timeRange: input.time_range,
           language: input.language,
@@ -549,7 +555,7 @@ export async function runSearxngSearch(
           category: input.category,
         });
         for (const r of results) {
-          allRaw.push(r);
+          allRaw.push(r.engine === 'bing' ? { ...r, _bingLatinQuery: latinOnly(queryStr) } : r);
           enginesUsed.add(engine.name);
         }
       } catch (err) {
@@ -609,6 +615,7 @@ export async function runSearxngSearch(
   merged = merged.slice(0, maxResults);
 
   const results: SearchResultItem[] = merged.map(m => ({
+    ...(m._bingLatinQuery !== undefined ? { _bingLatinQuery: m._bingLatinQuery } : {}),
     title: m.title,
     url: m.url,
     snippet: m.snippet,

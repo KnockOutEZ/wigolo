@@ -1,3 +1,4 @@
+import { filterBingResults } from '../bing-script.js';
 import type {
   EnginePoolHealth,
   EvidenceScore,
@@ -321,6 +322,7 @@ function dedupWithinEngine(results: RawSearchResult[]): RawSearchResult[] {
 }
 
 interface RunV1SearchOptions {
+  rawResults?: boolean;
   _isFallback?: boolean;
 }
 
@@ -380,6 +382,17 @@ export async function runV1Search(
   input: OrchestratorInput,
   opts: RunV1SearchOptions = {},
 ): Promise<OrchestratorOutput> {
+  const out = await runBatch(input, opts);
+  if (opts.rawResults) return out;
+  const filter = (rows: RawSearchResult[]) => filterBingResults(input.originalQuery ?? input.query, rows);
+  return {
+    ...out,
+    results: filter(out.results),
+    outcomes: out.outcomes.map((o) => o.engine === 'bing' ? { ...o, results: filter(o.results) } : o),
+  };
+}
+
+async function runBatch(input: OrchestratorInput, opts: RunV1SearchOptions): Promise<OrchestratorOutput> {
   const query = typeof input.query === 'string' ? input.query.trim() : '';
   const deadlineAt = input.deadlineAt ?? Date.now() + SEARCH_ENGINE_DEADLINE_MS;
   const timeLeft = () => deadlineAt - Date.now();
@@ -475,9 +488,8 @@ export async function runV1Search(
     }
   }
 
-  const filters = new WeakMap<RawSearchResult[], () => RawSearchResult[]>();
   const options: SearchEngineOptions = {
-    deferResultFilter: (answer, filter) => filters.set(answer, filter),
+    rawResults: true,
     originalQuery: input.originalQuery ?? query,
     offQueryRenewed,
     maxResults: input.maxResults ?? DEFAULT_MAX_RESULTS,
@@ -506,10 +518,8 @@ export async function runV1Search(
     const cached = checked.get(answer);
     if (cached) return cached;
     const [guarded] = guardOffQuery(query, [answer]);
-    const filter = guarded.ok && filters.get(answer.results);
-    const outcome = filter ? { ...guarded, results: filter() } : guarded;
-    checked.set(answer, outcome);
-    return outcome;
+    checked.set(answer, guarded);
+    return guarded;
   };
 
   const applyCallerFilters = (answers: readonly EngineOutcome[], dated = true): EngineOutcome[] =>
@@ -593,14 +603,8 @@ export async function runV1Search(
     softDeadlineMs: Math.min(ENGINE_POOL_SOFT_DEADLINE_MS, timeLeft()),
     chronicSoftDeadlineMs: ENGINE_POOL_CHRONIC_SOFT_DEADLINE_MS,
     enough: (settled) => {
-      const answers = settled.map(checkAnswer);
-      const kept = applyCallerFilters(answers);
-      if (keptCount(kept) < requestedMax || !independentAgreement(query, kept)) return false;
-
-      // Script filtering can promote generic titles into the top three and create agreement.
-      if (!answers.some((o, i) => o.ok && o.results.length !== settled[i].results.length)) return true;
-      const parsed = answers.map((o, i) => (o.ok ? settled[i] : o));
-      return independentAgreement(query, applyCallerFilters(parsed));
+      const kept = applyCallerFilters(settled.map(checkAnswer));
+      return keptCount(kept) >= requestedMax && independentAgreement(query, kept);
     },
     graceMs: AGREEMENT_GRACE_MS,
     reserves: reserveEntries,
@@ -945,7 +949,7 @@ export async function runV1Search(
     }
     if (!skipFallback) {
       log.info('vertical degraded, falling back to general', { from: vertical });
-      const fb = await runV1Search({ ...input, category: 'general', deadlineAt, offQueryRenewed }, { _isFallback: true });
+      const fb = await runBatch({ ...input, category: 'general', deadlineAt, offQueryRenewed }, { _isFallback: true });
       // Keep every engine this vertical dispatched (failures, skips, off-query
       // drops and empty answers) so the response reports what really ran; the
       // reason follows the combined result.

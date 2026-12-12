@@ -576,6 +576,8 @@ export interface FreshnessSignal {
 }
 
 export interface SearchResultItem {
+  /** Internal provenance retained through fusion and caching, removed on output. */
+  _bingLatinQuery?: boolean;
   title: string;
   url: string;
   snippet: string;
@@ -984,6 +986,8 @@ export interface EvidenceScore {
 }
 
 export interface RawSearchResult {
+  /** Internal provenance retained through fusion and caching, removed on output. */
+  _bingLatinQuery?: boolean;
   title: string;
   url: string;
   snippet: string;
@@ -1014,8 +1018,8 @@ export interface RawSearchResult {
 export interface SearchEngineOptions {
   /** Caller text before automatic rewrites and search operators. */
   originalQuery?: string;
-  /** Core applies engine filters only after judging the full answer. */
-  deferResultFilter?: (answer: RawSearchResult[], filter: () => RawSearchResult[]) => void;
+  /** The enclosing search applies presentation filters after ranking. */
+  rawResults?: boolean;
   /** Shared by all dispatches of one search, including rewrites and fallbacks. */
   offQueryRenewed?: Set<string>;
   maxResults?: number;

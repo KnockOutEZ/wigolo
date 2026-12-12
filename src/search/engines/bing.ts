@@ -1,3 +1,4 @@
+import { filterBingResults, latinOnly, otherScript } from '../bing-script.js';
 import { parseHTML } from 'linkedom';
 import type { SearchEngine, SearchEngineOptions, RawSearchResult } from '../../types.js';
 import { createLogger } from '../../logger.js';
@@ -58,38 +59,6 @@ export function decodeBingTrackerUrl(href: string): string {
 // Date patterns commonly found in Bing result snippets: "Jan 15, 2025", "2025-01-15", "3 days ago"
 const DATE_SNIPPET_PATTERN = /^(\w{3}\s+\d{1,2},\s+\d{4}|\d{4}-\d{2}-\d{2})\s*[·—–-]/;
 const RELATIVE_DATE_PATTERN = /^(\d+)\s+(day|hour|minute|week|month)s?\s+ago/i;
-
-const SCRIPT_DATE_PREFIX = /^(?:(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\s+\d{1,2},\s+\d{4}|\d+\s+(?:second|minute|hour|day|week|month|year)s?\s+ago)\s+[·—]\s+/i;
-
-function letterCounts(text: string): { latin: number; other: number } {
-  const letters = text.match(/\p{L}/gu) ?? [];
-  const latin = letters.filter((ch) => /\p{Script=Latin}/u.test(ch)).length;
-  return { latin, other: letters.length - latin };
-}
-
-/**
- * Bing mixes on-topic Chinese or Russian pages into the sets of Latin-script
- * queries, whatever the request asks for. For such a query, drop a result
- * whose title and snippet carry more non-Latin than Latin letters. A query
- * with any non-Latin letter, or none at all, keeps its set: real non-Latin
- * pages carry Latin product names, so judging them by script loses good ones.
- */
-export function dropOtherScriptResults(query: string, results: RawSearchResult[]): RawSearchResult[] {
-  const q = letterCounts(query);
-  if (q.latin === 0 || q.other > 0) return results;
-  const kept = results.filter((r) => {
-    // Bing's date prefix and "Read more" suffix are Latin on every page.
-    const snippet = r.snippet
-      .replace(SCRIPT_DATE_PREFIX, '')
-      .replace(/(?:\.\.\.|…)\s*Read more\s*$/i, '');
-    const { latin, other } = letterCounts(`${r.title} ${snippet}`);
-    return other <= latin;
-  });
-  if (kept.length < results.length) {
-    log.debug('dropped Bing results in a non-Latin script', { query, before: results.length, after: kept.length });
-  }
-  return kept;
-}
 
 function parseDateFromEl(el: { textContent?: string | null } | null): string | undefined {
   if (!el?.textContent) return undefined;
@@ -155,17 +124,15 @@ export class BingEngine implements SearchEngine {
 
     const parsed = this.parseResults(response.text, maxResults);
     if (response.session) answeredBy.set(parsed, response.session);
-    const filter = () => {
-      const kept = dropOtherScriptResults(options.originalQuery ?? query, parsed);
-      if (response.session) answeredBy.set(kept, response.session);
-      if (kept.length * 2 < parsed.length && renewOffQuerySession(this, parsed, options.offQueryRenewed)) {
-        log.info('Bing set mostly in another script; renewing its session', { query });
-      }
-      return kept;
-    };
-    if (!options.deferResultFilter) return filter();
-    options.deferResultFilter(parsed, filter);
-    return parsed;
+    const caller = options.originalQuery ?? query;
+    if (latinOnly(caller) && parsed.filter(otherScript).length * 2 > parsed.length &&
+        renewOffQuerySession(this, parsed, options.offQueryRenewed)) {
+      log.info('Bing set mostly in another script; renewing its session', { query });
+    }
+    if (options.rawResults) return parsed;
+    const kept = filterBingResults(caller, parsed);
+    if (response.session) answeredBy.set(kept, response.session);
+    return kept;
   }
 
   parseResults(html: string, maxResults: number): RawSearchResult[] {

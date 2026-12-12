@@ -1,5 +1,6 @@
 import type { RawSearchResult, SearchEngine, SearchEngineOptions } from '../types.js';
 import type { MergedSearchResult } from './dedup.js';
+import { latinOnly } from './bing-script.js';
 import { normalizeUrl } from '../cache/store.js';
 import { getConfig } from '../config.js';
 import { createLogger } from '../logger.js';
@@ -80,6 +81,7 @@ export async function fanOutSearch(
     const overfetchFactor = hasFilterAttrition ? 3 : 2;
 
     const engineOptions: SearchEngineOptions = {
+      rawResults: true,
       originalQuery: options.originalQuery,
       offQueryRenewed: options.offQueryRenewed ?? new Set(),
       maxResults: options.maxResults * overfetchFactor,
@@ -113,7 +115,7 @@ export async function fanOutSearch(
         try {
           const results = await engine.search(query, engineOptions);
           for (const r of results) {
-            allResults.push(r);
+            allResults.push(r.engine === 'bing' ? { ...r, _bingLatinQuery: latinOnly(query) } : r);
             enginesUsed.add(engine.name);
           }
         } catch (err) {
