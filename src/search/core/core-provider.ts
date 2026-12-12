@@ -908,10 +908,13 @@ export class CoreSearchProvider implements SearchProvider {
     }
     noteIncludeContentDeprecated(input, data);
 
-    if (input.format === 'answer' || input.format === 'stream_answer') {
+    const answerMode = input.format === 'answer' || input.format === 'stream_answer';
+    const sources = answerMode ? finalResults(input.query, items) : items;
+    // Preserve synthesis diagnostics for an originally empty search.
+    if (answerMode && (sources.length > 0 || items.length === 0)) {
       const synthResult = await runSynthesis({
         query: displayQuery,
-        results: items,
+        results: sources,
         samplingServer: ctx.samplingServer,
         maxTotalChars: input.max_total_chars ?? DEFAULT_MAX_TOTAL_CHARS,
       });
@@ -939,25 +942,19 @@ export class CoreSearchProvider implements SearchProvider {
       if (input.format === 'stream_answer') {
         data.streaming = true;
       }
-
-      // slim payload. The synthesized answer + citations are the contract
-      // when format=answer; per-result markdown_content is pure overhead
-      // (~3× cost in the bench). Drop bodies unless the caller explicitly
-      // asked for include_full_markdown.
-      if (!input.include_full_markdown) {
-        for (const r of items) {
-          if (r.markdown_content !== undefined) r.markdown_content = undefined;
-        }
-      }
-    } else if (items.length > 0 && contentFetched) {
-      // Evidence + citations defaults require fetched content to be useful;
-      // skip when content fetch was disabled or no router was available.
+    } else if (!answerMode && items.length > 0 && contentFetched) {
       await applyEvidenceDefault(input, data, items, displayQuery);
+    }
+
+    if (answerMode && !input.include_full_markdown) {
+      for (const r of items) {
+        if (r.markdown_content !== undefined) r.markdown_content = undefined;
+      }
     }
 
     if (input.citation_format) {
       if (!data.citations || data.citations.length === 0) {
-        const built: Citation[] = items.map((r, i) => ({
+        const built: Citation[] = sources.map((r, i) => ({
           index: i + 1,
           url: r.url,
           title: r.title,

@@ -1,4 +1,4 @@
-import { finishSearch, latinOnly, markDispatch } from '../bing-script.js';
+import { finalResults, finishSearch, latinOnly, markDispatch } from '../bing-script.js';
 import type {
   SearchInput,
   SearchOutput,
@@ -430,9 +430,14 @@ async function runLegacyBatch(input: SearchInput, ctx: SearchContext): Promise<S
     ].filter(Boolean).join('; ');
     if (combinedMq) output.warning = combinedMq;
     if (input.format === 'answer' || input.format === 'stream_answer') {
+      const sources = finalResults(input.query, results);
+      if (results.length && !sources.length) {
+        stripMarkdownBodiesForAnswerMode(input, results);
+        return withSearchStatus({ ok: true, data: output }, legacyEngineCounts(attempted, errors));
+      }
       const synth = await runSynthesis({
         query: displayQuery,
-        results,
+        results: sources,
         samplingServer,
         maxTotalChars,
       });
@@ -666,9 +671,14 @@ async function runLegacyBatch(input: SearchInput, ctx: SearchContext): Promise<S
   ].filter(Boolean).join('; ');
   if (combinedSq) output.warning = combinedSq;
   if (input.format === 'answer' || input.format === 'stream_answer') {
+    const sources = finalResults(input.query, results);
+    if (results.length && !sources.length) {
+      stripMarkdownBodiesForAnswerMode(input, results);
+      return withSearchStatus({ ok: true, data: output }, legacyEngineCounts(effectiveEngines.length, errors));
+    }
     const synth = await runSynthesis({
       query: queryStr,
-      results,
+      results: sources,
       samplingServer,
       maxTotalChars,
     });

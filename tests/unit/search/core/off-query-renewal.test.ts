@@ -15,6 +15,7 @@ vi.mock('../../../../src/search/core/verticals/docs.js', () => ({
   getDocsEngines: () => rosters.docs,
   _resetDocsEnginesForTest: () => {},
 }));
+vi.mock('../../../../src/integrations/cloud/llm/run.js', () => ({ isLlmConfiguredWithKeyStore: async () => false }));
 vi.mock('../../../../src/search/content-fetch.js', () => ({ fetchContentForResults: vi.fn(async () => {}) }));
 vi.mock('../../../../src/search/validator.js', () => ({ validateLinks: async (results: unknown[]) => results }));
 
@@ -238,7 +239,10 @@ describe('a Bing session that served an off-topic set is renewed', () => {
     });
   }
 
-  async function readGuides(rows: string[]) {
+  async function readGuides(rows: string[], mode?: 'core' | 'hybrid' | 'legacy') {
+    const core = new CoreSearchProvider();
+    const legacy = new LegacySearxngProvider();
+    const provider = mode === 'hybrid' ? new HybridSearchProvider(core, legacy) : mode === 'legacy' ? legacy : core;
     datedBing(rows);
     const { fetchContentForResults } = await import('../../../../src/search/content-fetch.js');
     vi.mocked(fetchContentForResults).mockImplementationOnce(async items => {
@@ -246,9 +250,9 @@ describe('a Bing session that served an off-topic set is renewed', () => {
         item.markdown_content = 'SQLAlchemy session management uses a transaction to commit changes to the database.';
       }
     });
-    const out = await new CoreSearchProvider().search(
+    const out = await provider.search(
       { query: 'sqlalchemy session', from_date: '2026-11-12', search_engines: ['bing'],
-        search_depth: 'balanced', read: 2, citation_format: 'anthropic_tags', force_refresh: true },
+        search_depth: 'balanced', read: 2, format: mode ? 'answer' : undefined, citation_format: 'anthropic_tags', force_refresh: true },
       { engines: [new BingEngine()], router: {} as never },
     );
     if (!out.ok) throw new Error(out.error);
@@ -282,6 +286,39 @@ describe('a Bing session that served an off-topic set is renewed', () => {
     expect(data.citations?.map(c => c.url)).toEqual([url]);
     expect(data.citations_xml).toContain(url);
     expect(data.citations_xml).not.toContain('site0.example');
+  });
+
+  describe.each(['core', 'hybrid', 'legacy'] as const)('%s answer sources', mode => {
+    it('leaves the answer absent when no dated guide can be shown', async () => {
+      const data = await readGuides(guides, mode);
+      expect(data).toMatchObject({ results: [], status: 'empty', reason: 'no_results' });
+      expect(data.answer).toBeUndefined();
+      expect(data.citations).toBeUndefined();
+      expect(data.citations_xml).toBeUndefined();
+    });
+
+    it('numbers the surviving guide from one so the answer and citations agree', async () => {
+      const data = await readGuides([guides[0], 'SQLAlchemy session tutorial'], mode);
+      const url = 'https://site1.example/page';
+      expect(data.results.map(r => r.url)).toEqual([url]);
+      expect(data.answer).toContain('[1] SQLAlchemy session tutorial — ' + url);
+      expect(data.answer).not.toContain('[2]');
+      expect(data.answer).not.toContain('site0.example');
+      expect(data.answer).not.toContain(guides[0]);
+      expect(data.citations).toMatchObject([{ index: 1, url }]);
+      if (mode !== 'legacy') {
+        expect(data.citations_xml).toContain(url);
+        expect(data.citations_xml).not.toContain('site0.example');
+      }
+    });
+
+    it('keeps both source numbers when both guides are visible', async () => {
+      const data = await readGuides(['SQLAlchemy session basics', 'SQLAlchemy session tutorial'], mode);
+      expect(data.citations?.map(c => c.url)).toEqual(data.results.map(r => r.url));
+      expect(data.citations?.map(c => c.index)).toEqual([1, 2]);
+      expect(data.answer).toContain('[1]');
+      expect(data.answer).toContain('[2]');
+    });
   });
 
   async function datedSearch() {
