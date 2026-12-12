@@ -180,14 +180,14 @@ describe('hybrid mode via provider factory', () => {
   it('falls back when include_domains over-filters core to fewer than 2 results', async () => {
     impls.core = async () =>
       ok({
-        results: [makeResult('A', 'https://niche.example.com/a', 0.8)],
+        results: [makeResult('Kubernetes operator guide', 'https://niche.example.com/a', 0.8)],
         engines_used: ['bing'],
       });
     impls.searxng = async () =>
       ok({
         results: [
-          makeResult('B', 'https://niche.example.com/b', 0.6),
-          makeResult('C', 'https://niche.example.com/c', 0.5),
+          makeResult('Building a Kubernetes operator', 'https://niche.example.com/b', 0.6),
+          makeResult('Deploying a Kubernetes operator', 'https://niche.example.com/c', 0.5),
         ],
         engines_used: ['searxng:google'],
       });
