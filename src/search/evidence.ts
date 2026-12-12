@@ -332,6 +332,16 @@ export function buildCitationsFromEvidence(
   return out;
 }
 
+export function applyRequestedCitations(format: CitationFormat | undefined, output: SearchOutput): void {
+  if (!format) return;
+  if (!output.citations?.length && output.results.length) {
+    output.citations = buildCitationsFromEvidence(output.results, output.evidence ?? [], []);
+  }
+  if (format === 'anthropic_tags' && output.citations?.length && !output.citations_xml) {
+    output.citations_xml = renderCitationsXml(output.citations);
+  }
+}
+
 export function renderCitationsXml(citations: Citation[]): string {
   return citations
     .map((c) => {

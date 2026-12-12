@@ -1,0 +1,108 @@
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { closeDatabase, initDatabase } from '../../src/cache/db.js';
+import type { SearchContext, SearchProvider } from '../../src/providers/search-provider.js';
+import { CoreSearchProvider } from '../../src/search/core/core-provider.js';
+import { HybridSearchProvider } from '../../src/search/hybrid/router.js';
+import { LegacySearxngProvider } from '../../src/search/legacy/searxng-provider.js';
+import { buildSearchContentBlocks } from '../../src/server/search-response.js';
+import type { RawSearchResult, SearchInput, SearchOutput, SearchResultItem } from '../../src/types.js';
+
+const runV1Search = vi.hoisted(() => vi.fn());
+vi.mock('../../src/integrations/cloud/llm/run.js', () => ({ isLlmConfiguredWithKeyStore: async () => false }));
+vi.mock('../../src/search/core/orchestrator.js', () => ({ runV1Search }));
+vi.mock('../../src/search/validator.js', () => ({ validateLinks: async (pages: SearchResultItem[]) => pages }));
+vi.mock('../../src/search/content-fetch.js', () => ({
+  fetchContentForResults: async (pages: SearchResultItem[]) => {
+    for (const page of pages) page.markdown_content = body;
+  },
+}));
+
+const query = 'vue composition api';
+const answer = 'Vue provides the Composition API.';
+const body = 'The full Vue guide describes how to use the Composition API in a component.';
+const guides = ['Setup', 'Lifecycle', 'Reactivity'].map(topic => ({
+  url: `https://vuejs.org/guide/${topic.toLowerCase()}`,
+  title: `Vue Composition API & ${topic}`,
+  snippet: `The Vue guide explains how the Composition API works with ${topic.toLowerCase()} in components.`,
+  relevance_score: 1,
+  engine: 'docs',
+}));
+const unrelated = ['bread', 'pizza', 'bagels'].map((food) => ({
+  url: `https://example.org/${food}`, title: food, snippet: '', relevance_score: 1, engine: 'docs',
+}));
+const ctx: SearchContext = {
+  engines: [{ name: 'docs', search: async () => guides }],
+  router: {} as SearchContext['router'],
+  samplingServer: {
+    getClientCapabilities: () => ({ sampling: {} }),
+    createMessage: async () => ({ model: 'test', content: { type: 'text', text: answer } }),
+  },
+};
+
+async function payload(provider: SearchProvider, input: SearchInput, corePages: RawSearchResult[]) {
+  runV1Search.mockResolvedValue({
+    results: corePages, enginesUsed: ['docs'], degraded: false,
+    outcomes: [{ engine: 'docs', ok: true, results: corePages, latencyMs: 1 }],
+  });
+  const result = await provider.search(input, ctx);
+  if (!result.ok) throw new Error(result.error_reason);
+  return JSON.parse(buildSearchContentBlocks(input, result.data)[0].text) as SearchOutput & { stream?: string };
+}
+
+beforeAll(() => { initDatabase(':memory:'); });
+afterAll(() => closeDatabase());
+
+const core = new CoreSearchProvider();
+const hybrid = new HybridSearchProvider(core, new LegacySearxngProvider());
+
+describe.each([0, 1])('fallback recovery with read: %i', (read) => {
+  describe.each(['json', 'anthropic_tags'] as const)('%s citations', (citation_format) => {
+    it.each(['list', 'answer', 'stream_answer'] as const)(
+      'lets callers verify the same sources as core for format %s, even without numbered answer markers',
+      async (mode) => {
+        const format = mode === 'list' ? undefined : mode;
+        const input = { query, read, format, citation_format, include_full_markdown: true, force_refresh: true };
+        const direct = await payload(core, input, guides);
+        const recovered = await payload(hybrid, input, unrelated);
+        expect(recovered).toMatchObject({ status: 'ok', fallback_signal: 'all_engines_failed' });
+        expect(direct.citations?.map(c => c.url)).toEqual(guides.map(page => page.url));
+        expect(recovered.citations).toEqual(direct.citations);
+        if (citation_format === 'anthropic_tags') expect(direct.citations_xml?.match(/<source /g)).toHaveLength(3);
+        expect(recovered.citations_xml).toEqual(direct.citations_xml);
+        expect(recovered.evidence).toEqual(direct.evidence);
+        expect(recovered.results.map(page => page.markdown_content)).toEqual([read ? body : undefined, undefined, undefined]);
+        if (format === 'answer') expect(recovered.answer).toBe(answer);
+        if (format === 'stream_answer') expect(recovered.stream).toBe(answer);
+      },
+    );
+  });
+});
+
+it('lets a caller resolve every recovered citation ID to a passage from its source', async () => {
+  const recovered = await payload(hybrid, { query, read: 1, citation_format: 'json', force_refresh: true }, unrelated);
+  expect(recovered.citations).toHaveLength(3);
+  for (const citation of recovered.citations!) {
+    expect(citation.citation_id).toBeTruthy();
+    expect(recovered.evidence).toContainEqual(expect.objectContaining({ citation_id: citation.citation_id, url: citation.url }));
+  }
+});
+
+it('keeps citations and passages traceable to the pages that survive the hybrid result limit', async () => {
+  const fallback = new LegacySearxngProvider();
+  const extra = { ...guides[2], url: 'https://vuejs.org/guide/forms', relevance_score: 0.4 };
+  const overfull = new HybridSearchProvider(core, {
+    name: fallback.name,
+    search: (input, context) => fallback.search({ ...input, max_results: 4 }, {
+      ...context, engines: [{ name: 'docs', search: async () => [...guides, extra] }],
+    }),
+  });
+  const recovered = await payload(overfull, {
+    query, read: 1, max_results: 3, citation_format: 'anthropic_tags', force_refresh: true,
+  }, unrelated);
+  const kept = guides.map(page => page.url);
+  expect(recovered.results.map(page => page.url)).toEqual(kept);
+  expect(recovered.citations?.map(c => c.url)).toEqual(kept);
+  expect(recovered.evidence?.map(passage => passage.url)).toEqual(kept);
+  expect(recovered.citations_xml?.match(/<source /g)).toHaveLength(3);
+  expect(recovered.citations_xml).not.toContain(extra.url);
+});

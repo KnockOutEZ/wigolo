@@ -38,7 +38,7 @@ import { extractErrorTokens, resultMatchesErrorToken } from './error-intent.js';
 import { buildEngineWarnings } from './engine-warnings.js';
 import { faviconUrlFor } from './favicon.js';
 import { runSynthesis } from '../answer-synthesis.js';
-import { applyEvidenceDefault, renderCitationsXml } from '../evidence.js';
+import { applyEvidenceDefault, applyRequestedCitations } from '../evidence.js';
 import { fetchContentForResults, SHUTDOWN_FLAG, TIMEOUT_FLAGS } from '../content-fetch.js';
 import { MACHINE_FAILURE_CODES } from '../../fetch/machine-failure.js';
 import { noteIncludeContentDeprecated, pageReadPlan, readRefusal } from '../page-read.js';
@@ -49,7 +49,6 @@ import {
 } from '../../cache/store.js';
 import { getConfig } from '../../config.js';
 import { createLogger } from '../../logger.js';
-import type { Citation } from '../../types.js';
 import { withSearchStatus } from '../status.js';
 
 const log = createLogger('search');
@@ -885,20 +884,7 @@ export class CoreSearchProvider implements SearchProvider {
       await applyEvidenceDefault(input, data, items, displayQuery);
     }
 
-    if (input.citation_format) {
-      if (!data.citations || data.citations.length === 0) {
-        const built: Citation[] = items.map((r, i) => ({
-          index: i + 1,
-          url: r.url,
-          title: r.title,
-          snippet: r.snippet,
-        }));
-        if (built.length > 0) data.citations = built;
-      }
-      if (input.citation_format === 'anthropic_tags' && data.citations && data.citations.length > 0 && !data.citations_xml) {
-        data.citations_xml = renderCitationsXml(data.citations);
-      }
-    }
+    applyRequestedCitations(input.citation_format, data);
 
     return withSearchStatus({ ok: true, data });
   }
