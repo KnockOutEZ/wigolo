@@ -1037,6 +1037,9 @@ export interface SearchEngineOptions {
 export interface SearchEngine {
   name: string;
   search(query: string, options?: SearchEngineOptions): Promise<RawSearchResult[]>;
+  /** Receives the dropped array from search(). Return true when the state
+   * that produced it was discarded, consuming this search's one renewal. */
+  onOffQuery?(answer: RawSearchResult[]): boolean;
 }
 
 // --- Crawl layer types ---

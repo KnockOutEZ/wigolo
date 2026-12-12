@@ -16,6 +16,7 @@
 import { getConfig } from '../config.js';
 import { createLogger } from '../logger.js';
 import { anySignal } from '../util/abort.js';
+import { shutdownSignal } from '../util/shutdown.js';
 import { shouldProxyHop } from './proxy-dispatcher.js';
 import { readCapped, type CappableResponse } from './read-capped.js';
 import { TlsTierUnavailableError, headersToRecord, loadBackend, type WreqSession } from './tls-tier.js';
@@ -91,6 +92,8 @@ export interface EngineSessionResponse {
   headers: Record<string, string>;
   text: string;
   transport: 'session' | 'plain';
+  /** Identifies the session that sent the request. Absent for a plain request. */
+  session?: object;
 }
 
 interface LiveSession {
@@ -214,13 +217,14 @@ export class EngineSession {
     try {
       const init = { method: req.method ?? 'GET', body: req.body, headers, signal: combined.signal };
       if (shouldProxyHop(url)) return await this.plainFetch(url, init);
-      let live: LiveSession;
+      let current: { live: LiveSession; token: object };
       try {
-        live = await raceAbort(this.current(combined.signal), combined.signal);
+        current = await raceAbort(this.current(combined.signal), combined.signal);
       } catch (err) {
         if (!(err instanceof TlsTierUnavailableError)) throw err;
         return await this.plainFetch(url, init);
       }
+      const { live, token } = current;
       live.lastUsedAt = Date.now();
       const resp = await live.session.fetch(url, init);
       engineTransports.set(this.opts.engine, 'session');
@@ -231,17 +235,42 @@ export class EngineSession {
         headers: respHeaders,
         text: await raceAbort(readEngineBody(resp, respHeaders['content-length']), combined.signal),
         transport: 'session',
+        session: token,
       };
     } finally {
       combined.cleanup();
     }
   }
 
+  /**
+   * Mint the session and make its warm-up visit now, so the first request
+   * finds it ready. Sends nothing when the tier is unavailable or a proxy would
+   * carry the engine: the requests then go out plain, with no session to warm.
+   * Never throws; true when a session is ready.
+   */
+  async warm(): Promise<boolean> {
+    const { warmupUrl } = this.opts;
+    if (!warmupUrl || shouldProxyHop(warmupUrl)) return false;
+    try {
+      await this.current(shutdownSignal());
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /** Claim the matching session synchronously, even if closing it takes longer. */
+  discardIfCurrent(answeredBy: object): boolean {
+    if (this.live !== answeredBy) return false;
+    void this.discard();
+    return true;
+  }
+
   /** Drop the current session; the next request mints and warms a new one. */
   async discard(): Promise<void> {
     const live = this.live;
-    this.live = null;
     if (!live) return;
+    this.live = null;
     try {
       await (await live).session.close();
     } catch {
@@ -249,7 +278,7 @@ export class EngineSession {
     }
   }
 
-  private async current(signal: AbortSignal): Promise<LiveSession> {
+  private async current(signal: AbortSignal): Promise<{ live: LiveSession; token: object }> {
     const existing = this.live;
     if (existing) {
       const live = await raceAbort(existing, signal).catch((err) => {
@@ -263,7 +292,7 @@ export class EngineSession {
         now - live.createdAt < (this.opts.lifetimeMs ?? DEFAULT_LIFETIME_MS) &&
         now - live.lastUsedAt < IDLE_REMINT_MS
       ) {
-        return live;
+        return { live, token: existing };
       }
       // Stale, idle, or failed. Swap synchronously so concurrent callers share one re-mint.
       if (this.live === existing) {
@@ -279,14 +308,24 @@ export class EngineSession {
     });
     const fresh = await minting;
     // discard() ran while this mint was pending and closed it; take a new one.
-    return this.live === minting ? fresh : this.current(signal);
+    return this.live === minting ? { live: fresh, token: minting } : this.current(signal);
   }
 
   /** Shared by every caller waiting on it, so it runs under its own time bound,
    *  not the deadline of whichever caller happened to start it. Each caller
    *  still stops waiting at its own signal (see fetch()). */
   private async mint(): Promise<LiveSession> {
-    const signal = AbortSignal.timeout(getConfig().fetchTimeoutMs);
+    // A server stop ends the warm-up visit: an open request holds the event loop.
+    const timeoutMs = getConfig().fetchTimeoutMs;
+    const scope = anySignal([AbortSignal.timeout(timeoutMs), shutdownSignal()]);
+    try {
+      return await this.mintWithin(scope.signal, timeoutMs);
+    } finally {
+      scope.cleanup();
+    }
+  }
+
+  private async mintWithin(signal: AbortSignal, timeoutMs: number): Promise<LiveSession> {
     const backend = await loadBackend();
     if (!backend.createSession) {
       throw new TlsTierUnavailableError(new Error('wreq-js: no createSession export'));
@@ -296,7 +335,8 @@ export class EngineSession {
     const live = { session, createdAt: now, lastUsedAt: now };
     if (this.opts.warmupUrl) {
       try {
-        const warm = await session.fetch(this.opts.warmupUrl, { headers: neutralHeaders(this.opts.headers), signal });
+        // Once headers arrive the signal no longer reaches the native body read; the native timeout does.
+        const warm = await session.fetch(this.opts.warmupUrl, { headers: neutralHeaders(this.opts.headers), signal, timeout: timeoutMs });
         await raceAbort(readEngineBody(warm, headersToRecord(warm.headers)['content-length']), signal);
         // A refused warm-up set no usable cookies: fail this mint so the next request retries.
         if (warm.status < 200 || warm.status >= 400) {

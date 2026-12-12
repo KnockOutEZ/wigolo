@@ -228,6 +228,9 @@ export interface OrchestratorInput {
    * value to each call of one search. Defaults to now +
    * {@link SEARCH_ENGINE_DEADLINE_MS}. */
   deadlineAt?: number;
+  /** Engines whose off-query hook already ran in this search. Pass the same
+   * set to each call of one search so no engine renews twice in it. */
+  offQueryRenewed?: Set<string>;
 }
 
 export interface OrchestratorOutput {
@@ -379,6 +382,7 @@ export async function runV1Search(
   const query = typeof input.query === 'string' ? input.query.trim() : '';
   const deadlineAt = input.deadlineAt ?? Date.now() + SEARCH_ENGINE_DEADLINE_MS;
   const timeLeft = () => deadlineAt - Date.now();
+  const offQueryRenewed = input.offQueryRenewed ?? new Set<string>();
   if (query.length === 0 || timeLeft() < MIN_WAVE_MS) {
     if (query.length === 0) log.warn('orchestrator received empty query');
     else log.info('search deadline reached before dispatch', { timeLeftMs: timeLeft() });
@@ -539,7 +543,11 @@ export async function runV1Search(
     ? (entries.length > 0 ? entries : reserveEntries).map(
         (e): EngineEntry => ({
           ...e,
-          engine: { name: e.engine.name, search: (_q, o) => e.engine.search(engineQuery, o) },
+          engine: {
+            name: e.engine.name,
+            search: (_q, o) => e.engine.search(engineQuery, o),
+            onOffQuery: e.engine.onOffQuery?.bind(e.engine),
+          },
         }),
       )
     : [];
@@ -567,22 +575,29 @@ export async function runV1Search(
   // deadline; a chronically-tripped engine gets the tighter budget. It stops
   // waiting once two independent engines agree (plus a short grace).
   const dispatchedEntries: EngineEntry[] = [...entries];
-  const outcomes = guardOffQuery(
-    query,
-    await runEnginesParallel(entries, primaryDispatchQuery, options, {
-      softDeadlineMs: Math.min(ENGINE_POOL_SOFT_DEADLINE_MS, timeLeft()),
-      chronicSoftDeadlineMs: ENGINE_POOL_CHRONIC_SOFT_DEADLINE_MS,
-      enough: (settled) => {
-        const kept = keptForAgreement(settled);
-        return keptCount(kept) >= requestedMax && independentAgreement(query, kept);
-      },
-      graceMs: AGREEMENT_GRACE_MS,
-      reserves: reserveEntries,
-      hedgeMs: RESERVE_HEDGE_MS,
-      fill,
-      onStart: (e) => dispatchedEntries.push(e),
-    }),
-  );
+  const answered = await runEnginesParallel(entries, primaryDispatchQuery, options, {
+    softDeadlineMs: Math.min(ENGINE_POOL_SOFT_DEADLINE_MS, timeLeft()),
+    chronicSoftDeadlineMs: ENGINE_POOL_CHRONIC_SOFT_DEADLINE_MS,
+    enough: (settled) => {
+      const kept = keptForAgreement(settled);
+      return keptCount(kept) >= requestedMax && independentAgreement(query, kept);
+    },
+    graceMs: AGREEMENT_GRACE_MS,
+    reserves: reserveEntries,
+    hedgeMs: RESERVE_HEDGE_MS,
+    fill,
+    onStart: (e) => dispatchedEntries.push(e),
+  });
+  const outcomes = guardOffQuery(query, answered);
+  // An engine whose set was dropped resets through its hook, once per search;
+  // the query is not retried here. A plain-request answer had no session.
+  outcomes.forEach((o, i) => {
+    const hook = dispatchedEntries[i]?.engine.onOffQuery;
+    if (!o.offQuery || !hook || offQueryRenewed.has(o.engine)) return;
+    if (!hook(answered[i].results)) return;
+    offQueryRenewed.add(o.engine);
+    log.info('engine answered off the query; renewing its session', { engine: o.engine });
+  });
   // The first engines and any started reserves make up the pool whose health
   // is judged below; fill engines only add answers.
   const isPool = (i: number): boolean => i < entries.length || reserveEntries.includes(dispatchedEntries[i]);
@@ -923,7 +938,7 @@ export async function runV1Search(
     }
     if (!skipFallback) {
       log.info('vertical degraded, falling back to general', { from: vertical });
-      const fb = await runV1Search({ ...input, category: 'general', deadlineAt }, { _isFallback: true });
+      const fb = await runV1Search({ ...input, category: 'general', deadlineAt, offQueryRenewed }, { _isFallback: true });
       // Keep every engine this vertical dispatched (failures, skips, off-query
       // drops and empty answers) so the response reports what really ran; the
       // reason follows the combined result.

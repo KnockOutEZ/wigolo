@@ -139,7 +139,7 @@ describe('default search on a collapsed pool (one engine answering, no model)', 
   it('still drops a pool of pages that share only one query word (java-heap-space junk)', async () => {
     const data = await search('"java.lang.OutOfMemoryError: Java heap space" gradle', JAVA_HEAP_SPACE_JUNK);
     expect(data.results).toEqual([]);
-    expect(data.engine_pool?.reasons).toContain('no_lexical_match');
+    expect(data.engine_pool?.reasons).toContain('off_query');
   });
 
   it('drops junk with no lexical match and keeps the on-topic pages beside it', async () => {
@@ -147,8 +147,9 @@ describe('default search on a collapsed pool (one engine answering, no model)', 
       ['https://www.name.com/', 'Name.com domain names', 'Register a domain name today.'],
       ['https://poki.com/', 'Poki free online games', 'Play free online games.'],
     ];
-    // Junk first, so it holds bing's top ranks and the highest fused scores.
-    const data = await search('git rebase --onto example', [...junk, ...REBASE_ONTO]);
+    // Two relevant pages in the top three let this set reach the lexical floor.
+    const rows = [junk[0], ...REBASE_ONTO.slice(0, 2), junk[1], ...REBASE_ONTO.slice(2)];
+    const data = await search('git rebase --onto example', rows);
     const urls = data.results.map((r) => r.url);
     expect(urls).not.toContain('https://www.name.com/');
     expect(urls).not.toContain('https://poki.com/');
@@ -184,10 +185,10 @@ describe('default search on a collapsed pool (one engine answering, no model)', 
     expect(data.results.map((r) => r.url)).toContain('https://alchetron.com/Motavita');
   });
 
-  it('still empties a pool where no page reaches 0.4, even when pages share two words (java 17 vs 21 junk)', async () => {
+  it('rejects the java 17 vs 21 junk set before ranking', async () => {
     const data = await search('java 17 vs 21 virtual threads', JAVA_17_21_JUNK);
     expect(data.results).toEqual([]);
-    expect(data.engine_pool?.reasons).toContain('no_lexical_match');
+    expect(data.engine_pool?.reasons).toContain('off_query');
   });
 
   it('drops a page without the error code when another page carries it', async () => {
