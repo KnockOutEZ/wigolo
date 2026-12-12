@@ -467,6 +467,15 @@ describe('last-resort lane', () => {
     expect(out.ok && out.data.warning).toMatch(/direct engine/i);
   });
 
+  it('avoids launching a browser when a fallback becomes available after direct refusal', async () => {
+    const browser = lane();
+    roster.general = [engine('bing', 'fail').entry, browser.entry];
+    const allowLastResort = vi.fn(async () => false);
+    await runV1Search({ query: QUERY, category: 'general', allowLastResort });
+    expect(allowLastResort).toHaveBeenCalledOnce();
+    expect(browser.spy).not.toHaveBeenCalled();
+  });
+
   // Hybrid mode with a ready sidecar has its own fallback.
   it('does not run when the caller asked to skip it', async () => {
     const l = lane();
