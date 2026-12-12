@@ -57,7 +57,7 @@ export function decodeBingTrackerUrl(href: string): string {
 
 // Date patterns commonly found in Bing result snippets: "Jan 15, 2025", "2025-01-15", "3 days ago"
 const DATE_SNIPPET_PATTERN = /^(\w{3}\s+\d{1,2},\s+\d{4}|\d{4}-\d{2}-\d{2})\s*[·—–-]/;
-const RELATIVE_DATE_PATTERN = /^(\d+)\s+(day|hour|minute|week|month)s?\s+ago/i;
+const RELATIVE_DATE_PATTERN = /^(\d+)\s+(second|minute|hour|day|week|month|year)s?\s+ago/i;
 
 function letterCounts(text: string): { latin: number; other: number } {
   const letters = text.match(/\p{L}/gu) ?? [];
@@ -111,7 +111,9 @@ function parseDateFromSnippet(snippet: string): string | undefined {
     const amount = parseInt(relMatch[1], 10);
     const unit = relMatch[2].toLowerCase();
     const now = new Date();
-    if (unit.startsWith('day')) now.setDate(now.getDate() - amount);
+    if (unit.startsWith('second')) now.setSeconds(now.getSeconds() - amount);
+    else if (unit.startsWith('year')) now.setFullYear(now.getFullYear() - amount);
+    else if (unit.startsWith('day')) now.setDate(now.getDate() - amount);
     else if (unit.startsWith('hour')) now.setHours(now.getHours() - amount);
     else if (unit.startsWith('minute')) now.setMinutes(now.getMinutes() - amount);
     else if (unit.startsWith('week')) now.setDate(now.getDate() - amount * 7);
