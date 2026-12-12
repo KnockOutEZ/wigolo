@@ -1012,6 +1012,8 @@ export interface RawSearchResult {
 }
 
 export interface SearchEngineOptions {
+  /** Shared by all dispatches of one search, including rewrites and fallbacks. */
+  offQueryRenewed?: Set<string>;
   maxResults?: number;
   timeRange?: string;
   language?: string;

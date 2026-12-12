@@ -207,6 +207,30 @@ describe('a Bing session that served an off-topic set is renewed', () => {
     expect(pathsOn(fake, 2)).toEqual(['/', '/search']);
   });
 
+  it('mostly-Han docs and general fallback answers discard only the first session', async () => {
+    // Both answers filter down to zero. The fallback needs a new session, and
+    // discarding that one too would make the next search pay for a third warm-up.
+    const body = bingPage(['红烧肉的家常做法', '今日天气预报', '最新电视剧排行榜', 'Прогноз погоды']);
+    const fake = bing(() => body);
+
+    const out = await runV1Search({ query: QUERY, category: 'docs' });
+    expect(out.outcomes.filter((o) => o.engine === 'bing').map((o) => o.results)).toEqual([[], []]);
+    expect(pathsOn(fake, 1)).toEqual(['/', '/search']);
+    expect(pathsOn(fake, 2)).toEqual(['/', '/search']);
+    expect(fake.closed).toEqual([1]);
+  });
+
+  it('keeps the session when exactly half the results are dropped', async () => {
+    // Half the set still answers the query. Only a strict majority of drops
+    // warrants spending this search's renewal on the script filter.
+    const body = bingPage(['Python asyncio', '今日天气预报', 'Python TaskGroup', '最新电视剧排行榜']);
+    const fake = bing(() => body);
+
+    const out = await runV1Search({ query: QUERY });
+    expect(out.outcomes.find((o) => o.engine === 'bing')?.results).toHaveLength(2);
+    expect(fake.closed).toEqual([]);
+  });
+
   it('a set that loses only a few results to the script filter keeps the session', async () => {
     // WHY: on-topic English sets carry 1 to 4 Chinese or Russian pages (#810's
     // probe). Renewing on each would pay a warm-up and a new identity for a

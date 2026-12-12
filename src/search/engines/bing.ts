@@ -2,7 +2,7 @@ import { parseHTML } from 'linkedom';
 import type { SearchEngine, SearchEngineOptions, RawSearchResult } from '../../types.js';
 import { createLogger } from '../../logger.js';
 import { EngineSession } from '../../fetch/tls-session.js';
-import { engineHttpError } from '../core/engine-base.js';
+import { engineHttpError, renewOffQuerySession } from '../core/engine-base.js';
 
 const log = createLogger('search');
 
@@ -157,7 +157,7 @@ export class BingEngine implements SearchEngine {
     if (response.session) answeredBy.set(kept, response.session);
     // A set mostly in another script is what a stuck session serves. What is
     // left is often too small for the off-topic check, the usual renewal path.
-    if (kept.length * 2 < parsed.length && this.onOffQuery(kept)) {
+    if (kept.length * 2 < parsed.length && renewOffQuerySession(this, kept, options.offQueryRenewed)) {
       log.info('Bing set mostly in another script; renewing its session', { query });
     }
     return kept;

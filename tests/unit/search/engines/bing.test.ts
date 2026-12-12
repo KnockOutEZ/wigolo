@@ -303,6 +303,12 @@ describe('BingEngine', () => {
       expect(out.map((r) => r.title)).toEqual(english.map(([t]) => t));
     });
 
+    it('keeps a result with an exact tie of Latin and non-Latin letters', async () => {
+      // The title and snippet each contribute three letters. Neither script dominates.
+      const out = await searchPage('SQL guide', page([['SQL', '数据库']]));
+      expect(out.map((r) => r.title)).toEqual(['SQL']);
+    });
+
     it('keeps English results that carry a stray CJK brand name', async () => {
       // WHY: English pages quote names in their own script (a ramen chain).
       // A few such letters do not make a page unreadable to an English

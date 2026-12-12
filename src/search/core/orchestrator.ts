@@ -13,6 +13,7 @@ import {
   type Vertical,
 } from './intent-router.js';
 import {
+  renewOffQuerySession,
   runEnginesParallel,
   SEARCH_ENGINE_DEADLINE_MS,
   type EngineEntry,
@@ -227,7 +228,7 @@ export interface OrchestratorInput {
    * value to each call of one search. Defaults to now +
    * {@link SEARCH_ENGINE_DEADLINE_MS}. */
   deadlineAt?: number;
-  /** Engines whose off-query hook already ran in this search. Pass the same
+  /** Engines whose answering session was discarded in this search. Pass the same
    * set to each call of one search so no engine renews twice in it. */
   offQueryRenewed?: Set<string>;
 }
@@ -474,6 +475,7 @@ export async function runV1Search(
   }
 
   const options: SearchEngineOptions = {
+    offQueryRenewed,
     maxResults: input.maxResults ?? DEFAULT_MAX_RESULTS,
     timeoutMs: input.timeoutMs ?? DEFAULT_TIMEOUT_MS,
     language: input.language,
@@ -591,10 +593,8 @@ export async function runV1Search(
   // An engine whose set was dropped resets through its hook, once per search;
   // the query is not retried here. A plain-request answer had no session.
   outcomes.forEach((o, i) => {
-    const hook = dispatchedEntries[i]?.engine.onOffQuery;
-    if (!o.offQuery || !hook || offQueryRenewed.has(o.engine)) return;
-    if (!hook(answered[i].results)) return;
-    offQueryRenewed.add(o.engine);
+    const engine = dispatchedEntries[i]?.engine;
+    if (!o.offQuery || !engine || !renewOffQuerySession(engine, answered[i].results, offQueryRenewed)) return;
     log.info('engine answered off the query; renewing its session', { engine: o.engine });
   });
   // The first engines and any started reserves make up the pool whose health

@@ -78,6 +78,7 @@ export async function fanOutSearch(
     const overfetchFactor = hasFilterAttrition ? 3 : 2;
 
     const engineOptions: SearchEngineOptions = {
+      offQueryRenewed: new Set(),
       maxResults: options.maxResults * overfetchFactor,
       timeRange: options.timeRange,
       language: options.language,
