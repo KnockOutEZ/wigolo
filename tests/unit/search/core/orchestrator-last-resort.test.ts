@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { formatSearchResults } from '../../../../src/repl/formatters.js';
 import { initDatabase, closeDatabase } from '../../../../src/cache/db.js';
-import type { RawSearchResult, SearchEngine, SearchOutput, StageResult } from '../../../../src/types.js';
+import type { RawSearchResult, SearchEngine, SearchInput, SearchOutput, StageResult } from '../../../../src/types.js';
 import type { SearchContext } from '../../../../src/providers/search-provider.js';
 import {
   BreakerOpenError,
@@ -307,6 +308,104 @@ describe('last-resort lane', () => {
     expect(l.spy).not.toHaveBeenCalled();
   });
 
+  async function browserSearch(browser: ReturnType<typeof lane>, options: Partial<SearchInput> = {}) {
+    roster.general = [engine('bing', 'fail').entry, browser.entry];
+    const result = await new CoreSearchProvider().search({
+      query: QUERY, category: 'general', include_content: false, force_refresh: true, ...options,
+    }, {} as SearchContext);
+    if (!result.ok) throw new Error(result.error);
+    return result.data;
+  }
+
+  it.each([true, false])('keeps a successful browser summary despite a rejected rewrite (original succeeds=%s)', async first => {
+    const browser = lane();
+    const good = onTopic('bing_browser').map(r => ({ ...r, title: rustError }));
+    browser.spy.mockImplementation(async (q: string) => q.includes('cannot borrow') === first ? good : offTopic('bing_browser'));
+    const data = await browserSearch(browser, { query: rustError });
+    const summary = data.engine_telemetry?.find(t => t.name === 'bing_browser');
+    const success = { outcome: 'ok', result_count: 4 };
+    const failure = { outcome: 'error', result_count: 0, error: expect.stringContaining('off_query') };
+    expect(summary).toMatchObject({ outcome: 'ok', variants: [
+      { query: rustError, ...(first ? success : failure) },
+      { query: 'E0502', ...(first ? failure : success) },
+    ] });
+    expect(summary?.error).toBeUndefined();
+    expect(data.engine_warnings?.some(w => w.engine === 'bing_browser')).toBe(false);
+  });
+
+  it('keeps the domain explanation when the error-code rewrite returns unrelated weather', async () => {
+    const browser = lane();
+    browser.spy.mockImplementation(async (q: string) => !q.includes('cannot borrow')
+      ? offTopic('weather').map(r => ({ ...r, engine: 'bing_browser', title: 'Weather forecast' }))
+      : onTopic('bing_browser').map(r => ({ ...r, title: rustError })));
+    const data = await browserSearch(browser, { query: rustError, exclude_domains: ['bing_browser.example'] });
+    expect(data.results).toEqual([]);
+    expect(data.warning).toMatch(/domain filters/i);
+    expect(data.warning).toMatch(/could verify/i);
+  });
+
+  describe.each([undefined, 'answer', 'stream_answer'] as const)('empty results with format %s', format => {
+    function expectWarning(data: SearchOutput, reason: RegExp) {
+      expect(data.results).toEqual([]);
+      expect(data.warning).toMatch(reason);
+      if (format) expect(data.warning).toMatch(/Synthesis failed: No sources returned content for this query$/);
+    }
+
+    it('explains when domain exclusions remove every browser answer', async () => {
+      const data = await browserSearch(lane(), { format, exclude_domains: ['bing_browser.example'] });
+      expectWarning(data, /browser.*domain/i);
+    });
+
+    it('explains why URL matches alone cannot establish lexical relevance', async () => {
+      const browser = lane();
+      browser.spy.mockResolvedValue(offTopic('bing_browser').map((r, i) => ({
+        ...r, url: `https://guide.example/rust-borrow-checker-lifetimes/${i}`,
+      })));
+      const data = await browserSearch(browser, { format });
+      expect(data.engine_pool?.reasons).toContain('no_lexical_match');
+      expectWarning(data, /browser.*titles.*snippets.*query/i);
+    });
+
+    describe.each([
+      { search_engines: ['bing', 'bing_browser'] },
+      { search_engines: [' Bing ', ' Bing_Browser '] },
+    ])('with $search_engines', ({ search_engines }) => {
+      it.each([
+        { failure: 'off-query', message: 'Browser search found no results it could verify for your query.' },
+        { failure: 'connection', message: 'Browser search could not connect to the browser.' },
+      ])('explains each selected failure once even after synthesis ($failure)', async ({ failure, message }) => {
+        const browser = lane('off');
+        if (failure === 'connection') browser.spy.mockRejectedValue(new Error('browser lane: could not connect to the browser'));
+        const data = await browserSearch(browser, { format, search_engines });
+        const reason = 'Bing refused the direct search. ' + message;
+        expect(data.warning).toBe(format ? reason + ' Synthesis failed: No sources returned content for this query' : reason);
+        const text = formatSearchResults(data);
+        expect(text.split('Bing refused')).toHaveLength(2);
+        expect(text.match(/could verify|could not connect/gi)).toHaveLength(1);
+      });
+    });
+  });
+
+  it('verifies the full browser page before a one-answer limit can hide its supporting links', async () => {
+    const data = await browserSearch(lane(), { query: [QUERY, 'rust borrow checker'], max_results: 1 });
+    expect(data.results.map(r => r.url)).toEqual([onTopic('bing_browser')[0].url]);
+  });
+
+  it('requires three distinct answers even when two strong matches survive fusion', async () => {
+    const browser = lane();
+    browser.spy.mockResolvedValue(onTopic('bing_browser').slice(0, 2));
+    const data = await browserSearch(browser, { query: [QUERY, 'rust borrow checker'] });
+    expect(data.engine_telemetry?.find(t => t.name === 'bing_browser')?.result_count).toBe(4);
+    expect(data.results).toEqual([]);
+    expect(data.reason).toBe('off_query');
+  });
+
+  it('checks the dispatched phrase even when the original would accept the page', async () => {
+    roster.general = [engine('bing', 'fail').entry, lane().entry];
+    const data = await runV1Search({ query: 'solar eclipse prediction', originalQuery: QUERY, category: 'general' });
+    expect(data.outcomes.find(o => o.engine === 'bing_browser')).toMatchObject({ offQuery: true, results: [] });
+  });
+
   it('prevents the automatic E0502 rewrite from restoring lighting catalogs rejected for Rust', async () => {
     const search = vi.fn(async () => [1, 2, 3].map(i => ({
       title: `E0502 lighting catalog ${i}`, snippet: 'Lighting fixtures',
@@ -318,6 +417,7 @@ describe('last-resort lane', () => {
       query: rustError, category: 'general', include_content: false, force_refresh: true,
     }, {} as SearchContext);
     expect(search).toHaveBeenCalledTimes(2);
+    expect(out.ok && out.data.engine_telemetry?.find(t => t.name === 'bing_browser')?.result_count).toBe(0);
     expect(out.ok && out.data.results).toEqual([]);
     expect(out.ok && out.data.engine_pool?.reasons).toContain('off_query');
   });
@@ -365,6 +465,15 @@ describe('last-resort lane', () => {
     expect(direct.spy).not.toHaveBeenCalled();
     expect(browser.spy).not.toHaveBeenCalled();
     expect(out.ok && out.data.warning).toMatch(/direct engine/i);
+  });
+
+  it('avoids launching a browser when a fallback becomes available after direct refusal', async () => {
+    const browser = lane();
+    roster.general = [engine('bing', 'fail').entry, browser.entry];
+    const allowLastResort = vi.fn(async () => false);
+    await runV1Search({ query: QUERY, category: 'general', allowLastResort });
+    expect(allowLastResort).toHaveBeenCalledOnce();
+    expect(browser.spy).not.toHaveBeenCalled();
   });
 
   // Hybrid mode with a ready sidecar has its own fallback.
