@@ -20,8 +20,6 @@ export interface SearchContext {
   backendStatus?: BackendStatus;
   samplingServer?: SamplingCapableServer;
   onProgress?: ProgressCallback;
-  /** Hybrid commits these writes only after checking the merged results. */
-  pendingSearchWrites?: Array<() => void>;
 }
 
 export interface SearchProvider {

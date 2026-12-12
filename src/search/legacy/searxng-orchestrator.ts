@@ -1,5 +1,3 @@
-import { writeSearchResults } from '../cache-write.js';
-import { dispatchQuery } from '../dispatch.js';
 import type {
   SearchInput,
   SearchOutput,
@@ -18,12 +16,11 @@ import { rerankResults } from '../rerank.js';
 import { applyAllFilters } from '../filters.js';
 import { runSynthesis } from '../answer-synthesis.js';
 import { applyEvidenceDefault } from '../evidence.js';
-import { queryKey } from '../query.js';
-import { dispatchQueries, fanOutSearch, synthesizeIntent, expandIfSingle } from '../multi-query.js';
+import { normalizeQueries, fanOutSearch, synthesizeIntent, expandIfSingle } from '../multi-query.js';
 import { withSearchStatus, type EngineCounts } from '../status.js';
 import { filterByLanguageWithFallback } from '../language-filter.js';
 import { hasRecencyIntent } from '../reranker/recency.js';
-import { buildSearchCacheKey, getCachedSearchResults } from '../../cache/store.js';
+import { buildSearchCacheKey, cacheSearchResults, getCachedSearchResults } from '../../cache/store.js';
 import { normaliseEngineList } from '../../util/engine-list.js';
 import { fetchContentForResults } from '../content-fetch.js';
 import { pageReadPlan } from '../page-read.js';
@@ -227,8 +224,7 @@ export async function runSearxngSearch(
 
   // --- Multi-query path ---
   if (isMultiQuery) {
-    const variants = dispatchQueries(normalizedQuery as string[]);
-    const normalizedQueries = variants.map(queryKey);
+    const normalizedQueries = normalizeQueries(normalizedQuery as string[]);
 
     if (normalizedQueries.length === 0) {
       return {
@@ -310,7 +306,7 @@ export async function runSearxngSearch(
     await emit(1, 5, `Running ${normalizedQueries.length} search queries across engines...`);
 
     const { results: rawResults, enginesUsed, errors, attempted } = await fanOutSearch(
-      variants,
+      normalizedQueries,
       mode === 'cache' ? activeEngines.slice(0, 1) : activeEngines,
       {
         maxResults,
@@ -371,7 +367,6 @@ export async function runSearxngSearch(
     merged = merged.slice(0, maxResults);
 
     const results: SearchResultItem[] = merged.map(m => ({
-      [dispatchQuery]: m[dispatchQuery],
       title: m.title,
       url: m.url,
       snippet: m.snippet,
@@ -401,7 +396,11 @@ export async function runSearxngSearch(
     // built while an engine failed is incomplete: a hit would skip the retry
     // and drop the failure from the status and warning.
     if (results.length > 0 && errors.length === 0) {
-      writeSearchResults(ctx, cacheKey, results, enginesUsed);
+      try {
+        cacheSearchResults(cacheKey, results, enginesUsed);
+      } catch (err) {
+        log.warn('failed to cache multi-query search results', { error: String(err) });
+      }
     }
 
     const _elapsedMq2 = Date.now() - start;
@@ -543,7 +542,7 @@ export async function runSearxngSearch(
           category: input.category,
         });
         for (const r of results) {
-          allRaw.push({ ...r, [dispatchQuery]: query });
+          allRaw.push(r);
           enginesUsed.add(engine.name);
         }
       } catch (err) {
@@ -603,7 +602,6 @@ export async function runSearxngSearch(
   merged = merged.slice(0, maxResults);
 
   const results: SearchResultItem[] = merged.map(m => ({
-    [dispatchQuery]: m[dispatchQuery],
     title: m.title,
     url: m.url,
     snippet: m.snippet,
@@ -630,7 +628,11 @@ export async function runSearxngSearch(
   }
 
   if (results.length > 0 && errors.length === 0) {
-    writeSearchResults(ctx, legacyCacheKey(queryStr, input, mode), results, [...enginesUsed]);
+    try {
+      cacheSearchResults(legacyCacheKey(queryStr, input, mode), results, [...enginesUsed]);
+    } catch (err) {
+      log.warn('failed to cache search results', { error: String(err) });
+    }
   }
 
   const _elapsedSq2 = Date.now() - start;

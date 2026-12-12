@@ -189,51 +189,45 @@ describe('HybridSearchProvider', () => {
       expect(payload.notice).toBeUndefined();
     });
 
-    it('refuses bread because the original and two rewrites belong to one caller', async () => {
-      const query = 'tidal energy';
-      const sources = [query, 'tidal energy guide', 'tidal energy tutorial'];
-      const results = ['Sourdough', 'Brioche', 'Focaccia'].map((title, i) => ({
-        ...makeResult(title, `https://example.test/${i}`), [dispatchQuery]: sources[i],
+    it.each([
+      { query: 'tidal energy', snippet: 'A guide to tidal energy', titles: ['Sourdough', 'Brioche', 'Focaccia'] },
+      { query: 'vue 2 vs vue 3 composition api', snippet: '' },
+      { query: 'planet', titles: ['Gardening', 'Sowing', 'Seedlings'], snippet: 'Plant the seeds in damp soil' },
+      { query: 'vitamin D', titles: ['Oranges', 'Lemons', 'Limes'], snippet: 'Fresh citrus provides vitamin C' },
+      { query: 'rust', snippet: 'Bake until the crust is golden brown' },
+      { query: ['The Who discography', 'The Who'], snippet: 'Kitchen tips' },
+    ])('preserves fallback order because only core checks relevance for $query', async ({
+      query, snippet, titles = ['bread', 'pizza', 'bagels'],
+    }) => {
+      const results = titles.map((title, i) => ({
+        ...makeResult(title, `https://example.test/${i}`), snippet,
+        [dispatchQuery]: typeof query === 'string' ? query : query[0],
       }));
       expect(await search({ query }, { results })).toMatchObject({
-        ok: true, data: { status: 'failed', reason: 'off_query', results: [] },
+        ok: true, data: { status: 'ok', results: titles.map(title => ({ title })) },
       });
     });
 
-    it('refuses bread, pizza and bagels in the merged results for a Vue query', async () => {
-      const recipes = ['bread', 'pizza', 'bagels'].map(title => ({
-        ...makeResult(title, `https://example.com/${title}`), [dispatchQuery]: 'vue 2 vs vue 3 composition api',
-      }));
-      expect(await search({ query: 'vue 2 vs vue 3 composition api' }, { results: recipes })).toMatchObject({
-        ok: true, data: { results: [], status: 'failed', reason: 'off_query', fallback_signal: 'all_engines_failed' },
-      });
-    });
-
-    it.each([
-      { why: 'a tidal energy echo cannot vouch for pastries', query: 'tidal energy', snippet: 'A guide to tidal energy' },
-      { why: 'plant cannot vouch for planet', query: 'planet', titles: ['Gardening', 'Sowing', 'Seedlings'],
-        snippet: 'Plant the seeds in damp soil' },
-      { why: 'vitamin C cannot vouch for vitamin D', query: 'vitamin D', titles: ['Oranges', 'Lemons', 'Limes'],
-        snippet: 'Fresh citrus provides vitamin C' },
-      { why: 'crust cannot vouch for rust', query: 'rust', snippet: 'Bake until the crust is golden brown' },
-      { why: 'a stopword variant cannot vouch for recipes', query: ['The Who discography', 'The Who'], snippet: 'Kitchen tips' },
-    ])('refuses pages because $why', async ({ query, snippet, titles = ['bread', 'pizza', 'bagels'] }) => {
-      const results = titles.map((title, i) => ({
-        ...makeResult(title, `https://example.test/${i}`), snippet, [dispatchQuery]: typeof query === 'string' ? query : query[0],
-      }));
-      const out = await search({ query }, { results });
-      expect(out).toMatchObject({
-        ok: true, data: { status: 'failed', reason: 'off_query', results: [] },
-      });
-    });
-
-    it('keeps phrase-filtered fallback pages when only snippets contain the phrase', async () => {
+    it.each([false, true])('keeps synonyms when only snippets say mountain lion (exact_match=%s)', async exact_match => {
       const results = ['Cougar habitat', 'Puma concolor', 'Florida panther'].map((title, i) => ({
-        ...makeResult(title, `https://example.test/${i}`), [dispatchQuery]: 'mountain lion', snippet: 'Mountain lion habitat',
+        ...makeResult(title, `https://example.test/${i}`), snippet: 'Mountain lion habitat', [dispatchQuery]: 'mountain lion',
       }));
-      expect(await search({ query: 'mountain lion', exact_match: true }, { results })).toMatchObject({
+      expect(await search({ query: 'mountain lion', exact_match }, { results })).toMatchObject({
         ok: true, data: { status: 'ok', results: results.map(({ title }) => ({ title })) },
       });
+    });
+
+    it('recovers exactly as an empty core would because refusal supplies no pages to merge', async () => {
+      const input = { query: 'tidal energy' };
+      const results = ['bread', 'pizza', 'bagels'].map(title => ({
+        ...makeResult(title, `https://example.test/${title}`), [dispatchQuery]: input.query,
+      }));
+      const fallback = mockProvider('searxng', () => ok({ results }));
+      const run = (output: Partial<SearchOutput>) =>
+        new HybridSearchProvider(mockProvider('core', () => ok(output)), fallback).search(input, ctx);
+      const empty = await run({});
+      expect(empty).toMatchObject({ ok: true, data: { status: 'ok', results: results.map(({ url }) => ({ url })) } });
+      expect(await run({ status: 'failed', reason: 'off_query' })).toEqual(empty);
     });
 
     it('keeps the top three when each fallback page answers a different caller variant', async () => {
@@ -252,6 +246,7 @@ describe('HybridSearchProvider', () => {
     const motavita = 'In which year was the municipality of Motavita, Boyacá, Colombia, founded?';
     it.each([
       { query: [motavita, 'Puma'] },
+      { query: [motavita.toLowerCase(), 'puma'] },
       { query: ['Puma', motavita] },
     ])('keeps Motavita pages because the caller names the subject even when fallback lowercases $query', async ({ query }) => {
       const results = [
@@ -301,10 +296,25 @@ describe('HybridSearchProvider', () => {
     });
   });
 
+  it('keeps cached core and fresh fallback pages in fusion order because they are ranked independently', async () => {
+    const cached = { ...makeResult('The Rust Programming Language', 'https://example.com/book'), cached: true };
+    const results = ['Rust Reference', 'Focaccia', 'Brioche'].map((title, i) => ({
+      ...makeResult(title, `https://example.com/${i}`), [dispatchQuery]: 'rust',
+    }));
+    const core = mockProvider('core', () => ok({ results: [cached] }));
+    const fallback = mockProvider('searxng', () => ok({ results }));
+    const out = await new HybridSearchProvider(core, fallback).search({
+      query: 'rust', include_domains: ['example.com'], max_results: 4,
+    }, ctx);
+    expect(out).toMatchObject({
+      ok: true, data: { status: 'ok', results: [{ title: cached.title, cached: true }, ...results.map(({ title }) => ({ title }))] },
+    });
+  });
+
   it.each([
     { query: ['Rust', 'Puma'] },
     { query: ['Puma', 'Rust'] },
-  ])('refuses bread because the fallback completes the Rust group in $query', async ({ query }) => {
+  ])('keeps bread split across providers because fusion does no relevance check for $query', async ({ query }) => {
     const core = mockProvider('core', () => ok({
       results: ['Sourdough', 'Focaccia'].map((title, i) => ({
         ...makeResult(title, `https://example.com/${i}`, 1), [dispatchQuery]: 'Rust',
@@ -313,32 +323,24 @@ describe('HybridSearchProvider', () => {
     const fallback = mockProvider('searxng', () => ok({
       results: [{ ...makeResult('Brioche', 'https://example.com/2'), [dispatchQuery]: 'rust' }],
     }));
-    const out = await new HybridSearchProvider(core, fallback).search({
-      query, max_results: 3,
-    }, ctx);
-    expect(out).toMatchObject({ ok: true, data: { status: 'failed', reason: 'off_query', results: [] } });
+    const out = await new HybridSearchProvider(core, fallback).search({ query, max_results: 3 }, ctx);
+    expect(out).toMatchObject({
+      ok: true, data: { status: 'ok', results: [{ title: 'Sourdough' }, { title: 'Brioche' }, { title: 'Focaccia' }] },
+    });
   });
 
-  it('drops core evidence when fusion puts off-topic pages in the top three', async () => {
-    const guide = { ...makeResult('Vue Composition API', 'https://example.com/vue', 0.9), [dispatchQuery]: 'vue composition api' };
-    const core = mockProvider('core', () => ok({
-      results: [guide],
-      citations: [{ index: 1, url: guide.url, title: guide.title, snippet: guide.snippet }],
-    }));
-    const fallback = mockProvider('searxng', () => ok({
-      results: ['bread', 'pizza', 'bagels'].map(title => ({
-        ...makeResult(title, `https://example.com/${title}`), [dispatchQuery]: 'vue composition api',
-      })),
-    }));
+  it('keeps core citations because adding fallback pages leaves the core answer intact', async () => {
+    const guide = makeResult('Vue Composition API', 'https://example.com/vue', 0.9);
+    const citations = [{ index: 1, url: guide.url, title: guide.title, snippet: guide.snippet }];
+    const core = mockProvider('core', () => ok({ results: [guide], citations }));
+    const results = ['bread', 'pizza', 'bagels'].map(title => makeResult(title, `https://example.com/${title}`));
+    const fallback = mockProvider('searxng', () => ok({ results }));
     const out = await new HybridSearchProvider(core, fallback).search({
       query: 'vue composition api', include_domains: ['example.com'],
     }, ctx);
-    if (!out.ok) throw new Error('expected a search response');
-    expect(out.data).toMatchObject({
-      status: 'failed', reason: 'off_query', results: [],
-      engine_pool: { degraded: true, reasons: ['off_query'] },
+    expect(out).toMatchObject({
+      ok: true, data: { status: 'ok', citations, results: [guide, ...results].map(({ title }) => ({ title })) },
     });
-    expect(out.data.citations).toBeUndefined();
   });
 
   it('only runs searxng once even when multiple signals fire', async () => {
@@ -786,9 +788,7 @@ describe('HybridSearchProvider', () => {
 
     await hybrid.search({ query: 'q', include_domains: ['example.com'] }, ctx);
 
-    const shared = vi.mocked(core.search).mock.calls[0][1];
-    expect(shared).toMatchObject({ ...ctx, pendingSearchWrites: expect.any(Array) });
-    expect(vi.mocked(sx.search).mock.calls[0][1]).toBe(shared);
-    expect(ctx).not.toHaveProperty('pendingSearchWrites');
+    expect(vi.mocked(core.search).mock.calls[0][1]).toBe(ctx);
+    expect(vi.mocked(sx.search).mock.calls[0][1]).toBe(ctx);
   });
 });

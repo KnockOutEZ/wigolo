@@ -2,9 +2,7 @@ import { normalizeUrl } from '../cache/store.js';
 import type { RawSearchResult } from '../types.js';
 import { normalizeResultUrl } from './url-unwrap.js';
 
-import { dispatchQuery, mergeDispatches, type Dispatched } from './dispatch.js';
-
-export interface MergedSearchResult extends Dispatched {
+export interface MergedSearchResult {
   title: string;
   url: string;
   snippet: string;
@@ -29,7 +27,6 @@ export function deduplicateResults(results: RawSearchResult[]): MergedSearchResu
     const existing = urlMap.get(normalized);
 
     if (existing) {
-      existing[dispatchQuery] = mergeDispatches(existing[dispatchQuery], result[dispatchQuery]);
       if (result.relevance_score > existing.relevance_score) {
         existing.relevance_score = result.relevance_score;
         existing.title = result.title;
@@ -43,7 +40,6 @@ export function deduplicateResults(results: RawSearchResult[]): MergedSearchResu
       }
     } else {
       urlMap.set(normalized, {
-        [dispatchQuery]: result[dispatchQuery],
         title: result.title,
         url: result.url,
         snippet: result.snippet,

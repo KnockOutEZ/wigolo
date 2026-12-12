@@ -16,7 +16,6 @@ import type {
   StageResult,
 } from '../../types.js';
 import { normalizeQueryVariants } from '../query.js';
-import { writeSearchResults } from '../cache-write.js';
 import { dispatchQuery, mergeDispatches } from '../dispatch.js';
 import { isOffQueryAfterRanking, OFF_QUERY_REASON } from './off-query.js';
 import { runV1Search, type OrchestratorOutput } from './orchestrator.js';
@@ -46,6 +45,7 @@ import { MACHINE_FAILURE_CODES } from '../../fetch/machine-failure.js';
 import { noteIncludeContentDeprecated, pageReadPlan, readRefusal } from '../page-read.js';
 import {
   buildSearchCacheKey,
+  cacheSearchResults,
   getCachedSearchResults,
 } from '../../cache/store.js';
 import { getConfig } from '../../config.js';
@@ -728,7 +728,11 @@ export class CoreSearchProvider implements SearchProvider {
       }
 
       if (items.length > 0) {
-        writeSearchResults(ctx, cacheKey, items, enginesUsed);
+        try {
+          cacheSearchResults(cacheKey, items, enginesUsed);
+        } catch (err) {
+          log.debug('search cache write failed', { error: String(err) });
+        }
       }
     }
     void cachedAt;

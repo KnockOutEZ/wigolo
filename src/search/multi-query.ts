@@ -1,5 +1,3 @@
-import { normalizeQueryVariants, queryKey } from './query.js';
-import { dispatchQuery } from './dispatch.js';
 import type { RawSearchResult, SearchEngine, SearchEngineOptions } from '../types.js';
 import type { MergedSearchResult } from './dedup.js';
 import { normalizeUrl } from '../cache/store.js';
@@ -11,13 +9,18 @@ const log = createLogger('search');
 const RRF_K = 60;
 
 export function normalizeQueries(queries: string[]): string[] {
-  return dispatchQueries(queries).map(queryKey);
-}
-
-export function dispatchQueries(queries: string[]): string[] {
   try {
     const config = getConfig();
-    const normalized = normalizeQueryVariants(queries);
+    const seen = new Set<string>();
+    const normalized: string[] = [];
+
+    for (const raw of queries) {
+      const q = raw.toLowerCase().trim().replace(/\s+/g, ' ');
+      if (q.length === 0) continue;
+      if (seen.has(q)) continue;
+      seen.add(q);
+      normalized.push(q);
+    }
 
     if (normalized.length > config.multiQueryMax) {
       log.warn('multi-query array exceeds max, truncating', {
@@ -29,7 +32,7 @@ export function dispatchQueries(queries: string[]): string[] {
 
     return normalized;
   } catch (err) {
-    log.error('dispatchQueries failed', { error: String(err) });
+    log.error('normalizeQueries failed', { error: String(err) });
     return [];
   }
 }
@@ -104,9 +107,9 @@ export async function fanOutSearch(
       const batch = tasks.slice(i, i + concurrency);
       const promises = batch.map(async ({ engine, query }) => {
         try {
-          const results = await engine.search(queryKey(query), engineOptions);
+          const results = await engine.search(query, engineOptions);
           for (const r of results) {
-            allResults.push({ ...r, [dispatchQuery]: query });
+            allResults.push(r);
             enginesUsed.add(engine.name);
           }
         } catch (err) {
