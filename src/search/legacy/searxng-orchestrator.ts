@@ -1,3 +1,4 @@
+import { dispatchQuery } from '../dispatch.js';
 import type {
   SearchInput,
   SearchOutput,
@@ -367,6 +368,7 @@ export async function runSearxngSearch(
     merged = merged.slice(0, maxResults);
 
     const results: SearchResultItem[] = merged.map(m => ({
+      [dispatchQuery]: m[dispatchQuery],
       title: m.title,
       url: m.url,
       snippet: m.snippet,
@@ -542,7 +544,7 @@ export async function runSearxngSearch(
           category: input.category,
         });
         for (const r of results) {
-          allRaw.push(r);
+          allRaw.push({ ...r, [dispatchQuery]: query });
           enginesUsed.add(engine.name);
         }
       } catch (err) {
@@ -602,6 +604,7 @@ export async function runSearxngSearch(
   merged = merged.slice(0, maxResults);
 
   const results: SearchResultItem[] = merged.map(m => ({
+    [dispatchQuery]: m[dispatchQuery],
     title: m.title,
     url: m.url,
     snippet: m.snippet,

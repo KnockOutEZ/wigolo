@@ -60,12 +60,13 @@ describe('core-provider relevance-score floor (final-ordering seam)', () => {
     }));
     const [engine] = guardOffQuery(query, [{ engine: 'e1', ok: true, results, latencyMs: 1 }]);
     expect(engine.ok).toBe(accepted);
+    const refused = isOffQuerySet(query, results);
     runV1Search.mockResolvedValue(dispatchOf(results));
     const out = await new CoreSearchProvider().search(
       { query, max_results: 3, force_refresh: true }, { router: undefined } as never,
     );
     expect(out).toMatchObject({
-      ok: true, data: engine.ok ? { status: 'ok', results: titles.map(title => ({ title })) }
+      ok: true, data: !refused ? { status: 'ok', results: titles.map(title => ({ title })) }
         : { status: 'failed', reason: 'off_query', results: [] },
     });
   });
@@ -88,6 +89,15 @@ describe('core-provider relevance-score floor (final-ordering seam)', () => {
     expect(out).toMatchObject({
       ok: true, data: { status: 'failed', reason: 'off_query', results: [] },
     });
+  });
+
+  it('does not let the hook rewrite rescue fishing pages from the original dispatch', async () => {
+    const pages = [1, 2, 3].map(i => res(`https://example.test/${i}`, 1, 'Fishing hook'));
+    runV1Search.mockResolvedValueOnce(dispatchOf(pages)).mockResolvedValue(dispatchOf([]));
+    const out = await new CoreSearchProvider().search(
+      { query: 'useState', force_refresh: true }, { router: undefined } as never,
+    );
+    expect(out).toMatchObject({ ok: true, data: { status: 'failed', reason: 'off_query', results: [] } });
   });
 
   it('keeps the top three when each page answers a different caller variant', async () => {

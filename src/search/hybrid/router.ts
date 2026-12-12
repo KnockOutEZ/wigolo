@@ -9,7 +9,7 @@ import type {
 } from '../../types.js';
 import { createLogger } from '../../logger.js';
 import { evaluateSignals } from './signals.js';
-import { isOffQuerySet, OFF_QUERY_REASON } from '../core/off-query.js';
+import { isOffQueryAfterRanking, OFF_QUERY_REASON } from '../core/off-query.js';
 import { normalizeQueryVariants } from '../query.js';
 import { mergeResults } from './merge.js';
 import { applyRequestedCitations } from '../evidence.js';
@@ -125,8 +125,7 @@ export class HybridSearchProvider implements SearchProvider {
     );
 
     const queries = normalizeQueryVariants(input.query);
-    const rewrites = coreResult.data.query_understanding?.rewrites ?? [];
-    if (!input.exact_match && isOffQuerySet([...queries, ...rewrites], merged.results)) {
+    if (!input.exact_match && isOffQueryAfterRanking(queries[0], merged.results)) {
       // Keep search diagnostics. Answers, images and citations from core describe an earlier set.
       const core = coreResult.data;
       const pool = core.engine_pool;

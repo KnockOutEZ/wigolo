@@ -1,3 +1,4 @@
+import { dispatchQuery } from './dispatch.js';
 import type { RawSearchResult, SearchEngine, SearchEngineOptions } from '../types.js';
 import type { MergedSearchResult } from './dedup.js';
 import { normalizeUrl } from '../cache/store.js';
@@ -109,7 +110,7 @@ export async function fanOutSearch(
         try {
           const results = await engine.search(query, engineOptions);
           for (const r of results) {
-            allResults.push(r);
+            allResults.push({ ...r, [dispatchQuery]: query });
             enginesUsed.add(engine.name);
           }
         } catch (err) {

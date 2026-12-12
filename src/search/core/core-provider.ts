@@ -16,7 +16,8 @@ import type {
   StageResult,
 } from '../../types.js';
 import { normalizeQueryVariants } from '../query.js';
-import { isOffQuerySet, OFF_QUERY_REASON } from './off-query.js';
+import { dispatchQuery } from '../dispatch.js';
+import { isOffQueryAfterRanking, OFF_QUERY_REASON } from './off-query.js';
 import { runV1Search, type OrchestratorOutput } from './orchestrator.js';
 import { SEARCH_ENGINE_DEADLINE_MS, type EngineOutcome } from './engine-base.js';
 import { applyContextRank } from './context-rank.js';
@@ -142,15 +143,15 @@ function bufferedMaxResults(maxResults: number | undefined): number | undefined 
   return maxResults + Math.ceil(maxResults * RECALL_BUFFER_RATIO);
 }
 
-function fuseRankedLists(lists: RawSearchResult[][]): RawSearchResult[] {
+function fuseRankedLists(dispatches: OrchestratorOutput[], queries: string[]): RawSearchResult[] {
   const scores = new Map<string, number>();
   const firstSeen = new Map<string, RawSearchResult>();
-  for (const list of lists) {
+  for (const [i, { results: list }] of dispatches.entries()) {
     for (let rank = 0; rank < list.length; rank++) {
       const r = list[rank];
       const prev = scores.get(r.url) ?? 0;
       scores.set(r.url, prev + 1 / (RRF_K + rank + 1));
-      if (!firstSeen.has(r.url)) firstSeen.set(r.url, r);
+      if (!firstSeen.has(r.url)) firstSeen.set(r.url, { ...r, [dispatchQuery]: queries[i] });
     }
   }
   const maxScore = Math.max(0, ...scores.values());
@@ -351,9 +352,7 @@ export class CoreSearchProvider implements SearchProvider {
 
     // The rewrite this search ran, if any. Reported in
     // query_understanding.rewrites so it is not mistaken for caller input.
-    const rewrite = category !== 'images' && queries.length === 1 ? chooseRewrite(queries[0]) : null;
-    const autoRewrites = rewrite ? [rewrite] : [];
-    const dispatchQueries = [...queries, ...autoRewrites];
+    const autoRewrites: string[] = [];
     // Every query actually dispatched: the caller's queries plus the rewrite.
     // Surfaced as SearchOutput.queries_executed. Defaults to the caller's
     // queries so cache hits and ultra-fast misses still report what was asked.
@@ -361,7 +360,12 @@ export class CoreSearchProvider implements SearchProvider {
 
     const liveSearch = !servedFromCache && !ultraFastMiss;
     if (liveSearch) {
-      if (rewrite) log.debug('query rewrite firing', { original: queries[0], rewrite });
+      const rewrite = category !== 'images' && queries.length === 1 ? chooseRewrite(queries[0]) : null;
+      if (rewrite) {
+        autoRewrites.push(rewrite);
+        log.debug('query rewrite firing', { original: queries[0], rewrite });
+      }
+      const dispatchQueries = [...queries, ...autoRewrites];
 
       // Recall backfill: the orchestrator slices to the
       // maxResults it is handed, so the downstream score-floor + stale
@@ -382,7 +386,6 @@ export class CoreSearchProvider implements SearchProvider {
         dispatchQueries.map((q) =>
           runV1Search({
             query: q,
-            queryVariants: dispatchQueries,
             category,
             fromDate: input.from_date,
             toDate: input.to_date,
@@ -409,7 +412,7 @@ export class CoreSearchProvider implements SearchProvider {
       const fused =
         dispatches.length === 1
           ? dispatches[0].results
-          : fuseRankedLists(dispatches.map((d) => d.results));
+          : fuseRankedLists(dispatches, dispatchQueries);
 
       const enginesUsedSet = new Set<string>();
       for (const d of dispatches) {
@@ -639,6 +642,7 @@ export class CoreSearchProvider implements SearchProvider {
       items = processed.slice(0, maxResults).map((r) => {
         const freshness = computeFreshnessSignal(r.url, r.published_date);
         return {
+          [dispatchQuery]: r[dispatchQuery] ?? queries[0],
           title: r.title,
           url: r.url,
           snippet: r.snippet,
@@ -663,7 +667,7 @@ export class CoreSearchProvider implements SearchProvider {
       });
     }
 
-    if (!input.exact_match && isOffQuerySet(dispatchQueries, items)) {
+    if (!input.exact_match && isOffQueryAfterRanking(queries[0], items)) {
       items = [];
       poolReasons.add(OFF_QUERY_REASON);
       allDegraded = true;

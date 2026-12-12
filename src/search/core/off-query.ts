@@ -12,6 +12,7 @@
 // judged and are left out.
 
 import type { EngineOutcome } from './engine-base.js';
+import { dispatchQuery, type Dispatched } from '../dispatch.js';
 import type { RawSearchResult } from '../../types.js';
 
 export const OFF_QUERY_REASON = 'off_query';
@@ -166,7 +167,7 @@ export function queryTokens(query: string): string[] {
   return [...new Set(queryTerms(query).main.flat())];
 }
 
-type ResultText = Pick<RawSearchResult, 'title' | 'snippet' | 'url'>;
+type ResultText = Pick<RawSearchResult, 'title' | 'url' | 'snippet'>;
 
 function visibleText(r: ResultText): string {
   return normalise(`${r.title ?? ''} ${r.snippet ?? ''}`);
@@ -257,7 +258,7 @@ function tokenPresent(tok: string, text: string, words: Set<string>): boolean {
   return false;
 }
 
-export function isOffQuerySet(query: string | string[], results: ResultText[]): boolean {
+export function isOffQuerySet(query: string, results: ResultText[]): boolean {
   if (results.length < MIN_SET_SIZE) return false;
   // A token in a script the set's titles and snippets never use cannot be
   // judged (cross-language results), so it is not counted against the set.
@@ -267,24 +268,14 @@ export function isOffQuerySet(query: string | string[], results: ResultText[]): 
     const s = scriptOf(t);
     return s === null || SCRIPTS.find(([n]) => n === s)![1].test(visible);
   };
-  const variants = Array.isArray(query) ? query : [query];
-  const matches = variants.map((variant) => pageMatcher(variant, readable)).filter((match) => match !== null);
-  if (!matches.length) return false;
-  const carries = (page: ResultText) => matches.some((match) => match(page));
-  return results.slice(0, 3).filter(carries).length < MIN_CARRIERS;
-}
-
-function pageMatcher(query: string, readable: (token: string) => boolean): ((page: ResultText) => boolean) | null {
   const { main: allTerms, short } = queryTerms(query);
-  if (!allTerms.length) return null;
   const terms = allTerms.map((g) => g.filter(readable)).filter((g) => g.length > 0);
   // ...except that a query written only in non-Latin scripts whose set shows none
   // of them is an engine answering in the wrong language with unrelated pages.
   // A query with any Latin token is judged on what the set can show.
   if (terms.length === 0) {
     const all = allTerms.flat();
-    const wrongLanguage = all.every((t) => !['latin', null].includes(scriptOf(t)));
-    return () => !wrongLanguage;
+    return all.length > 0 && all.every((t) => !['latin', null].includes(scriptOf(t)));
   }
   const need = Math.min(Math.max(1, Math.floor(terms.length / 2)), MAX_TERMS);
   // A page titled with the question's whole subject ("Chigorodó - Wikipedia")
@@ -293,7 +284,7 @@ function pageMatcher(query: string, readable: (token: string) => boolean): ((pag
   // Java but not Java 17 or 21.
   const subjectWords = /\p{N}/u.test(query) ? new Set<string>() : subjectTokens(query);
   const subject = terms.filter((g) => g.some((t) => subjectWords.has(t)));
-  return (r) => {
+  const carries = (r: ResultText) => {
     // Hyphenated compounds in titles also match their joined form; URLs are
     // left alone (en-US is not a word).
     const title = normalise(r.title ?? '');
@@ -306,6 +297,7 @@ function pageMatcher(query: string, readable: (token: string) => boolean): ((pag
     const shortHeld = held > 0 ? short.filter(([t]) => words.has(t)).length : 0;
     return held + shortHeld >= need || (subject.length > 0 && subject.every(has));
   };
+  return results.slice(0, 3).filter(carries).length < MIN_CARRIERS;
 }
 
 /** The bar for engine agreement, stricter than {@link isOffQuerySet}: at least
@@ -316,7 +308,7 @@ export function isStrictOnTopicSet(query: string, results: RawSearchResult[]): b
   const tokens = queryTokens(query);
   if (tokens.length === 0) return false;
   const need = tokens.length === 1 ? 1 : Math.max(2, Math.ceil(tokens.length / 2));
-  const carries = (r: RawSearchResult) => {
+  const carries = (r: ResultText) => {
     const t = `${normalise(r.title ?? '')} ${urlText(r)}`;
     const words = new Set(t.split(SPLIT_RE));
     return tokens.filter((tok) => tokenPresent(tok, t, words)).length >= need;
@@ -324,7 +316,25 @@ export function isStrictOnTopicSet(query: string, results: RawSearchResult[]): b
   return results.slice(0, 3).filter(carries).length >= 2;
 }
 
-export function guardOffQuery(query: string | string[], outcomes: EngineOutcome[]): EngineOutcome[] {
+export function isOffQueryAfterRanking(query: string, results: (ResultText & Dispatched)[]): boolean {
+  const groups = new Map<string, ResultText[]>();
+  for (const page of results) {
+    const source = page[dispatchQuery] ?? query;
+    const group = groups.get(source);
+    if (group) group.push(page);
+    else groups.set(source, [page]);
+  }
+
+  let refused = false;
+  for (const [source, pages] of groups) {
+    if (pages.length < MIN_SET_SIZE) continue;
+    if (!isOffQuerySet(source, pages)) return false;
+    refused = true;
+  }
+  return refused;
+}
+
+export function guardOffQuery(query: string, outcomes: EngineOutcome[]): EngineOutcome[] {
   return outcomes.map((o) =>
     o.ok && isOffQuerySet(query, o.results)
       ? {

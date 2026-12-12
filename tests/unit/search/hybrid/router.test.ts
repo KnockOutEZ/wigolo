@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { buildSearchContentBlocks } from '../../../../src/server/search-response.js';
+import { dispatchQuery } from '../../../../src/search/dispatch.js';
 import { HybridSearchProvider } from '../../../../src/search/hybrid/router.js';
 import { LEGACY_NO_RESULTS_REASON } from '../../../../src/search/legacy/searxng-orchestrator.js';
 import { MAX_READ } from '../../../../src/search/page-read.js';
@@ -213,9 +214,20 @@ describe('HybridSearchProvider', () => {
       });
     });
 
+    it('keeps phrase-filtered fallback pages when only snippets contain the phrase', async () => {
+      const results = ['Cougar habitat', 'Puma concolor', 'Florida panther'].map((title, i) => ({
+        ...makeResult(title, `https://example.test/${i}`), snippet: 'Mountain lion habitat',
+      }));
+      expect(await search({ query: 'mountain lion', exact_match: true }, { results })).toMatchObject({
+        ok: true, data: { status: 'ok', results: results.map(({ title }) => ({ title })) },
+      });
+    });
+
     it('keeps the top three when each fallback page answers a different caller variant', async () => {
       const query = ['cougar', 'puma', 'mountain lion'];
-      const results = query.map((term, i) => makeResult(`${term} habitat`, `https://wildlife.example/${i}`, 1 - i / 10));
+      const results = query.map((term, i) => ({
+        ...makeResult(`${term} habitat`, `https://wildlife.example/${i}`, 1 - i / 10), [dispatchQuery]: term,
+      }));
       expect(await search({ query, max_results: 3 }, { results })).toMatchObject({
         ok: true, data: {
           status: 'ok', fallback_signal: 'all_engines_failed',
@@ -230,7 +242,9 @@ describe('HybridSearchProvider', () => {
         makeResult('Vue 3 guide', 'https://vuejs.org/guide', 0.82),
         makeResult('Vue 2 guide', 'https://v2.vuejs.org/guide', 0.73),
       ];
-      expect(await search({ query: ['react hooks', 'vue composition api'] }, { results: guides })).toMatchObject({
+      expect(await search({ query: ['react hooks', 'vue composition api'] }, {
+        results: guides.map(page => ({ ...page, [dispatchQuery]: 'vue composition api' })),
+      })).toMatchObject({
         ok: true, data: {
           status: 'ok', fallback_signal: 'all_engines_failed',
           results: guides.map(({ url }) => ({ url })),

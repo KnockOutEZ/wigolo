@@ -1,3 +1,4 @@
+import { dispatchQuery } from '../../../../src/search/dispatch.js';
 // Set-level off-query check. Each clause is exercised by a test that fails if
 // that clause is deleted; the must-not-fire cases are the main risk (a false
 // drop hides correct results from the agent).
@@ -6,6 +7,7 @@ import type { RawSearchResult } from '../../../../src/types.js';
 import type { EngineOutcome } from '../../../../src/search/core/engine-base.js';
 import {
   isOffQuerySet,
+  isOffQueryAfterRanking,
   guardOffQuery,
   queryTokens,
 } from '../../../../src/search/core/off-query.js';
@@ -411,8 +413,8 @@ describe('isOffQuerySet — a set matched on one query word is off-topic (#788)'
     expect(isOffQuerySet('rust tokio spawn_blocking vs spawn', set)).toBe(true);
   });
 
-  it('cannot judge a set when every variant consists of stopwords', () => {
-    expect(isOffQuerySet(['The Who', 'who is the'], JUNK)).toBe(false);
+  it('cannot judge a set when the query consists of stopwords', () => {
+    expect(isOffQuerySet('The Who', JUNK)).toBe(false);
   });
 
   it('ignores even a full query echo in snippets because engines can insert it', () => {
@@ -707,6 +709,24 @@ describe('queryTokens', () => {
   it('emits bigrams for unspaced scripts and a single char as itself', () => {
     expect(queryTokens('東京天')).toEqual(['東京', '京天']);
     expect(queryTokens('猫')).toEqual(['猫']);
+  });
+});
+
+describe('ranked dispatches', () => {
+  const pages = (query: string, title: string, count = 3) => Array.from({ length: count }, (_, i) => ({
+    ...r(title, '', `https://example.test/${i}`), [dispatchQuery]: query,
+  }));
+
+  it('keeps the whole set when one judgeable dispatch accepts', () => {
+    expect(isOffQueryAfterRanking('rust', [...pages('rust', 'Bread'), ...pages('puma', 'Puma')])).toBe(false);
+  });
+
+  it('two matching pages cannot rescue a refused dispatch', () => {
+    expect(isOffQueryAfterRanking('rust', [...pages('puma', 'Puma', 2), ...pages('rust', 'Bread')])).toBe(true);
+  });
+
+  it('cannot judge three pages split across small dispatches', () => {
+    expect(isOffQueryAfterRanking('rust', [...pages('puma', 'Bread', 2), ...pages('rust', 'Bread', 1)])).toBe(false);
   });
 });
 

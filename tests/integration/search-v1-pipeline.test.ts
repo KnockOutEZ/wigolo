@@ -61,12 +61,15 @@ const BING_HTML = `<html><body>
   </li>
 </body></html>`;
 
-function installBingRows(rows: { title: string; snippet: string }[]): void {
+function bingRoute(rows: { title: string; snippet: string }[], query?: string, group = 0): RouteSpec {
   const html = rows.map(({ title, snippet }, i) =>
-    `<li class="b_algo"><h2><a href="https://wildlife.example/${i}">${title}</a></h2>
+    `<li class="b_algo"><h2><a href="https://wildlife.example/${group}/${i}">${title}</a></h2>
      <div class="b_caption"><p>${snippet}</p></div></li>`,
   );
-  installFetchRoutes([{ match: (url) => url.includes('bing.com/search'), text: `<html><body>${html.join('')}</body></html>` }]);
+  return {
+    match: url => url.includes('bing.com/search') && (!query || new URL(url).searchParams.get('q') === query),
+    text: `<html><body>${html.join('')}</body></html>`,
+  };
 }
 
 const DDG_HTML = `<html><body>
@@ -159,11 +162,11 @@ describe('search v1 pipeline — factory + provider integration', () => {
 
   it.each(['core', 'hybrid'])('%s keeps exact matches when only the snippets name the species', async (mode) => {
     const titles = ['Cougar habitat', 'Puma concolor', 'Florida panther'];
-    installBingRows([
+    installFetchRoutes([bingRoute([
       { title: 'Mountain wildlife', snippet: 'Wildlife guide' },
       { title: 'Lion conservation', snippet: 'Wildlife guide' },
       ...titles.map(title => ({ title, snippet: 'Learn about the mountain lion.' })),
-    ]);
+    ])]);
     const core = new CoreSearchProvider();
     const provider = mode === 'core' ? core : new HybridSearchProvider(core, {
       name: 'searxng',
@@ -177,14 +180,46 @@ describe('search v1 pipeline — factory + provider integration', () => {
     expect(result).toMatchObject({ ok: true, data: { status: 'ok', results: titles.map(title => ({ title })) } });
   });
 
-  it('keeps an engine set when different pages answer different caller variants', async () => {
-    const query = ['cougar', 'puma', 'mountain lion'];
-    const titles = query.map(term => `${term} habitat`);
-    installBingRows(titles.map(title => ({ title, snippet: 'Wildlife guide' })));
-    const result = await new CoreSearchProvider().search({
-      query, max_results: 3, search_engines: ['bing'], force_refresh: true,
-    }, mockCtx());
-    expect(result).toMatchObject({ ok: true, data: { status: 'ok', results: titles.map(title => ({ title })) } });
+  describe.each(['core', 'hybrid'])('%s dispatch isolation', mode => {
+    function search(query: string | string[]) {
+      const core = new CoreSearchProvider();
+      const provider = mode === 'core' ? core : new HybridSearchProvider(core, {
+        name: 'searxng',
+        search: async () => ({
+          ok: true, data: { query: 'empty', results: [], engines_used: [], total_time_ms: 1 },
+        }),
+      });
+      return provider.search({ query, include_engine_outcomes: true, max_results: 3, search_engines: ['bing'], force_refresh: true }, mockCtx());
+    }
+
+    it('refuses fishing pages because only the rewrite mentions hook', async () => {
+      const titles = ['Fishing hook sizes', 'Bait hook guide', 'Fly fishing hook'];
+      installFetchRoutes([bingRoute(titles.map(title => ({ title, snippet: 'Fishing' })), 'useState')]);
+      expect(await search('useState')).toMatchObject({
+        ok: true, data: {
+          status: 'failed', reason: 'off_query', results: [],
+          engine_outcomes: expect.arrayContaining([expect.objectContaining({ error: expect.stringContaining('off_query') })]),
+        },
+      });
+    });
+
+    it('keeps albums from The Who because only the first dispatch requires discography', async () => {
+      const titles = ['Tommy', 'Quadrophenia', "Who's Next"];
+      installFetchRoutes([bingRoute(titles.map(title => ({ title, snippet: 'Album' })))]);
+      expect(await search(['The Who discography', 'The Who'])).toMatchObject({
+        ok: true, data: { results: titles.map(title => ({ title })) },
+      });
+    });
+
+    it('keeps three pages when no individual dispatch has three ranked survivors', async () => {
+      const query = ['cougar', 'puma', 'mountain lion'];
+      installFetchRoutes(query.map((term, i) => bingRoute(['habitat', 'diet', 'range'].map(topic => ({
+        title: `${term} ${topic}`, snippet: 'Wildlife guide',
+      })), term, i)));
+      expect(await search(query)).toMatchObject({
+        ok: true, data: { status: 'ok', results: query.map(term => ({ title: `${term} habitat` })) },
+      });
+    });
   });
 
   it('runs a general-vertical query and returns populated results via factory', async () => {

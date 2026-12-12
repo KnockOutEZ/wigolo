@@ -1,3 +1,4 @@
+import { dispatchQuery } from '../search/dispatch.js';
 import { createHash } from 'node:crypto';
 import { getDatabase } from './db.js';
 import { getConfig } from '../config.js';
@@ -427,6 +428,17 @@ export function buildSearchCacheKey(
   return `${query} ${JSON.stringify(fingerprint)}`;
 }
 
+function readSearchResults(json: string): SearchResultItem[] {
+  const pages: (SearchResultItem & { _dispatch?: string })[] = JSON.parse(json);
+  for (const page of pages) {
+    if (page._dispatch) {
+      page[dispatchQuery] = page._dispatch;
+      delete page._dispatch;
+    }
+  }
+  return pages;
+}
+
 export function cacheSearchResults(
   query: string,
   results: SearchResultItem[],
@@ -447,7 +459,7 @@ export function cacheSearchResults(
   stmt.run({
     query,
     queryHash,
-    results: JSON.stringify(results),
+    results: JSON.stringify(results.map(page => ({ ...page, _dispatch: page[dispatchQuery] }))),
     enginesUsed: JSON.stringify(enginesUsed),
     searchedAt: toIsoSeconds(now),
     expiresAt: toIsoSeconds(expiresAt),
@@ -477,7 +489,7 @@ export function getCachedSearchResults(
       if (now - expiresMs > staleMaxMs) return null;
       return {
         query: row.query,
-        results: JSON.parse(row.results) as SearchResultItem[],
+        results: readSearchResults(row.results),
         engines_used: JSON.parse(row.engines_used) as string[],
         searched_at: row.searched_at,
         stale: true,
@@ -487,7 +499,7 @@ export function getCachedSearchResults(
 
   return {
     query: row.query,
-    results: JSON.parse(row.results) as SearchResultItem[],
+    results: readSearchResults(row.results),
     engines_used: JSON.parse(row.engines_used) as string[],
     searched_at: row.searched_at,
   };

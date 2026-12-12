@@ -8,7 +8,7 @@ import { coerceFlags } from '../../../../src/cli/flag-bridge.js';
 // These page-read fixtures use query labels as cache keys and return the same five pages.
 vi.mock('../../../../src/search/core/off-query.js', async (importOriginal) => ({
   ...await importOriginal<typeof import('../../../../src/search/core/off-query.js')>(),
-  isOffQuerySet: () => false,
+  isOffQueryAfterRanking: () => false,
 }));
 
 const runV1Search = vi.fn();
