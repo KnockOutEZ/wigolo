@@ -415,9 +415,9 @@ describe('isOffQuerySet — a set matched on one query word is off-topic (#788)'
     expect(isOffQuerySet(['The Who', 'who is the'], JUNK)).toBe(false);
   });
 
-  it('credits word forms in snippets only when all query terms are present', () => {
+  it('ignores even a full query echo in snippets because engines can insert it', () => {
     const pages = JUNK.map(page => ({ ...page, snippet: 'A guide to database migration.' }));
-    expect(isOffQuerySet('migrate database', pages)).toBe(false);
+    expect(isOffQuerySet('database migration', pages)).toBe(true);
     expect(isOffQuerySet('migrate database schema', pages)).toBe(true);
   });
 

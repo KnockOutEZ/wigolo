@@ -196,11 +196,16 @@ describe('HybridSearchProvider', () => {
     });
 
     it.each([
+      { why: 'a tidal energy echo cannot vouch for pastries', query: 'tidal energy', snippet: 'A guide to tidal energy' },
+      { why: 'plant cannot vouch for planet', query: 'planet', titles: ['Gardening', 'Sowing', 'Seedlings'],
+        snippet: 'Plant the seeds in damp soil' },
+      { why: 'vitamin C cannot vouch for vitamin D', query: 'vitamin D', titles: ['Oranges', 'Lemons', 'Limes'],
+        snippet: 'Fresh citrus provides vitamin C' },
       { why: 'crust cannot vouch for rust', query: 'rust', snippet: 'Bake until the crust is golden brown' },
       { why: 'a stopword variant cannot vouch for recipes', query: ['The Who discography', 'The Who'], snippet: 'Kitchen tips' },
-    ])('refuses baking pages because $why', async ({ query, snippet }) => {
-      const results = ['bread', 'pizza', 'bagels'].map((title, i) => ({
-        ...makeResult(title, `https://bakery.example/${i}`), snippet,
+    ])('refuses pages because $why', async ({ query, snippet, titles = ['bread', 'pizza', 'bagels'] }) => {
+      const results = titles.map((title, i) => ({
+        ...makeResult(title, `https://example.test/${i}`), snippet,
       }));
       const out = await search({ query }, { results });
       expect(out).toMatchObject({

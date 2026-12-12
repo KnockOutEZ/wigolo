@@ -663,7 +663,7 @@ export class CoreSearchProvider implements SearchProvider {
       });
     }
 
-    if (isOffQuerySet(dispatchQueries, items)) {
+    if (!input.exact_match && isOffQuerySet(dispatchQueries, items)) {
       items = [];
       poolReasons.add(OFF_QUERY_REASON);
       allDegraded = true;

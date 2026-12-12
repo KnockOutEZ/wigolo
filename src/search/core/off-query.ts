@@ -4,8 +4,7 @@
 //
 // A set is on-topic when at least two of its top three results carry, in their
 // title or URL, half of the query's terms (rounded down, at least one, at most
-// two), or the whole subject when the query has no number. A snippet that
-// carries every query term also counts.
+// two), or the whole name the question is about when the query has no number.
 // A set matched on a single word of a query with four or more terms, such as
 // dictionary pages for "error" against a Postgres error message, is off-topic.
 // Matching allows for typos, numeronyms, spelling variants and word forms
@@ -231,7 +230,7 @@ function stems(w: string): string[] {
   );
 }
 
-function tokenPresent(tok: string, text: string, words: Set<string>, allowSubstring = true): boolean {
+function tokenPresent(tok: string, text: string, words: Set<string>): boolean {
   if (UNSPACED_TEST_RE.test(tok)) return text.includes(tok);
   if (words.has(tok)) return true;
   // k8s = kubernetes, i18n = internationalization; low counts (e2e, b2b, k3s)
@@ -244,7 +243,7 @@ function tokenPresent(tok: string, text: string, words: Set<string>, allowSubstr
   }
   // Short Latin tokens (new, os, api) only as whole words: "new" is not "news".
   if (/^\p{Script=Latin}{1,3}$/u.test(tok)) return false;
-  if (allowSubstring && text.includes(tok)) return true;
+  if (text.includes(tok)) return true;
   // Engines silently correct typos (pyhton, javascirpt). Numbers are never
   // typos of each other, and the first letter is rarely the slip.
   const len = Array.from(tok).length;
@@ -294,15 +293,7 @@ function pageMatcher(query: string, readable: (token: string) => boolean): ((pag
   // Java but not Java 17 or 21.
   const subjectWords = /\p{N}/u.test(query) ? new Set<string>() : subjectTokens(query);
   const subject = terms.filter((g) => g.some((t) => subjectWords.has(t)));
-  const snippetTerms = [...allTerms, ...short].flat();
   return (r) => {
-    // Partial query echoes in snippets are common even on unrelated pages.
-    if (r.snippet) {
-      const snippet = normalise(r.snippet);
-      const words = new Set(snippet.split(SPLIT_RE));
-      for (const symbol of snippet.match(SYMBOL_RE) ?? []) words.add(symbol);
-      if (snippetTerms.every((tok) => tokenPresent(tok, snippet, words, false))) return true;
-    }
     // Hyphenated compounds in titles also match their joined form; URLs are
     // left alone (en-US is not a word).
     const title = normalise(r.title ?? '');

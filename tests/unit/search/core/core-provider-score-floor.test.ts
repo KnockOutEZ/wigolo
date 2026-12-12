@@ -50,32 +50,36 @@ describe('core-provider relevance-score floor (final-ordering seam)', () => {
     getConfig.mockReturnValue(cfg());
   });
 
-  it('agrees with the engine guard when ranking leaves the same three pages', async () => {
-    const pages = ['Croissants', 'Danish pastries', 'Puff pastry'].map((title, i) =>
-      res(`https://bakery.example/${i}`, 1 - i / 10, title),
+  it.each([
+    { titles: ['Croissants', 'Danish pastries', 'Puff pastry'], accepted: false },
+    { titles: ['Tidal power', 'Energy generation', 'Puff pastry'], accepted: true },
+  ])('agrees with the engine guard for identical ranked pages despite a query echo ($accepted)', async ({ titles, accepted }) => {
+    const query = 'tidal energy';
+    const results = titles.map((title, i) => ({
+      ...res(`https://example.test/${i}`, 1 - i / 10, title), snippet: 'A guide to tidal energy',
+    }));
+    const [engine] = guardOffQuery(query, [{ engine: 'e1', ok: true, results, latencyMs: 1 }]);
+    expect(engine.ok).toBe(accepted);
+    runV1Search.mockResolvedValue(dispatchOf(results));
+    const out = await new CoreSearchProvider().search(
+      { query, max_results: 3, force_refresh: true }, { router: undefined } as never,
     );
-    for (const snippet of ['A guide to tidal energy', 'A guide to baking']) {
-      const results = pages.map(page => ({ ...page, snippet }));
-      const query = 'tidal energy';
-      const [engine] = guardOffQuery(query, [{ engine: 'e1', ok: true, results, latencyMs: 1 }]);
-      runV1Search.mockResolvedValue(dispatchOf(results));
-      const out = await new CoreSearchProvider().search(
-        { query, max_results: 3, force_refresh: true }, { router: undefined } as never,
-      );
-      expect(engine.ok).toBe(snippet.includes(query));
-      expect(out).toMatchObject({
-        ok: true, data: engine.ok ? { status: 'ok', results: pages.map(({ title }) => ({ title })) }
-          : { status: 'failed', reason: 'off_query', results: [] },
-      });
-    }
+    expect(out).toMatchObject({
+      ok: true, data: engine.ok ? { status: 'ok', results: titles.map(title => ({ title })) }
+        : { status: 'failed', reason: 'off_query', results: [] },
+    });
   });
 
   it.each([
+    { why: 'plant cannot vouch for planet', query: 'planet', titles: ['Gardening', 'Sowing', 'Seedlings'],
+      snippet: 'Plant the seeds in damp soil' },
+    { why: 'vitamin C cannot vouch for vitamin D', query: 'vitamin D', titles: ['Oranges', 'Lemons', 'Limes'],
+      snippet: 'Fresh citrus provides vitamin C' },
     { why: 'crust cannot vouch for rust', query: 'rust', snippet: 'Bake until the crust is golden brown' },
     { why: 'a stopword variant cannot vouch for recipes', query: ['The Who discography', 'The Who'], snippet: 'Kitchen tips' },
-  ])('refuses baking pages because $why', async ({ query, snippet }) => {
-    const results = ['bread', 'pizza', 'bagels'].map((title, i) => ({
-      ...res(`https://bakery.example/${i}`, 1 - i / 10, title), snippet,
+  ])('refuses pages because $why', async ({ query, snippet, titles = ['bread', 'pizza', 'bagels'] }) => {
+    const results = titles.map((title, i) => ({
+      ...res(`https://example.test/${i}`, 1 - i / 10, title), snippet,
     }));
     runV1Search.mockResolvedValueOnce(dispatchOf(results)).mockResolvedValue(dispatchOf([]));
     const out = await new CoreSearchProvider().search(
