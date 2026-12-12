@@ -51,15 +51,21 @@ export function mergeScript(target: object, contributor: object): void {
   else if (bingOnly.has(target) && !bingOnly.get(contributor)) bingOnly.set(target, false);
 }
 
-// Ranking can replace rows while retaining their URLs.
-export function scriptByUrl(rows: { url: string }[]) {
-  const sources = new Map(rows.map(row => [row.url, row]));
-  return <T extends { url: string }>(item: T): T => copyScript(item, sources.get(item.url) ?? item);
-}
-
 export function filterBingResults(query: string, results: RawSearchResult[]): RawSearchResult[] {
   if (!latinOnly(query)) return results;
   return results.filter((r) => r.engine !== 'bing' || mixedEngines.has(r) || !otherScript(r));
+}
+
+// Cached items have no engine names or dispatch IDs. Only infer an exclusive
+// match when the entire batch and every caller query support it.
+export function markCachedResults(query: string | string[], data: SearchOutput): void {
+  if (data.engines_used.length !== 1 || data.engines_used[0] !== 'bing') return;
+  const latin = Array.isArray(query) ? query.every(latinOnly) : latinOnly(query);
+  for (const row of data.results) {
+    if (row.cached && (row.evidence_score?.components.engine_consensus ?? 1) <= 1) {
+      bingOnly.set(row, latin);
+    }
+  }
 }
 
 export function finalResults(query: string | string[], results: SearchResultItem[]): SearchResultItem[] {

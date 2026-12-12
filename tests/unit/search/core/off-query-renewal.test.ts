@@ -127,7 +127,7 @@ describe('a Bing session that served an off-topic set is renewed', () => {
       });
   }
 
-  for (const path of ['core', 'hybrid']) {
+  for (const path of ['core', 'legacy', 'hybrid', 'hybrid fallback']) {
     const variants = ['example:443/page', 'example/page#setup', 'example/page?ref_src=bing', 'example/page/amp'];
     it.each(variants.flatMap(url => [
       [url, 'port 3000', '端口 3000'], [url, '端口 3000', 'port 3000'],
@@ -139,7 +139,9 @@ describe('a Bing session that served an off-topic set is renewed', () => {
             ? page.replace('example/page', variant) : page;
         });
         const core = new CoreSearchProvider();
-        const provider = path === 'core' ? core : new HybridSearchProvider(core, new LegacySearxngProvider());
+        const legacy = new LegacySearxngProvider();
+        if (path === 'hybrid fallback') rosters.general = [];
+        const provider = path === 'core' ? core : path === 'legacy' ? legacy : new HybridSearchProvider(core, legacy);
         const out = await provider.search(
           { query: [a, b], max_results: 1, language: 'zh', search_depth: 'fast', force_refresh: true },
           { engines: [new BingEngine()], router: {} as never },
@@ -165,12 +167,16 @@ describe('a Bing session that served an off-topic set is renewed', () => {
     expect(out.ok && out.data.results.map((r) => r.title)).toEqual([shared]);
   });
 
-  async function datedSearch() {
+  function datedBing() {
     const titles = [...guides, 'Chocolate birthday cake recipe'];
-    bing(() => {
+    return bing(() => {
       let i = 0;
       return bingPage(titles).replace(/<p>/g, () => '<p>' + (i++ < 2 ? 'Dec 1, 2026' : 'Jan 1, 2019') + ' · ');
     });
+  }
+
+  async function datedSearch() {
+    datedBing();
     const out = await new CoreSearchProvider().search(
       { query: 'sqlalchemy session', from_date: '2026-11-12', search_engines: ['bing'],
         search_depth: 'fast', include_content: false, force_refresh: true },
@@ -194,26 +200,46 @@ describe('a Bing session that served an off-topic set is renewed', () => {
     }
   });
 
-  it.each(['port 3000 | 端口 3000', '["port 3000","端口 3000"]'])('isolates "%s" because a list filters each query separately', async (query) => {
-    const guide = '3000 端口冲突的排查方法';
-    const base = 'port 3000 configuration';
-    bing((url) => bingPage(new URL(url).searchParams.get('q') === '端口 3000' ? [] : [base, guide]));
-    const provider = new CoreSearchProvider();
+  it('avoids a warm hybrid fallback because the date window still contains both hidden guides', async () => {
+    const legacy = new LegacySearxngProvider();
+    const fallback = vi.spyOn(legacy, 'search');
+    const provider = new HybridSearchProvider(new CoreSearchProvider(), legacy);
+    const input = { query: 'sqlalchemy session', from_date: '2026-11-12', search_engines: ['bing'],
+      search_depth: 'fast' as const, include_content: false };
     const ctx = { engines: [new BingEngine()], router: {} as never };
-    const options = { search_depth: 'fast' as const, include_content: false };
-
+    const fake = datedBing();
     initDatabase(':memory:');
     try {
-      const seed = await provider.search({ ...options, query: ['port 3000', '端口 3000'] }, ctx);
-      expect(seed.ok && seed.data.results.map((r) => r.title)).toEqual([base]);
-      const cached = getDatabase().prepare('SELECT results FROM search_cache').get() as { results: string };
-      expect(JSON.parse(cached.results)).toEqual(seed.ok && seed.data.results);
-      expect(cached.results).not.toContain('_bingLatinQuery');
-      const literal = await provider.search({ ...options, query }, ctx);
-      expect(literal.ok && literal.data.results.map((r) => r.title)).toContain(guide);
-      expect(literal.ok && literal.data.results.some((r) => r.cached)).toBe(false);
-      const repeated = await provider.search({ ...options, query: ['port 3000', '端口 3000'] }, ctx);
-      expect(repeated.ok && repeated.data.results.map((r) => [r.title, r.cached])).toEqual([[base, true]]);
+      const cold = await provider.search(input, ctx);
+      const calls = fake.calls.length;
+      const warm = await provider.search(input, ctx);
+      for (const out of [cold, warm]) {
+        expect(out.ok && out.data).toMatchObject({ results: [], fallback_signal: null, status: 'ok' });
+      }
+      expect(fallback).not.toHaveBeenCalled();
+      expect(fake.calls).toHaveLength(calls);
+      const row = getDatabase().prepare('SELECT results FROM search_cache').get() as { results: string };
+      expect(JSON.parse(row.results).map((r: { title: string }) => r.title)).toEqual(guides);
+    } finally {
+      closeDatabase();
+    }
+  });
+
+  it.each(['legacy', 'core'])('%s hides cached Bing rows because a cache hit still builds a response', async path => {
+    const provider = path === 'legacy' ? new LegacySearxngProvider() : new CoreSearchProvider();
+    const fake = bing(() => bingPage(['port 3000 configuration', shared]));
+    const input = { query: ['port 3000'], language: 'zh', search_depth: 'fast' as const, include_content: false };
+    const ctx = { engines: [new BingEngine()], router: {} as never };
+    initDatabase(':memory:');
+    try {
+      const cold = await provider.search(input, ctx);
+      const calls = fake.calls.length;
+      const warm = await provider.search(input, ctx);
+      expect(cold.ok && cold.data.results.map(r => r.title)).toEqual(['port 3000 configuration']);
+      expect(warm.ok && warm.data.results).toMatchObject([{ title: 'port 3000 configuration', cached: true }]);
+      expect(fake.calls).toHaveLength(calls);
+      const row = getDatabase().prepare('SELECT results FROM search_cache').get() as { results: string };
+      expect(JSON.parse(row.results)).toHaveLength(2);
     } finally {
       closeDatabase();
     }
@@ -362,7 +388,7 @@ describe('a Bing session that served an off-topic set is renewed', () => {
       const out = await provider.search({ ...options, query: '3000' }, ctx);
       if (path === 'hybrid') expect(out.ok && out.data.fallback_signal).toBeTruthy();
       expect(out.ok && out.data.results.map((r) => r.title).sort()).toEqual([base, guide].sort());
-      expect(out.ok && out.data.results.find(r => r.title === guide)?.cached).not.toBe(true);
+      expect(out.ok && out.data.results.find(r => r.title === guide)?.cached).toBe(true);
       const repeated = await provider.search({ ...options, query: '3000' }, ctx);
       const cachedGuide = repeated.ok && repeated.data.results.find((r) => r.title === guide);
       expect(cachedGuide).toMatchObject({ cached: true });

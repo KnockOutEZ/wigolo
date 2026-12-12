@@ -1,4 +1,4 @@
-import { finalResults, finishSearch, latinOnly, markDispatch, scriptByUrl } from '../bing-script.js';
+import { finishSearch, latinOnly, markCachedResults, markDispatch } from '../bing-script.js';
 import type {
   SearchInput,
   SearchOutput,
@@ -10,7 +10,7 @@ import type {
 } from '../../types.js';
 import type { SmartRouter } from '../../fetch/router.js';
 import type { SearchContext } from '../../providers/search-provider.js';
-import { deduplicateResults } from '../dedup.js';
+import { deduplicateResults, scriptByUrl } from '../dedup.js';
 import { decomposeQuery } from '../query.js';
 import { validateLinks } from '../validator.js';
 import { rerankResults } from '../rerank.js';
@@ -106,10 +106,7 @@ function legacyEngineCounts(attempted: number, errors: string[]): EngineCounts {
 // and age out with their TTL. JSON keeps a query list apart from a string
 // that contains " | ", and a string apart from a list.
 export function legacyCacheKey(query: string | string[], input: SearchInput, mode: Mode): string {
-  // Generated suffixes do not count toward the caller's script.
-  const originalQuery = typeof input.query === 'string' ? input.query : undefined;
-  const key = Array.isArray(query) ? { query, originalQuery } : query;
-  return buildSearchCacheKey(JSON.stringify(key), {
+  return buildSearchCacheKey(JSON.stringify(query), {
     category: input.category,
     include_domains: input.include_domains,
     exclude_domains: input.exclude_domains,
@@ -134,6 +131,7 @@ export async function runSearxngSearch(
   ctx: SearchContext,
 ): Promise<StageResult<SearchOutput>> {
   const result = await runLegacyBatch(input, ctx);
+  if (result.ok) markCachedResults(input.query, result.data);
   return ctx.deferResultFilter ? result : finishSearch(input.query, result);
 }
 
@@ -409,7 +407,7 @@ async function runLegacyBatch(input: SearchInput, ctx: SearchContext): Promise<S
     // and drop the failure from the status and warning.
     if (results.length > 0 && errors.length === 0) {
       try {
-        cacheSearchResults(cacheKey, finalResults(input.query, results), enginesUsed);
+        cacheSearchResults(cacheKey, results, enginesUsed);
       } catch (err) {
         log.warn('failed to cache multi-query search results', { error: String(err) });
       }
@@ -646,7 +644,7 @@ async function runLegacyBatch(input: SearchInput, ctx: SearchContext): Promise<S
 
   if (results.length > 0 && errors.length === 0) {
     try {
-      cacheSearchResults(legacyCacheKey(queryStr, input, mode), finalResults(input.query, results), [...enginesUsed]);
+      cacheSearchResults(legacyCacheKey(queryStr, input, mode), results, [...enginesUsed]);
     } catch (err) {
       log.warn('failed to cache search results', { error: String(err) });
     }

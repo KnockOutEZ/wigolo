@@ -15,8 +15,8 @@ import type {
   SearchResultItem,
   StageResult,
 } from '../../types.js';
-import { copyScript, finalResults, finishSearch, latinOnly, markDispatch, mergeScript, scriptByUrl } from '../bing-script.js';
-import { canonicalizeUrl } from './canonical-url.js';
+import { finishSearch, latinOnly, markCachedResults, markDispatch } from '../bing-script.js';
+import { scriptByUrl } from '../dedup.js';
 import { runV1Search, type OrchestratorOutput } from './orchestrator.js';
 import { SEARCH_ENGINE_DEADLINE_MS, type EngineOutcome } from './engine-base.js';
 import { applyContextRank } from './context-rank.js';
@@ -160,31 +160,25 @@ function normalizeArrayQueries(queries: string[]): string[] {
 
 function fuseRankedLists(lists: RawSearchResult[][]): RawSearchResult[] {
   const scores = new Map<string, number>();
-  const firstSeen = new Map<string, { base: RawSearchResult; source: RawSearchResult }>();
-  const contributors = new Map<string, RawSearchResult>();
+  const firstSeen = new Map<string, RawSearchResult>();
   for (const list of lists) {
     for (let rank = 0; rank < list.length; rank++) {
       const r = list[rank];
       const prev = scores.get(r.url) ?? 0;
       scores.set(r.url, prev + 1 / (RRF_K + rank + 1));
-      const key = canonicalizeUrl(r.url);
-      const first = contributors.get(key);
-      if (first) mergeScript(first, r);
-      else contributors.set(key, r);
-      if (!firstSeen.has(r.url)) firstSeen.set(r.url, { base: r, source: first ?? r });
+      if (!firstSeen.has(r.url)) firstSeen.set(r.url, r);
     }
   }
   const maxScore = Math.max(0, ...scores.values());
   return [...scores.entries()]
     .sort((a, b) => b[1] - a[1])
     .map(([url, score]) => {
-      const entry = firstSeen.get(url);
-      if (!entry) return undefined;
-      const { base, source } = entry;
-      return copyScript({
+      const base = firstSeen.get(url);
+      if (!base) return undefined;
+      return {
         ...base,
         relevance_score: maxScore > 0 ? score / maxScore : 0,
-      }, source);
+      };
     })
     .filter((r): r is RawSearchResult => r !== undefined);
 }
@@ -289,9 +283,7 @@ export class CoreSearchProvider implements SearchProvider {
     // Cache key includes filter params (sub-ticket 2.3) — without this,
     // include_domains / max_results / exclude_domains are silently ignored
     // on cache hits.
-    const cacheKey = buildSearchCacheKey(isArray ? JSON.stringify(queries) : queries[0], {
-      // A literal query can itself be JSON, but only lists filter each query separately.
-      mode: isArray ? 'core-list' : undefined,
+    const cacheKey = buildSearchCacheKey(queries.join(' | '), {
       category: input.category,
       include_domains: input.include_domains,
       exclude_domains: input.exclude_domains,
@@ -441,7 +433,7 @@ export class CoreSearchProvider implements SearchProvider {
         return dispatch.results.map(row => markDispatch(row, latin));
       });
       const fused = lists.length === 1 ? lists[0] : fuseRankedLists(lists);
-      const restoreScript = scriptByUrl(fused);
+      const restoreScript = scriptByUrl(lists.flat());
 
       const enginesUsedSet = new Set<string>();
       for (const d of dispatches) {
@@ -749,7 +741,7 @@ export class CoreSearchProvider implements SearchProvider {
 
       if (items.length > 0) {
         try {
-          cacheSearchResults(cacheKey, finalResults(input.query, items), enginesUsed);
+          cacheSearchResults(cacheKey, items, enginesUsed);
         } catch (err) {
           log.debug('search cache write failed', { error: String(err) });
         }
@@ -922,6 +914,7 @@ export class CoreSearchProvider implements SearchProvider {
     }
 
     const result = withSearchStatus({ ok: true, data });
+    if (servedFromCache && result.ok) markCachedResults(input.query, result.data);
     return ctx.deferResultFilter ? result : finishSearch(input.query, result);
   }
 }

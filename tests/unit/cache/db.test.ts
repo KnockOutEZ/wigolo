@@ -7,10 +7,17 @@ import { join } from 'node:path';
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import { initDatabase, closeDatabase } from '../../../src/cache/db.js';
 import { MIGRATIONS, _resetMigrationGuard } from '../../../src/cache/migrations/runner.js';
-import { getCachedSearchResults } from '../../../src/cache/store.js';
+import { CoreSearchProvider } from '../../../src/search/core/core-provider.js';
+import { LegacySearxngProvider } from '../../../src/search/legacy/searxng-provider.js';
+import { getConfig } from '../../../src/config.js';
+import { buildSearchCacheKey, cacheSearchResults, getCachedSearchResults } from '../../../src/cache/store.js';
 import Database from 'better-sqlite3';
 
 vi.mock('better-sqlite3', { spy: true });
+const search = vi.hoisted(() => vi.fn(async () => []));
+vi.mock('../../../src/search/core/verticals/general.js', () => ({
+  getGeneralEngines: () => [{ engine: { name: 'duckduckgo', search }, quality: 'medium' }],
+}));
 
 describe('database', () => {
   let db: Database.Database;
@@ -27,13 +34,22 @@ describe('database', () => {
         INSERT INTO search_cache (query, query_hash, results, engines_used)
         VALUES ('guide', ?, '[{"title":"Cached guide"}]', '["bing"]')
       `).run(createHash('sha256').update('guide').digest('hex'));
+      const search_engines = ['duckduckgo'];
+      const results = [{ title: 'TaskGroup 使用指南', url: 'https://docs.example/taskgroup', snippet: '', relevance_score: 1 }];
+      const query = 'asyncio taskgroup';
+      cacheSearchResults(buildSearchCacheKey(query, {
+        search_engines, search_depth: 'fast', reranker: getConfig().reranker,
+      }), results, search_engines);
+      cacheSearchResults(buildSearchCacheKey(JSON.stringify([query]), {
+        search_engines, mode: 'default',
+      }), results, search_engines);
     } finally {
       MIGRATIONS.push(...later);
       closeDatabase();
     }
   }
 
-  it.each(['read-only', 'locked'])('serves a %s cache because reading main’s results requires no upgrade', mode => {
+  it.each(['read-only', 'locked'])('serves a %s cache because reading main’s results requires no upgrade', async mode => {
     const dir = mkdtempSync(join(tmpdir(), 'wigolo-main-'));
     const path = join(dir, 'cache.db');
     let writer: Database.Database | undefined;
@@ -47,6 +63,15 @@ describe('database', () => {
       vi.mocked(Database).mockImplementationOnce(function () { return reader; });
       initDatabase(path);
       expect(getCachedSearchResults('guide')?.results).toEqual([{ title: 'Cached guide' }]);
+      search.mockClear();
+      const ctx = { engines: [{ name: 'duckduckgo', search }], router: {} as never };
+      for (const provider of [new LegacySearxngProvider(), new CoreSearchProvider()]) {
+        const out = await provider.search({
+          query: ['asyncio taskgroup'], search_engines: ['duckduckgo'], search_depth: 'fast', include_content: false,
+        }, ctx);
+        expect.soft(out.ok && out.data.results).toMatchObject([{ title: 'TaskGroup 使用指南', cached: true }]);
+      }
+      expect(search).not.toHaveBeenCalled();
     } finally {
       vi.restoreAllMocks();
       closeDatabase();

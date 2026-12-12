@@ -1,4 +1,5 @@
 import { copyScript, mergeScript } from './bing-script.js';
+import { canonicalizeUrl } from './core/canonical-url.js';
 import { normalizeUrl } from '../cache/store.js';
 import type { RawSearchResult } from '../types.js';
 import { normalizeResultUrl } from './url-unwrap.js';
@@ -19,6 +20,18 @@ export function canonicalResultUrl(input: string) {
   } catch {
     return { url, key: url };
   }
+}
+
+// Share contributors before the cap without changing ranking or stored URLs.
+export function scriptByUrl(rows: { url: string }[]) {
+  const sources = new Map<string, object>();
+  for (const row of rows) {
+    const url = canonicalizeUrl(row.url);
+    const first = sources.get(url);
+    if (first) mergeScript(first, row);
+    else sources.set(url, row);
+  }
+  return <T extends { url: string }>(item: T): T => copyScript(item, sources.get(canonicalizeUrl(item.url)) ?? item);
 }
 
 export function deduplicateResults(results: RawSearchResult[]): MergedSearchResult[] {

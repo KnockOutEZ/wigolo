@@ -355,7 +355,7 @@ export interface SearchCacheFilters {
   search_depth?: string | null;
   reranker?: string | null;
   search_engines?: string[] | null;
-  /** Execution mode. Legacy searches and core query lists set it; unset keys stay unchanged. */
+  /** Execution mode. Only the legacy backend sets it; unset keys stay unchanged. */
   mode?: string | null;
   /** Limits that shape stored page text. Set only by calls that read pages;
    *  unset keys stay unchanged. */

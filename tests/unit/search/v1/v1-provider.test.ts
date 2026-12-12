@@ -426,7 +426,7 @@ describe('CoreSearchProvider', () => {
       }
     });
 
-    it('preserves query boundaries on cache reads and writes because queries can contain pipes', async () => {
+    it('uses joined array query as the cache key', async () => {
       runV1SearchMock.mockClear();
       cacheSearchResultsMock.mockClear();
       getCachedSearchResultsMock.mockClear();
@@ -438,13 +438,12 @@ describe('CoreSearchProvider', () => {
       });
 
       const provider = new CoreSearchProvider();
-      const query = ['hnsw | tuning', 'ef_construction'];
-      await provider.search({ query, max_results: 5 }, ctx);
+      await provider.search({ query: ['hnsw tuning', 'ef_construction'], max_results: 5 }, ctx);
 
       const lookupKey = getCachedSearchResultsMock.mock.calls[0][0];
-      expect(lookupKey).toBe(JSON.stringify(query));
+      expect(lookupKey).toBe('hnsw tuning | ef_construction');
       const storedKey = cacheSearchResultsMock.mock.calls[0][0];
-      expect(storedKey).toBe(lookupKey);
+      expect(storedKey).toBe('hnsw tuning | ef_construction');
     });
 
     it('does not store cache when fused result list is empty', async () => {
