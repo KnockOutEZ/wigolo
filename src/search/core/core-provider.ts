@@ -576,6 +576,12 @@ export class CoreSearchProvider implements SearchProvider {
         processed = await applyContextRank(processed, queries[0], contextText);
       }
 
+      const beforeExclusion = processed.length;
+      if (input.agent_context?.recent_urls?.length) {
+        processed = dedupAgainstRecentUrls(processed, input.agent_context.recent_urls);
+      }
+      const excludedRecent = processed.length < beforeExclusion;
+
       // Cross-encoder rerank-fold: the LAST reorder, after
       // all cross-query merges + context-rank. Balanced/deep only; images skip
       // (snippet rerank on image results is noise); gated on the configured
@@ -642,20 +648,6 @@ export class CoreSearchProvider implements SearchProvider {
           .map(({ r, damped }) => ({ ...r, relevance_score: damped }));
       }
 
-      const ranked = processed;
-      if (input.agent_context?.recent_urls?.length) {
-        processed = dedupAgainstRecentUrls(processed, input.agent_context.recent_urls);
-      }
-
-      // Exclusions can hide matching titles or uncover them beneath shared results.
-      if (!input.exact_match && isOffQuerySet(queries, ranked) &&
-          (processed === ranked || isOffQuerySet(queries, processed))) {
-        processed = [];
-        poolReasons.add(OFF_QUERY_REASON);
-        ctx.onRankedRefusal?.();
-        allDegraded = true;
-      }
-
       // Relevance-score floor: the LAST trim before the slice, so
       // an upstream slice cannot bypass it and the near-zero/negative junk the
       // rerank-fold scored into the tier-0 band never consumes a top-N slot.
@@ -703,7 +695,15 @@ export class CoreSearchProvider implements SearchProvider {
       const unverified = browserOnly && (
         candidates.length < MIN_SET_SIZE || queries.every(q => isOffQuerySet(q, candidates))
       );
-      const selected = unverified ? [] : candidates.slice(0, maxResults);
+      let selected = unverified ? [] : candidates.slice(0, maxResults);
+      // Only actual exclusions can hide evidence from the original fusion order.
+      if (!input.exact_match && isOffQuerySet(queries, selected) &&
+          (!excludedRecent || isOffQuerySet(queries, fused))) {
+        selected = [];
+        poolReasons.add(OFF_QUERY_REASON);
+        ctx.onRankedRefusal?.();
+        allDegraded = true;
+      }
       const laneRejected = dispatches.some(d => d.outcomes?.some(o => o.engine === 'bing_browser' && o.offQuery));
       if (unverified || (candidates.length === 0 && laneRejected)) {
         poolReasons.add(OFF_QUERY_REASON);

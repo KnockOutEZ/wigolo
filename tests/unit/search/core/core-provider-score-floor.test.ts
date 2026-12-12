@@ -13,9 +13,10 @@ vi.mock('../../../../src/search/content-fetch.js', () => ({ fetchContentForResul
 // into `processed`, and the floor MUST run after it. A passthrough default
 // keeps the fast-tier tests (where the fold never runs) behaving exactly as
 // the real helper would on already-scored input.
-const foldRerankIntoOrdering = vi.fn(async (results: RawSearchResult[]) => results);
+type RerankModule = typeof import('../../../../src/search/core/rerank-fold.js');
+const foldRerankIntoOrdering = vi.fn<RerankModule['foldRerankIntoOrdering']>(async results => results);
 vi.mock('../../../../src/search/core/rerank-fold.js', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../../../../src/search/core/rerank-fold.js')>();
+  const actual = await importOriginal<RerankModule>();
   return { ...actual, foldRerankIntoOrdering };
 });
 
@@ -169,7 +170,34 @@ describe('core-provider relevance-score floor (final-ordering seam)', () => {
     });
   });
 
-  it('keeps aliases because the ranked titles name the mountain lion before recent URLs are removed', async () => {
+  it('keeps Puma range above the floor because excluded pages cannot set the score scale', async () => {
+    const { foldRerankIntoOrdering: fold } = await vi.importActual<RerankModule>(
+      '../../../../src/search/core/rerank-fold.js',
+    );
+    const pages = ['Puma habitat', 'Puma diet', 'Puma range', 'Puma tracks'].map((title, i) =>
+      res(`https://example.test/${i}`, [1, 0.25, 0.1875, 0.125][i], title),
+    );
+    getConfig.mockReturnValue(cfg({ reranker: 'onnx' }));
+    runV1Search.mockResolvedValue(dispatchOf(pages));
+    foldRerankIntoOrdering.mockImplementationOnce((results, options) => fold(results, {
+      ...options,
+      rerank: async (_, candidates) => new Map(candidates.map(({ id, text }) => {
+        const index = pages.findIndex(page => text.includes(page.title));
+        return [id, [10, 0, -1, -2][index]];
+      })),
+    }));
+    const out = await new CoreSearchProvider().search({
+      query: 'puma', search_depth: 'balanced', max_results: 3, force_refresh: true,
+      agent_context: { recent_urls: [pages[0].url] },
+    }, { router: undefined } as never);
+    expect(out).toMatchObject({ ok: true, data: { results: [
+      { title: 'Puma diet', relevance_score: 0.5 },
+      { title: 'Puma range', relevance_score: 0.25 },
+    ] } });
+    expect(foldRerankIntoOrdering.mock.calls[0][0]).toEqual(pages.slice(1));
+  });
+
+  it('keeps aliases because the fused titles name the mountain lion before recent URLs are removed', async () => {
     const titles = ['Mountain lion habitat', 'Mountain lion diet', 'Puma concolor', 'Florida panther', 'Cougar'];
     const pages = titles.map((title, i) => res(`https://example.test/${i}`, 1 - i / 10, title));
     runV1Search.mockResolvedValue(dispatchOf(pages));
@@ -180,13 +208,23 @@ describe('core-provider relevance-score floor (final-ordering seam)', () => {
     expect(out).toMatchObject({ ok: true, data: { status: 'ok', results: titles.slice(2).map(title => ({ title })) } });
   });
 
-  it('refuses before trimming because a one-page limit would hide the unrelated top three', async () => {
+  it('refuses after an exclusion because both fusion and the remaining pages miss the query', async () => {
+    const pages = ['Bread', 'Pizza', 'Bagels', 'Brioche'].map((title, i) =>
+      res(`https://example.test/${i}`, 1, title));
+    runV1Search.mockResolvedValue(dispatchOf(pages));
+    const out = await new CoreSearchProvider().search({
+      query: 'puma', max_results: 3, force_refresh: true, agent_context: { recent_urls: [pages[0].url] },
+    }, { router: undefined } as never);
+    expect(out).toMatchObject({ ok: true, data: { status: 'failed', reason: 'off_query', results: [] } });
+  });
+
+  it('keeps a one-page answer because the returned list is too short to judge', async () => {
     runV1Search.mockResolvedValue(dispatchOf(['Bread', 'Pizza', 'Bagels'].map((title, i) =>
       res(`https://example.test/${i}`, 1, title))));
     const out = await new CoreSearchProvider().search(
       { query: 'puma', max_results: 1, force_refresh: true }, { router: undefined } as never,
     );
-    expect(out).toMatchObject({ ok: true, data: { status: 'failed', reason: 'off_query', results: [] } });
+    expect(out).toMatchObject({ ok: true, data: { results: [{ title: 'Bread' }] } });
   });
 
   it.each([
@@ -328,26 +366,29 @@ describe('off-topic check on the returned order (#908)', () => {
   const css = mdn('animation-composition CSS property', 'CSS/Reference/Properties/animation-composition', 0.91);
   const engineOrder = [event, locale, monitoring, timing, css];
 
-  function searchWithRanking(ranked: RawSearchResult[], dispatched = engineOrder, maxResults = 3) {
+  function searchWithRanking(ranked: RawSearchResult[], dispatched = engineOrder, maxResults = 3, recent?: string) {
     getConfig.mockReturnValue(cfg({ reranker: 'onnx' }));
     runV1Search.mockResolvedValue({
       ...dispatchOf(dispatched), enginesUsed: ['mdn'],
       outcomes: [{ engine: 'mdn', ok: true, results: dispatched, latencyMs: 1 }],
     });
     foldRerankIntoOrdering.mockResolvedValue(ranked);
-    return new CoreSearchProvider().search(
-      { query, max_results: maxResults, force_refresh: true }, { router: undefined } as never,
-    );
+    return new CoreSearchProvider().search({
+      query, max_results: maxResults, force_refresh: true,
+      agent_context: recent ? { recent_urls: [recent] } : undefined,
+    }, { router: undefined } as never);
   }
 
-  it('refuses the Vue search when ranking leaves only one matching MDN page in the top three', async () => {
-    const ranked = [locale, monitoring, timing, event, css];
-    expect(isOffQuerySet(query, engineOrder)).toBe(false);
-    expect(isOffQuerySet(query, ranked.slice(0, 3))).toBe(true);
-    expect(await searchWithRanking(ranked)).toMatchObject({
-      ok: true, data: { results: [], status: 'failed', reason: 'off_query' },
-    });
-  });
+  it.each([undefined, 'https://unseen.example/'])(
+    'refuses Vue because ranking leaves one matching page and no page was excluded (%s)', async recent => {
+      const ranked = [locale, monitoring, timing, event, css];
+      expect(isOffQuerySet(query, engineOrder)).toBe(false);
+      expect(isOffQuerySet(query, ranked.slice(0, 3))).toBe(true);
+      expect(await searchWithRanking(ranked, engineOrder, 3, recent)).toMatchObject({
+        ok: true, data: { results: [], status: 'failed', reason: 'off_query' },
+      });
+    },
+  );
 
   it('returns all five MDN results from Ubuntu run 47307384964 in trace order', async () => {
     // Under #788 the CSS animation-composition and CompositionEvent locale pages
