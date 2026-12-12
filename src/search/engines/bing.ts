@@ -59,13 +59,6 @@ export function decodeBingTrackerUrl(href: string): string {
 const DATE_SNIPPET_PATTERN = /^(\w{3}\s+\d{1,2},\s+\d{4}|\d{4}-\d{2}-\d{2})\s*[·—–-]/;
 const RELATIVE_DATE_PATTERN = /^(\d+)\s+(day|hour|minute|week|month)s?\s+ago/i;
 
-function parseDateFromEl(el: { textContent?: string | null } | null): string | undefined {
-  if (!el?.textContent) return undefined;
-  const text = el.textContent.trim();
-  const d = new Date(text);
-  return isNaN(d.getTime()) ? undefined : d.toISOString();
-}
-
 function parseDateFromSnippet(snippet: string): string | undefined {
   const trimmed = snippet.trim();
 
@@ -98,6 +91,26 @@ export function bingSearchUrl(query: string, country?: string): string {
   const cc = country?.toLowerCase();
   if (cc && cc !== 'us') params.set('cc', cc);
   return `https://www.bing.com/search?${params}`;
+}
+
+export interface BingItem {
+  title: string;
+  url: string;
+  snippet: string;
+  date?: string;
+}
+
+export function bingResult(item: BingItem, index: number, count: number, engine: string): RawSearchResult {
+  const date = item.date ? new Date(item.date.trim()) : undefined;
+  const published_date = date && !isNaN(date.getTime()) ? date.toISOString() : parseDateFromSnippet(item.snippet);
+  return {
+    title: item.title,
+    url: decodeBingTrackerUrl(item.url),
+    snippet: item.snippet,
+    relevance_score: 1 - index / count,
+    engine,
+    ...(published_date ? { published_date } : {}),
+  };
 }
 
 export class BingEngine implements SearchEngine {
@@ -141,23 +154,12 @@ export class BingEngine implements SearchEngine {
       const link = item.querySelector('h2 a');
       const snippetEl = item.querySelector('.b_lineclamp2, .b_lineclamp3, .b_caption p');
 
-      const rawHref = link?.getAttribute('href');
-      const href = rawHref ? decodeBingTrackerUrl(rawHref) : undefined;
+      const url = link?.getAttribute('href');
       const title = link?.textContent?.trim();
-
-      if (href && title) {
-        // Bing sometimes shows dates in a <span class="news_dt"> or generic date text
-        const dateEl = item.querySelector('.news_dt, span[aria-label]');
-        const published_date = parseDateFromEl(dateEl) ?? parseDateFromSnippet(snippetEl?.textContent ?? '');
-
-        results.push({
-          title,
-          url: href,
-          snippet: snippetEl?.textContent?.trim() ?? '',
-          relevance_score: 1 - i / Math.max(items.length, 1),
-          engine: 'bing',
-          ...(published_date ? { published_date } : {}),
-        });
+      if (url && title) {
+        const snippet = snippetEl?.textContent?.trim() ?? '';
+        const date = item.querySelector('.news_dt, span[aria-label]')?.textContent ?? undefined;
+        results.push(bingResult({ title, url, snippet, date }, i, items.length, this.name));
       }
     }
 

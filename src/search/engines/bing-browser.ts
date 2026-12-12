@@ -11,7 +11,7 @@ import {
 } from '../../fetch/installed-chrome.js';
 import { defaultConnectTransport, proxyArgFor, type CdpTransport } from '../../fetch/cdp-direct.js';
 import { EngineChallengeError, wrapWithRetryAndBreaker } from '../core/engine-base.js';
-import { BingEngine, bingSearchUrl } from './bing.js';
+import { bingResult, bingSearchUrl, type BingItem } from './bing.js';
 import { isCaptchaHtml } from './challenge-page.js';
 import { anySignal } from '../../util/abort.js';
 import { delayUnlessShutdown, shutdownSignal, throwIfShuttingDown } from '../../util/shutdown.js';
@@ -34,9 +34,9 @@ const LANE_BUDGET_MS = 15_000;
 const MIN_START_MS = 3_000;
 const LAUNCH_TIMEOUT_MS = 8_000;
 const POLL_MS = 300;
-/** A loaded page with no results yet gets this long before it counts as empty. */
+/** Give sparse pages time to reach the three results needed by #788. */
 const SETTLE_AFTER_LOAD_MS = 1_500;
-const MAX_PAGE_CHARS = 4_000_000;
+const SPARSE_POLL_MS = 500;
 /** The local version page loads in well under this; past it the name stays. */
 const HINTS_WAIT_MS = 2_000;
 const WORLD_NAME = 'wigolo_search_lane';
@@ -60,10 +60,21 @@ const HINTS_EXPRESSION = `(async () => {
 })()`;
 
 const PAGE_EXPRESSION = `(() => {
-  const results = !!document.querySelector('li.b_algo h2 a');
   const ready = document.readyState;
-  const html = ready === 'complete' ? document.documentElement.outerHTML.slice(0, ${MAX_PAGE_CHARS}) : '';
-  return JSON.stringify({ host: location.hostname, ready, results, html });
+  const results = [];
+  if (ready === 'complete') {
+    for (const item of document.querySelectorAll('li.b_algo')) {
+      const link = item.querySelector('h2 a');
+      const url = link?.getAttribute('href');
+      const title = link?.textContent?.trim();
+      if (!url || !title) continue;
+      const snippet = item.querySelector('.b_lineclamp2, .b_lineclamp3, .b_caption p')?.textContent?.trim() ?? '';
+      const date = item.querySelector('.news_dt, span[aria-label]')?.textContent;
+      results.push({ title, url, snippet, date });
+    }
+  }
+  const challenge = ready === 'complete' && !results.length ? document.documentElement.outerHTML.slice(0, 8000) : '';
+  return JSON.stringify({ host: location.hostname, ready, results, challenge });
 })()`;
 
 export interface BrowserLaneDeps {
@@ -165,22 +176,39 @@ async function presentHeadfulName(t: CdpTransport, deadline: number): Promise<vo
   });
 }
 
-/** The result page's HTML after load, allowing empty pages time to settle. */
-async function readResultPage(t: CdpTransport, url: string, deadline: number): Promise<string> {
+interface ResultPage {
+  host: string;
+  ready: string;
+  results: BingItem[];
+  challenge: string;
+}
+
+async function readResultPage(t: CdpTransport, url: string, deadline: number): Promise<ResultPage> {
   const nav = (await t.send('Page.navigate', { url, transitionType: 'typed' })) as { errorText?: string };
   if (nav?.errorText) throw new Error(`browser lane: navigation failed: ${nav.errorText}`);
-  let loadedAt: number | undefined;
+  let settleUntil: number | undefined;
+  let wait = POLL_MS;
+  let previousCount = 0;
+  let stablePolls = 0;
   while (Date.now() < deadline) {
-    await pause(POLL_MS);
+    await pause(Math.min(wait, deadline - Date.now()));
+    wait = POLL_MS;
+    if (Date.now() >= deadline) break;
     const raw = await evaluate(t, PAGE_EXPRESSION).catch(() => '');
     if (typeof raw !== 'string' || !raw) continue;
-    const page = JSON.parse(raw) as { host: string; ready: string; results: boolean; html: string };
+    const page = JSON.parse(raw) as ResultPage;
     // Until the search page commits, the previous page is still in the tab.
     if (page.host !== 'bing.com' && !page.host.endsWith('.bing.com')) continue;
     if (page.ready !== 'complete') continue;
-    if (page.results) return page.html;
-    loadedAt ??= Date.now();
-    if (Date.now() - loadedAt >= SETTLE_AFTER_LOAD_MS) return page.html;
+    const count = page.results.length;
+    if (count >= 3) return page;
+    stablePolls = count === previousCount ? stablePolls + 1 : 0;
+    previousCount = count;
+    if (count && stablePolls >= 2) return page;
+    settleUntil ??= Math.min(deadline, Date.now() + SETTLE_AFTER_LOAD_MS);
+    const left = settleUntil - Date.now();
+    if (left <= 0 || (settleUntil === deadline && left <= POLL_MS)) return page;
+    wait = Math.min(count ? SPARSE_POLL_MS : POLL_MS, left);
   }
   throw new Error('browser lane: timed out waiting for the result page');
 }
@@ -188,7 +216,6 @@ async function readResultPage(t: CdpTransport, url: string, deadline: number): P
 export class BingBrowserEngine implements SearchEngine {
   name = 'bing_browser';
   private readonly deps: BrowserLaneDeps;
-  private readonly parser = new BingEngine();
   /** One browser at a time: each costs hundreds of MB. */
   private queue: Promise<unknown> = Promise.resolve();
 
@@ -268,13 +295,12 @@ export class BingBrowserEngine implements SearchEngine {
         throwIfShuttingDown();
         log.debug('browser lane: continuing with the default browser identity');
       }
-      const html = await readResultPage(timed(deadline), bingSearchUrl(query, options.country), deadline);
+      const { results, challenge } = await readResultPage(timed(deadline), bingSearchUrl(query, options.country), deadline);
       // The orchestrator checks the whole page for off-topic results before applying the caller’s limit.
-      const results = this.parser.parseResults(html);
-      if (results.length === 0 && isCaptchaHtml(html)) {
+      if (results.length === 0 && isCaptchaHtml(challenge)) {
         throw new EngineChallengeError('Bing showed the browser lane a challenge');
       }
-      return results.map((r) => ({ ...r, engine: this.name }));
+      return results.map((item, i) => bingResult(item, i, results.length, this.name));
     } catch (err) {
       // The pool may have stopped waiting already; the reason still reaches the log.
       log.warn('browser lane failed', { error: err instanceof Error ? err.message : String(err) });
