@@ -40,11 +40,16 @@ export function tokenizeRankingText(text: string): string[] {
   return tokens;
 }
 
-const SITE_TERM_RE = new RegExp(String.raw`[\p{Script=Latin}\p{N}]+(?:[-_][\p{Script=Latin}\p{N}]+|\.\d+)*|${CJK_RUN}`, 'gu');
+const SITE_WORD = String.raw`[\p{Script=Latin}\p{N}]+`;
+const VERSION_SUFFIX = String.raw`[\w-]+(?:\.[\w-]+)*`;
+const DOTTED_VERSION = String.raw`[vV]?\d+(?:\.\d+)+[\p{Script=Latin}\p{N}_]*(?:-${VERSION_SUFFIX})?(?:\+${VERSION_SUFFIX})?`;
+const SITE_TERM_RE = new RegExp(
+  String.raw`${DOTTED_VERSION}|${SITE_WORD}(?:(?:[-_]|\.(?=\d))${SITE_WORD})*|${CJK_RUN}`,
+  'gu',
+);
 const DOCUMENT_TOKEN_RE = /[\p{Script=Latin}\p{N}]+(?:[-_/.][\p{Script=Latin}\p{N}]+)*/gu;
 const BOUNDARY_RE = /[-_]|(?<=[\p{Ll}\p{N}])(?=\p{Lu})|(?<=\p{Lu})(?=\p{Lu}\p{Ll})/u;
-const ERROR_CODE_RE = /^(?:err(?:or)?[-_].+|[a-z]{1,4}\d{3,})$/i;
-const VERSION_RE = /^(?:v\d+|\d+\.\d+)(?:\.\d+)*(?:[-_].+)?$/i;
+const CODE_LIKE_RE = /[\p{N}_]|^\p{Lu}+(?:-\p{Lu}+)+$/u;
 
 function* siteTokens(text: string) {
   for (const token of text.slice(0, MAX_INPUT_CODE_UNITS).match(SITE_TERM_RE) ?? []) {
@@ -71,7 +76,7 @@ export function siteDocumentForms(text: string) {
 export function siteQueryTerms(text: string) {
   const terms = new Map<string, 'whole' | 'all'>();
   for (const token of siteTokens(text)) {
-    if (ERROR_CODE_RE.test(token) || VERSION_RE.test(token)) {
+    if (CODE_LIKE_RE.test(token)) {
       terms.set(token.toLowerCase(), 'whole');
     } else {
       for (const word of token.split(BOUNDARY_RE)) {

@@ -61,7 +61,10 @@ describe('capPerSite', () => {
     const pages = ['a', 'a', 'a', 'b'].map((host, i) =>
       u(`https://${host}.example/python-${i === 3 ? 3 : 2}-migration-guide/`),
     );
-    expect(capPerSite(pages, 2, ['python 3 migration guide'])[2]).toBe(pages[3]);
+    const query = ['python 3 migration guide'];
+    expect(capPerSite(pages, 2, query)).toEqual(pages);
+    pages[3].url = 'https://b.example/python/3/migration-guide/';
+    expect(capPerSite(pages, 2, query)[2]).toBe(pages[3]);
   });
 
   it('moves a site past its cap below the other sites, keeping every result', () => {
