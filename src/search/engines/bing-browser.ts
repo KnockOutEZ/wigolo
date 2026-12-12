@@ -188,8 +188,6 @@ async function readResultPage(t: CdpTransport, url: string, deadline: number): P
   if (nav?.errorText) throw new Error(`browser lane: navigation failed: ${nav.errorText}`);
   let settleUntil: number | undefined;
   let wait = POLL_MS;
-  let previousCount = 0;
-  let stablePolls = 0;
   while (Date.now() < deadline) {
     await pause(Math.min(wait, deadline - Date.now()));
     wait = POLL_MS;
@@ -202,9 +200,6 @@ async function readResultPage(t: CdpTransport, url: string, deadline: number): P
     if (page.ready !== 'complete') continue;
     const count = page.results.length;
     if (count >= 3) return page;
-    stablePolls = count === previousCount ? stablePolls + 1 : 0;
-    previousCount = count;
-    if (count && stablePolls >= 2) return page;
     settleUntil ??= Math.min(deadline, Date.now() + SETTLE_AFTER_LOAD_MS);
     const left = settleUntil - Date.now();
     if (left <= 0 || (settleUntil === deadline && left <= POLL_MS)) return page;
