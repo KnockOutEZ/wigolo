@@ -72,6 +72,7 @@ function harness(cfg: {
   identityFailure?: 'navigation' | 'read' | 'override' | 'rejection';
   partialPage?: string;
   afterLoadPage?: string;
+  afterLoadMs?: number;
   firstResultHost?: string;
 } = {}): Harness {
   const sent: Harness['sent'] = [];
@@ -156,8 +157,10 @@ function harness(cfg: {
               }
               const onBing = location.startsWith('https://www.bing.com/');
               const early = onBing && bingPolls++ < (cfg.resultsAfterPolls ?? 0);
-              const firstHost = onBing && bingPolls === 1 && cfg.firstResultHost;
-              const partial = onBing && bingPolls === 1 && cfg.partialPage;
+              loadedAt ??= Date.now();
+              const elapsed = Date.now() - loadedAt;
+              const firstHost = onBing && elapsed < 1_800 && cfg.firstResultHost;
+              const partial = onBing && elapsed < 1_800 && cfg.partialPage;
               const html = firstHost
                 ? bingPage([['Wrong site', 'https://wrong.example/', '']])
                 : onBing
@@ -165,8 +168,7 @@ function harness(cfg: {
                   ? '<html><body><ol id="b_results"></ol></body></html>'
                   : (partial || cfg.page || RUST_PAGE)
                 : '<html><body>version</body></html>';
-              loadedAt ??= Date.now();
-              const delayed = cfg.afterLoadPage && Date.now() - loadedAt >= 1_000;
+              const delayed = cfg.afterLoadPage && elapsed >= (cfg.afterLoadMs ?? 1_000);
               const { document } = parseHTML(delayed ? cfg.afterLoadPage! : html);
               Object.defineProperty(document, 'readyState', { value: partial ? 'interactive' : 'complete' });
               const hostname = firstHost || new URL(location).hostname;
@@ -198,9 +200,10 @@ describe('BingBrowserEngine', () => {
 
   it.each([
     ['complete', { page: java }],
-    ['interactive first poll', { page: java, partialPage: download }],
+    ['interactive longer than the settling window', { page: java, partialPage: download }],
     ['markup splits the set', { page: pad(java, '</li>', 4_000_415) }],
     ['links arrive a second after load', { page: pad(download, '</body>', 639), afterLoadPage: java }],
+    ['links arrive 1,450 ms after load', { page: pad(download, '</body>', 639), afterLoadPage: java, afterLoadMs: 1_450 }],
   ] as const)('rejects the Java decoy before limiting to one result (%s)', async (_, cfg) => {
     const h = harness(cfg);
     const browser = new BingBrowserEngine(h.deps);
