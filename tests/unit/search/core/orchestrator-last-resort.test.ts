@@ -91,17 +91,24 @@ describe('last-resort lane', () => {
     expect(out.outcomes.map((o) => o.engine)).toEqual(['bing', 'duckduckgo', 'bing_browser']);
   });
 
-  // Every direct engine being down marks the pool collapsed, which keeps a
-  // low-confidence survivor's scores unstretched so the score floor can drop
-  // it. The lane's set passed the off-topic check: it is scored like any
-  // healthy set, or the floor would cut it to one result.
-  it('scores the lane set like a healthy set', async () => {
+  function useDirectBing(results: RawSearchResult[]) {
+    const bing = engine('bing', 'ok');
+    bing.spy.mockResolvedValue(results.map(r => ({ ...r, engine: 'bing' })));
+    roster.general = [bing.entry, engine('duckduckgo', 'fail').entry, engine('brave', 'fail').entry];
+  }
+
+  it('preserves direct Bing scores when the pool has collapsed', async () => {
     const l = lane();
     roster.general = [engine('bing', 'fail').entry, engine('duckduckgo', 'fail').entry, l.entry];
     const out = await runV1Search({ query: QUERY, category: 'general' });
     expect(out.pool_degraded?.reasons).toContain('pool_collapsed');
     expect(out.results).toHaveLength(4);
-    expect(out.results[0].relevance_score).toBe(1);
+    useDirectBing(onTopic('bing_browser'));
+    const direct = await runV1Search({ query: QUERY, category: 'general' });
+    expect(direct.pool_degraded?.reasons).toContain('pool_collapsed');
+    expect(out.results.map(r => [r.title, r.relevance_score])).toEqual(
+      direct.results.map(r => [r.title, r.relevance_score]),
+    );
   });
 
   it('runs when every direct engine is resting', async () => {
@@ -252,7 +259,13 @@ describe('last-resort lane', () => {
       expect(out.ok && (out.data.warning ?? '')).not.toMatch(/direct engine/i);
       return;
     }
-    expect(out.ok && out.data.results.map(r => r.url).sort()).toEqual(results.map(r => r.url).sort());
+    useDirectBing(results);
+    const control = await new CoreSearchProvider().search({
+      query, category: 'general', include_content: false, force_refresh: true,
+    }, {} as SearchContext);
+    const urls = control.ok && control.data.results.map(r => r.url);
+    expect(urls).toEqual([results[0].url]);
+    expect(out.ok && out.data.results.map(r => r.url)).toEqual(urls);
     expect(out.ok && out.data.warning).toBeUndefined();
   });
 
