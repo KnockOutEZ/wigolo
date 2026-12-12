@@ -238,6 +238,12 @@ function skipReason(o: EngineOutcome): NonNullable<EngineTelemetry['reason']> {
   return o.restReason ?? 'breaker_open';
 }
 
+function isRankedOffQuery(queries: string[], results: RawSearchResult[]): boolean {
+  return isOffQuerySet(queries, results.map(page => ({
+    ...page, title: `${page.title ?? ''} ${page.snippet ?? ''}`,
+  })));
+}
+
 export class CoreSearchProvider implements SearchProvider {
   readonly name = 'core' as const;
 
@@ -594,9 +600,12 @@ export class CoreSearchProvider implements SearchProvider {
         processed = await applyContextRank(processed, queries[0], contextText);
       }
 
+      const beforeExclusion = processed.length;
       if (input.agent_context?.recent_urls?.length) {
         processed = dedupAgainstRecentUrls(processed, input.agent_context.recent_urls);
       }
+
+      const excludedRecent = processed.length < beforeExclusion;
 
       // Cross-encoder rerank-fold: the LAST reorder, after
       // all cross-query merges + context-rank. Balanced/deep only; images skip
@@ -726,7 +735,14 @@ export class CoreSearchProvider implements SearchProvider {
       const unverified = browserOnly && (
         candidates.length < MIN_SET_SIZE || queries.every(q => isOffQuerySet(q, candidates))
       );
-      const selected = unverified ? [] : candidates.slice(0, maxResults);
+      let selected = unverified ? [] : candidates.slice(0, maxResults);
+      // Hybrid defers filtering until after fusion and must see the original ranked pages.
+      if (!ctx.deferResultFilter && !input.exact_match && isRankedOffQuery(queries, selected) &&
+          (!excludedRecent || isOffQuerySet(queries, fused))) {
+        selected = [];
+        poolReasons.add(OFF_QUERY_REASON);
+        allDegraded = true;
+      }
       const laneRejected = dispatches.some(d => d.outcomes?.some(o => o.engine === 'bing_browser' && o.offQuery));
       if (unverified || (candidates.length === 0 && laneRejected)) {
         poolReasons.add(OFF_QUERY_REASON);
@@ -992,6 +1008,9 @@ export class CoreSearchProvider implements SearchProvider {
       }
     }
 
+    if (!ctx.deferResultFilter && !items.length && poolReasons.has(OFF_QUERY_REASON)) {
+      return finishSearch(input.query, { ok: true, data: { status: 'failed', reason: 'off_query', ...data } });
+    }
     const result = withSearchStatus({ ok: true, data });
     return ctx.deferResultFilter ? result : finishSearch(input.query, result);
   }
