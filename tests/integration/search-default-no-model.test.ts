@@ -111,18 +111,32 @@ describe.each(['garden herb tutorial', 'node import package tutorial'])('with %s
   ])('for $query', ({ query }) => {
     it.each([3, 4, 5, 6])('keeps all three exact matches ahead of weaker sites at limit %i', async (max_results) => {
       const docs = matchingDocs(typeof query === 'string' ? query : query[0], alternative);
-      const out = await new CoreSearchProvider().search({ query, max_results, force_refresh: true }, ctx);
+      const out = await new CoreSearchProvider().search({ query, category: 'general', max_results, force_refresh: true }, ctx);
       if (!out.ok) throw new Error('search failed');
       expect(out.data.results.slice(0, 3).map((r) => r.url)).toEqual(docs);
     });
   });
 });
 
-it('diversifies even exact error matches when another site covers the same terms', async () => {
+describe.each([
+  [moduleQuery, 'ERR_PACKAGE_NOT_FOUND node module import package'],
+  [moduleQuery.toLowerCase(), 'err_package_not_found node module import package'],
+  ['ERR_PACKAGE_NOT_FOUND node import package', moduleQuery],
+  ['Python 3 migration guide', 'Python 2 migration guide'],
+  ['Vue 3 migration guide', 'Vue 2 migration guide'],
+])('for %s against %s', (query, alternative) => {
+  it.each([3, 4, 5, 6])('keeps the three exact hits first at limit %i', async (max_results) => {
+    const docs = matchingDocs(query, alternative);
+    const out = await new CoreSearchProvider().search({ query, category: 'general', max_results, force_refresh: true }, ctx);
+    if (!out.ok) throw new Error('search failed');
+    expect(out.data.results.slice(0, 3).map((r) => r.url)).toEqual(docs);
+  });
+});
+
+it('keeps fusion order when another site ties the exact error match', async () => {
   const docs = matchingDocs(moduleQuery, moduleQuery);
   const out = await new CoreSearchProvider().search({ query: moduleQuery, max_results: 3, force_refresh: true }, ctx);
   if (!out.ok) throw new Error('search failed');
   const urls = out.data.results.map((r) => r.url);
-  expect(urls.slice(0, 2)).toEqual(docs.slice(0, 2));
-  expect(urls[2]).toMatch(/^https:\/\/(bing|brave)1\.example\//);
+  expect(urls).toEqual(docs);
 });
