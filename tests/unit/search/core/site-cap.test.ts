@@ -57,6 +57,13 @@ describe('capPerSite', () => {
     expect(siteCoverage('node-import/package guide', 'node import', '', 'https://docs.example/package-guide/')).toBe(1);
   });
 
+  it('diversifies when a version in the new site’s path fills a missing query term', () => {
+    const pages = ['a', 'a', 'a', 'b'].map((host, i) =>
+      u(`https://${host}.example/python-${i === 3 ? 3 : 2}-migration-guide/`),
+    );
+    expect(capPerSite(pages, 2, ['python 3 migration guide'])[2]).toBe(pages[3]);
+  });
+
   it('moves a site past its cap below the other sites, keeping every result', () => {
     const input = [
       u('https://a.com/1'), u('https://a.com/2'), u('https://a.com/3'), u('https://a.com/4'),
