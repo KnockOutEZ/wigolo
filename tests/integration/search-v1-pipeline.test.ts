@@ -211,13 +211,13 @@ describe('search v1 pipeline — factory + provider integration', () => {
       });
     });
 
-    it('refuses the fused top three because each caller variant explains only one page', async () => {
+    it('keeps the fused top three because each page answers a caller query', async () => {
       const query = ['cougar', 'puma', 'mountain lion'];
       installFetchRoutes(query.map((term, i) => bingRoute(['habitat', 'diet', 'range'].map(topic => ({
         title: `${term} ${topic}`, snippet: 'Wildlife guide',
       })), term, i)));
       expect(await search(query)).toMatchObject({
-        ok: true, data: { status: 'failed', reason: 'off_query', results: [] },
+        ok: true, data: { status: 'ok', results: query.map(term => ({ title: `${term} habitat` })) },
       });
     });
   });
