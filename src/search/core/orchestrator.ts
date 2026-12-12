@@ -1,4 +1,4 @@
-import { filterBingResults, noteMixedEngines } from '../bing-script.js';
+import { filterBingResults, isBingEngine, noteMixedEngines } from '../bing-script.js';
 import type {
   EnginePoolHealth,
   EvidenceScore,
@@ -400,7 +400,7 @@ export async function runV1Search(
   return {
     ...out,
     results: filter(out.results),
-    outcomes: out.outcomes.map((o) => o.engine === 'bing' ? { ...o, results: filter(o.results) } : o),
+    outcomes: out.outcomes.map((o) => isBingEngine(o.engine) ? { ...o, results: filter(o.results) } : o),
   };
 }
 
@@ -707,7 +707,7 @@ async function runBatch(input: OrchestratorInput, opts: RunV1SearchOptions): Pro
         const base = weight / (RRF_K + rank);
         const recMul = wantsRecency ? recencyMultiplier(r.published_date) : 1.0;
         const key = canonKey(r.url);
-        if (r.engine !== 'bing') nonBingUrls.add(key);
+        if (!isBingEngine(r.engine)) nonBingUrls.add(key);
         const engineUrlKey = `${engineName} ${key}`;
         if (countedByEngine.has(engineUrlKey)) {
           // Same engine already contributed this URL in an earlier wave —
@@ -1038,7 +1038,7 @@ async function runBatch(input: OrchestratorInput, opts: RunV1SearchOptions): Pro
   }
 
   for (const row of results) {
-    if (row.engine === 'bing' && nonBingUrls.has(canonKey(row.url))) noteMixedEngines(row);
+    if (isBingEngine(row.engine) && nonBingUrls.has(canonKey(row.url))) noteMixedEngines(row);
   }
 
   poolDegraded = withOffQueryReason(results, allOutcomes, poolDegraded);

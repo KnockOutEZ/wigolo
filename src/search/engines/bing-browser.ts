@@ -11,6 +11,7 @@ import {
 } from '../../fetch/installed-chrome.js';
 import { defaultConnectTransport, proxyArgFor, type CdpTransport } from '../../fetch/cdp-direct.js';
 import { EngineChallengeError, wrapWithRetryAndBreaker } from '../core/engine-base.js';
+import { filterBingResults } from '../bing-script.js';
 import { bingResult, bingSearchUrl, type BingItem } from './bing.js';
 import { isCaptchaHtml } from './challenge-page.js';
 import { anySignal } from '../../util/abort.js';
@@ -93,7 +94,7 @@ const defaultDeps: BrowserLaneDeps = {
   connect: defaultConnectTransport,
 };
 
-const NOT_INSTALLED = 'browser lane: no installed Edge or Chrome to search with; none is downloaded for it';
+const NOT_INSTALLED = 'Browser search found no installed Edge or Chrome. No browser was downloaded.';
 
 /** A poll's pause, cut short by a server stop, which then ends the search. */
 async function pause(ms: number): Promise<void> {
@@ -300,7 +301,8 @@ export class BingBrowserEngine implements SearchEngine {
       if (results.length === 0 && isCaptchaHtml(challenge)) {
         throw new EngineChallengeError('Bing showed the browser lane a challenge');
       }
-      return results.map((item, i) => bingResult(item, i, results.length, this.name));
+      const parsed = results.map((item, i) => bingResult(item, i, results.length, this.name));
+      return options.rawResults ? parsed : filterBingResults(options.originalQuery ?? query, parsed);
     } catch (err) {
       // The pool may have stopped waiting already; the reason still reaches the log.
       const message = err instanceof Error ? err.message : String(err);
