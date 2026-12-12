@@ -310,7 +310,7 @@ export class CoreSearchProvider implements SearchProvider {
     let items: SearchResultItem[] = [];
     let enginesUsed: string[] = [];
     let allDegraded = false;
-    let dispatchWarning: string | undefined;
+    const dispatchWarnings = new Set<string>();
     let searchElapsed = 0;
     let fetchElapsed = 0;
     let contentFetched = false;
@@ -467,9 +467,9 @@ export class CoreSearchProvider implements SearchProvider {
         for (const e of d.enginesUsed) enginesUsedSet.add(e);
       }
       enginesUsed = [...enginesUsedSet];
-      dispatchWarning = dispatches.find(d => d.warning)?.warning;
       allDegraded = dispatches.every((d) => d.degraded);
       for (const d of dispatches) {
+        if (d.warning) dispatchWarnings.add(d.warning);
         for (const reason of d.pool_degraded?.reasons ?? []) poolReasons.add(reason);
       }
 
@@ -703,7 +703,7 @@ export class CoreSearchProvider implements SearchProvider {
         poolReasons.add('no_lexical_match');
         if (processed.every(r => r.engine === 'bing_browser')) {
           allDegraded = true;
-          dispatchWarning = 'Browser search found no titles or snippets that matched your query closely enough.';
+          dispatchWarnings.add('Browser search found no titles or snippets that matched your query closely enough.');
         }
       }
       const maxResults = input.max_results ?? DEFAULT_MAX_RESULTS;
@@ -731,7 +731,7 @@ export class CoreSearchProvider implements SearchProvider {
       if (unverified || (candidates.length === 0 && laneRejected)) {
         poolReasons.add(OFF_QUERY_REASON);
         allDegraded = true;
-        dispatchWarning = 'The last-resort browser search found no results it could verify for your query.';
+        dispatchWarnings.add('The last-resort browser search found no results it could verify for your query.');
       }
       items = selected.map((r) => {
         const freshness = computeFreshnessSignal(r.url, r.published_date);
@@ -914,16 +914,16 @@ export class CoreSearchProvider implements SearchProvider {
     }
 
     if (allDegraded) {
-      data.warning = dispatchWarning ?? 'all engines failed or no results';
       const selected = normaliseEngineList(input.search_engines);
       if (!items.length && selected?.includes('bing') && selected.includes('bing_browser')) {
         const direct = engineWarnings.find(w => w.engine === 'bing');
         const browser = engineWarnings.find(w => w.engine === 'bing_browser');
         if (direct && browser) {
           const reason = direct.code === 'http_403' ? 'Bing refused the direct search.' : 'The direct Bing search failed.';
-          data.warning = `${reason} ${browser.message}`;
+          dispatchWarnings.add(reason + ' ' + browser.message);
         }
       }
+      data.warning = [...dispatchWarnings].join(' ') || 'all engines failed or no results';
     }
 
     if (ultraFastMiss) {
@@ -946,20 +946,17 @@ export class CoreSearchProvider implements SearchProvider {
         if (synthResult.data.citations.length > 0) {
           data.citations = synthResult.data.citations;
         }
-        if (synthResult.data.warning) {
-          data.warning = synthResult.data.warning
-            ? (data.warning ? `${data.warning}; ${synthResult.data.warning}` : synthResult.data.warning)
-            : data.warning;
-        }
         if (synthResult.data.synthesis_status) {
           data.synthesis_status = synthResult.data.synthesis_status;
           data.synthesis_provider = synthResult.data.synthesis_provider;
           data.synthesis_model = synthResult.data.synthesis_model;
           data.synthesis_advice = synthResult.data.synthesis_advice;
         }
-      } else {
-        data.warning = `synthesis failed: ${synthResult.error_reason}`;
       }
+      const synthesisWarning = synthResult.ok
+        ? synthResult.data.warning
+        : `synthesis failed: ${synthResult.error_reason}`;
+      if (synthesisWarning) data.warning = [data.warning, synthesisWarning].filter(Boolean).join('; ');
 
       if (input.format === 'stream_answer') {
         data.streaming = true;

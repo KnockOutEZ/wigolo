@@ -375,31 +375,49 @@ describe('last-resort lane', () => {
     expect(data.engine_warnings?.some(w => w.engine === 'bing_browser')).toBe(false);
   });
 
-  it('explains when domain exclusions remove every browser answer', async () => {
-    const data = await browserSearch(lane(), { exclude_domains: ['bing_browser.example'] });
+  it('keeps the domain explanation when the error-code rewrite returns unrelated weather', async () => {
+    const browser = lane();
+    browser.spy.mockImplementation(async (q: string) => !q.includes('cannot borrow')
+      ? offTopic('weather').map(r => ({ ...r, engine: 'bing_browser', title: 'Weather forecast' }))
+      : onTopic('bing_browser').map(r => ({ ...r, title: rustError })));
+    const data = await browserSearch(browser, { query: rustError, exclude_domains: ['bing_browser.example'] });
     expect(data.results).toEqual([]);
-    expect(data.warning).toMatch(/browser.*domain/i);
+    expect(data.warning).toMatch(/domain filters/i);
+    expect(data.warning).toMatch(/could verify/i);
   });
 
-  it('explains why URL matches alone cannot establish lexical relevance', async () => {
-    const browser = lane();
-    browser.spy.mockResolvedValue(offTopic('bing_browser').map((r, i) => ({
-      ...r, url: `https://guide.example/rust-borrow-checker-lifetimes/${i}`,
-    })));
-    const data = await browserSearch(browser);
-    expect(data.results).toEqual([]);
-    expect(data.engine_pool?.reasons).toContain('no_lexical_match');
-    expect(data.warning).toMatch(/browser.*titles.*snippets.*query/i);
-  });
+  describe.each([undefined, 'answer', 'stream_answer'] as const)('empty results with format %s', format => {
+    function expectWarning(data: SearchOutput, reason: RegExp) {
+      expect(data.results).toEqual([]);
+      expect(data.warning).toMatch(reason);
+      if (format) expect(data.warning).toMatch(/synthesis failed: No sources returned content for this query$/);
+    }
 
-  it.each([
-    { search_engines: ['bing', 'bing_browser'] },
-    { search_engines: [' Bing ', ' Bing_Browser '] },
-  ])('names both failed attempts so callers know both selected engines ran ($search_engines)', async ({ search_engines }) => {
-    const browser = lane();
-    browser.spy.mockRejectedValue(new Error('browser lane: could not connect to the browser'));
-    const data = await browserSearch(browser, { search_engines });
-    expect(data.warning).toBe('Bing refused the direct search. Browser search could not connect to the browser.');
+    it('explains when domain exclusions remove every browser answer', async () => {
+      const data = await browserSearch(lane(), { format, exclude_domains: ['bing_browser.example'] });
+      expectWarning(data, /browser.*domain/i);
+    });
+
+    it('explains why URL matches alone cannot establish lexical relevance', async () => {
+      const browser = lane();
+      browser.spy.mockResolvedValue(offTopic('bing_browser').map((r, i) => ({
+        ...r, url: `https://guide.example/rust-borrow-checker-lifetimes/${i}`,
+      })));
+      const data = await browserSearch(browser, { format });
+      expect(data.engine_pool?.reasons).toContain('no_lexical_match');
+      expectWarning(data, /browser.*titles.*snippets.*query/i);
+    });
+
+    it.each([
+      { search_engines: ['bing', 'bing_browser'] },
+      { search_engines: [' Bing ', ' Bing_Browser '] },
+    ])('names both failed attempts so callers know both selected engines ran ($search_engines)', async ({ search_engines }) => {
+      const browser = lane();
+      browser.spy.mockRejectedValue(new Error('browser lane: could not connect to the browser'));
+      const data = await browserSearch(browser, { format, search_engines });
+      const reason = 'Bing refused the direct search. Browser search could not connect to the browser.';
+      expect(data.warning).toBe(format ? reason + '; synthesis failed: No sources returned content for this query' : reason);
+    });
   });
 
   it('verifies the full browser page before a one-answer limit can hide its supporting links', async () => {
