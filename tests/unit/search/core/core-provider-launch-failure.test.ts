@@ -8,7 +8,7 @@ import { resetConfig } from '../../../../src/config.js';
 // the page. Before, the raw launch error became the page's fetch_failed, and
 // the search cache served that failed read for a day, also after the machine
 // was fixed. The search must report the machine-side code and read the page
-// again on the next call. Real router and browser pool; only the launch is stubbed.
+// again on the next call. Real router and browser pool; the launch and DNS are stubbed.
 
 const state = { broken: true, launches: 0 };
 
@@ -17,6 +17,11 @@ const PAGE_HTML =
   '<html><head><title>T</title></head><body><article><h1>T</h1>' +
   Array.from({ length: 12 }, (_, i) => `<p>${PAGE_TEXT} Paragraph ${i} adds enough prose for the content extractor to keep it.</p>`).join('') +
   '</article></body></html>';
+
+vi.mock('node:dns', () => ({
+  lookup: (_host: string, _opts: unknown, done: (err: null, rows: { address: string; family: number }[]) => void) =>
+    done(null, [{ address: '203.0.113.10', family: 4 }]),
+}));
 
 vi.mock('playwright', () => {
   const page = () => ({
@@ -98,6 +103,7 @@ describe('search read when the browser engine will not start', () => {
     pool = new MultiBrowserPool();
   });
   afterEach(async () => {
+    vi.useRealTimers();
     await pool.shutdown();
     closeDatabase();
     process.env = { ...saved };
@@ -105,6 +111,7 @@ describe('search read when the browser engine will not start', () => {
   });
 
   it('pages carry browser_engine_unavailable, and the repeat call reads them once the engine starts', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
     const httpClient = {
       fetch: vi.fn(async (url: string) => ({
         url, finalUrl: url, html: SPA_SHELL, contentType: 'text/html', statusCode: 200, headers: {},
