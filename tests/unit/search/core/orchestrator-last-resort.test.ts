@@ -372,10 +372,13 @@ describe('last-resort lane', () => {
     expect(data.warning).toMatch(/browser.*titles.*snippets.*query/i);
   });
 
-  it('names both failed attempts so callers know both selected engines ran', async () => {
+  it.each([
+    { search_engines: ['bing', 'bing_browser'] },
+    { search_engines: [' Bing ', ' Bing_Browser '] },
+  ])('names both failed attempts so callers know both selected engines ran ($search_engines)', async ({ search_engines }) => {
     const browser = lane();
     browser.spy.mockRejectedValue(new Error('browser lane: could not connect to the browser'));
-    const data = await browserSearch(browser, { search_engines: ['bing', 'bing_browser'] });
+    const data = await browserSearch(browser, { search_engines });
     expect(data.warning).toBe('Bing refused the direct search. Browser search could not connect to the browser.');
   });
 

@@ -48,6 +48,7 @@ import {
   getCachedSearchResults,
 } from '../../cache/store.js';
 import { getConfig } from '../../config.js';
+import { normaliseEngineList } from '../../util/engine-list.js';
 import { createLogger } from '../../logger.js';
 import type { Citation } from '../../types.js';
 import { isOffQuerySet, MIN_SET_SIZE, OFF_QUERY_REASON } from './off-query.js';
@@ -910,7 +911,7 @@ export class CoreSearchProvider implements SearchProvider {
 
     if (allDegraded) {
       data.warning = dispatchWarning ?? 'all engines failed or no results';
-      const selected = input.search_engines?.map(name => name.toLowerCase());
+      const selected = normaliseEngineList(input.search_engines);
       if (!items.length && selected?.includes('bing') && selected.includes('bing_browser')) {
         const direct = engineWarnings.find(w => w.engine === 'bing');
         const browser = engineWarnings.find(w => w.engine === 'bing_browser');
