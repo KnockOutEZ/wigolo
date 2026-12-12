@@ -138,6 +138,58 @@ describe('HybridSearchProvider', () => {
     );
   });
 
+  describe('fallback after core refuses off-topic results', () => {
+    const search = (query: SearchInput['query'], results: SearchResultItem[]) => {
+      const core = mockProvider('core', () => ok({
+        status: 'failed', reason: 'off_query',
+        engine_pool: { healthy: 1, total: 1, degraded: true, reasons: ['off_query'] },
+      }));
+      const fallback = mockProvider('searxng', () => ok({ results }));
+      return new HybridSearchProvider(core, fallback).search({ query }, ctx);
+    };
+
+    it('refuses bread, pizza and bagels in the merged results for a Vue query', async () => {
+      const recipes = ['bread', 'pizza', 'bagels'].map((title) => makeResult(title, `https://example.com/${title}`));
+      expect(await search('vue 2 vs vue 3 composition api', recipes)).toMatchObject({
+        ok: true, data: { results: [], status: 'failed', reason: 'off_query', fallback_signal: 'all_engines_failed' },
+      });
+    });
+
+    it('keeps the merged order when fallback pages answer a caller query variant', async () => {
+      const guides = [
+        makeResult('Composition API FAQ', 'https://vuejs.org/faq', 0.91),
+        makeResult('Vue 3 guide', 'https://vuejs.org/guide', 0.82),
+        makeResult('Vue 2 guide', 'https://v2.vuejs.org/guide', 0.73),
+      ];
+      expect(await search(['react hooks', 'vue composition api'], guides)).toMatchObject({
+        ok: true, data: {
+          status: 'ok', fallback_signal: 'all_engines_failed',
+          results: guides.map(({ url }) => ({ url })),
+        },
+      });
+    });
+  });
+
+  it('drops core evidence when fusion puts off-topic pages in the top three', async () => {
+    const guide = makeResult('Vue Composition API', 'https://example.com/vue', 0.9);
+    const core = mockProvider('core', () => ok({
+      results: [guide],
+      citations: [{ index: 1, url: guide.url, title: guide.title, snippet: guide.snippet }],
+    }));
+    const fallback = mockProvider('searxng', () => ok({
+      results: ['bread', 'pizza', 'bagels'].map((title) => makeResult(title, `https://example.com/${title}`)),
+    }));
+    const out = await new HybridSearchProvider(core, fallback).search({
+      query: 'vue composition api', include_domains: ['example.com'],
+    }, ctx);
+    if (!out.ok) throw new Error('expected a search response');
+    expect(out.data).toMatchObject({
+      status: 'failed', reason: 'off_query', results: [],
+      engine_pool: { degraded: true, reasons: ['off_query'] },
+    });
+    expect(out.data.citations).toBeUndefined();
+  });
+
   it('only runs searxng once even when multiple signals fire', async () => {
     const core = mockProvider('core', () =>
       ok({
@@ -435,8 +487,8 @@ describe('HybridSearchProvider', () => {
       const core = mockProvider('core', () =>
         ok({
           results: [
-            withText('core-1', 'https://example.com/core-1', 1),
-            { ...withText('core-2', 'https://example.com/core-2', 0.8), content_truncated: true },
+            withText('core-1', 'https://example.com/kubernetes/core-1', 1),
+            { ...withText('core-2', 'https://example.com/kubernetes/core-2', 0.8), content_truncated: true },
           ],
           engines_used: ['bing'],
         }),
@@ -444,8 +496,8 @@ describe('HybridSearchProvider', () => {
       const sx = mockProvider('searxng', () =>
         ok({
           results: [
-            { ...withText('fb-1', 'https://example.com/fb-1', 0.9), content_from_snippet: true },
-            { ...makeResult('fb-2', 'https://example.com/fb-2', 0.8), fetch_failed: 'http_error' },
+            { ...withText('fb-1', 'https://example.com/kubernetes/fb-1', 0.9), content_from_snippet: true },
+            { ...makeResult('fb-2', 'https://example.com/kubernetes/fb-2', 0.8), fetch_failed: 'http_error' },
           ],
           engines_used: ['searxng:google'],
         }),
@@ -497,8 +549,8 @@ describe('HybridSearchProvider', () => {
       const core = mockProvider('core', () =>
         ok({
           results: [
-            withText('core-0', 'https://example.com/core-0', 1),
-            { ...makeResult('core-1', 'https://example.com/core-1', 0.8), content_truncated: true },
+            withText('core-0', 'https://example.com/kubernetes/core-0', 1),
+            { ...makeResult('core-1', 'https://example.com/kubernetes/core-1', 0.8), content_truncated: true },
           ],
           engines_used: ['bing'],
         }),
@@ -506,8 +558,8 @@ describe('HybridSearchProvider', () => {
       const sx = mockProvider('searxng', () =>
         ok({
           results: [
-            withText('fb-0', 'https://example.com/fb-0', 0.9),
-            withText('fb-1', 'https://example.com/fb-1', 0.8),
+            withText('fb-0', 'https://example.com/kubernetes/fb-0', 0.9),
+            withText('fb-1', 'https://example.com/kubernetes/fb-1', 0.8),
           ],
           engines_used: ['searxng:google'],
         }),
@@ -529,7 +581,7 @@ describe('HybridSearchProvider', () => {
           const urls = [`${prefix}-0`, `${prefix}-1`, 'shared', `${prefix}-3`];
           return ok({
             results: urls.map((u, i) => ({
-              ...makeResult(u, `https://example.com/${u}`, i === 0 ? topScore : 0.5 - i * 0.05),
+              ...makeResult(u, `https://example.com/kubernetes/${u}`, i === 0 ? topScore : 0.5 - i * 0.05),
               ...(i < (input.read ?? 0) ? { markdown_content: `${u} page text` } : {}),
             })),
             engines_used: [name],

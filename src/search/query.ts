@@ -1,6 +1,21 @@
 const MAX_QUERY_LENGTH = 200;
 const CLAUSE_SEPARATORS = ['. ', '? ', '! ', '; ', ', and ', ', or ', ' - ', ' — '];
 
+export function normalizeQueryVariants(query: string | string[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of Array.isArray(query) ? query : [query]) {
+    if (typeof raw !== 'string') continue;
+    const q = raw.trim();
+    if (q.length === 0) continue;
+    const key = q.toLowerCase().replace(/\s+/g, ' ');
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(q);
+  }
+  return out;
+}
+
 export function decomposeQuery(query: string): string[] {
   if (query.length <= MAX_QUERY_LENGTH) {
     return [query];

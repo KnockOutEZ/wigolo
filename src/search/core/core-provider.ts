@@ -15,6 +15,7 @@ import type {
   SearchResultItem,
   StageResult,
 } from '../../types.js';
+import { normalizeQueryVariants } from '../query.js';
 import { isOffQuerySet, OFF_QUERY_REASON } from './off-query.js';
 import { runV1Search, type OrchestratorOutput } from './orchestrator.js';
 import { SEARCH_ENGINE_DEADLINE_MS, type EngineOutcome } from './engine-base.js';
@@ -142,21 +143,6 @@ function bufferedMaxResults(maxResults: number | undefined): number | undefined 
   return maxResults + Math.ceil(maxResults * RECALL_BUFFER_RATIO);
 }
 
-function normalizeArrayQueries(queries: string[]): string[] {
-  const seen = new Set<string>();
-  const out: string[] = [];
-  for (const raw of queries) {
-    if (typeof raw !== 'string') continue;
-    const q = raw.trim();
-    if (q.length === 0) continue;
-    const key = q.toLowerCase().replace(/\s+/g, ' ');
-    if (seen.has(key)) continue;
-    seen.add(key);
-    out.push(q);
-  }
-  return out;
-}
-
 function fuseRankedLists(lists: RawSearchResult[][]): RawSearchResult[] {
   const scores = new Map<string, number>();
   const firstSeen = new Map<string, RawSearchResult>();
@@ -239,11 +225,7 @@ export class CoreSearchProvider implements SearchProvider {
 
   async search(input: SearchInput, ctx: SearchContext): Promise<StageResult<SearchOutput>> {
     const isArray = Array.isArray(input.query);
-    const queries = isArray
-      ? normalizeArrayQueries(input.query as string[])
-      : typeof input.query === 'string' && input.query.trim() !== ''
-        ? [input.query.trim()]
-        : [];
+    const queries = normalizeQueryVariants(input.query);
 
     if (queries.length === 0) {
       return {

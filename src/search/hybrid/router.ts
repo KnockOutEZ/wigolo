@@ -9,6 +9,8 @@ import type {
 } from '../../types.js';
 import { createLogger } from '../../logger.js';
 import { evaluateSignals } from './signals.js';
+import { isOffQuerySet, OFF_QUERY_REASON } from '../core/off-query.js';
+import { normalizeQueryVariants } from '../query.js';
 import { mergeResults } from './merge.js';
 import { capMergedPageReads } from '../page-read.js';
 import { withSearchStatus, engineCountsFromTelemetry } from '../status.js';
@@ -120,6 +122,38 @@ export class HybridSearchProvider implements SearchProvider {
       coreResult.data.total_time_ms,
       searxngResult.data.total_time_ms,
     );
+
+    const queries = normalizeQueryVariants(input.query);
+    if (queries.every((query) => isOffQuerySet(query, merged.results))) {
+      // Keep search diagnostics. Answers, images and citations from core describe an earlier set.
+      const core = coreResult.data;
+      const pool = core.engine_pool;
+      const refused: SearchOutput = {
+        query: core.query,
+        results: [],
+        engines_used: merged.engines_used,
+        total_time_ms: totalTime,
+        response_time_ms: totalTime,
+        search_time_ms: core.search_time_ms,
+        fetch_time_ms: core.fetch_time_ms,
+        queries_executed: core.queries_executed,
+        query_understanding: core.query_understanding,
+        engine_outcomes: merged.engine_outcomes,
+        engine_telemetry: core.engine_telemetry,
+        engine_warnings: core.engine_warnings,
+        notice: core.notice,
+        engine_pool: {
+          healthy: pool?.healthy ?? 0,
+          total: pool?.total ?? 0,
+          degraded: true,
+          reasons: [...new Set([...(pool?.reasons ?? []), OFF_QUERY_REASON])],
+        },
+        warning: 'all engines failed or no results',
+        fallback_signal: signalLabel,
+        ...(input.include_images || input.category === 'images' ? { images: [] } : {}),
+      };
+      return withSearchStatus({ ok: true, data: refused });
+    }
 
     const data: SearchOutput = {
       ...coreResult.data,
