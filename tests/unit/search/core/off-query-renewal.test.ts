@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { getDatabase, initDatabase, closeDatabase } from '../../../../src/cache/db.js';
+import type { SamplingCapableServer } from '../../../../src/search/sampling.js';
 import type { EngineEntry } from '../../../../src/search/core/engine-base.js';
 import { makeFakeBackend } from '../../../helpers/fake-tls-session.js';
 
@@ -244,14 +245,15 @@ describe('a Bing session that served an off-topic set is renewed', () => {
 
   async function readGuides(
     rows: string[], mode?: 'core' | 'hybrid' | 'legacy',
-    fallback?: 'same' | 'different' | 'unavailable',
+    fallback?: 'real' | 'same' | 'different' | 'unavailable',
     format: 'answer' | 'stream_answer' = 'answer',
     warning?: string,
+    samplingServer?: SamplingCapableServer,
   ) {
     const core = new CoreSearchProvider();
     const legacy = new LegacySearxngProvider();
     const provider = mode === 'hybrid' ? new HybridSearchProvider(core, legacy, fallback !== 'unavailable') : mode === 'legacy' ? legacy : core;
-    if (fallback && fallback !== 'unavailable') {
+    if (fallback && fallback !== 'unavailable' && fallback !== 'real') {
       vi.spyOn(legacy, 'search').mockResolvedValue({
         ok: true,
         data: {
@@ -262,6 +264,13 @@ describe('a Bing session that served an off-topic set is renewed', () => {
       });
     }
     datedBing(rows);
+    const engine = new BingEngine();
+    if (fallback === 'real') {
+      vi.spyOn(engine, 'search').mockResolvedValue([{
+        url: page, title: rows[0], engine: 'bing', relevance_score: 1, published_date: '2026-12-01',
+        snippet: 'Learn how to use a SQLAlchemy session to save changes to the database.',
+      }]);
+    }
     const { fetchContentForResults } = await import('../../../../src/search/content-fetch.js');
     vi.mocked(fetchContentForResults).mockImplementationOnce(async items => {
       for (const item of items) {
@@ -272,7 +281,7 @@ describe('a Bing session that served an off-topic set is renewed', () => {
       { query: 'sqlalchemy session', from_date: '2026-11-12', search_engines: ['bing'],
         ...(fallback && { include_domains: ['site0.example'], max_results: 1 }),
         search_depth: 'balanced', read: 2, format: mode ? format : undefined, citation_format: 'anthropic_tags', force_refresh: true },
-      { engines: [new BingEngine()], router: {} as never },
+      { engines: [engine], router: {} as never, samplingServer },
     );
     if (!out.ok) throw new Error(out.error);
     return out.data;
@@ -307,7 +316,46 @@ describe('a Bing session that served an off-topic set is renewed', () => {
     expect(data.citations_xml).not.toContain('site0.example');
   });
 
+  function sampler(budget: number, citation = 1) {
+    let calls = 0;
+    return {
+      getClientCapabilities: () => ({ sampling: {} }),
+      createMessage: vi.fn(async () => {
+        if (++calls > budget) throw new Error('Sampling budget exhausted');
+        return { model: 'test', content: { type: 'text', text: `Sample ${calls} [${citation}]` } };
+      }),
+    };
+  }
+
+  it('replaces a sampled answer citing a hidden guide without spending another request', async () => {
+    const server = sampler(2);
+    const data = await readGuides([guides[0], 'SQLAlchemy session tutorial'], 'hybrid', undefined, 'answer', undefined, server);
+    expect(server.createMessage).toHaveBeenCalledTimes(1);
+    expect(data.answer).toContain('[1] SQLAlchemy session tutorial — https://site1.example/page');
+    expect(data.answer).not.toContain(guides[0]);
+    expect(data.citations).toMatchObject([{ index: 1, url: 'https://site1.example/page' }]);
+    expect(data.citations_xml).not.toContain('site0.example');
+  });
+
+  it('preserves the sampled source number when only an uncited guide is hidden', async () => {
+    const server = sampler(2, 2);
+    const data = await readGuides([guides[0], 'SQLAlchemy session tutorial'], 'hybrid', undefined, 'answer', undefined, server);
+    expect(server.createMessage).toHaveBeenCalledTimes(1);
+    expect(data.answer).toBe('Sample 1 [2]');
+    expect(data.citations).toMatchObject([{ index: 2, url: 'https://site1.example/page' }]);
+  });
+
   describe.each(['answer', 'stream_answer'] as const)('zero-drop hybrid %s', format => {
+    it.each([1, 2])('keeps the first sample because core gets priority with a budget of %i', async budget => {
+      const server = sampler(budget);
+      const data = await readGuides(['SQLAlchemy session guide', 'SQLAlchemy session tutorial'], 'hybrid', 'real', format, undefined, server);
+      expect(server.createMessage).toHaveBeenCalledTimes(2);
+      expect(data.answer).toBe('Sample 1 [1]');
+      expect(data.citations).toMatchObject([{ index: 1, url: page }]);
+      expect(data.warning).toBe(budget === 1 ? samplingWarning : undefined);
+      expect(data.streaming).toBe(format === 'stream_answer' ? true : undefined);
+    });
+
     it.each([
       ['identical', 'same', samplingWarning],
       ['different', 'same', 'Fallback service degraded'],
