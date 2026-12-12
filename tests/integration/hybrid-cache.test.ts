@@ -4,6 +4,7 @@ import { legacyCacheKey } from '../../src/search/legacy/searxng-orchestrator.js'
 import { expandIfSingle, normalizeQueries } from '../../src/search/multi-query.js';
 import { closeDatabase, initDatabase } from '../../src/cache/db.js';
 import type { SearchContext, SearchProvider } from '../../src/providers/search-provider.js';
+import * as offQuery from '../../src/search/core/off-query.js';
 import { CoreSearchProvider } from '../../src/search/core/core-provider.js';
 import { HybridSearchProvider } from '../../src/search/hybrid/router.js';
 import { LegacySearxngProvider } from '../../src/search/legacy/searxng-provider.js';
@@ -130,4 +131,59 @@ it('keeps cached albums because either caller query could have supplied them', a
   const titles = ['Tommy', 'Quadrophenia', "Who's Next"];
   const result = await readUntaggedRow(['The Who discography', 'The Who'], titles);
   expect(result.results).toMatchObject(titles.map(title => ({ title, cached: true })));
+});
+
+it.each([
+  ['unrelated', ['Pastries', 'Croissants', 'Brioche']],
+  ['relevant', ['Tidal power', 'Tidal energy', 'Energy from tides']],
+] as const)('returns %s fallback pages because hybrid bypasses ranked refusal', async (_, titles) => {
+  const pages = unrelated.map((page, i) => ({ ...page, title: titles[i] }));
+  const result = await payload(hybrid, { query: 'tidal energy', force_refresh: true }, [], {
+    ...ctx, engines: [{ name: 'docs', search: async () => pages }],
+  });
+  expect(result.status).toBe('ok');
+  expect(result.fallback_signal).toBeTruthy();
+  expect(result.results.map(page => page.title)).toEqual(titles);
+});
+
+it('rejects bread guides because only the generated suffix matches the pages', async () => {
+  const pages = unrelated.map(page => ({ ...page, title: page.title + ' guide' }));
+  const search = vi.fn(async (term: string) => term === 'rust guide' ? pages : []);
+  const result = await new LegacySearxngProvider().search({ query: 'rust', force_refresh: true }, {
+    ...ctx, engines: [{ name: 'docs', search }],
+  });
+  expect(search.mock.calls.map(([term]) => term)).toContain('rust guide');
+  expect(result).toMatchObject({ ok: false, error: 'no_results' });
+});
+
+it('serves the checked order from storage because a repeat search should need no dispatch', async () => {
+  const input = { query: 'vue composition api cache', max_results: 3 };
+  const check = vi.spyOn(offQuery, 'isOffQuerySet');
+  const fresh = await payload(core, { ...input, force_refresh: true }, guides);
+  expect(check).toHaveBeenCalledWith([input.query], expect.arrayContaining(
+    guides.map(({ url }) => expect.objectContaining({ url })),
+  ));
+  check.mockRestore();
+  expect(fresh).toMatchObject({ status: 'ok', results: guides.map(({ url }) => ({ url })) });
+  runV1Search.mockClear();
+  const hit = await payload(core, input, []);
+  expect(runV1Search).not.toHaveBeenCalled();
+  expect(hit.results).toMatchObject(fresh.results.map(page => ({ ...page, cached: true })));
+});
+
+it.each(['core', 'hybrid'])('%s preserves exact matches because the phrase filter already verified them', async mode => {
+  const pages = unrelated.map(page => ({ ...page, snippet: 'Search results for tidal energy' }));
+  const result = await payload(mode === 'core' ? core : hybrid,
+    { query: 'tidal energy', exact_match: true, force_refresh: true }, pages);
+  expect(runV1Search).toHaveBeenLastCalledWith(expect.objectContaining({ exactMatch: true }), { rawResults: true });
+  expect(result).toMatchObject({ status: 'ok', results: pages.map(({ url }) => ({ url })) });
+});
+
+it('keeps only matching rewrite pages because a hybrid cache entry may also contain bread', async () => {
+  const pages = ['Bread guide', 'Rust guide', 'Pizza guide'].map((title, i) => ({ ...unrelated[i], title }));
+  const context = { ...ctx, engines: [{ name: 'docs', search: async (q: string) => q === 'rust guide' ? pages : [] }] };
+  const fallback = await payload(hybrid, { query: 'rust', force_refresh: true }, [], context);
+  expect(fallback.results.map(page => page.title)).toEqual(pages.map(page => page.title));
+  const standalone = await payload(new LegacySearxngProvider(), { query: 'rust' }, [], context);
+  expect(standalone.results.map(page => page.title)).toEqual(['Rust guide']);
 });

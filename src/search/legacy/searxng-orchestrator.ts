@@ -1,3 +1,4 @@
+import { matchesCaller } from '../core/off-query.js';
 import { finishSearch, latinOnly, markDispatch } from '../bing-script.js';
 import type {
   SearchInput,
@@ -17,7 +18,7 @@ import { rerankResults } from '../rerank.js';
 import { applyAllFilters } from '../filters.js';
 import { runSynthesis } from '../answer-synthesis.js';
 import { applyEvidenceDefault } from '../evidence.js';
-import { normalizeQueries, fanOutSearch, synthesizeIntent, expandIfSingle } from '../multi-query.js';
+import { normalizeQueries, fanOutSearch, synthesizeIntent, expandIfSingle, hasGeneratedSuffix } from '../multi-query.js';
 import { withSearchStatus, type EngineCounts } from '../status.js';
 import { filterByLanguageWithFallback } from '../language-filter.js';
 import { hasRecencyIntent } from '../reranker/recency.js';
@@ -244,12 +245,23 @@ async function runLegacyBatch(input: SearchInput, ctx: SearchContext): Promise<S
     const displayQuery = autoExpanded && typeof input.query === 'string'
       ? input.query
       : normalizedQueries[0];
-    const cacheKey = legacyCacheKey(normalizedQueries, input, mode);
+    const checkSuffixes = autoExpanded && !ctx.deferResultFilter && !input.exact_match &&
+      hasGeneratedSuffix(normalizedQueries);
+    const sharedKey = legacyCacheKey(normalizedQueries, input, mode);
+    const cacheKey = checkSuffixes ? 'checked:' + sharedKey : sharedKey;
 
     const staleMaxSeconds = mode === 'cache' ? config.fastStaleMaxHours * 3600 : 0;
-    const cached = input.force_refresh
-      ? null
-      : getCachedSearchResults(cacheKey, { staleMaxSeconds });
+    let cached = input.force_refresh ? null : getCachedSearchResults(cacheKey, { staleMaxSeconds });
+    // Shared rows lack dispatch labels. Refresh only when a rewrite could have admitted a page.
+    if (checkSuffixes && !input.force_refresh && !cached && !includeContent) {
+      const shared = getCachedSearchResults(sharedKey, { staleMaxSeconds });
+      const suffixes = normalizedQueries.slice(1).map(q => q.slice(normalizedQueries[0].length + 1));
+      const rewriteOnly = shared?.results.some(page => {
+        const text = [page.title, page.snippet, page.url].join(' ').toLowerCase();
+        return suffixes.some(suffix => text.includes(suffix)) && !matchesCaller(displayQuery, page);
+      });
+      if (!rewriteOnly) cached = shared;
+    }
     if (cached && !includeContent) {
       log.info('serving multi-query search results from cache', {
         queries: normalizedQueries,
@@ -315,6 +327,7 @@ async function runLegacyBatch(input: SearchInput, ctx: SearchContext): Promise<S
       normalizedQueries,
       mode === 'cache' ? activeEngines.slice(0, 1) : activeEngines,
       {
+        checkSuffixes,
         originalQuery: autoExpanded ? displayQuery : undefined,
         offQueryRenewed: ctx.offQueryRenewed,
         maxResults,
