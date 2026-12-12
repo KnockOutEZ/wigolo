@@ -23,6 +23,8 @@ vi.mock('../../../../src/logger.js', () => ({
 }));
 
 const { runV1Search } = await import('../../../../src/search/core/orchestrator.js');
+const { HybridSearchProvider } = await import('../../../../src/search/hybrid/router.js');
+const { LegacySearxngProvider } = await import('../../../../src/search/legacy/searxng-provider.js');
 const { CoreSearchProvider } = await import('../../../../src/search/core/core-provider.js');
 const { BingEngine, _resetBingSessionForTests } = await import('../../../../src/search/engines/bing.js');
 const { wrapWithRetryAndBreaker, _resetBreakersForTest } = await import('../../../../src/search/core/engine-base.js');
@@ -111,6 +113,25 @@ describe('a Bing session that served an off-topic set is renewed', () => {
     await runV1Search({ query: QUERY });
     expect(fake.createSession).toHaveBeenCalledTimes(2);
     expect(pathsOn(fake, 2)).toEqual(['/', '/search', '/search']);
+  });
+
+  it('discards exactly one session when core and the hybrid fallback both get off-topic Bing answers', async () => {
+    // Core drops an unrelated set. The fallback gets a new session whose
+    // answer would independently trigger Bing's script check.
+    const otherScript = bingPage(['今日天气预报', '最新电视剧排行榜', '巧克力蛋糕食谱']);
+    let searches = 0;
+    const fake = bing(() => ++searches === 1 ? OFF_TOPIC : otherScript);
+    const provider = new HybridSearchProvider(new CoreSearchProvider(), new LegacySearxngProvider());
+
+    const out = await provider.search(
+      { query: [QUERY], search_depth: 'fast', include_content: false, force_refresh: true },
+      { engines: [new BingEngine()], router: {} as never },
+    );
+
+    expect(out.ok && out.data.fallback_signal).toContain('all_engines_failed');
+    expect(pathsOn(fake, 1)).toEqual(['/', '/search']);
+    expect(pathsOn(fake, 2)).toEqual(['/', '/search']);
+    expect(fake.closed).toEqual([1]);
   });
 
   it('the query search and its rewrite search in one call share one renewal', async () => {
