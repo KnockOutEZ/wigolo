@@ -489,6 +489,19 @@ describe('BingBrowserEngine', () => {
     expect(h.launched).toEqual([]);
   });
 
+  it.each(['WebSocket connection closed', 'CDP connection closed'])(
+    'explains a lost browser connection without exposing transport details (%s)', async (message) => {
+      const h = harness();
+      h.deps.connect = async () => ({
+        send: async () => { throw new Error(message); },
+        close: async () => {},
+      });
+      await expect(new BingBrowserEngine(h.deps).search('rust ownership')).rejects.toThrow(
+        /^browser lane: lost the connection to the browser$/,
+      );
+    },
+  );
+
   it('reports why neither browser started', async () => {
     const h = harness({ edge: '/edge', chrome: null, edgeStarts: false });
     await expect(new BingBrowserEngine(h.deps).search('rust ownership')).rejects.toThrow(/SIGABRT/);
