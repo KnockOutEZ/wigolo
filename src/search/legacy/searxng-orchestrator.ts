@@ -105,7 +105,10 @@ function legacyEngineCounts(attempted: number, errors: string[]): EngineCounts {
 // and age out with their TTL. JSON keeps a query list apart from a string
 // that contains " | ", and a string apart from a list.
 export function legacyCacheKey(query: string | string[], input: SearchInput, mode: Mode): string {
-  return buildSearchCacheKey(JSON.stringify(query), {
+  // Generated suffixes do not count toward the caller's script.
+  const originalQuery = typeof input.query === 'string' ? input.query : undefined;
+  const key = Array.isArray(query) ? { query, originalQuery } : query;
+  return buildSearchCacheKey(JSON.stringify(key), {
     category: input.category,
     include_domains: input.include_domains,
     exclude_domains: input.exclude_domains,

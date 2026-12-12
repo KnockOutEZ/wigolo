@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { initDatabase, closeDatabase } from '../../../../src/cache/db.js';
 import type { EngineEntry } from '../../../../src/search/core/engine-base.js';
 import { makeFakeBackend } from '../../../helpers/fake-tls-session.js';
 
@@ -175,6 +176,36 @@ describe('a Bing session that served an off-topic set is renewed', () => {
       expect(guard.mock.calls[0][1][0].results).toEqual(parsed);
     } finally {
       guard.mockRestore();
+    }
+  });
+
+  it.each(['legacy', 'hybrid'])('%s keeps generated guide results because only caller text determines script', async (path) => {
+    const base = '3000 端口配置说明';
+    const guide = '3000 端口冲突的排查方法';
+    bing((url) => {
+      const query = new URL(url).searchParams.get('q');
+      if (query === '3000') return bingPage([base]);
+      return query === '3000 guide' ? bingPage([guide]).replace('site0', 'site1') : bingPage([]);
+    });
+    const legacy = new LegacySearxngProvider();
+    const provider = path === 'legacy' ? legacy : new HybridSearchProvider(new CoreSearchProvider(), legacy);
+    const ctx = { engines: [new BingEngine()], router: {} as never };
+    const options = {
+      language: 'zh', search_depth: 'fast' as const, include_content: false,
+      // One core result across these domains triggers hybrid fallback.
+      include_domains: ['site0.example', 'site1.example'],
+    };
+    const queries = ['3000', '3000 guide', '3000 tutorial', '3000 examples', '3000 best practices'];
+
+    initDatabase(':memory:');
+    try {
+      const seed = await legacy.search({ ...options, query: queries }, ctx);
+      expect(seed.ok && seed.data.results.map((r) => r.title)).toEqual([base]);
+      const out = await provider.search({ ...options, query: '3000' }, ctx);
+      if (path === 'hybrid') expect(out.ok && out.data.fallback_signal).toBeTruthy();
+      expect(out.ok && out.data.results.map((r) => r.title).sort()).toEqual([base, guide].sort());
+    } finally {
+      closeDatabase();
     }
   });
 
