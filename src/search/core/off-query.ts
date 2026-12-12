@@ -255,12 +255,18 @@ function tokenPresent(tok: string, text: string, words: Set<string>): boolean {
   return false;
 }
 
-export function isOffQuerySet(query: string, results: RawSearchResult[]): boolean {
+export function isOffQuerySet(query: string | readonly string[], results: RawSearchResult[]): boolean {
   if (results.length < MIN_SET_SIZE) return false;
   // A token in a script the set's titles and snippets never use cannot be
   // judged (cross-language results), so it is not counted against the set.
   // URLs are ignored here: Latin URLs say nothing about the language.
   const visible = results.map(visibleText).join(' ');
+  const queries = typeof query === 'string' ? [query] : query;
+  const matches = queries.map(q => carrierFor(q, visible));
+  return results.slice(0, 3).filter(page => matches.some(carries => carries(page))).length < MIN_CARRIERS;
+}
+
+function carrierFor(query: string, visible: string): (page: RawSearchResult) => boolean {
   const readable = (t: string) => {
     const s = scriptOf(t);
     return s === null || SCRIPTS.find(([n]) => n === s)![1].test(visible);
@@ -272,7 +278,8 @@ export function isOffQuerySet(query: string, results: RawSearchResult[]): boolea
   // A query with any Latin token is judged on what the set can show.
   if (terms.length === 0) {
     const all = allTerms.flat();
-    return all.length > 0 && all.every((t) => !['latin', null].includes(scriptOf(t)));
+    const wrongLanguage = all.length > 0 && all.every((t) => !['latin', null].includes(scriptOf(t)));
+    return () => !wrongLanguage;
   }
   const need = Math.min(Math.max(1, Math.floor(terms.length / 2)), MAX_TERMS);
   // A page titled with the question's whole subject ("Chigorodó - Wikipedia")
@@ -281,7 +288,7 @@ export function isOffQuerySet(query: string, results: RawSearchResult[]): boolea
   // Java but not Java 17 or 21.
   const subjectWords = /\p{N}/u.test(query) ? new Set<string>() : subjectTokens(query);
   const subject = terms.filter((g) => g.some((t) => subjectWords.has(t)));
-  const carries = (r: RawSearchResult) => {
+  return (r: RawSearchResult) => {
     // Hyphenated compounds in titles also match their joined form; URLs are
     // left alone (en-US is not a word).
     const title = normalise(r.title ?? '');
@@ -294,7 +301,6 @@ export function isOffQuerySet(query: string, results: RawSearchResult[]): boolea
     const shortHeld = held > 0 ? short.filter(([t]) => words.has(t)).length : 0;
     return held + shortHeld >= need || (subject.length > 0 && subject.every(has));
   };
-  return results.slice(0, 3).filter(carries).length < MIN_CARRIERS;
 }
 
 /** The bar for engine agreement, stricter than {@link isOffQuerySet}: at least

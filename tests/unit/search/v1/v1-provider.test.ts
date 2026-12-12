@@ -151,7 +151,7 @@ describe('CoreSearchProvider', () => {
 
       const provider = new CoreSearchProvider();
       const result = await provider.search(
-        { query: ['query one', 'query two'], max_results: 5 },
+        { query: ['shared', 'only'], max_results: 5 },
         ctx,
       );
 

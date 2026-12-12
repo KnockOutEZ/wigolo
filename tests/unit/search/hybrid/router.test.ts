@@ -144,6 +144,73 @@ describe('HybridSearchProvider', () => {
     );
   });
 
+  it.each([
+    { query: ['mountain lion', 'cougar'] },
+    { query: ['cougar', 'mountain lion'] },
+  ])('keeps shared URLs because both providers return the same pages in $query', async ({ query }) => {
+    const pages = ['Cougar habitat', 'Cougar diet', 'Cougar range'].map((title, i) =>
+      makeResult(title, `https://example.com/${i}`),
+    );
+    const core = mockProvider('core', () => ok({
+      results: [makeResult('Wildlife guide', 'https://example.com/guide', 1), ...pages],
+    }));
+    const fallback = mockProvider('searxng', () => ok({ results: pages }));
+    const out = await new HybridSearchProvider(core, fallback).search({
+      query, max_results: 3,
+    }, ctx);
+    expect(fallback.search).toHaveBeenCalled();
+    expect(out).toMatchObject({
+      ok: true, data: { status: 'ok', results: pages.map(({ url }) => ({ url })) },
+    });
+  });
+
+  it('keeps cached core and fresh fallback pages in fusion order because they are ranked independently', async () => {
+    const cached = { ...makeResult('The Rust Programming Language', 'https://example.com/book'), cached: true };
+    const results = ['Rust Reference', 'Focaccia', 'Brioche'].map((title, i) =>
+      makeResult(title, `https://example.com/${i}`),
+    );
+    const core = mockProvider('core', () => ok({ results: [cached] }));
+    const fallback = mockProvider('searxng', () => ok({ results }));
+    const out = await new HybridSearchProvider(core, fallback).search({
+      query: 'rust', include_domains: ['example.com'], max_results: 4,
+    }, ctx);
+    expect(out).toMatchObject({
+      ok: true, data: { status: 'ok', results: [{ title: cached.title, cached: true }, ...results.map(({ title }) => ({ title }))] },
+    });
+  });
+
+  it.each([
+    { query: ['Rust', 'Puma'] },
+    { query: ['Puma', 'Rust'] },
+  ])('keeps bread split across providers because fusion does no relevance check for $query', async ({ query }) => {
+    const core = mockProvider('core', () => ok({
+      results: ['Sourdough', 'Focaccia'].map((title, i) =>
+        makeResult(title, `https://example.com/${i}`, 1),
+      ),
+    }));
+    const fallback = mockProvider('searxng', () => ok({
+      results: [makeResult('Brioche', 'https://example.com/2')],
+    }));
+    const out = await new HybridSearchProvider(core, fallback).search({ query, max_results: 3 }, ctx);
+    expect(out).toMatchObject({
+      ok: true, data: { status: 'ok', results: [{ title: 'Sourdough' }, { title: 'Brioche' }, { title: 'Focaccia' }] },
+    });
+  });
+
+  it('keeps core citations because adding fallback pages leaves the core answer intact', async () => {
+    const guide = makeResult('Vue Composition API', 'https://example.com/vue', 0.9);
+    const citations = [{ index: 1, url: guide.url, title: guide.title, snippet: guide.snippet }];
+    const core = mockProvider('core', () => ok({ results: [guide], citations }));
+    const results = ['bread', 'pizza', 'bagels'].map(title => makeResult(title, `https://example.com/${title}`));
+    const fallback = mockProvider('searxng', () => ok({ results }));
+    const out = await new HybridSearchProvider(core, fallback).search({
+      query: 'vue composition api', include_domains: ['example.com'],
+    }, ctx);
+    expect(out).toMatchObject({
+      ok: true, data: { status: 'ok', citations, results: [guide, ...results].map(({ title }) => ({ title })) },
+    });
+  });
+
   it('only runs searxng once even when multiple signals fire', async () => {
     const core = mockProvider('core', () =>
       ok({

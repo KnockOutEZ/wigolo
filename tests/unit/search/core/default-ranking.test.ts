@@ -100,7 +100,7 @@ describe('the per-site cap runs before the orchestrator cuts its list', () => {
     const page = (url: string): RawSearchResult => ({ title: 'cap page', url, snippet: 'cap page', relevance_score: 1, engine: 'bing' });
     const urls = [...Array.from({ length: 8 }, (_, i) => `https://big.example/${i}`), 'https://small.example/a', 'https://other.example/b'];
     verticalState.general = [{ engine: { name: 'bing', search: vi.fn(async () => urls.map(page)) } }];
-    const out = await runV1Search({ query: 'cap page', callerQueries: ['cap page small other'], maxResults: 5 });
+    const out = await runV1Search({ query: 'cap page', callerQueries: ['cap page small', 'cap page other'], maxResults: 5 });
     const got = out.results.map((r) => r.url);
     expect(got).toHaveLength(5);
     expect(got).toContain('https://small.example/a');
