@@ -12,6 +12,7 @@ import { createLogger } from '../../logger.js';
 import { evaluateSignals } from './signals.js';
 import { buildStructuredFallback } from '../answer-synthesis.js';
 import { renderCitationsXml } from '../citations.js';
+import { canonicalizeUrl } from '../core/canonical-url.js';
 import { canonicalResultUrl } from '../dedup.js';
 import { mergeResults } from './merge.js';
 import { capMergedPageReads } from '../page-read.js';
@@ -29,6 +30,19 @@ const log = createLogger('hybrid');
 const SIDECAR_UNAVAILABLE_WARNING =
   'A stronger fallback search was wanted but the search engine sidecar is not available. ' +
   'To enable it, set WIGOLO_SEARXNG_URL to an external instance, or run `wigolo warmup --searxng` to install it.';
+
+function linksRemovedSource(answer: string, sourceUrls: string[], visible: SearchOutput['results']): boolean {
+  const removed = new Set(sourceUrls.map(canonicalizeUrl));
+  for (const row of visible) removed.delete(canonicalizeUrl(row.url));
+
+  for (const [raw] of answer.matchAll(/\bhttps?:\/\/[^\s<>"'`]+/gi)) {
+    const url = raw.replace(/&amp;/gi, '&');
+    if (removed.has(canonicalizeUrl(url))) return true;
+    const trimmed = url.replace(/[.,;:!?)\]}]+$/, '');
+    if (trimmed !== url && removed.has(canonicalizeUrl(trimmed))) return true;
+  }
+  return false;
+}
 
 export class HybridSearchProvider implements SearchProvider {
   readonly name = 'hybrid' as const;
@@ -49,14 +63,24 @@ export class HybridSearchProvider implements SearchProvider {
     input: SearchInput,
     ctx: SearchContext,
   ): Promise<StageResult<SearchOutput>> {
-    const scriptFilterStats = { dropped: 0 };
+    const sourceUrls: string[] = [];
+    const answerMode = input.format === 'answer' || input.format === 'stream_answer';
+    const scriptFilterStats = { dropped: 0, ...(answerMode && { sourceUrls }) };
     const result = await this.searchBatch(input, { ...ctx, scriptFilterStats });
     const key = (url: string) => canonicalResultUrl(url).key;
     const finished = finishSearch(input.query, result, scriptFilterStats.dropped, key);
-    if (!result.ok || !finished.ok || !result.data.answer || !result.data.citations?.length) return finished;
+    if (!result.ok || !finished.ok || !result.data.answer) return finished;
 
     const data = finished.data;
-    if (data.citations?.length === result.data.citations.length) return finished;
+    if (!scriptFilterStats.dropped && data.results.length === result.data.results.length) return finished;
+
+    // XML output can supply citations even when the sample has no numbered references.
+    const lostCitation = (data.citations?.length ?? 0) < (result.data.citations?.length ?? 0)
+      && /\[\d+\]/.test(result.data.answer);
+    if (!lostCitation) {
+      for (const row of result.data.results) sourceUrls.push(row.url);
+      if (!linksRemovedSource(result.data.answer, sourceUrls, data.results)) return finished;
+    }
 
     const fallback = buildStructuredFallback(data.results, data.query);
     if (fallback.answer) {
@@ -146,6 +170,10 @@ export class HybridSearchProvider implements SearchProvider {
       return withFallback({ ...coreResult.data, fallback_signal: signalLabel }, !answeredEmpty);
     }
 
+    // A sampled source can fall outside the merged cap before the script filter runs.
+    if (coreResult.data.answer) {
+      for (const row of coreResult.data.results) ctx.scriptFilterStats?.sourceUrls?.push(row.url);
+    }
     const merged = mergeResults(coreResult.data, searxngResult.data, {
       maxResults: input.max_results,
       scriptSources: callContext.scriptSources,

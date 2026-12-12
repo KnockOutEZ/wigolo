@@ -265,6 +265,7 @@ describe('a Bing session that served an off-topic set is renewed', () => {
     warning?: string,
     samplingServer?: SamplingCapableServer,
     maxResults = 1,
+    includeXml = true,
   ) {
     const core = new CoreSearchProvider();
     const legacy = new LegacySearxngProvider();
@@ -296,7 +297,7 @@ describe('a Bing session that served an off-topic set is renewed', () => {
     const out = await provider.search(
       { query: 'sqlalchemy session', from_date: '2026-11-12', search_engines: ['bing'],
         ...(fallback && { include_domains: rows.slice(0, maxResults).map((_, i) => `site${i}.example`), max_results: maxResults }),
-        search_depth: 'balanced', read: 2, format: mode ? format : undefined, citation_format: 'anthropic_tags', force_refresh: true },
+        search_depth: 'balanced', read: 2, format: mode ? format : undefined, citation_format: includeXml ? 'anthropic_tags' : undefined, force_refresh: true },
       { engines: [engine], router: {} as never, samplingServer },
     );
     if (!out.ok) throw new Error(out.error);
@@ -332,13 +333,14 @@ describe('a Bing session that served an off-topic set is renewed', () => {
     expect(data.citations_xml).not.toContain('site0.example');
   });
 
-  function sampler(budget: number, citation = 1) {
+  function sampler(budget: number, citation: number | string = 1) {
+    const reference = typeof citation === 'number' ? `[${citation}]` : citation;
     let calls = 0;
     return {
       getClientCapabilities: () => ({ sampling: {} }),
       createMessage: vi.fn(async () => {
         if (++calls > budget) throw new Error('Sampling budget exhausted');
-        return { model: 'test', content: { type: 'text', text: `Sample ${calls} [${citation}]` } };
+        return { model: 'test', content: { type: 'text', text: `Sample ${calls} ${reference}` } };
       }),
     };
   }
@@ -361,15 +363,54 @@ describe('a Bing session that served an off-topic set is renewed', () => {
     expect(data.citations).toMatchObject([{ index: 2, url: 'https://site1.example/page' }]);
   });
 
-  it.each([
+  it('rebuilds despite a valid numbered citation because a second link points to a hidden guide', async () => {
+    const server = sampler(1, `[2] and [tutorial](${page})`);
+    const data = await readGuides([guides[0], 'SQLAlchemy session tutorial'], 'hybrid', undefined, 'answer', undefined, server);
+    expect(server.createMessage).toHaveBeenCalledTimes(1);
+    expect(data.answer).toContain('[1] SQLAlchemy session tutorial — https://site1.example/page');
+    expect(data.answer).not.toContain(page);
+    expect(data.citations_xml).not.toContain(page);
+  });
+
+  const hiddenGuides = guides.map(title => title + ' guide to using transactions in Python 数据库事务管理会话配置详细教程与使用示例数据库事务管理会话配置详细教程');
+  const caps = [
     ['answer', 2],
     ['stream_answer', 2],
     ['answer', 3],
-  ] as const)('rebuilds %s at cap %i because a script drop makes displaced citations unsafe', async (format, cap) => {
+    ['stream_answer', 3],
+  ] as const;
+
+  describe.each(caps)('%s at cap %i', (format, cap) => {
+    const hidden = 'https://site1.example/page';
+    it.each([
+      `[the tutorial](${hidden})`,
+      `See ${hidden}.`,
+      `<${hidden}>`,
+      `<a href="${hidden}">tutorial</a>`,
+      `${hidden}/?utm_source=sample`,
+    ])('rebuilds because %s links a hidden source even without a numbered citation', async link => {
+      const server = sampler(1, link);
+      const data = await readGuides(hiddenGuides, 'hybrid', 'different', format, undefined, server, cap, false);
+      expect(server.createMessage).toHaveBeenCalledTimes(1);
+      expect(data.answer).toContain('[1] ' + guides[0] + ' — ' + page + '/different');
+      expect(data.citations).toMatchObject([{ index: 1, url: page + '/different' }]);
+      expect(data.answer).not.toContain(hidden);
+      expect(data.streaming).toBe(format === 'stream_answer' ? true : undefined);
+    });
+
+    it('keeps links to visible and unrelated pages because neither was removed', async () => {
+      const links = `${page}/different and ${hidden}-other`;
+      const server = sampler(1, links);
+      const data = await readGuides(hiddenGuides, 'hybrid', 'different', format, undefined, server, cap);
+      expect(data.answer).toBe('Sample 1 ' + links);
+      expect(server.createMessage).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it.each(caps)('rebuilds %s at cap %i because a script drop makes displaced citations unsafe', async (format, cap) => {
     const server = sampler(1, 2);
-    const rows = guides.map(title => title + ' guide to using transactions in Python 数据库事务管理会话配置详细教程与使用示例数据库事务管理会话配置详细教程');
     logDebug.mockClear();
-    const data = await readGuides(rows, 'hybrid', 'different', format, undefined, server, cap);
+    const data = await readGuides(hiddenGuides, 'hybrid', 'different', format, undefined, server, cap);
     const visible = page + '/different';
     expect(data.results.map(r => r.url)).toEqual([visible]);
     expect(logDebug).toHaveBeenCalledWith('Bing script filter', { dropped: cap - 1 });
@@ -383,6 +424,15 @@ describe('a Bing session that served an off-topic set is renewed', () => {
   });
 
   describe.each(['answer', 'stream_answer'] as const)('zero-drop hybrid %s', format => {
+    it('keeps inline links when only the cap displaced a guide', async () => {
+      const link = 'https://site1.example/page';
+      const server = sampler(1, link);
+      const rows = ['guide', 'tutorial'].map(kind => `SQLAlchemy session ${kind} for managing database transactions in Python`);
+      const data = await readGuides(rows, 'hybrid', 'different', format, undefined, server, 2, false);
+      expect(data.answer).toBe('Sample 1 ' + link);
+      expect(server.createMessage).toHaveBeenCalledTimes(1);
+    });
+
     it('keeps the sample because the result cap alone displaced its cited guide', async () => {
       const server = sampler(1, 2);
       const rows = ['guide', 'tutorial'].map(kind => `SQLAlchemy session ${kind} for managing database transactions in Python`);
