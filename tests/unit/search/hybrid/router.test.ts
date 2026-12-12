@@ -773,7 +773,7 @@ describe('HybridSearchProvider', () => {
     });
   });
 
-  it('passes the same context through to both providers', async () => {
+  it('shares contributors between providers because either can cap a match, but isolates searches', async () => {
     const core = mockProvider('core', () =>
       ok({
         results: [makeResult('only', 'https://example.com/a', 0.8)],
@@ -786,7 +786,12 @@ describe('HybridSearchProvider', () => {
 
     await hybrid.search({ query: 'q', include_domains: ['example.com'] }, ctx);
 
-    expect(vi.mocked(core.search).mock.calls[0][1]).toBe(ctx);
-    expect(vi.mocked(sx.search).mock.calls[0][1]).toBe(ctx);
+    const callContext = core.search.mock.calls[0][1];
+    expect(callContext).toEqual({ ...ctx, offQueryRenewed: new Set(), deferResultFilter: true, scriptSources: expect.any(Map) });
+    expect(sx.search.mock.calls[0][1]).toBe(callContext);
+
+    await hybrid.search({ query: 'q', include_domains: ['example.com'] }, ctx);
+    expect(core.search.mock.calls[1][1].scriptSources).not.toBe(callContext.scriptSources);
+    expect(core.search.mock.calls[1][1].offQueryRenewed).not.toBe(callContext.offQueryRenewed);
   });
 });
