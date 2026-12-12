@@ -1,6 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { buildSearchContentBlocks } from '../../../../src/server/search-response.js';
-import { dispatchQuery } from '../../../../src/search/dispatch.js';
 import { HybridSearchProvider } from '../../../../src/search/hybrid/router.js';
 import { LEGACY_NO_RESULTS_REASON } from '../../../../src/search/legacy/searxng-orchestrator.js';
 import { MAX_READ } from '../../../../src/search/page-read.js';
@@ -201,7 +200,6 @@ describe('HybridSearchProvider', () => {
     }) => {
       const results = titles.map((title, i) => ({
         ...makeResult(title, `https://example.test/${i}`), snippet,
-        [dispatchQuery]: typeof query === 'string' ? query : query[0],
       }));
       expect(await search({ query }, { results })).toMatchObject({
         ok: true, data: { status: 'ok', results: titles.map(title => ({ title })) },
@@ -210,7 +208,7 @@ describe('HybridSearchProvider', () => {
 
     it.each([false, true])('keeps synonyms when only snippets say mountain lion (exact_match=%s)', async exact_match => {
       const results = ['Cougar habitat', 'Puma concolor', 'Florida panther'].map((title, i) => ({
-        ...makeResult(title, `https://example.test/${i}`), snippet: 'Mountain lion habitat', [dispatchQuery]: 'mountain lion',
+        ...makeResult(title, `https://example.test/${i}`), snippet: 'Mountain lion habitat',
       }));
       expect(await search({ query: 'mountain lion', exact_match }, { results })).toMatchObject({
         ok: true, data: { status: 'ok', results: results.map(({ title }) => ({ title })) },
@@ -219,9 +217,9 @@ describe('HybridSearchProvider', () => {
 
     it('recovers exactly as an empty core would because refusal supplies no pages to merge', async () => {
       const input = { query: 'tidal energy' };
-      const results = ['bread', 'pizza', 'bagels'].map(title => ({
-        ...makeResult(title, `https://example.test/${title}`), [dispatchQuery]: input.query,
-      }));
+      const results = ['bread', 'pizza', 'bagels'].map(title =>
+        makeResult(title, `https://example.test/${title}`),
+      );
       const fallback = mockProvider('searxng', () => ok({ results }));
       const run = (output: Partial<SearchOutput>) =>
         new HybridSearchProvider(mockProvider('core', () => ok(output)), fallback).search(input, ctx);
@@ -232,9 +230,9 @@ describe('HybridSearchProvider', () => {
 
     it('keeps the top three when each fallback page answers a different caller variant', async () => {
       const query = ['cougar', 'puma', 'mountain lion'];
-      const results = query.map((term, i) => ({
-        ...makeResult(`${term} habitat`, `https://wildlife.example/${i}`, 1 - i / 10), [dispatchQuery]: term,
-      }));
+      const results = query.map((term, i) =>
+        makeResult(`${term} habitat`, `https://wildlife.example/${i}`, 1 - i / 10),
+      );
       expect(await search({ query, max_results: 3 }, { results })).toMatchObject({
         ok: true, data: {
           status: 'ok', fallback_signal: 'all_engines_failed',
@@ -253,7 +251,7 @@ describe('HybridSearchProvider', () => {
         makeResult('Motavita - Wikipedia', 'https://en.wikipedia.org/wiki/Motavita', 0.91),
         makeResult('Motavita - Wikidata', 'https://www.wikidata.org/wiki/Q1577790', 0.82),
         makeResult('Motavita - Reference.org', 'https://reference.org/facts/Motavita/AAk3ge9b', 0.73),
-      ].map(page => ({ ...page, [dispatchQuery]: motavita.toLowerCase() }));
+      ];
       expect(await search({ query }, { results })).toMatchObject({
         ok: true, data: { status: 'ok', results: results.map(({ url }) => ({ url })) },
       });
@@ -266,7 +264,7 @@ describe('HybridSearchProvider', () => {
         makeResult('Vue 2 guide', 'https://v2.vuejs.org/guide', 0.73),
       ];
       expect(await search({ query: ['react hooks', 'vue composition api'] }, {
-        results: guides.map(page => ({ ...page, [dispatchQuery]: 'vue composition api' })),
+        results: guides,
       })).toMatchObject({
         ok: true, data: {
           status: 'ok', fallback_signal: 'all_engines_failed',
@@ -279,28 +277,28 @@ describe('HybridSearchProvider', () => {
   it.each([
     { query: ['mountain lion', 'cougar'] },
     { query: ['cougar', 'mountain lion'] },
-  ])('keeps shared URLs because either provider can supply the cougar dispatch in $query', async ({ query }) => {
-    const pages = (term: string) => ['Cougar habitat', 'Cougar diet', 'Cougar range'].map((title, i) => ({
-      ...makeResult(title, `https://example.com/${i}`), [dispatchQuery]: term,
-    }));
+  ])('keeps shared URLs because both providers return the same pages in $query', async ({ query }) => {
+    const pages = ['Cougar habitat', 'Cougar diet', 'Cougar range'].map((title, i) =>
+      makeResult(title, `https://example.com/${i}`),
+    );
     const core = mockProvider('core', () => ok({
-      results: [makeResult('Wildlife guide', 'https://example.com/guide', 1), ...pages(query[0])],
+      results: [makeResult('Wildlife guide', 'https://example.com/guide', 1), ...pages],
     }));
-    const fallback = mockProvider('searxng', () => ok({ results: pages(query[1]) }));
+    const fallback = mockProvider('searxng', () => ok({ results: pages }));
     const out = await new HybridSearchProvider(core, fallback).search({
       query, max_results: 3,
     }, ctx);
     expect(fallback.search).toHaveBeenCalled();
     expect(out).toMatchObject({
-      ok: true, data: { status: 'ok', results: pages('cougar').map(({ url }) => ({ url })) },
+      ok: true, data: { status: 'ok', results: pages.map(({ url }) => ({ url })) },
     });
   });
 
   it('keeps cached core and fresh fallback pages in fusion order because they are ranked independently', async () => {
     const cached = { ...makeResult('The Rust Programming Language', 'https://example.com/book'), cached: true };
-    const results = ['Rust Reference', 'Focaccia', 'Brioche'].map((title, i) => ({
-      ...makeResult(title, `https://example.com/${i}`), [dispatchQuery]: 'rust',
-    }));
+    const results = ['Rust Reference', 'Focaccia', 'Brioche'].map((title, i) =>
+      makeResult(title, `https://example.com/${i}`),
+    );
     const core = mockProvider('core', () => ok({ results: [cached] }));
     const fallback = mockProvider('searxng', () => ok({ results }));
     const out = await new HybridSearchProvider(core, fallback).search({
@@ -316,12 +314,12 @@ describe('HybridSearchProvider', () => {
     { query: ['Puma', 'Rust'] },
   ])('keeps bread split across providers because fusion does no relevance check for $query', async ({ query }) => {
     const core = mockProvider('core', () => ok({
-      results: ['Sourdough', 'Focaccia'].map((title, i) => ({
-        ...makeResult(title, `https://example.com/${i}`, 1), [dispatchQuery]: 'Rust',
-      })),
+      results: ['Sourdough', 'Focaccia'].map((title, i) =>
+        makeResult(title, `https://example.com/${i}`, 1),
+      ),
     }));
     const fallback = mockProvider('searxng', () => ok({
-      results: [{ ...makeResult('Brioche', 'https://example.com/2'), [dispatchQuery]: 'rust' }],
+      results: [makeResult('Brioche', 'https://example.com/2')],
     }));
     const out = await new HybridSearchProvider(core, fallback).search({ query, max_results: 3 }, ctx);
     expect(out).toMatchObject({

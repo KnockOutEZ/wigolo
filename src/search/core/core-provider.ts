@@ -15,9 +15,7 @@ import type {
   SearchResultItem,
   StageResult,
 } from '../../types.js';
-import { normalizeQueryVariants } from '../query.js';
-import { dispatchQuery, mergeDispatches } from '../dispatch.js';
-import { isOffQueryAfterRanking, OFF_QUERY_REASON } from './off-query.js';
+import { isOffQuerySet, OFF_QUERY_REASON } from './off-query.js';
 import { runV1Search, type OrchestratorOutput } from './orchestrator.js';
 import { SEARCH_ENGINE_DEADLINE_MS, type EngineOutcome } from './engine-base.js';
 import { applyContextRank } from './context-rank.js';
@@ -143,17 +141,30 @@ function bufferedMaxResults(maxResults: number | undefined): number | undefined 
   return maxResults + Math.ceil(maxResults * RECALL_BUFFER_RATIO);
 }
 
-function fuseRankedLists(dispatches: OrchestratorOutput[], queries: string[]): RawSearchResult[] {
+function normalizeArrayQueries(queries: string[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of queries) {
+    if (typeof raw !== 'string') continue;
+    const q = raw.trim();
+    if (q.length === 0) continue;
+    const key = q.toLowerCase().replace(/\s+/g, ' ');
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(q);
+  }
+  return out;
+}
+
+function fuseRankedLists(lists: RawSearchResult[][]): RawSearchResult[] {
   const scores = new Map<string, number>();
   const firstSeen = new Map<string, RawSearchResult>();
-  for (const [i, { results: list }] of dispatches.entries()) {
+  for (const list of lists) {
     for (let rank = 0; rank < list.length; rank++) {
       const r = list[rank];
       const prev = scores.get(r.url) ?? 0;
       scores.set(r.url, prev + 1 / (RRF_K + rank + 1));
-      const existing = firstSeen.get(r.url);
-      if (existing) existing[dispatchQuery] = mergeDispatches(existing[dispatchQuery], queries[i]);
-      else firstSeen.set(r.url, { ...r, [dispatchQuery]: queries[i] });
+      if (!firstSeen.has(r.url)) firstSeen.set(r.url, r);
     }
   }
   const maxScore = Math.max(0, ...scores.values());
@@ -227,7 +238,11 @@ export class CoreSearchProvider implements SearchProvider {
 
   async search(input: SearchInput, ctx: SearchContext): Promise<StageResult<SearchOutput>> {
     const isArray = Array.isArray(input.query);
-    const queries = normalizeQueryVariants(input.query);
+    const queries = isArray
+      ? normalizeArrayQueries(input.query as string[])
+      : typeof input.query === 'string' && input.query.trim() !== ''
+        ? [input.query.trim()]
+        : [];
 
     if (queries.length === 0) {
       return {
@@ -414,7 +429,7 @@ export class CoreSearchProvider implements SearchProvider {
       const fused =
         dispatches.length === 1
           ? dispatches[0].results
-          : fuseRankedLists(dispatches, dispatchQueries);
+          : fuseRankedLists(dispatches.map((d) => d.results));
 
       const enginesUsedSet = new Set<string>();
       for (const d of dispatches) {
@@ -530,10 +545,6 @@ export class CoreSearchProvider implements SearchProvider {
         processed = await applyContextRank(processed, queries[0], contextText);
       }
 
-      if (input.agent_context?.recent_urls?.length) {
-        processed = dedupAgainstRecentUrls(processed, input.agent_context.recent_urls);
-      }
-
       // Cross-encoder rerank-fold: the LAST reorder, after
       // all cross-query merges + context-rank. Balanced/deep only; images skip
       // (snippet rerank on image results is noise); gated on the configured
@@ -600,6 +611,16 @@ export class CoreSearchProvider implements SearchProvider {
           .map(({ r, damped }) => ({ ...r, relevance_score: damped }));
       }
 
+      if (!input.exact_match && queries.every((query) => isOffQuerySet(query, processed))) {
+        processed = [];
+        poolReasons.add(OFF_QUERY_REASON);
+        allDegraded = true;
+      }
+
+      if (input.agent_context?.recent_urls?.length) {
+        processed = dedupAgainstRecentUrls(processed, input.agent_context.recent_urls);
+      }
+
       // Relevance-score floor: the LAST trim before the slice, so
       // an upstream slice cannot bypass it and the near-zero/negative junk the
       // rerank-fold scored into the tier-0 band never consumes a top-N slot.
@@ -644,7 +665,6 @@ export class CoreSearchProvider implements SearchProvider {
       items = processed.slice(0, maxResults).map((r) => {
         const freshness = computeFreshnessSignal(r.url, r.published_date);
         return {
-          [dispatchQuery]: r[dispatchQuery] ?? queries[0],
           title: r.title,
           url: r.url,
           snippet: r.snippet,
@@ -667,12 +687,6 @@ export class CoreSearchProvider implements SearchProvider {
           ...(r._score_breakdown ? { _score_breakdown: r._score_breakdown } : {}),
         };
       });
-
-      if (!input.exact_match && isOffQueryAfterRanking(queries, items)) {
-        items = [];
-        poolReasons.add(OFF_QUERY_REASON);
-        allDegraded = true;
-      }
 
       searchElapsed = Date.now() - start;
 

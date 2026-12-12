@@ -1,4 +1,3 @@
-import { dispatchQuery } from '../../../../src/search/dispatch.js';
 // Set-level off-query check. Each clause is exercised by a test that fails if
 // that clause is deleted; the must-not-fire cases are the main risk (a false
 // drop hides correct results from the agent).
@@ -7,7 +6,6 @@ import type { RawSearchResult } from '../../../../src/types.js';
 import type { EngineOutcome } from '../../../../src/search/core/engine-base.js';
 import {
   isOffQuerySet,
-  isOffQueryAfterRanking,
   guardOffQuery,
   queryTokens,
 } from '../../../../src/search/core/off-query.js';
@@ -712,45 +710,13 @@ describe('queryTokens', () => {
   });
 });
 
-describe('ranked dispatches', () => {
-  const pages = (query: string, title: string, count = 3) => Array.from({ length: count }, (_, i) => ({
-    ...r(title, '', `https://example.test/${i}`), [dispatchQuery]: query,
-  }));
-
-  it('keeps the whole set when one judgeable dispatch accepts', () => {
-    expect(isOffQueryAfterRanking(['rust', 'puma'], [...pages('rust', 'Bread'), ...pages('puma', 'Puma')])).toBe(false);
-  });
-
-  it('two matching pages cannot rescue a refused dispatch', () => {
-    expect(isOffQueryAfterRanking(['rust', 'puma'], [...pages('puma', 'Puma', 2), ...pages('rust', 'Bread')])).toBe(true);
-  });
-
-  it('judges small rewrites together because they answer the same caller', () => {
-    expect(isOffQueryAfterRanking(['rust'], [...pages('rust guide', 'Bread', 2), ...pages('rust', 'Bread', 1)])).toBe(true);
-  });
-
-  it('ignores untagged pages without shielding a judgeable group', () => {
-    const unknown = r('Rust', '', 'https://example.test/old');
-    expect(isOffQueryAfterRanking(['rust'], [unknown, ...pages('rust', 'Bread')])).toBe(true);
-  });
-
-  it('keeps the group when a contributing rewrite explains the ranked pages', () => {
-    expect(isOffQueryAfterRanking(['useState'], [...pages('useState', 'Fishing hook', 2), ...pages('hook', 'Fishing hook', 1)])).toBe(false);
-  });
-
-  it('keeps the group when only the caller explains the ranked pages', () => {
-    expect(isOffQueryAfterRanking(['rust'], pages('hook', 'Rust'))).toBe(false);
-  });
-
-  it('counts a shared page once so two pages cannot trigger a refusal', () => {
-    const shared = pages('rust', 'Bread', 2).map(page => ({
-      ...page, [dispatchQuery]: ['rust', 'rust guide'],
-    }));
-    expect(isOffQueryAfterRanking(['rust'], shared)).toBe(false);
-  });
-
-  it('cannot judge three pages split across caller variants', () => {
-    expect(isOffQueryAfterRanking(['rust', 'puma'], [...pages('puma', 'Bread', 2), ...pages('rust', 'Bread', 1)])).toBe(false);
+describe('ranked results', () => {
+  it('accepts the fused top three when either caller variant explains two pages', () => {
+    const pages = ['Puma habitat', 'Brioche', 'Puma diet', 'Focaccia', 'Sourdough'].map((title, i) =>
+      r(title, '', `https://example.test/${i}`),
+    );
+    expect(isOffQuerySet('cougar', pages)).toBe(true);
+    expect(isOffQuerySet('puma', pages)).toBe(false);
   });
 });
 

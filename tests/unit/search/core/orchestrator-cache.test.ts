@@ -1,5 +1,4 @@
 import { HybridSearchProvider } from '../../../../src/search/hybrid/router.js';
-import { dispatchQuery } from '../../../../src/search/dispatch.js';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { initDatabase, closeDatabase } from '../../../../src/cache/db.js';
 import {
@@ -133,22 +132,6 @@ describe('CoreSearchProvider — cache key + post-lookup re-filter (sub-ticket 2
     for (const r of result.data.results) {
       expect(r.url).toMatch(/nextjs\.org/);
     }
-  });
-
-  it('drops dispatch labels because they only describe fresh results', async () => {
-    const query = ['The Who discography', 'The Who'];
-    const pages = ['Tommy', 'Quadrophenia', "Who's Next"].map((title, i) => ({
-      ...cachedItems[i], title, [dispatchQuery]: i === 0 ? query : query[1],
-    }));
-    cacheSearchResults(
-      buildSearchCacheKey(query.join(' | '), { search_depth: 'ultra-fast', reranker: getConfig().reranker }),
-      pages, ['bing'],
-    );
-    const result = await new CoreSearchProvider().search({ query, search_depth: 'ultra-fast' }, mockCtx());
-    if (!result.ok) throw new Error(result.error_reason);
-    expect(result.data.results.map(page => page.title)).toEqual(pages.map(page => page.title));
-    expect(result.data.results.every(page => !(dispatchQuery in page))).toBe(true);
-    expect(JSON.stringify(result.data.results)).not.toContain('The Who');
   });
 
   it.each(['core', 'hybrid'])('%s keeps albums from an older row because their caller variant is unknown', async mode => {

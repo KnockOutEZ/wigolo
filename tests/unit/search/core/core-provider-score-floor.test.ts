@@ -77,7 +77,6 @@ describe('core-provider relevance-score floor (final-ordering seam)', () => {
     { why: 'vitamin C cannot vouch for vitamin D', query: 'vitamin D', titles: ['Oranges', 'Lemons', 'Limes'],
       snippet: 'Fresh citrus provides vitamin C' },
     { why: 'crust cannot vouch for rust', query: 'rust', snippet: 'Bake until the crust is golden brown' },
-    { why: 'a stopword variant cannot vouch for recipes', query: ['The Who discography', 'The Who'], snippet: 'Kitchen tips' },
   ])('refuses pages because $why', async ({ query, snippet, titles = ['bread', 'pizza', 'bagels'] }) => {
     const results = titles.map((title, i) => ({
       ...res(`https://example.test/${i}`, 1 - i / 10, title), snippet,
@@ -91,9 +90,18 @@ describe('core-provider relevance-score floor (final-ordering seam)', () => {
     });
   });
 
-  it('does not let the hook rewrite rescue fishing pages from the original dispatch', async () => {
+  it('keeps pages when a caller variant has no judgeable terms', async () => {
+    const titles = ['Bread', 'Pizza', 'Bagels'];
+    runV1Search.mockResolvedValue(dispatchOf(titles.map((title, i) => res(`https://example.test/${i}`, 1, title))));
+    const out = await new CoreSearchProvider().search(
+      { query: ['The Who discography', 'The Who'], force_refresh: true }, { router: undefined } as never,
+    );
+    expect(out).toMatchObject({ ok: true, data: { status: 'ok', results: titles.map(title => ({ title })) } });
+  });
+
+  it('refuses fishing pages supplied by the hook rewrite because only the caller can accept them', async () => {
     const pages = [1, 2, 3].map(i => res(`https://example.test/${i}`, 1, 'Fishing hook'));
-    runV1Search.mockResolvedValueOnce(dispatchOf(pages)).mockResolvedValue(dispatchOf([]));
+    runV1Search.mockResolvedValueOnce(dispatchOf([])).mockResolvedValue(dispatchOf(pages));
     const out = await new CoreSearchProvider().search(
       { query: 'useState', force_refresh: true }, { router: undefined } as never,
     );
@@ -118,7 +126,38 @@ describe('core-provider relevance-score floor (final-ordering seam)', () => {
     });
   });
 
-  it('keeps the top three when each page answers a different caller variant', async () => {
+  it('keeps the fused order because two of the top three answer puma', async () => {
+    const titles = ['Puma habitat', 'Brioche', 'Puma diet', 'Focaccia', 'Sourdough'];
+    const pages = titles.map((title, i) => res(`https://example.test/${i}`, 1 - i / 10, title));
+    runV1Search.mockResolvedValueOnce(dispatchOf([pages[0], pages[2]]))
+      .mockResolvedValueOnce(dispatchOf([pages[1], pages[3], pages[4]]));
+    const out = await new CoreSearchProvider().search(
+      { query: ['puma', 'cougar'], max_results: 5, force_refresh: true }, { router: undefined } as never,
+    );
+    expect(out).toMatchObject({ ok: true, data: { status: 'ok', results: titles.map(title => ({ title })) } });
+  });
+
+  it('keeps aliases because the ranked titles name the mountain lion before recent URLs are removed', async () => {
+    const titles = ['Mountain lion habitat', 'Mountain lion diet', 'Puma concolor', 'Florida panther', 'Cougar'];
+    const pages = titles.map((title, i) => res(`https://example.test/${i}`, 1 - i / 10, title));
+    runV1Search.mockResolvedValue(dispatchOf(pages));
+    const agent_context = { recent_urls: pages.slice(0, 2).map(page => page.url) };
+    const out = await new CoreSearchProvider().search(
+      { query: 'mountain lion', max_results: 3, agent_context, force_refresh: true }, { router: undefined } as never,
+    );
+    expect(out).toMatchObject({ ok: true, data: { status: 'ok', results: titles.slice(2).map(title => ({ title })) } });
+  });
+
+  it('refuses before trimming because a one-page limit would hide the unrelated top three', async () => {
+    runV1Search.mockResolvedValue(dispatchOf(['Bread', 'Pizza', 'Bagels'].map((title, i) =>
+      res(`https://example.test/${i}`, 1, title))));
+    const out = await new CoreSearchProvider().search(
+      { query: 'puma', max_results: 1, force_refresh: true }, { router: undefined } as never,
+    );
+    expect(out).toMatchObject({ ok: true, data: { status: 'failed', reason: 'off_query', results: [] } });
+  });
+
+  it('refuses when no caller variant matches two of the fused top three', async () => {
     const query = ['cougar', 'puma', 'mountain lion'];
     runV1Search.mockImplementation(async ({ query: term }) => {
       const pages = ['habitat', 'diet', 'range'].map((topic, i) =>
@@ -131,7 +170,7 @@ describe('core-provider relevance-score floor (final-ordering seam)', () => {
       { query, max_results: 3, force_refresh: true }, { router: undefined } as never,
     );
     expect(out).toMatchObject({
-      ok: true, data: { status: 'ok', results: query.map((term) => ({ title: `${term} habitat` })) },
+      ok: true, data: { status: 'failed', reason: 'off_query', results: [] },
     });
   });
 
