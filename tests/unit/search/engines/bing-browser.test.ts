@@ -190,9 +190,13 @@ describe('BingBrowserEngine', () => {
   // #788 needs at least three candidates to recognize a page of generic Java links.
   // Asking for one answer must not let the first download link escape that check.
   const download = bingPage([['Download Java', 'https://www.java.com/en/download/', '']]);
-  const java = bingPage([
+  const decoys: Array<[string, string, string]> = [
     ['Download Java', 'https://www.java.com/en/download/', ''],
     ['Java | Oracle', 'https://www.java.com/', ''],
+  ];
+  const twoLinks = bingPage(decoys);
+  const java = bingPage([
+    ...decoys,
     ['Java Documentation - Get Started - Oracle Help Center', 'https://docs.oracle.com/en/java/', ''],
   ]);
   function pad(page: string, before: string, bytes: number): string {
@@ -206,23 +210,31 @@ describe('BingBrowserEngine', () => {
     ['links arrive a second after load', { page: pad(download, '</body>', 639), afterLoadPage: java }],
     ['links arrive 1,450 ms after load', { page: pad(download, '</body>', 639), afterLoadPage: java, afterLoadMs: 1_450 }],
   ] as const)('rejects the Java decoy before limiting to one result (%s)', async (_, cfg) => {
-    await expectDecoyRejected(harness(cfg));
+    await expectDecoyRejected(harness(cfg), 1, 'off_query');
   });
 
-  async function expectDecoyRejected(h: Harness) {
+  it.each([
+    ['settled', { page: download, afterLoadPage: twoLinks }],
+    ['static', { page: pad(twoLinks.replaceAll('<div class="b_caption"><p></p></div>', ''), '</body>', 275) }],
+  ] as const)('keeps the score floor because two links cannot establish relevance (%s)', async (_, cfg) => {
+    await expectDecoyRejected(harness(cfg), 2, 'pool_collapsed');
+  });
+
+  async function expectDecoyRejected(h: Harness, maxResults = 1, reason = 'off_query') {
     const browser = new BingBrowserEngine(h.deps);
     const roster = vi.spyOn(general, 'getGeneralEngines').mockReturnValue([
       { engine: { name: 'bing', search: async () => { throw new Error('403'); } }, quality: 'medium' },
+      { engine: { name: 'duckduckgo', search: async () => { throw new Error('403'); } }, quality: 'medium' },
       { engine: browser, lastResort: true, quality: 'medium' },
     ]);
     try {
       const out = await new CoreSearchProvider().search({
         query: 'java CompletableFuture thenCompose vs thenApply', category: 'general',
-        max_results: 1, force_refresh: true, include_content: false,
+        max_results: maxResults, force_refresh: true, include_content: false,
       }, {} as SearchContext);
       expect(h.launched.length).toBeGreaterThan(0);
       expect(out.ok && out.data.results).toEqual([]);
-      expect(out.ok && out.data.engine_pool?.reasons).toContain('off_query');
+      expect(out.ok && out.data.engine_pool?.reasons).toContain(reason);
     } finally {
       roster.mockRestore();
     }

@@ -230,14 +230,15 @@ describe('last-resort lane', () => {
     expect(out.ok && out.data.engine_pool?.reasons).toContain('off_query');
   });
 
-  it('counts the code refusal when only the browser remains in the general fallback', async () => {
+  it.each(['success', 'timeout'])('counts the code refusal even when the browser is alone in the fallback (%s)', async outcome => {
     const query = 'java CompletableFuture thenCompose vs thenApply';
     const direct = engine('stackoverflow', 'fail');
     const browser = lane();
     const results = onTopic('bing_browser').map((result, i) => ({
       ...result, title: `${query} example ${i}`, snippet: query,
     }));
-    browser.spy.mockResolvedValue(results);
+    if (outcome === 'timeout') browser.spy.mockRejectedValue(new Error('Browser timed out'));
+    else browser.spy.mockResolvedValue(results);
     roster.code = [direct.entry];
     roster.general = [engine('bing', 'fail').entry, browser.entry];
     const out = await new CoreSearchProvider().search({
@@ -246,6 +247,11 @@ describe('last-resort lane', () => {
     }, {} as SearchContext);
     expect(direct.spy).toHaveBeenCalled();
     expect(browser.spy).toHaveBeenCalledTimes(1);
+    if (outcome === 'timeout') {
+      expect(out.ok && out.data.results).toEqual([]);
+      expect(out.ok && (out.data.warning ?? '')).not.toMatch(/direct engine/i);
+      return;
+    }
     expect(out.ok && out.data.results.map(r => r.url).sort()).toEqual(results.map(r => r.url).sort());
     expect(out.ok && out.data.warning).toBeUndefined();
   });
