@@ -684,15 +684,10 @@ export class CoreSearchProvider implements SearchProvider {
       // results entirely (the kept-0 case). Rescue each engine's best result
       // when the query-wide floor would leave it with none — keeps cross-engine
       // keep like-for-like. Per-result on `engine`, one rescue per engine.
-      // A collapsed pool keeps its raw fused scores (the orchestrator does not
-      // stretch a weak collapsed top), and those sit under the score floor
-      // whatever the page says. Only the model rescores them into [0, 1]; when
-      // it did not run (or failed), gate the pool on lexical match instead.
       const rescored = processed.some(
         (r) => r.evidence_score?.components.cross_encoder !== undefined,
       );
-      // As the damp plus score floor do elsewhere, a miss goes only when some
-      // result carries the error token.
+      // Exclude error misses only when the pool contains an exact hit.
       const lexicalPool = errorTokenMisses.size > 0 && errorTokenMisses.size < processed.length
         ? processed.filter((r) => !errorTokenMisses.has(r.url))
         : processed;
@@ -702,14 +697,15 @@ export class CoreSearchProvider implements SearchProvider {
       // Browser fallback verifies a set after score filtering. Removing weak
       // pages individually first can leave too few pages to verify the set.
       const browserFallback = processed.some(r => r.engine === 'bing_browser');
-      const floored =
-        defaultRanking && poolIsDegraded && !rescored && !browserFallback
-          ? applyLexicalFloor(lexicalPool, lexicalAlignmentOf, sharedWordsOf)
-          : applyScoreFloor(processed, floor, {
-              perEngineKeep: 1,
-              degraded: poolIsDegraded,
-              lexicalAlignmentOf,
-            });
+      const useLexicalFloor = defaultRanking && poolIsDegraded && !rescored && !browserFallback;
+      const scored = applyScoreFloor(useLexicalFloor ? lexicalPool : processed, floor, {
+        perEngineKeep: 1,
+        degraded: poolIsDegraded,
+        lexicalAlignmentOf,
+      });
+      const floored = useLexicalFloor
+        ? applyLexicalFloor(lexicalPool, lexicalAlignmentOf, sharedWordsOf, new Set(scored.kept))
+        : scored;
       // A degraded pool that the lexical gate emptied entirely (every survivor
       // was zero-lexical junk) surfaces 'no_lexical_match' so callers see WHY
       // the response is empty rather than a bare zero-result.

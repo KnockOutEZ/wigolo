@@ -1,10 +1,11 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import type { RawSearchResult } from '../../../../src/types.js';
 import type { Config } from '../../../../src/config.js';
+import { siteCoverage } from '../../../../src/search/core/lexical-alignment.js';
 import { capPerSite, MAX_RESULTS_PER_SITE } from '../../../../src/search/core/site-cap.js';
 
 // Why: one site filling the top of the list hides every other source. The cap
-// moves extra pages behind equally or better matched sites. It never drops
+// moves extra pages behind better matched sites. It never drops
 // them, so a search that only one site answers still returns everything.
 
 const runV1Search = vi.fn();
@@ -20,14 +21,46 @@ const urls = (xs: { url: string }[]) => xs.map((x) => x.url);
 
 describe('capPerSite', () => {
   it('keeps malformed URLs in place because they have no shared site', () => {
-    const input = ['bad one', 'bad two', 'bad three', 'https://valid.example/'].map(u);
+    const input = ['bad one', 'bad two', 'bad three', 'https://valid.example/page'].map(u);
     expect(capPerSite(input, 2, ['page'])).toEqual(input);
+  });
+
+  it.each([
+    ['ERR_MODULE_NOT_FOUND', 'ERR_PACKAGE_NOT_FOUND module'],
+    ['ERR-MODULE-NOT-FOUND', 'ERR-PACKAGE-NOT-FOUND module'],
+    ['E0502', 'E05020'],
+    ['Python 3', 'Python 2'],
+    ['Vue 3', 'Vue 30'],
+    ['Python 3.12', 'Python 3.11'],
+  ])('counts %s exactly so an extra word cannot give a near miss the lead', (term, miss) => {
+    const pages = ['a', 'a', 'a', 'b'].map((host, i) => ({
+      ...u(`https://${host}.com/doc${i}`), title: i === 3 ? `${miss} guide` : term,
+    }));
+    const query = [`${term} guide`];
+    expect(capPerSite(pages, 2, query)).toEqual(pages);
+    pages[3].title = query[0];
+    expect(capPerSite(pages, 2, query)[2]).toBe(pages[3]);
+  });
+
+  it.each([
+    ['3.12', '3 12'],
+    ['3.12', '3.12.1'],
+    ['v2-beta', 'v2 beta'],
+    ['ERR-NOT-FOUND', 'err not found'],
+    ['err_not_found', 'err not found'],
+  ])('requires the whole identifier %s even when its pieces occur in %s', (query, pieces) => {
+    expect(siteCoverage(query, pieces, '', '')).toBe(0);
+    expect(siteCoverage(query, query, '', '')).toBe(1);
+  });
+
+  it('matches ordinary query and path words across separators so a full match scores one', () => {
+    expect(siteCoverage('node-import/package guide', 'node import', '', 'https://docs.example/package-guide/')).toBe(1);
   });
 
   it('moves a site past its cap below the other sites, keeping every result', () => {
     const input = [
       u('https://a.com/1'), u('https://a.com/2'), u('https://a.com/3'), u('https://a.com/4'),
-      u('https://b.com/1'), u('https://c.com/1'),
+      { ...u('https://b.com/1'), title: 'page' }, { ...u('https://c.com/1'), title: 'page' },
     ];
     const out = capPerSite(input, 2, ['page']);
     expect(urls(out)).toEqual([
@@ -36,17 +69,17 @@ describe('capPerSite', () => {
     ]);
   });
 
-  it('only promotes a partial match past pages it covers as well, using the best caller query', () => {
-    const pages = ['one', 'two', 'alpha beta gamma', 'delta', 'alpha beta'].map((title, i) => ({
+  it('only promotes a partial match past pages with less coverage, using the best caller query', () => {
+    const pages = ['one', 'two', 'gamma epsilon zeta', 'delta', 'alpha beta'].map((title, i) => ({
       ...u(`https://${i === 4 ? 'b' : 'a'}.com/${i}`), title,
     }));
-    expect(capPerSite(pages, 2, ['alpha beta delta', 'alpha beta gamma'])).toEqual([
+    expect(capPerSite(pages, 2, ['alpha beta delta', 'gamma epsilon zeta'])).toEqual([
       pages[0], pages[1], pages[2], pages[4], pages[3],
     ]);
   });
 
   it('treats www and the bare host as one site', () => {
-    const out = capPerSite([u('https://www.a.com/1'), u('https://a.com/2'), u('https://A.com/3'), u('https://b.com/1')], 2, ['page']);
+    const out = capPerSite([u('https://www.a.com/1'), u('https://a.com/2'), u('https://A.com/3'), { ...u('https://b.com/1'), title: 'page' }], 2, ['page']);
     expect(urls(out)).toEqual(['https://www.a.com/1', 'https://a.com/2', 'https://b.com/1', 'https://A.com/3']);
   });
 
@@ -81,7 +114,7 @@ describe('core-provider applies the per-site cap before the top-N slice', () => 
     runV1Search.mockResolvedValue({
       results: [
         res('https://a.com/1', 1), res('https://a.com/2', 0.9), res('https://a.com/3', 0.8),
-        res('https://a.com/4', 0.7), res('https://b.com/1', 0.6), res('https://c.com/1', 0.5),
+        res('https://a.com/4', 0.7), res('https://b.com/query', 0.6), res('https://c.com/query', 0.5),
       ],
       enginesUsed: ['e1'], outcomes: [], degraded: false,
     });
@@ -89,7 +122,7 @@ describe('core-provider applies the per-site cap before the top-N slice', () => 
     expect(out.ok).toBe(true);
     if (!out.ok) return;
     expect(out.data.results.map((r) => r.url)).toEqual([
-      'https://a.com/1', 'https://a.com/2', 'https://b.com/1', 'https://c.com/1',
+      'https://a.com/1', 'https://a.com/2', 'https://b.com/query', 'https://c.com/query',
     ]);
   });
 

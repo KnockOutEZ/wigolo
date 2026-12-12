@@ -100,7 +100,7 @@ describe('the per-site cap runs before the orchestrator cuts its list', () => {
     const page = (url: string): RawSearchResult => ({ title: 'cap page', url, snippet: 'cap page', relevance_score: 1, engine: 'bing' });
     const urls = [...Array.from({ length: 8 }, (_, i) => `https://big.example/${i}`), 'https://small.example/a', 'https://other.example/b'];
     verticalState.general = [{ engine: { name: 'bing', search: vi.fn(async () => urls.map(page)) } }];
-    const out = await runV1Search({ query: 'cap page', maxResults: 5 });
+    const out = await runV1Search({ query: 'cap page', callerQueries: ['cap page small other'], maxResults: 5 });
     const got = out.results.map((r) => r.url);
     expect(got).toHaveLength(5);
     expect(got).toContain('https://small.example/a');
@@ -132,7 +132,7 @@ describe('the per-site cap runs after the relevance threshold', () => {
         page('https://small.example/2', 'unrelated'),
         page('https://small.example/3', 'unrelated'),
       ]) } }];
-      const out = await runV1Search({ query: 'threshold cap page', maxResults: 3 });
+      const out = await runV1Search({ query: 'threshold cap page', callerQueries: ['unrelated'], maxResults: 3 });
       expect(out.results.map((r) => r.url)).toEqual(['https://big.example/1', 'https://big.example/2', 'https://big.example/3']);
     } finally {
       if (prev === undefined) delete process.env.WIGOLO_RELEVANCE_THRESHOLD;

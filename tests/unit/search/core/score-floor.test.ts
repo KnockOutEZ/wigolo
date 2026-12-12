@@ -236,6 +236,12 @@ describe('applyLexicalFloor', () => {
   const lex = (r: { lex: number }) => r.lex;
   const words = (r: { words: number }) => r.words;
 
+  it('rejects zero overlap even if the score alone clears the floor', () => {
+    const result = { relevance_score: 0.6, lex: 0, words: 0 };
+    const { dropped } = applyLexicalFloor([result], lex, words, new Set([result]));
+    expect(dropped).toEqual([result]);
+  });
+
   it('keeps every result at or above 0.4 lexical match, in input order, whatever its score', () => {
     const results = [
       { url: 'https://b.example/', relevance_score: 0.021, lex: 1, words: 3 },

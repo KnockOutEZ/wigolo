@@ -48,14 +48,18 @@ function decodeURIComponentSafe(s: string): string {
   }
 }
 
-function overlap(query: string, title: string, snippet: string, url?: string): { shared: number; total: number } {
-  const qTokens = new Set(tokenize(query));
+function siteTerms(text: string): string[] {
+  return tokenizeRankingText(text, 'site').filter((t) => (t.length >= 2 || /\d/.test(t)) && !STOPWORDS.has(t));
+}
+
+function overlap(query: string, title: string, snippet: string, url?: string, terms = tokenize): { shared: number; total: number } {
+  const qTokens = new Set(terms(query));
   if (qTokens.size === 0) return { shared: 0, total: 0 };
 
   const docTokens = new Set<string>();
-  for (const t of tokenize(title)) docTokens.add(t);
-  for (const t of tokenize(snippet)) docTokens.add(t);
-  if (url) for (const t of tokenize(urlText(url))) docTokens.add(t);
+  for (const t of terms(title)) docTokens.add(t);
+  for (const t of terms(snippet)) docTokens.add(t);
+  if (url) for (const t of terms(urlText(url))) docTokens.add(t);
 
   let shared = 0;
   for (const t of qTokens) {
@@ -70,6 +74,12 @@ function overlap(query: string, title: string, snippet: string, url?: string): {
  */
 export function lexicalAlignment(query: string, title: string, snippet: string, url?: string): number {
   const { shared, total } = overlap(query, title, snippet, url);
+  return total === 0 ? 0 : shared / total;
+}
+
+/** Site diversity must distinguish error identifiers and versions without changing fusion scores. */
+export function siteCoverage(query: string, title: string, snippet: string, url: string): number {
+  const { shared, total } = overlap(query, title, snippet, url, siteTerms);
   return total === 0 ? 0 : shared / total;
 }
 
