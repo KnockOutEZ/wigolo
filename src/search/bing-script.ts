@@ -57,19 +57,6 @@ export function scriptByUrl(rows: { url: string }[]) {
   return <T extends { url: string }>(item: T): T => copyScript(item, sources.get(item.url) ?? item);
 }
 
-// Store one byte per row separately from the JSON payload.
-export function scriptBytes(rows: SearchResultItem[]): Buffer | null {
-  if (!rows.some(row => bingOnly.has(row))) return null;
-  return Buffer.from(rows.map(row => bingOnly.has(row) ? (bingOnly.get(row) ? 2 : 1) : 0));
-}
-
-export function restoreScript(rows: SearchResultItem[], bytes: Buffer | null): SearchResultItem[] {
-  if (bytes) rows.forEach((row, i) => {
-    if (bytes[i]) bingOnly.set(row, bytes[i] === 2);
-  });
-  return rows;
-}
-
 export function filterBingResults(query: string, results: RawSearchResult[]): RawSearchResult[] {
   if (!latinOnly(query)) return results;
   return results.filter((r) => r.engine !== 'bing' || mixedEngines.has(r) || !otherScript(r));
@@ -77,12 +64,12 @@ export function filterBingResults(query: string, results: RawSearchResult[]): Ra
 
 export function finalResults(query: string | string[], results: SearchResultItem[]): SearchResultItem[] {
   const latin = typeof query === 'string' ? latinOnly(query) : undefined;
-  const kept = results.filter(row => !bingOnly.has(row) || !(latin ?? bingOnly.get(row)) || !otherScript(row));
-  log.debug('Bing script filter', { dropped: results.length - kept.length });
-  return kept;
+  return results.filter(row => !bingOnly.has(row) || !(latin ?? bingOnly.get(row)) || !otherScript(row));
 }
 
 export function finishSearch(query: string | string[], result: StageResult<SearchOutput>): StageResult<SearchOutput> {
   if (!result.ok) return result;
-  return { ...result, data: { ...result.data, results: finalResults(query, result.data.results) } };
+  const results = finalResults(query, result.data.results);
+  log.debug('Bing script filter', { dropped: result.data.results.length - results.length });
+  return { ...result, data: { ...result.data, results } };
 }

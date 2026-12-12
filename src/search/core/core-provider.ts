@@ -15,7 +15,7 @@ import type {
   SearchResultItem,
   StageResult,
 } from '../../types.js';
-import { copyScript, finishSearch, latinOnly, markDispatch, mergeScript, scriptByUrl } from '../bing-script.js';
+import { copyScript, finalResults, finishSearch, latinOnly, markDispatch, mergeScript, scriptByUrl } from '../bing-script.js';
 import { canonicalizeUrl } from './canonical-url.js';
 import { runV1Search, type OrchestratorOutput } from './orchestrator.js';
 import { SEARCH_ENGINE_DEADLINE_MS, type EngineOutcome } from './engine-base.js';
@@ -358,7 +358,7 @@ export class CoreSearchProvider implements SearchProvider {
           const textLimit = readPages ? (readPlan.exact ? (readPlan.limit ?? 0) : filtered.length) : 0;
           items = filtered.map((r, i) => {
             const item = { ...r, cached: true, cached_at: cached.searched_at };
-            return copyScript(i < textLimit ? item : withoutPageText(item), r);
+            return i < textLimit ? item : withoutPageText(item);
           });
           enginesUsed = cached.engines_used;
           servedFromCache = true;
@@ -749,7 +749,7 @@ export class CoreSearchProvider implements SearchProvider {
 
       if (items.length > 0) {
         try {
-          cacheSearchResults(cacheKey, items, enginesUsed);
+          cacheSearchResults(cacheKey, finalResults(input.query, items), enginesUsed);
         } catch (err) {
           log.debug('search cache write failed', { error: String(err) });
         }

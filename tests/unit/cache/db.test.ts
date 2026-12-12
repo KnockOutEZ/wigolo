@@ -1,11 +1,16 @@
+import { createHash } from 'node:crypto';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { describe, it, expect, afterEach } from 'vitest';
+import { describe, it, expect, afterEach, vi } from 'vitest';
 import { initDatabase, closeDatabase } from '../../../src/cache/db.js';
+import { MIGRATIONS, _resetMigrationGuard } from '../../../src/cache/migrations/runner.js';
+import { getCachedSearchResults } from '../../../src/cache/store.js';
 import Database from 'better-sqlite3';
+
+vi.mock('better-sqlite3', { spy: true });
 
 describe('database', () => {
   let db: Database.Database;
@@ -14,23 +19,55 @@ describe('database', () => {
     closeDatabase();
   });
 
-  it('lets every opener use script flags when several processes upgrade the same cache', async () => {
+  function seedMainCache(path: string) {
+    const later = MIGRATIONS.splice(10);
+    try {
+      const seed = initDatabase(path);
+      seed.prepare(`
+        INSERT INTO search_cache (query, query_hash, results, engines_used)
+        VALUES ('guide', ?, '[{"title":"Cached guide"}]', '["bing"]')
+      `).run(createHash('sha256').update('guide').digest('hex'));
+    } finally {
+      MIGRATIONS.push(...later);
+      closeDatabase();
+    }
+  }
+
+  it.each(['read-only', 'locked'])('serves a %s cache because reading main’s results requires no upgrade', mode => {
+    const dir = mkdtempSync(join(tmpdir(), 'wigolo-main-'));
+    const path = join(dir, 'cache.db');
+    let writer: Database.Database | undefined;
+    try {
+      seedMainCache(path);
+      if (mode === 'locked') {
+        writer = new Database(path);
+        writer.exec('BEGIN IMMEDIATE');
+      }
+      const reader = new Database(path, { readonly: mode === 'read-only', timeout: 50 });
+      vi.mocked(Database).mockImplementationOnce(function () { return reader; });
+      initDatabase(path);
+      expect(getCachedSearchResults('guide')?.results).toEqual([{ title: 'Cached guide' }]);
+    } finally {
+      vi.restoreAllMocks();
+      closeDatabase();
+      writer?.close();
+      _resetMigrationGuard();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('lets concurrent openers read the same existing cache without an upgrade', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'wigolo-upgrade-'));
     const path = join(dir, 'cache.db');
     const children: ChildProcess[] = [];
     try {
-      const seed = initDatabase(path);
-      seed.exec(`
-        ALTER TABLE search_cache DROP COLUMN script_flags;
-        DELETE FROM schema_migrations WHERE name = '011-search-script-flags';
-      `);
-      closeDatabase();
-
+      seedMainCache(path);
       const open = `
         import { initDatabase, closeDatabase } from './src/cache/db.ts';
+        import { getCachedSearchResults } from './src/cache/store.ts';
         process.once('message', path => {
-          const db = initDatabase(path);
-          db.prepare('SELECT script_flags FROM search_cache').all();
+          initDatabase(path);
+          if (getCachedSearchResults('guide')?.results[0]?.title !== 'Cached guide') throw Error('cache miss');
           closeDatabase();
           process.disconnect();
         });

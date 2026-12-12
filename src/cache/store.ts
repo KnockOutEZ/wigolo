@@ -1,5 +1,4 @@
 import { createHash } from 'node:crypto';
-import { restoreScript, scriptBytes } from '../search/bing-script.js';
 import { getDatabase } from './db.js';
 import { getConfig } from '../config.js';
 import { createLogger } from '../logger.js';
@@ -356,7 +355,7 @@ export interface SearchCacheFilters {
   search_depth?: string | null;
   reranker?: string | null;
   search_engines?: string[] | null;
-  /** Execution mode. Legacy searches and core query lists set it. Unset keys stay unchanged. */
+  /** Execution mode. Legacy searches and core query lists set it; unset keys stay unchanged. */
   mode?: string | null;
   /** Limits that shape stored page text. Set only by calls that read pages;
    *  unset keys stay unchanged. */
@@ -441,15 +440,14 @@ export function cacheSearchResults(
   const expiresAt = new Date(now.getTime() + config.cacheTtlSearch * 1000);
 
   const stmt = db.prepare(`
-    INSERT OR REPLACE INTO search_cache (query, query_hash, results, script_flags, engines_used, searched_at, expires_at)
-    VALUES (@query, @queryHash, @results, @scriptFlags, @enginesUsed, @searchedAt, @expiresAt)
+    INSERT OR REPLACE INTO search_cache (query, query_hash, results, engines_used, searched_at, expires_at)
+    VALUES (@query, @queryHash, @results, @enginesUsed, @searchedAt, @expiresAt)
   `);
 
   stmt.run({
     query,
     queryHash,
     results: JSON.stringify(results),
-    scriptFlags: scriptBytes(results),
     enginesUsed: JSON.stringify(enginesUsed),
     searchedAt: toIsoSeconds(now),
     expiresAt: toIsoSeconds(expiresAt),
@@ -464,9 +462,9 @@ export function getCachedSearchResults(
   const queryHash = createHash('sha256').update(query.toLowerCase().trim()).digest('hex');
 
   const row = db.prepare(
-    'SELECT query, results, script_flags, engines_used, searched_at, expires_at FROM search_cache WHERE query_hash = ? LIMIT 1',
+    'SELECT query, results, engines_used, searched_at, expires_at FROM search_cache WHERE query_hash = ? LIMIT 1',
   ).get(queryHash) as
-    | { query: string; results: string; script_flags: Buffer | null; engines_used: string; searched_at: string; expires_at: string | null }
+    | { query: string; results: string; engines_used: string; searched_at: string; expires_at: string | null }
     | undefined;
 
   if (!row) return null;
@@ -479,7 +477,7 @@ export function getCachedSearchResults(
       if (now - expiresMs > staleMaxMs) return null;
       return {
         query: row.query,
-        results: restoreScript(JSON.parse(row.results), row.script_flags),
+        results: JSON.parse(row.results) as SearchResultItem[],
         engines_used: JSON.parse(row.engines_used) as string[],
         searched_at: row.searched_at,
         stale: true,
@@ -489,7 +487,7 @@ export function getCachedSearchResults(
 
   return {
     query: row.query,
-    results: restoreScript(JSON.parse(row.results), row.script_flags),
+    results: JSON.parse(row.results) as SearchResultItem[],
     engines_used: JSON.parse(row.engines_used) as string[],
     searched_at: row.searched_at,
   };

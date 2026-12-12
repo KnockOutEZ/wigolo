@@ -1,4 +1,4 @@
-import { finishSearch, latinOnly, markDispatch, scriptByUrl } from '../bing-script.js';
+import { finalResults, finishSearch, latinOnly, markDispatch, scriptByUrl } from '../bing-script.js';
 import type {
   SearchInput,
   SearchOutput,
@@ -106,7 +106,10 @@ function legacyEngineCounts(attempted: number, errors: string[]): EngineCounts {
 // and age out with their TTL. JSON keeps a query list apart from a string
 // that contains " | ", and a string apart from a list.
 export function legacyCacheKey(query: string | string[], input: SearchInput, mode: Mode): string {
-  return buildSearchCacheKey(JSON.stringify(query), {
+  // Generated suffixes do not count toward the caller's script.
+  const originalQuery = typeof input.query === 'string' ? input.query : undefined;
+  const key = Array.isArray(query) ? { query, originalQuery } : query;
+  return buildSearchCacheKey(JSON.stringify(key), {
     category: input.category,
     include_domains: input.include_domains,
     exclude_domains: input.exclude_domains,
@@ -260,7 +263,7 @@ async function runLegacyBatch(input: SearchInput, ctx: SearchContext): Promise<S
         cached: true,
         cached_at: cached.searched_at,
         ...(cached.stale ? { stale: true } : {}),
-      })).map(scriptByUrl(cached.results));
+      }));
       const _elapsedMq1 = Date.now() - start;
       const output: SearchOutput = {
         results: stamped,
@@ -406,7 +409,7 @@ async function runLegacyBatch(input: SearchInput, ctx: SearchContext): Promise<S
     // and drop the failure from the status and warning.
     if (results.length > 0 && errors.length === 0) {
       try {
-        cacheSearchResults(cacheKey, results, enginesUsed);
+        cacheSearchResults(cacheKey, finalResults(input.query, results), enginesUsed);
       } catch (err) {
         log.warn('failed to cache multi-query search results', { error: String(err) });
       }
@@ -475,7 +478,7 @@ async function runLegacyBatch(input: SearchInput, ctx: SearchContext): Promise<S
       cached: true,
       cached_at: cached.searched_at,
       ...(cached.stale ? { stale: true } : {}),
-    })).map(scriptByUrl(cached.results));
+    }));
     const _elapsedSq1 = Date.now() - start;
     const output: SearchOutput = {
       results: stamped,
@@ -643,7 +646,7 @@ async function runLegacyBatch(input: SearchInput, ctx: SearchContext): Promise<S
 
   if (results.length > 0 && errors.length === 0) {
     try {
-      cacheSearchResults(legacyCacheKey(queryStr, input, mode), results, [...enginesUsed]);
+      cacheSearchResults(legacyCacheKey(queryStr, input, mode), finalResults(input.query, results), [...enginesUsed]);
     } catch (err) {
       log.warn('failed to cache search results', { error: String(err) });
     }

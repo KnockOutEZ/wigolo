@@ -207,7 +207,7 @@ describe('a Bing session that served an off-topic set is renewed', () => {
       const seed = await provider.search({ ...options, query: ['port 3000', '端口 3000'] }, ctx);
       expect(seed.ok && seed.data.results.map((r) => r.title)).toEqual([base]);
       const cached = getDatabase().prepare('SELECT results FROM search_cache').get() as { results: string };
-      expect(cached.results).toContain(guide);
+      expect(JSON.parse(cached.results)).toEqual(seed.ok && seed.data.results);
       expect(cached.results).not.toContain('_bingLatinQuery');
       const literal = await provider.search({ ...options, query }, ctx);
       expect(literal.ok && literal.data.results.map((r) => r.title)).toContain(guide);
@@ -362,7 +362,9 @@ describe('a Bing session that served an off-topic set is renewed', () => {
       const out = await provider.search({ ...options, query: '3000' }, ctx);
       if (path === 'hybrid') expect(out.ok && out.data.fallback_signal).toBeTruthy();
       expect(out.ok && out.data.results.map((r) => r.title).sort()).toEqual([base, guide].sort());
-      const cachedGuide = out.ok && out.data.results.find((r) => r.title === guide);
+      expect(out.ok && out.data.results.find(r => r.title === guide)?.cached).not.toBe(true);
+      const repeated = await provider.search({ ...options, query: '3000' }, ctx);
+      const cachedGuide = repeated.ok && repeated.data.results.find((r) => r.title === guide);
       expect(cachedGuide).toMatchObject({ cached: true });
       expect(cachedGuide).not.toHaveProperty('_bingLatinQuery');
     } finally {
