@@ -37,6 +37,8 @@ const POLL_MS = 300;
 /** Give sparse pages time to reach the three results needed by #788. */
 const SETTLE_AFTER_LOAD_MS = 1_500;
 const SPARSE_POLL_MS = 500;
+/** Leave time for the final browser round trips before the lane expires. */
+const FINAL_READ_MS = 15;
 /** The local version page loads in well under this; past it the name stays. */
 const HINTS_WAIT_MS = 2_000;
 const WORLD_NAME = 'wigolo_search_lane';
@@ -188,8 +190,10 @@ async function readResultPage(t: CdpTransport, url: string, deadline: number): P
   if (nav?.errorText) throw new Error(`browser lane: navigation failed: ${nav.errorText}`);
   let settleUntil: number | undefined;
   let wait = POLL_MS;
-  while (Date.now() < deadline) {
-    await pause(Math.min(wait, deadline - Date.now()));
+  const lastPollAt = deadline - FINAL_READ_MS;
+  do {
+    const remaining = lastPollAt - Date.now();
+    if (remaining > 0) await pause(Math.min(wait, remaining));
     wait = POLL_MS;
     if (Date.now() >= deadline) break;
     const raw = await evaluate(t, PAGE_EXPRESSION).catch(() => '');
@@ -200,11 +204,12 @@ async function readResultPage(t: CdpTransport, url: string, deadline: number): P
     if (page.ready !== 'complete') continue;
     const count = page.results.length;
     if (count >= 3) return page;
-    settleUntil ??= Math.min(deadline, Date.now() + SETTLE_AFTER_LOAD_MS);
-    const left = settleUntil - Date.now();
-    if (left <= 0 || (settleUntil === deadline && left <= POLL_MS)) return page;
+    const now = Date.now();
+    settleUntil ??= now + SETTLE_AFTER_LOAD_MS;
+    const left = settleUntil - now;
+    if (left <= 0 || (count === 0 && now >= lastPollAt)) return page;
     wait = Math.min(count ? SPARSE_POLL_MS : POLL_MS, left);
-  }
+  } while (Date.now() < lastPollAt);
   throw new Error('browser lane: timed out waiting for the result page');
 }
 
