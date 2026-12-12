@@ -15,11 +15,10 @@ import type {
   SearchResultItem,
   StageResult,
 } from '../../types.js';
-import { isOffQuerySet, OFF_QUERY_REASON } from './off-query.js';
-import { finishSearch, latinOnly, markDispatch } from '../bing-script.js';
+import { finalResults, finishSearch, latinOnly, markDispatch } from '../bing-script.js';
 import { scriptByUrl } from '../dedup.js';
 import { runV1Search, type OrchestratorOutput } from './orchestrator.js';
-import { SEARCH_ENGINE_DEADLINE_MS, type EngineOutcome } from './engine-base.js';
+import { healthyOutcome, SEARCH_ENGINE_DEADLINE_MS, type EngineOutcome } from './engine-base.js';
 import { applyContextRank } from './context-rank.js';
 import { dedupAgainstRecentUrls } from './recent-cache-dedup.js';
 import { foldRerankIntoOrdering } from './rerank-fold.js';
@@ -50,6 +49,7 @@ import {
 } from '../../cache/store.js';
 import { getConfig } from '../../config.js';
 import { createLogger } from '../../logger.js';
+import { isOffQuerySet, MIN_SET_SIZE, OFF_QUERY_REASON } from './off-query.js';
 import { withSearchStatus } from '../status.js';
 
 const log = createLogger('search');
@@ -307,6 +307,7 @@ export class CoreSearchProvider implements SearchProvider {
     let items: SearchResultItem[] = [];
     let enginesUsed: string[] = [];
     let allDegraded = false;
+    let dispatchWarning: string | undefined;
     let searchElapsed = 0;
     let fetchElapsed = 0;
     let contentFetched = false;
@@ -402,15 +403,22 @@ export class CoreSearchProvider implements SearchProvider {
       // At most one session renewal per engine across this search's dispatches.
       const offQueryRenewed = ctx.offQueryRenewed ?? new Set<string>();
 
+      // A variant reports once: at its browser gate, or on completion if it
+      // never reached that gate (including a vertical's general fallback).
+      const reportHealth: Array<(healthy: boolean) => void> = [];
+      const directHealth = dispatchQueries.map(() => new Promise<boolean>(resolve => reportHealth.push(resolve)));
+      const allRefused = Promise.all(directHealth).then(health => !health.some(Boolean));
       const dispatches = await Promise.all(
-        dispatchQueries.map((q, i) =>
-          runV1Search({
+        dispatchQueries.map(async (q, i) => {
+          const report = reportHealth[i];
+          const out = await runV1Search({
             query: q,
             originalQuery: callers[i],
             category,
             fromDate: input.from_date,
             toDate: input.to_date,
             maxResults: dispatchMaxResults,
+            deferBrowserLimit: true,
             language: input.language,
             includeDomains: input.include_domains,
             excludeDomains: input.exclude_domains,
@@ -420,9 +428,20 @@ export class CoreSearchProvider implements SearchProvider {
             exactMatch: input.exact_match,
             engineFilter: input.search_engines,
             deadlineAt: engineDeadlineAt,
+            // A fast search is engines only: it never waits on a browser.
+            skipLastResort: ctx.skipLastResort || depth === 'fast',
             offQueryRenewed,
-          }, { rawResults: true }),
-        ),
+            allowLastResort: () => {
+              report(false);
+              return allRefused;
+            },
+          }, { rawResults: true }).catch((error: unknown) => {
+            report(true); // A failed dispatch cannot establish that every engine refused.
+            throw error;
+          });
+          report(out.outcomes?.some(healthyOutcome) ?? false);
+          return out;
+        }),
       );
 
       // A variant every engine skipped (paced out of the time budget, or
@@ -447,6 +466,7 @@ export class CoreSearchProvider implements SearchProvider {
         for (const e of d.enginesUsed) enginesUsedSet.add(e);
       }
       enginesUsed = [...enginesUsedSet];
+      dispatchWarning = dispatches.find(d => d.warning)?.warning;
       allDegraded = dispatches.every((d) => d.degraded);
       for (const d of dispatches) {
         for (const reason of d.pool_degraded?.reasons ?? []) poolReasons.add(reason);
@@ -674,10 +694,23 @@ export class CoreSearchProvider implements SearchProvider {
       if (poolIsDegraded && floored.kept.length === 0 && processed.length > 0) {
         poolReasons.add('no_lexical_match');
       }
-      processed = floored.kept;
-
       const maxResults = input.max_results ?? DEFAULT_MAX_RESULTS;
-      items = processed.slice(0, maxResults).map((r) => {
+      const hasBrowser = floored.kept.some(r => r.engine === 'bing_browser');
+      const candidates = hasBrowser
+        ? finalResults(input.query, floored.kept.map(r => restoreScript({ ...r })))
+        : floored.kept;
+      const browserOnly = hasBrowser && candidates.every(r => r.engine === 'bing_browser');
+      const unverified = browserOnly && (
+        candidates.length < MIN_SET_SIZE || queries.every(q => isOffQuerySet(q, candidates))
+      );
+      const selected = unverified ? [] : candidates.slice(0, maxResults);
+      const laneRejected = dispatches.some(d => d.outcomes?.some(o => o.engine === 'bing_browser' && o.offQuery));
+      if (unverified || (candidates.length === 0 && laneRejected)) {
+        poolReasons.add(OFF_QUERY_REASON);
+        allDegraded = true;
+        dispatchWarning = 'The last-resort browser search found no results it could verify for your query.';
+      }
+      items = selected.map((r) => {
         const freshness = computeFreshnessSignal(r.url, r.published_date);
         return restoreScript({
           title: r.title,
@@ -756,7 +789,7 @@ export class CoreSearchProvider implements SearchProvider {
         contentFetched = true;
       }
 
-      if (items.length > 0) {
+      if (selected.some(r => r.engine !== 'bing_browser')) {
         try {
           cacheSearchResults(cacheKey, items, enginesUsed);
         } catch (err) {
@@ -858,7 +891,7 @@ export class CoreSearchProvider implements SearchProvider {
     }
 
     if (allDegraded) {
-      data.warning = 'all engines failed or no results';
+      data.warning = dispatchWarning ?? 'all engines failed or no results';
     }
 
     if (ultraFastMiss) {

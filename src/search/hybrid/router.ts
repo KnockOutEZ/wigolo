@@ -55,6 +55,7 @@ export class HybridSearchProvider implements SearchProvider {
     const callContext = {
       ...ctx,
       onRankedRefusal: () => { rankedRefusal = true; },
+      ...(this.searxngAvailable && { skipLastResort: true }),
       offQueryRenewed: new Set<string>(),
       deferResultFilter: true,
       scriptSources: new Map<string, object>(),
