@@ -91,22 +91,24 @@ const ANCHORED_SHARED_WORDS = 2;
 /**
  * Floor for a collapsed pool that no model rescored. Its raw fused scores
  * (~0.02-0.04, never stretched to [0, 1]) all sit under the score floor, so
- * the score cannot tell on-topic from junk there. Keeps, in input order, the
- * results whose lexical alignment reaches DEGRADED_LOW_LEXICAL and, when at
- * least one result reaches it, the results sharing ANCHORED_SHARED_WORDS
- * query words. A pool where nothing reaches it is junk and empties.
+ * preserve the ordinary floor's survivors with nonzero overlap. Also keep
+ * strong lexical matches and their two-word companions in input order.
  */
 export function applyLexicalFloor<T>(
   results: T[],
   lexicalAlignmentOf: (r: T) => number,
   sharedWordsOf: (r: T) => number,
+  scoreSurvivors: ReadonlySet<T> = new Set(),
 ): ScoreFloorResult<T> {
   const anchored = results.some((r) => lexicalAlignmentOf(r) >= DEGRADED_LOW_LEXICAL);
   const kept: T[] = [];
   const dropped: T[] = [];
   for (const r of results) {
-    const keep = lexicalAlignmentOf(r) >= DEGRADED_LOW_LEXICAL
-      || (anchored && sharedWordsOf(r) >= ANCHORED_SHARED_WORDS);
+    const alignment = lexicalAlignmentOf(r);
+    const keep = alignment > 0 && (
+      scoreSurvivors.has(r) || alignment >= DEGRADED_LOW_LEXICAL
+      || (anchored && sharedWordsOf(r) >= ANCHORED_SHARED_WORDS)
+    );
     (keep ? kept : dropped).push(r);
   }
   return { kept, dropped };
