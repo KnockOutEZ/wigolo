@@ -1,6 +1,8 @@
 import fs from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
-import { join, sep } from 'node:path';
+import promises from 'node:fs/promises';
+import { resolve, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { describe, it, expect, vi, beforeEach, onTestFinished } from 'vitest';
 import type { SearchEngine, RawSearchResult } from '../../src/types.js';
 import type { EngineEntry } from '../../src/search/core/engine-base.js';
@@ -66,19 +68,43 @@ beforeEach(() => {
 
 // A tokenizer probe can bypass both factories. Watch named and default imports.
 function watchModelFiles() {
-  const roots = ['transformers', 'fastembed'].map(dir => join(getConfig().dataDir, dir));
-  const spies = [
-    ...(['existsSync', 'accessSync', 'statSync', 'readFileSync', 'openSync', 'mkdirSync', 'readdirSync',
-      'access', 'stat', 'readFile', 'open', 'mkdir', 'readdir', 'createReadStream'] as const).map(key => vi.spyOn(fs, key)),
-    ...(['access', 'stat', 'readFile', 'open', 'mkdir', 'readdir'] as const).map(key => vi.spyOn(fs.promises, key)),
-  ];
-  syncBuiltinESMExports();
+  const roots = ['transformers', 'fastembed'].map(dir => resolve(getConfig().dataDir, dir));
+  const hits: string[] = [];
+  function inspect(args: unknown[]) {
+    for (const arg of args) {
+      const value = Buffer.isBuffer(arg) ? arg.toString()
+        : arg instanceof URL && arg.protocol === 'file:' ? fileURLToPath(arg) : arg;
+      if (typeof value !== 'string') continue;
+      const path = resolve(value);
+      if (roots.some(root => path === root || path.startsWith(root + sep))) hits.push(path);
+    }
+  }
+
+  const restore: (() => void)[] = [];
   onTestFinished(() => {
-    for (const spy of spies) spy.mockRestore();
+    for (const undo of restore.reverse()) undo();
     syncBuiltinESMExports();
   });
-  return () => spies.flatMap(spy => spy.mock.calls.map(([path]) => String(path)))
-    .filter(path => roots.some(root => path === root || path.startsWith(root + sep)));
+  for (const api of new Set([fs, promises, fs.promises])) {
+    for (const [key, fn] of Object.entries(api)) {
+      if (typeof fn !== 'function') continue;
+      const wrapper = new Proxy(fn, {
+        apply(target, receiver, args) {
+          inspect(args);
+          return Reflect.apply(target, receiver, args);
+        },
+        construct(target, args, newTarget) {
+          inspect(args);
+          return Reflect.construct(target, args, newTarget);
+        },
+      });
+      const descriptor = Object.getOwnPropertyDescriptor(api, key)!;
+      Object.defineProperty(api, key, { configurable: true, enumerable: true, writable: true, value: wrapper });
+      restore.push(() => Object.defineProperty(api, key, descriptor));
+    }
+  }
+  syncBuiltinESMExports();
+  return () => hits;
 }
 
 describe('default search ranks without a model', () => {
