@@ -622,14 +622,17 @@ export class CoreSearchProvider implements SearchProvider {
           .map(({ r, damped }) => ({ ...r, relevance_score: damped }));
       }
 
-      if (!input.exact_match && isOffQuerySet(queries, processed)) {
+      const ranked = processed;
+      if (input.agent_context?.recent_urls?.length) {
+        processed = dedupAgainstRecentUrls(processed, input.agent_context.recent_urls);
+      }
+
+      // Exclusions can hide matching titles or uncover them beneath shared results.
+      if (!input.exact_match && isOffQuerySet(queries, ranked) &&
+          (processed === ranked || isOffQuerySet(queries, processed))) {
         processed = [];
         poolReasons.add(OFF_QUERY_REASON);
         allDegraded = true;
-      }
-
-      if (input.agent_context?.recent_urls?.length) {
-        processed = dedupAgainstRecentUrls(processed, input.agent_context.recent_urls);
       }
 
       // Relevance-score floor: the LAST trim before the slice, so

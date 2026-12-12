@@ -151,6 +151,24 @@ describe('core-provider relevance-score floor (final-ordering seam)', () => {
       : { status, reason: 'off_query', results: [] } });
   });
 
+  it('keeps range pages because excluding shared pastries reveals matches across caller queries', async () => {
+    const query = ['puma', 'cougar', 'mountain lion'];
+    const pastries = ['Croissants', 'Baguette', 'Scones'].map((title, i) =>
+      res(`https://bakery.example/${i}`, 0.9 - i / 10, title),
+    );
+    runV1Search.mockImplementation(async ({ query: term }) => dispatchOf([
+      res(`https://wildlife.example/${query.indexOf(term)}`, 1, `${term} range`),
+      ...pastries,
+    ]));
+    const agent_context = { recent_urls: pastries.map(page => page.url) };
+    const out = await new CoreSearchProvider().search(
+      { query, max_results: 3, agent_context, force_refresh: true }, { router: undefined } as never,
+    );
+    expect(out).toMatchObject({
+      ok: true, data: { status: 'ok', results: query.map(term => ({ title: `${term} range` })) },
+    });
+  });
+
   it('keeps aliases because the ranked titles name the mountain lion before recent URLs are removed', async () => {
     const titles = ['Mountain lion habitat', 'Mountain lion diet', 'Puma concolor', 'Florida panther', 'Cougar'];
     const pages = titles.map((title, i) => res(`https://example.test/${i}`, 1 - i / 10, title));

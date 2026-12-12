@@ -711,12 +711,13 @@ describe('queryTokens', () => {
 });
 
 describe('ranked results', () => {
-  it('accepts the fused top three when either caller variant explains two pages', () => {
-    const pages = ['Puma habitat', 'Brioche', 'Puma diet', 'Focaccia', 'Sourdough'].map((title, i) =>
+  it('accepts the fused top three because different caller variants explain two pages', () => {
+    const pages = ['Puma habitat', 'Brioche', 'Cougar diet', 'Focaccia', 'Sourdough'].map((title, i) =>
       r(title, '', `https://example.test/${i}`),
     );
     expect(isOffQuerySet('cougar', pages)).toBe(true);
-    expect(isOffQuerySet('puma', pages)).toBe(false);
+    expect(isOffQuerySet('puma', pages)).toBe(true);
+    expect(isOffQuerySet(['cougar', 'puma'], pages)).toBe(false);
   });
 });
 
