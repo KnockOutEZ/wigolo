@@ -66,7 +66,7 @@ const SPA_SHELL = '<html><head></head><body><div id="root"></div></body></html>'
 function dispatch(): { results: RawSearchResult[]; enginesUsed: string[]; outcomes: []; degraded: boolean } {
   return {
     results: URLS.map((url, i) => ({
-      title: `Result ${i}`, url, snippet: `snippet ${i}`, relevance_score: 1 - i * 0.05, engine: 'e1',
+      title: `Engine start guide ${i}`, url, snippet: `snippet ${i}`, relevance_score: 1 - i * 0.05, engine: 'e1',
     })),
     enginesUsed: ['e1'],
     outcomes: [],

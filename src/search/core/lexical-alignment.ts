@@ -24,6 +24,10 @@ const STOPWORDS: ReadonlySet<string> = new Set([
   'latest', 'current', 'newest', 'recent', 'best', 'top', 'most',
 ]);
 
+export function hasLexicalTerms(query: string): boolean {
+  return tokenize(query).length > 0;
+}
+
 function tokenize(s: string): string[] {
   return tokenizeRankingText(s).filter((t) => t.length >= 2 && !STOPWORDS.has(t));
 }

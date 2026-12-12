@@ -117,7 +117,7 @@ describe('core-provider applies the per-site cap before the top-N slice', () => 
   beforeEach(() => runV1Search.mockReset());
 
   function res(url: string, score: number): RawSearchResult {
-    return { title: url, url, snippet: 's', relevance_score: score, engine: 'e1' };
+    return { title: `site cap ${url}`, url, snippet: 's', relevance_score: score, engine: 'e1' };
   }
 
   it('a site holding the top four slots yields two of them to other sites', async () => {
@@ -128,7 +128,7 @@ describe('core-provider applies the per-site cap before the top-N slice', () => 
       ],
       enginesUsed: ['e1'], outcomes: [], degraded: false,
     });
-    const out = await new CoreSearchProvider().search({ query: 'query', max_results: 4 }, { router: undefined } as never);
+    const out = await new CoreSearchProvider().search({ query: 'site cap query', max_results: 4 }, { router: undefined } as never);
     expect(out.ok).toBe(true);
     if (!out.ok) return;
     expect(out.data.results.map((r) => r.url)).toEqual([

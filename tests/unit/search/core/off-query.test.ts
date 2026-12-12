@@ -411,7 +411,17 @@ describe('isOffQuerySet — a set matched on one query word is off-topic (#788)'
     expect(isOffQuerySet('rust tokio spawn_blocking vs spawn', set)).toBe(true);
   });
 
-  it('reads titles and URLs only: a query word in every snippet does not rescue the set', () => {
+  it('cannot judge a set when the query consists of stopwords', () => {
+    expect(isOffQuerySet('The Who', JUNK)).toBe(false);
+  });
+
+  it('ignores even a full query echo in snippets because engines can insert it', () => {
+    const pages = JUNK.map(page => ({ ...page, snippet: 'A guide to database migration.' }));
+    expect(isOffQuerySet('database migration', pages)).toBe(true);
+    expect(isOffQuerySet('migrate database schema', pages)).toBe(true);
+  });
+
+  it('refuses a partial query echo in every snippet', () => {
     // Engines echo the query into snippets; the issue's reading counts what the page is titled.
     const set = [1, 2, 3].map((i) =>
       r('Error - Wikipedia', 'permission denied for schema public in postgres', `https://wiki.test/error/${i}`),
@@ -697,6 +707,17 @@ describe('queryTokens', () => {
   it('emits bigrams for unspaced scripts and a single char as itself', () => {
     expect(queryTokens('東京天')).toEqual(['東京', '京天']);
     expect(queryTokens('猫')).toEqual(['猫']);
+  });
+});
+
+describe('ranked results', () => {
+  it('accepts the fused top three because different caller variants explain two pages', () => {
+    const pages = ['Puma habitat', 'Brioche', 'Cougar diet', 'Focaccia', 'Sourdough'].map((title, i) =>
+      r(title, '', `https://example.test/${i}`),
+    );
+    expect(isOffQuerySet('cougar', pages)).toBe(true);
+    expect(isOffQuerySet('puma', pages)).toBe(true);
+    expect(isOffQuerySet(['cougar', 'puma'], pages)).toBe(false);
   });
 });
 
