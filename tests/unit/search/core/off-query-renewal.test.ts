@@ -80,6 +80,21 @@ describe('a Bing session that served an off-topic set is renewed', () => {
     _resetEngineTransports();
   });
 
+  it.each(['cache', 'default'] as const)('logs zero drops so an empty fresh legacy search is counted in %s mode', async mode => {
+    const engine = new BingEngine();
+    const search = vi.spyOn(engine, 'search').mockResolvedValue([]);
+    logDebug.mockClear();
+    const out = await new LegacySearxngProvider().search(
+      { query: QUERY, mode, force_refresh: true, search_engines: ['bing'] },
+      { engines: [engine], router: {} as never },
+    );
+    expect(search).toHaveBeenCalled();
+    expect(out).toMatchObject({ ok: false, error: 'no_results' });
+    expect(logDebug.mock.calls.filter(([msg]) => msg === 'Bing script filter')).toEqual([
+      ['Bing script filter', { dropped: 0 }],
+    ]);
+  });
+
   for (const path of ['legacy', 'hybrid']) {
     it.each([{ value: QUERY }, { value: [QUERY] }])(`${path} excludes cake because the full Bing batch fails the language check (%j)`, async ({ value }) => {
       const weather = ['北京', '上海', '广州', '深圳'].map((city) => city + '今日天气预报和未来一周气温降雨变化情况');
@@ -249,6 +264,7 @@ describe('a Bing session that served an off-topic set is renewed', () => {
     format: 'answer' | 'stream_answer' = 'answer',
     warning?: string,
     samplingServer?: SamplingCapableServer,
+    maxResults = 1,
   ) {
     const core = new CoreSearchProvider();
     const legacy = new LegacySearxngProvider();
@@ -279,7 +295,7 @@ describe('a Bing session that served an off-topic set is renewed', () => {
     });
     const out = await provider.search(
       { query: 'sqlalchemy session', from_date: '2026-11-12', search_engines: ['bing'],
-        ...(fallback && { include_domains: ['site0.example'], max_results: 1 }),
+        ...(fallback && { include_domains: rows.slice(0, maxResults).map((_, i) => `site${i}.example`), max_results: maxResults }),
         search_depth: 'balanced', read: 2, format: mode ? format : undefined, citation_format: 'anthropic_tags', force_refresh: true },
       { engines: [engine], router: {} as never, samplingServer },
     );
@@ -346,6 +362,18 @@ describe('a Bing session that served an off-topic set is renewed', () => {
   });
 
   describe.each(['answer', 'stream_answer'] as const)('zero-drop hybrid %s', format => {
+    it('keeps the sample because the result cap alone displaced its cited guide', async () => {
+      const server = sampler(1, 2);
+      const rows = ['guide', 'tutorial'].map(kind => `SQLAlchemy session ${kind} for managing database transactions in Python`);
+      logDebug.mockClear();
+      const data = await readGuides(rows, 'hybrid', 'different', format, undefined, server, 2);
+      expect(data.results.map(r => r.url)).toEqual([page, page + '/different']);
+      expect(logDebug).toHaveBeenCalledWith('Bing script filter', { dropped: 0 });
+      expect(data.answer).toBe('Sample 1 [2]');
+      expect(data.citations).toMatchObject([{ index: 2, url: 'https://site1.example/page' }]);
+      expect(data.streaming).toBe(format === 'stream_answer' ? true : undefined);
+    });
+
     it.each([1, 2])('keeps the first sample because core gets priority with a budget of %i', async budget => {
       const server = sampler(budget);
       const data = await readGuides(['SQLAlchemy session guide', 'SQLAlchemy session tutorial'], 'hybrid', 'real', format, undefined, server);
