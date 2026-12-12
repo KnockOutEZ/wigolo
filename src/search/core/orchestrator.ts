@@ -475,6 +475,7 @@ export async function runV1Search(
   }
 
   const options: SearchEngineOptions = {
+    originalQuery: query,
     offQueryRenewed,
     maxResults: input.maxResults ?? DEFAULT_MAX_RESULTS,
     timeoutMs: input.timeoutMs ?? DEFAULT_TIMEOUT_MS,

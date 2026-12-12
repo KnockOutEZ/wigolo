@@ -188,6 +188,24 @@ describe('a Bing session that served an off-topic set is renewed', () => {
     for (const c of onNew.slice(1)) expect(c.cookieSent).toBe('MUID=warm');
   });
 
+  it('keeps a Han page for a numeric query scoped to a Latin domain', async () => {
+    const title = '3000 端口冲突的排查方法';
+    const fake = bing(() => bingPage([title]));
+    const out = await runV1Search({ query: '3000', includeDomains: ['site0.example'] });
+
+    expect(new URL(fake.calls[1].url).searchParams.get('q')).toBe('3000 site:site0.example');
+    // Check the scoped answer before an unscoped fill can recover the page.
+    expect(out.outcomes[0].results.map((r) => r.title)).toEqual([title]);
+  });
+
+  it('drops a mostly-Han page for a Latin query scoped to a Han domain and a Latin domain', async () => {
+    const fake = bing(() => bingPage(['SQL guide 数据库入门指南与常见问题解答']));
+    const out = await runV1Search({ query: 'SQL guide', includeDomains: ['site0.example', '例子.中国'] });
+
+    expect(new URL(fake.calls[1].url).searchParams.get('q')).toContain('site:例子.中国');
+    expect(out.outcomes[0].results).toEqual([]);
+  });
+
   it('a set mostly in another script than an English query renews the session', async () => {
     // WHY: a stuck session can serve unrelated Chinese and Russian pages. The
     // script filter (#810) drops them inside the engine, leaving fewer than

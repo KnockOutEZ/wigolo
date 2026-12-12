@@ -292,6 +292,11 @@ describe('BingEngine', () => {
       ['SQLAlchemy: выполнение запросов в сессии', 'Как вызвать метод и получить список объектов через новый интерфейс'],
     ];
 
+    it('keeps all 7 English results and drops all 3 Han results for an English query', async () => {
+      const out = await searchPage('sqlalchemy 2.0 session.execute select scalars', page([...english, ...han]));
+      expect(out.map((r) => r.title)).toEqual(english.map(([t]) => t));
+    });
+
     it('drops the Han and Cyrillic results of an English query and keeps the 7 English ones', async () => {
       // WHY: even in its on-topic shape, Bing mixes Chinese and Russian pages
       // into English sets (1 to 4 per set in 3 to 7 of 20 probe sets). The
