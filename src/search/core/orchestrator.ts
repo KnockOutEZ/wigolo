@@ -232,6 +232,9 @@ export interface OrchestratorInput {
    * value to each call of one search. Defaults to now +
    * {@link SEARCH_ENGINE_DEADLINE_MS}. */
   deadlineAt?: number;
+  /** Engines whose off-query hook already ran in this search. Pass the same
+   * set to each call of one search so no engine renews twice in it. */
+  offQueryRenewed?: Set<string>;
 }
 
 export interface OrchestratorOutput {
@@ -388,6 +391,7 @@ export async function runV1Search(
   const query = typeof input.query === 'string' ? input.query.trim() : '';
   const deadlineAt = input.deadlineAt ?? Date.now() + SEARCH_ENGINE_DEADLINE_MS;
   const timeLeft = () => deadlineAt - Date.now();
+  const offQueryRenewed = input.offQueryRenewed ?? new Set<string>();
   if (query.length === 0 || timeLeft() < MIN_WAVE_MS) {
     if (query.length === 0) log.warn('orchestrator received empty query');
     else log.info('search deadline reached before dispatch', { timeLeftMs: timeLeft() });
@@ -554,7 +558,11 @@ export async function runV1Search(
     ? (entries.length > 0 ? entries : reserveEntries).map(
         (e): EngineEntry => ({
           ...e,
-          engine: { name: e.engine.name, search: (_q, o) => e.engine.search(engineQuery, o) },
+          engine: {
+            name: e.engine.name,
+            search: (_q, o) => e.engine.search(engineQuery, o),
+            onOffQuery: e.engine.onOffQuery?.bind(e.engine),
+          },
         }),
       )
     : [];
@@ -598,6 +606,15 @@ export async function runV1Search(
       onStart: (e) => dispatchedEntries.push(e),
     }),
   );
+  // An engine whose set was dropped resets through its hook, once per search;
+  // the query is not retried here.
+  outcomes.forEach((o, i) => {
+    const hook = dispatchedEntries[i]?.engine.onOffQuery;
+    if (!o.offQuery || !hook || offQueryRenewed.has(o.engine)) return;
+    offQueryRenewed.add(o.engine);
+    log.info('engine answered off the query; renewing its session', { engine: o.engine });
+    hook().catch((err) => log.warn('engine session renewal failed', { engine: o.engine, error: String(err) }));
+  });
   // The first engines and any started reserves make up the pool whose health
   // is judged below; fill engines only add answers.
   const isPool = (i: number): boolean => i < entries.length || reserveEntries.includes(dispatchedEntries[i]);
@@ -977,6 +994,7 @@ export async function runV1Search(
           ...input,
           category: 'general',
           deadlineAt,
+          offQueryRenewed,
           skipLastResort: input.skipLastResort || allOutcomes.some(healthyOutcome),
         },
         { _isFallback: true },

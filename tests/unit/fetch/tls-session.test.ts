@@ -333,6 +333,34 @@ function stallEventLoop(ms: number): void {
   while (Date.now() < until) { /* busy */ }
 }
 
+describe('EngineSession warm-up visit time bound', () => {
+  it('gives the warm-up visit a native timeout, the only bound on its body read', async () => {
+    // WHY: once headers arrive, the native body read ignores the abort signal,
+    // a cancel and a session close (measured on wreq-js 2.3.1). Only the
+    // request's own native timeout ends it; without one, a body that stalls
+    // holds the process for the native default of 300 s.
+    vi.stubEnv('FETCH_TIMEOUT_MS', '7000');
+    resetConfig();
+    const inits: Array<{ timeout?: number }> = [];
+    _setTlsBackendForTests({
+      fetch: vi.fn(),
+      createSession: async () => ({
+        fetch: async (_url: string, init?: { timeout?: number }) => {
+          inits.push(init ?? {});
+          return { status: 200, url: HOME, headers: { entries: () => [] as Iterable<[string, string]> }, body: new Response('home').body };
+        },
+        close: async () => {},
+      }),
+    });
+    const s = new EngineSession({ engine: 'eng', browser: 'chrome_142', warmupUrl: HOME });
+
+    expect(await s.warm()).toBe(true);
+
+    expect(inits).toHaveLength(1);
+    expect(inits[0].timeout).toBe(7000);
+  });
+});
+
 describe('EngineSession waiting and teardown', () => {
   function gatedBackend(opts: { hangBody?: boolean } = {}) {
     let release!: () => void;

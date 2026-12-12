@@ -27,6 +27,11 @@ export function _resetBingSessionForTests(): Promise<void> {
   return bingSession.discard();
 }
 
+/** Ready the Bing session at server start; see EngineSession.warm(). */
+export function warmBingSession(): Promise<boolean> {
+  return bingSession.warm();
+}
+
 export function decodeBingTrackerUrl(href: string): string {
   let u: URL;
   try { u = new URL(href); } catch { return href; }
@@ -94,6 +99,12 @@ export function bingSearchUrl(query: string, country?: string): string {
 
 export class BingEngine implements SearchEngine {
   name = 'bing';
+
+  /** A session that got off-topic pages gets them for every later query, so
+   * the next request warms a new one. */
+  onOffQuery(): Promise<void> {
+    return bingSession.discard();
+  }
 
   async search(query: string, options: SearchEngineOptions = {}): Promise<RawSearchResult[]> {
     const timeoutMs = options.timeoutMs ?? 10000;

@@ -1,21 +1,30 @@
-// Set-level coherence check: an engine whose whole result set shares almost
-// nothing with the query is dropped before fusion, instead of being ranked
-// and returned as if it were an answer.
+// Set-level coherence check: an engine whose result set does not carry the
+// query is dropped before fusion, instead of being ranked and returned as if
+// it were an answer. The off-topic referee scores with this same function.
 //
-// Deliberately lenient. It only fires when it can judge the set (enough
-// results, a query token in a script the set actually uses, or a non-Latin
-// query whose script the set never shows) and finds near-zero lexical overlap,
-// after allowing for typos, numeronyms and spelling variants.
+// A set is on-topic when at least two of its top three results carry, in their
+// title or URL, half of the query's terms (rounded down, at least one, at most
+// two), or the whole name the question is about when the query has no number.
+// A set matched on a single word of a query with four or more terms, such as
+// dictionary pages for "error" against a Postgres error message, is off-topic.
+// Matching allows for typos, numeronyms, spelling variants and word forms
+// (migrate, migration); tokens in a script the set never shows cannot be
+// judged and are left out.
 
 import type { EngineOutcome } from './engine-base.js';
 import type { RawSearchResult } from '../../types.js';
 
 export const OFF_QUERY_REASON = 'off_query';
 
-/** Clause 1: fewer results than this cannot be judged as a set. */
+/** Fewer results than this cannot be judged as a set. */
 export const MIN_SET_SIZE = 3;
-/** Clause 6: a set fails when the share of results touching the query is below this. */
-export const MIN_RELEVANT_SHARE = 0.2;
+/** How many of the top three results must carry the query. */
+const MIN_CARRIERS = 2;
+/** A carrier holds half of the query's terms, rounded down, but never needs more
+ * than this: a long question is answered by a page titled with its subject.
+ * Rounding down keeps a three-word query whose pages reword two of its words
+ * ("Seoul attractions" for "seoul places to visit"). */
+const MAX_TERMS = 2;
 
 const STOPWORDS = new Set([
   // en
@@ -92,29 +101,69 @@ function scriptOf(token: string): string | null {
   return null;
 }
 
-export function queryTokens(query: string): string[] {
-  const out = new Set<string>();
+// One entry per query term, holding the tokens that stand for it: a word, a
+// symbol-bearing name, or the bigrams of one run of an unspaced script (one
+// Japanese or Korean word is one term, not one term per bigram).
+function queryTerms(query: string): { main: string[][]; short: string[][] } {
+  const terms = new Map<string, string[]>();
+  const add = (tokens: string[]) => {
+    if (tokens.length) terms.set(tokens.join('|'), tokens);
+  };
   const q = normalise(query.slice(0, 1024));
-  for (const sym of q.match(SYMBOL_RE) ?? []) out.add(sym);
-  for (const word of q.split(SPLIT_RE)) {
+  for (const sym of q.match(SYMBOL_RE) ?? []) add([sym]);
+  // A symbol span is one term; its word part (clang in clang++) is not another.
+  for (const word of q.replace(SYMBOL_RE, ' ').split(SPLIT_RE)) {
     if (!word) continue;
     for (const run of word.match(UNSPACED_RUN_RE) ?? []) {
       if (UNSPACED_TEST_RE.test(run)) {
         const chars = Array.from(run);
+        const grams: string[] = [];
         // A lone Hangul syllable (시, 집) sits inside unrelated words; Han
         // characters carry meaning alone.
-        if (chars.length === 1 && !/\p{Script=Hangul}/u.test(chars[0])) out.add(chars[0]);
-        for (let i = 0; i < chars.length - 1; i++) out.add(chars[i] + chars[i + 1]);
+        if (chars.length === 1 && !/\p{Script=Hangul}/u.test(chars[0])) grams.push(chars[0]);
+        for (let i = 0; i < chars.length - 1; i++) grams.push(chars[i] + chars[i + 1]);
+        add(grams);
       } else if (run.length >= 2 && !STOPWORDS.has(run)) {
-        out.add(run);
+        add([run]);
       }
     }
   }
-  // One- and two-letter words (os, js, de) match almost anything; drop them
-  // when the query has something longer to judge by.
-  const all = [...out];
-  if (!all.some((t) => t.length > 2)) return all;
-  return all.filter((t) => !/^\p{L}{1,2}$/u.test(t) || UNSPACED_TEST_RE.test(t));
+  // One- and two-letter words (os, js, go) match almost anything; set them
+  // apart when the query has something longer to judge by.
+  const all = [...terms.values()];
+  if (!all.flat().some((t) => t.length > 2)) return { main: all, short: [] };
+  const isShort = ([t]: string[]) => /^\p{L}{1,2}$/u.test(t) && !UNSPACED_TEST_RE.test(t);
+  return { main: all.filter((g) => !isShort(g)), short: all.filter(isShort) };
+}
+
+const leadingTrim = (w: string) => w.replace(/^[^\p{L}\p{N}]+/u, '');
+const isCapitalised = (w: string) => /^\p{Lu}\p{Ll}/u.test(leadingTrim(w));
+
+// The tokens of the name a question is about: the first run of capitalised
+// words that follows a lowercase word ("Chigorodó" in "the municipality of
+// Chigorodó, Antioquia, Colombia", "Yasir Naqvi" in "was Yasir Naqvi, a
+// Canadian politician"). A capitalised word after code or an error code is
+// message text, not a name ("Java" in "OutOfMemoryError: Java heap space").
+// In a query whose content words are all capitalised, case says nothing.
+function subjectTokens(query: string): Set<string> {
+  const words = query.slice(0, 1024).split(/\s+/).filter(Boolean);
+  const hasLowerContent = words
+    .slice(1)
+    .some((w) => /^\p{Ll}/u.test(leadingTrim(w)) && !STOPWORDS.has(normalise(leadingTrim(w)).replace(/\P{L}+$/u, '')));
+  if (!hasLowerContent) return new Set();
+  const start = words.findIndex((w, i) => i > 0 && isCapitalised(w) && /^\p{Ll}+$/u.test(words[i - 1]));
+  if (start < 0) return new Set();
+  const run: string[] = [];
+  for (const w of words.slice(start)) {
+    if (!isCapitalised(w)) break;
+    run.push(w);
+    if (/[,;:.?!)]$/.test(w)) break;
+  }
+  return new Set(normalise(run.join(' ')).split(SPLIT_RE).filter(Boolean));
+}
+
+export function queryTokens(query: string): string[] {
+  return [...new Set(queryTerms(query).main.flat())];
 }
 
 function visibleText(r: RawSearchResult): string {
@@ -169,6 +218,16 @@ function oneSlip(a: string, b: string): boolean {
 
 const NUMERONYM_RE = /^([a-z])(\d+)([a-z])$/;
 
+// Word forms: migrate/migration, configure/configuration, install/installation
+// share a stem once one suffix is cut. Stems under five letters (migr-, inst-)
+// are too short to say two words are the same word.
+const SUFFIXES = ['ations', 'ation', 'ions', 'ion', 'ings', 'ing', 'ed', 'es', 'e', 's'];
+function stems(w: string): string[] {
+  return [w, ...SUFFIXES.filter((s) => w.endsWith(s)).map((s) => w.slice(0, -s.length))].filter(
+    (s) => s.length >= 5,
+  );
+}
+
 function tokenPresent(tok: string, text: string, words: Set<string>): boolean {
   if (UNSPACED_TEST_RE.test(tok)) return text.includes(tok);
   if (words.has(tok)) return true;
@@ -187,51 +246,60 @@ function tokenPresent(tok: string, text: string, words: Set<string>): boolean {
   // typos of each other, and the first letter is rarely the slip.
   const len = Array.from(tok).length;
   if (len < 5 || /\p{N}/u.test(tok)) return false;
+  const tokStems = stems(tok);
   for (const w of words) {
     if (w[0] !== tok[0]) continue;
     if (len >= 9 ? editDistance(tok, w, 2) <= 2 : oneSlip(tok, w)) return true;
+    if (stems(w).some((s) => tokStems.includes(s))) return true;
   }
   return false;
 }
 
 export function isOffQuerySet(query: string, results: RawSearchResult[]): boolean {
   if (results.length < MIN_SET_SIZE) return false;
+  // A token in a script the set's titles and snippets never use cannot be
+  // judged (cross-language results), so it is not counted against the set.
+  // URLs are ignored here: Latin URLs say nothing about the language.
   const visible = results.map(visibleText).join(' ');
-  const texts = results.map((r) => {
-    const v = visibleText(r);
-    // Hyphenated compounds in titles and snippets also match their joined form;
-    // URLs are left alone (en-US is not a word).
-    return `${v} ${v.replace(/(?<=\p{L})-(?=\p{L})/gu, '')} ${urlText(r)}`;
-  });
-  // Clause 3: a token in a script the set's titles and snippets never use
-  // cannot be judged (cross-language results), so it is not counted against
-  // the set. URLs are ignored here: Latin URLs say nothing about the language.
-  const all = queryTokens(query);
-  const tokens = all.filter((t) => {
+  const readable = (t: string) => {
     const s = scriptOf(t);
     return s === null || SCRIPTS.find(([n]) => n === s)![1].test(visible);
-  });
+  };
+  const { main: allTerms, short } = queryTerms(query);
+  const terms = allTerms.map((g) => g.filter(readable)).filter((g) => g.length > 0);
   // ...except that a query written only in non-Latin scripts whose set shows none
   // of them is an engine answering in the wrong language with unrelated pages.
   // A query with any Latin token is judged on what the set can show.
-  if (tokens.length === 0) {
+  if (terms.length === 0) {
+    const all = allTerms.flat();
     return all.length > 0 && all.every((t) => !['latin', null].includes(scriptOf(t)));
   }
-  const touches = (t: string) => {
-    const words = new Set(t.split(SPLIT_RE));
-    return tokens.some((tok) => tokenPresent(tok, t, words));
+  const need = Math.min(Math.max(1, Math.floor(terms.length / 2)), MAX_TERMS);
+  // A page titled with the question's whole subject ("Chigorodó - Wikipedia")
+  // is about it; "James (band)" is not about James Zwerg. A number in the query
+  // (a version, a year, a season) gives no such credit: "Download Java" names
+  // Java but not Java 17 or 21.
+  const subjectWords = /\p{N}/u.test(query) ? new Set<string>() : subjectTokens(query);
+  const subject = terms.filter((g) => g.some((t) => subjectWords.has(t)));
+  const carries = (r: RawSearchResult) => {
+    // Hyphenated compounds in titles also match their joined form; URLs are
+    // left alone (en-US is not a word).
+    const title = normalise(r.title ?? '');
+    const text = `${title} ${title.replace(/(?<=\p{L})-(?=\p{L})/gu, '')} ${urlText(r)}`;
+    const words = new Set(text.split(SPLIT_RE));
+    const has = (g: string[]) => g.some((tok) => tokenPresent(tok, text, words));
+    const held = terms.filter(has).length;
+    // A two-letter word ("go" in a Go question) counts beside a longer word,
+    // never alone and never toward how many terms are needed.
+    const shortHeld = held > 0 ? short.filter(([t]) => words.has(t)).length : 0;
+    return held + shortHeld >= need || (subject.length > 0 && subject.every(has));
   };
-  // Clause 7: a top-three hit that touches the query keeps the set; fuzzy
-  // engines pair a few exact hits with a junk tail, and those hits are the answer.
-  if (texts.slice(0, 3).some(touches)) return false;
-  const relevant = texts.filter(touches).length;
-  return relevant / results.length < MIN_RELEVANT_SHARE;
+  return results.slice(0, 3).filter(carries).length < MIN_CARRIERS;
 }
 
-/** Stricter reading than {@link isOffQuerySet}: at least 2 of the top 3 results
- * carry at least half of the query's terms, and never fewer than two of them
- * when the query has two or more, in their title or URL. A set matched on one
- * query word fails it. */
+/** The bar for engine agreement, stricter than {@link isOffQuerySet}: at least
+ * 2 of the top 3 results carry at least half of the query's terms, and never
+ * fewer than two of them when the query has two or more, in their title or URL. */
 export function isStrictOnTopicSet(query: string, results: RawSearchResult[]): boolean {
   if (results.length < MIN_SET_SIZE) return false;
   const tokens = queryTokens(query);

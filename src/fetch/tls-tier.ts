@@ -79,7 +79,8 @@ interface WreqFetchInit {
 type WreqFetch = (url: string, init?: WreqFetchInit) => Promise<WreqResponse>;
 
 export interface WreqSession {
-  fetch(url: string, init?: { method?: string; body?: string; headers?: Record<string, string>; signal?: AbortSignal }): Promise<WreqResponse>;
+  /** `timeout` is the native request bound in ms; it also ends a body read, which the signal does not. */
+  fetch(url: string, init?: { method?: string; body?: string; headers?: Record<string, string>; signal?: AbortSignal; timeout?: number }): Promise<WreqResponse>;
   close(): Promise<void>;
 }
 

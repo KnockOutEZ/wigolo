@@ -30,6 +30,11 @@ export function _resetDuckDuckGoSessionForTests(): Promise<void> {
   return ddgSession.discard();
 }
 
+/** Ready the DuckDuckGo session at server start; see EngineSession.warm(). */
+export function warmDuckDuckGoSession(): Promise<boolean> {
+  return ddgSession.warm();
+}
+
 // DDG Lite sometimes prefixes snippets with dates like "Jan 15, 2025 -" or "2025-01-15 ·"
 const DATE_SNIPPET_PATTERN = /^(\w{3}\s+\d{1,2},\s+\d{4}|\d{4}-\d{2}-\d{2})\s*[·—–-]/;
 
