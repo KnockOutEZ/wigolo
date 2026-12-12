@@ -3,6 +3,7 @@ import type { RawSearchResult, SearchResultItem } from '../../../../src/types.js
 import { initDatabase, closeDatabase } from '../../../../src/cache/db.js';
 import { buildSearchCacheKey, cacheSearchResults } from '../../../../src/cache/store.js';
 import { getConfig, resetConfig } from '../../../../src/config.js';
+import { getExtractProvider } from '../../../../src/providers/extract-provider.js';
 import { coerceFlags } from '../../../../src/cli/flag-bridge.js';
 
 // These page-read fixtures use query labels as cache keys and return the same five pages.
@@ -257,7 +258,9 @@ describe('read stops at the search deadline', () => {
     process.env = { ...saved };
     resetConfig();
   });
-  beforeEach(() => {
+  beforeEach(async () => {
+    // A cold module import must finish before the stage clock can advance.
+    await getExtractProvider();
     vi.useFakeTimers();
     runV1Search.mockReset();
     runV1Search.mockResolvedValue(dispatch());
