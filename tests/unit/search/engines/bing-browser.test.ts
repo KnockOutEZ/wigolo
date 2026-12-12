@@ -134,6 +134,7 @@ function harness(cfg: {
               if (cfg.identityFailure === 'navigation' && params?.url === 'chrome://version') return new Promise(() => {});
               if (cfg.navDelayMs) await new Promise((r) => setTimeout(r, cfg.navDelayMs));
               pending = String(params?.url);
+              if (pending.startsWith('https://www.bing.com/') && cfg.navDelayMs) loadedAt = Date.now();
               commitIn = cfg.commitAfterPolls ?? 0;
               if (commitIn === 0) {
                 location = pending;
@@ -205,7 +206,10 @@ describe('BingBrowserEngine', () => {
     ['links arrive a second after load', { page: pad(download, '</body>', 639), afterLoadPage: java }],
     ['links arrive 1,450 ms after load', { page: pad(download, '</body>', 639), afterLoadPage: java, afterLoadMs: 1_450 }],
   ] as const)('rejects the Java decoy before limiting to one result (%s)', async (_, cfg) => {
-    const h = harness(cfg);
+    await expectDecoyRejected(harness(cfg));
+  });
+
+  async function expectDecoyRejected(h: Harness) {
     const browser = new BingBrowserEngine(h.deps);
     const roster = vi.spyOn(general, 'getGeneralEngines').mockReturnValue([
       { engine: { name: 'bing', search: async () => { throw new Error('403'); } }, quality: 'medium' },
@@ -222,9 +226,36 @@ describe('BingBrowserEngine', () => {
     } finally {
       roster.mockRestore();
     }
-  });
+  }
 
   const relevant = RUST_PAGE.replace('</ol>', '<li class="b_algo"><h2><a href="https://rust-lang.org/">Rust ownership</a></h2></li></ol>');
+
+  describe('when a slow load leaves too little time to settle', () => {
+    beforeEach(() => { vi.useFakeTimers(); });
+    afterEach(() => { vi.useRealTimers(); });
+
+    const slow = { version: 'Chrome/158.0.0.0', navDelayMs: 13_522 };
+
+    it('lets #788 see the Java links that arrive 28 ms before the deadline', async () => {
+      const h = harness({ ...slow, page: pad(download, '</body>', 639), afterLoadPage: java, afterLoadMs: 1_450 });
+      await Promise.all([expectDecoyRejected(h), vi.advanceTimersByTimeAsync(15_001)]);
+    });
+
+    it('does not sleep through three relevant links visible 81 ms before the deadline', async () => {
+      const h = harness({
+        ...slow, navDelayMs: 13_298, page: pad(RUST_PAGE, '</body>', 753), afterLoadPage: relevant, afterLoadMs: 1_621,
+      });
+      const results = new BingBrowserEngine(h.deps).search('rust ownership');
+      await Promise.all([expect(results).resolves.toHaveLength(3), vi.advanceTimersByTimeAsync(15_001)]);
+    });
+
+    it.each([download, RUST_PAGE])('times out instead of trusting an unsettled sparse page (#%#)', async page => {
+      const h = harness({ ...slow, page });
+      const results = new BingBrowserEngine(h.deps).search('rust ownership');
+      await Promise.all([expect(results).rejects.toThrow(/timed out/), vi.advanceTimersByTimeAsync(15_001)]);
+    });
+  });
+
   it('keeps relevant links even when unrelated markup precedes every result', async () => {
     const h = harness({ page: pad(relevant, '<ol', 4_001_000) });
     await expect(new BingBrowserEngine(h.deps).search('rust ownership')).resolves.toHaveLength(3);
