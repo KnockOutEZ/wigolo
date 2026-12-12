@@ -309,6 +309,7 @@ export async function runSearxngSearch(
       normalizedQueries,
       mode === 'cache' ? activeEngines.slice(0, 1) : activeEngines,
       {
+        offQueryRenewed: ctx.offQueryRenewed,
         maxResults,
         timeRange: input.time_range,
         language: input.language,
@@ -532,6 +533,7 @@ export async function runSearxngSearch(
     subQueries.map(async (query) => {
       try {
         const results = await engine.search(query, {
+          offQueryRenewed: ctx.offQueryRenewed,
           maxResults: maxResults * overfetchFactor,
           timeRange: input.time_range,
           language: input.language,

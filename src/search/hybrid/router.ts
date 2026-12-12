@@ -45,7 +45,8 @@ export class HybridSearchProvider implements SearchProvider {
     input: SearchInput,
     ctx: SearchContext,
   ): Promise<StageResult<SearchOutput>> {
-    const coreResult = await this.core.search(input, ctx);
+    const callContext = { ...ctx, offQueryRenewed: new Set<string>() };
+    const coreResult = await this.core.search(input, callContext);
     if (!coreResult.ok) {
       log.warn('core search failed; not running fallback', {
         error: coreResult.error,
@@ -91,7 +92,7 @@ export class HybridSearchProvider implements SearchProvider {
 
     let searxngResult: StageResult<SearchOutput>;
     try {
-      searxngResult = await this.searxng.search(input, ctx);
+      searxngResult = await this.searxng.search(input, callContext);
     } catch (err) {
       log.warn('searxng fallback threw; returning core result', {
         error: String(err),
