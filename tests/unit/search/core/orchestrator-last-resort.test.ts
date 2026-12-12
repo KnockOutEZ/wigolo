@@ -287,8 +287,10 @@ describe('last-resort lane', () => {
     const l = lane();
     const one = engine('github-code', 'ok');
     roster.code = [{ ...one.entry, engine: { name: 'github-code', search: async () => (await one.entry.engine.search('', {})).slice(0, 1) } }];
-    roster.general = [engine('bing', 'ok').entry, l.entry];
+    const bing = engine('bing', 'ok');
+    roster.general = [bing.entry, l.entry];
     await runV1Search({ query: QUERY, category: 'code' });
+    expect(bing.spy).toHaveBeenCalled();
     expect(l.spy).not.toHaveBeenCalled();
   });
 

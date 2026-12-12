@@ -1,3 +1,4 @@
+import { parseHTML } from 'linkedom';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { BingBrowserEngine, createBrowserLane, type BrowserLaneDeps } from '../../../../src/search/engines/bing-browser.js';
 import * as general from '../../../../src/search/core/verticals/general.js';
@@ -70,6 +71,7 @@ function harness(cfg: {
   hintsReadable?: boolean;
   identityFailure?: 'navigation' | 'read' | 'override' | 'rejection';
   partialPage?: string;
+  afterLoadPage?: string;
   firstResultHost?: string;
 } = {}): Harness {
   const sent: Harness['sent'] = [];
@@ -115,6 +117,7 @@ function harness(cfg: {
       let pending: string | null = null;
       let commitIn = 0;
       let bingPolls = 0;
+      let loadedAt: number | undefined;
       return {
         close: async () => {},
         send: async (method, params) => {
@@ -162,16 +165,13 @@ function harness(cfg: {
                   ? '<html><body><ol id="b_results"></ol></body></html>'
                   : (partial || cfg.page || RUST_PAGE)
                 : '<html><body>version</body></html>';
-              return {
-                result: {
-                  value: JSON.stringify({
-                    host: firstHost || new URL(location.startsWith('http') ? location : 'chrome://version').hostname,
-                    ready: partial ? 'interactive' : 'complete',
-                    results: onBing && html.includes('b_algo'),
-                    html,
-                  }),
-                },
-              };
+              loadedAt ??= Date.now();
+              const delayed = cfg.afterLoadPage && Date.now() - loadedAt >= 1_000;
+              const { document } = parseHTML(delayed ? cfg.afterLoadPage! : html);
+              Object.defineProperty(document, 'readyState', { value: partial ? 'interactive' : 'complete' });
+              const hostname = firstHost || new URL(location).hostname;
+              const evaluate = new Function('document', 'location', `return ${expr}`);
+              return { result: { value: evaluate(document, { hostname }) } };
             }
             default:
               return {};
@@ -186,15 +186,23 @@ function harness(cfg: {
 describe('BingBrowserEngine', () => {
   // #788 needs at least three candidates to recognize a page of generic Java links.
   // Asking for one answer must not let the first download link escape that check.
-  it.each([false, true])('rejects the Java decoy before limiting to one result (partial first poll: %s)', async (partial) => {
-    const h = harness({
-      partialPage: partial ? bingPage([['Download Java', 'https://www.java.com/en/download/', '']]) : undefined,
-      page: bingPage([
-        ['Download Java', 'https://www.java.com/en/download/', ''],
-        ['Java | Oracle', 'https://www.java.com/', ''],
-        ['Java Documentation - Get Started - Oracle Help Center', 'https://docs.oracle.com/en/java/', ''],
-      ]),
-    });
+  const download = bingPage([['Download Java', 'https://www.java.com/en/download/', '']]);
+  const java = bingPage([
+    ['Download Java', 'https://www.java.com/en/download/', ''],
+    ['Java | Oracle', 'https://www.java.com/', ''],
+    ['Java Documentation - Get Started - Oracle Help Center', 'https://docs.oracle.com/en/java/', ''],
+  ]);
+  function pad(page: string, before: string, bytes: number): string {
+    return page.replace(before, '<!--' + 'x'.repeat(bytes - page.length - 7) + '-->' + before);
+  }
+
+  it.each([
+    ['complete', { page: java }],
+    ['interactive first poll', { page: java, partialPage: download }],
+    ['markup splits the set', { page: pad(java, '</li>', 4_000_415) }],
+    ['links arrive a second after load', { page: pad(download, '</body>', 639), afterLoadPage: java }],
+  ] as const)('rejects the Java decoy before limiting to one result (%s)', async (_, cfg) => {
+    const h = harness(cfg);
     const browser = new BingBrowserEngine(h.deps);
     const roster = vi.spyOn(general, 'getGeneralEngines').mockReturnValue([
       { engine: { name: 'bing', search: async () => { throw new Error('403'); } }, quality: 'medium' },
@@ -213,12 +221,18 @@ describe('BingBrowserEngine', () => {
     }
   });
 
+  const relevant = RUST_PAGE.replace('</ol>', '<li class="b_algo"><h2><a href="https://rust-lang.org/">Rust ownership</a></h2></li></ol>');
+  it('keeps relevant links even when unrelated markup precedes every result', async () => {
+    const h = harness({ page: pad(relevant, '<ol', 4_001_000) });
+    await expect(new BingBrowserEngine(h.deps).search('rust ownership')).resolves.toHaveLength(3);
+  });
+
   // A pending optional read must leave enough of the lane budget to get the page.
   it.each(['navigation', 'read', 'override', 'rejection'] as const)(
     'keeps optional identity failures out of search results and errors (%s)', async identityFailure => {
       vi.useFakeTimers();
       try {
-        const h = harness({ identityFailure });
+        const h = harness({ identityFailure, page: relevant });
         const started = Date.now();
         const result = new BingBrowserEngine(h.deps).search('rust ownership').then(rows => {
           expect(rows.map(r => r.url)).toContain('https://doc.rust-lang.org/book/');
@@ -309,6 +323,7 @@ describe('BingBrowserEngine', () => {
     expect(ua).toContain('Chrome/158.0.0.0');
     expect(ua).toContain('Edg/158.0.0.0');
     const meta = override!.params?.userAgentMetadata as { brands: unknown; fullVersion: string; platform: string };
+    expect(meta).toHaveProperty('fullVersionList', HINTS.fullVersionList);
     expect(meta.brands).toEqual(HINTS.brands);
     expect(meta.fullVersion).toBe('158.0.4370.33');
     expect(meta.platform).toBe('Windows');
