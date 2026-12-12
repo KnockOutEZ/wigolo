@@ -148,7 +148,6 @@ export interface HttpClient {
 export interface BrowserFetchArgs {
   headers?: Record<string, string>;
   storageStatePath?: string;
-  userDataDir?: string;
   screenshot?: boolean;
   actions?: BrowserAction[];
   cdpUrl?: string;

@@ -1,6 +1,4 @@
-import { existsSync, cpSync, mkdtempSync } from 'node:fs';
-import { join } from 'node:path';
-import { tmpdir } from 'node:os';
+import { existsSync } from 'node:fs';
 import { getConfig } from '../config.js';
 import { createLogger } from '../logger.js';
 import { discoverSessions, isCDPReachable } from './cdp-client.js';
@@ -8,32 +6,25 @@ import type { CDPSession } from '../types.js';
 
 export interface AuthOptions {
   storageStatePath?: string;
-  userDataDir?: string;
   cdpUrl?: string;
 }
+
+let chromeProfileDeprecationWarned = false;
 
 export async function getAuthOptions(): Promise<AuthOptions | null> {
   const config = getConfig();
   const logger = createLogger('fetch');
+
+  if (!chromeProfileDeprecationWarned && process.env.WIGOLO_CHROME_PROFILE_PATH) {
+    chromeProfileDeprecationWarned = true;
+    logger.warn('WIGOLO_CHROME_PROFILE_PATH is no longer supported; set WIGOLO_AUTH_STATE_PATH to use a saved session');
+  }
 
   if (config.authStatePath) {
     if (!existsSync(config.authStatePath)) {
       throw new Error(`Auth state file not found: ${config.authStatePath}`);
     }
     return { storageStatePath: config.authStatePath };
-  }
-
-  if (config.chromeProfilePath) {
-    const lockFile = join(config.chromeProfilePath, 'SingletonLock');
-    if (existsSync(lockFile)) {
-      logger.warn('Chrome appears to be running (SingletonLock found) — close Chrome before using its profile', {
-        profilePath: config.chromeProfilePath,
-      });
-    }
-    const tempDir = mkdtempSync(join(tmpdir(), 'wigolo-chrome-'));
-    cpSync(config.chromeProfilePath, tempDir, { recursive: true });
-    logger.debug('copied Chrome profile to temp directory', { from: config.chromeProfilePath, to: tempDir });
-    return { userDataDir: tempDir };
   }
 
   if (config.cdpUrl) {
