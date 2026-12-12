@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cacheSearchResults } from '../../src/cache/store.js';
 import { legacyCacheKey } from '../../src/search/legacy/searxng-orchestrator.js';
 import { expandIfSingle, normalizeQueries } from '../../src/search/multi-query.js';
@@ -41,8 +41,8 @@ async function payload(provider: SearchProvider, input: SearchInput, corePages: 
   return JSON.parse(buildSearchContentBlocks(input, result.data)[0].text) as SearchOutput;
 }
 
-beforeAll(() => { initDatabase(':memory:'); });
-afterAll(() => closeDatabase());
+beforeEach(() => { initDatabase(':memory:'); });
+afterEach(() => closeDatabase());
 
 const core = new CoreSearchProvider();
 const hybrid = new HybridSearchProvider(core, new LegacySearxngProvider());
@@ -89,7 +89,7 @@ describe('Tunja and Motavita comparison', () => {
 });
 
 function fallbackKey(query: string | string[]) {
-  return legacyCacheKey(normalizeQueries(expandIfSingle(query)), { query }, 'default', 'hybrid');
+  return legacyCacheKey(normalizeQueries(expandIfSingle(query)), { query }, 'default');
 }
 
 it('reuses accepted hybrid results because capitalization shares a fallback cache key', async () => {
@@ -144,6 +144,34 @@ it.each([
   expect(result.status).toBe('ok');
   expect(result.fallback_signal).toBeTruthy();
   expect(result.results.map(page => page.title)).toEqual(titles);
+});
+
+it.each(['tidal energy', 'rust'])('reuses standalone %s pages because hybrid fallback shares the cache', async query => {
+  const pages = ['Basics', 'Examples', 'Reference'].map((topic, i) => ({
+    ...guides[i], title: `${query} ${topic}`, snippet: '',
+  }));
+  const search = vi.fn(async (term: string) => term === query + ' guide' ? pages : []);
+  const context = { ...ctx, engines: [{ name: 'docs', search }] };
+  const fresh = await payload(new LegacySearxngProvider(), { query, force_refresh: true }, [], context);
+  expect(fresh.results).toHaveLength(3);
+  search.mockClear();
+  search.mockResolvedValue([]);
+  const hit = await payload(hybrid, { query }, [], context);
+  expect(hit).toMatchObject({
+    status: 'ok', results: fresh.results.map(({ url, title }) => ({ url, title, cached: true })),
+  });
+  expect(search).not.toHaveBeenCalled();
+});
+
+it('caches direct fallback pages because a rewrite returning the same URLs did not admit them alone', async () => {
+  const search = vi.fn(async () => unrelated);
+  const context = { ...ctx, engines: [{ name: 'docs', search }] };
+  const query = 'rust';
+  await payload(hybrid, { query, force_refresh: true }, [], context);
+  search.mockClear();
+  const hit = await payload(hybrid, { query }, [], context);
+  expect(hit.results).toMatchObject(unrelated.map(({ url }) => ({ url, cached: true })));
+  expect(search).not.toHaveBeenCalled();
 });
 
 it('rejects bread guides because only the generated suffix matches the pages', async () => {

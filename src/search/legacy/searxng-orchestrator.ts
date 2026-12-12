@@ -11,7 +11,7 @@ import type {
 } from '../../types.js';
 import type { SmartRouter } from '../../fetch/router.js';
 import type { SearchContext } from '../../providers/search-provider.js';
-import { deduplicateResults, scriptByUrl } from '../dedup.js';
+import { canonicalResultUrl, deduplicateResults, scriptByUrl } from '../dedup.js';
 import { decomposeQuery } from '../query.js';
 import { validateLinks } from '../validator.js';
 import { rerankResults } from '../rerank.js';
@@ -111,11 +111,8 @@ function checksGeneratedPages(query: string | string[], input: SearchInput, mode
 // equals a bare query: rows from older builds (query-only keys) are never read
 // and age out with their TTL. JSON keeps a query list apart from a string
 // that contains " | ", and a string apart from a list.
-export function legacyCacheKey(
-  query: string | string[], input: SearchInput, mode: Mode, route: 'standalone' | 'hybrid' = 'standalone',
-): string {
-  const checked = route === 'standalone' && checksGeneratedPages(query, input, mode);
-  return buildSearchCacheKey(JSON.stringify(checked ? { checked: query } : query), {
+export function legacyCacheKey(query: string | string[], input: SearchInput, mode: Mode): string {
+  return buildSearchCacheKey(JSON.stringify(query), {
     category: input.category,
     include_domains: input.include_domains,
     exclude_domains: input.exclude_domains,
@@ -253,17 +250,12 @@ async function runLegacyBatch(input: SearchInput, ctx: SearchContext): Promise<S
     const displayQuery = autoExpanded && typeof input.query === 'string'
       ? input.query
       : normalizedQueries[0];
-    const checkSuffixes = !ctx.deferResultFilter && checksGeneratedPages(normalizedQueries, input, mode);
-    const cacheKey = legacyCacheKey(normalizedQueries, input, mode, ctx.deferResultFilter ? 'hybrid' : 'standalone');
+    const cacheKey = legacyCacheKey(normalizedQueries, input, mode);
 
     const staleMaxSeconds = mode === 'cache' ? config.fastStaleMaxHours * 3600 : 0;
-    let cached = input.force_refresh ? null : getCachedSearchResults(cacheKey, { staleMaxSeconds });
-    // Shared rows have no dispatch labels. Every page must qualify before reuse.
-    if (checkSuffixes && !input.force_refresh && !cached && !includeContent) {
-      const sharedKey = legacyCacheKey(normalizedQueries, input, mode, 'hybrid');
-      const shared = getCachedSearchResults(sharedKey, { staleMaxSeconds });
-      if (shared?.results.every(page => matchesCaller(displayQuery, page))) cached = shared;
-    }
+    const cached = input.force_refresh
+      ? null
+      : getCachedSearchResults(cacheKey, { staleMaxSeconds });
     if (cached && !includeContent) {
       log.info('serving multi-query search results from cache', {
         queries: normalizedQueries,
@@ -325,11 +317,19 @@ async function runLegacyBatch(input: SearchInput, ctx: SearchContext): Promise<S
 
     await emit(1, 5, `Running ${normalizedQueries.length} search queries across engines...`);
 
+    const checkSuffixes = checksGeneratedPages(normalizedQueries, input, mode);
+    const directUrls = new Set<string>();
     const { results: rawResults, enginesUsed, errors, attempted } = await fanOutSearch(
       normalizedQueries,
       mode === 'cache' ? activeEngines.slice(0, 1) : activeEngines,
       {
-        checkSuffixes,
+        acceptResult: checkSuffixes ? (query, page) => {
+          if (query === normalizedQueries[0]) {
+            directUrls.add(canonicalResultUrl(page.url).key);
+            return true;
+          }
+          return ctx.deferResultFilter || matchesCaller(displayQuery, page);
+        } : undefined,
         originalQuery: autoExpanded ? displayQuery : undefined,
         offQueryRenewed: ctx.offQueryRenewed,
         maxResults,
@@ -419,7 +419,11 @@ async function runLegacyBatch(input: SearchInput, ctx: SearchContext): Promise<S
     // A zero-result run must not be served back later as "empty", and a set
     // built while an engine failed is incomplete: a hit would skip the retry
     // and drop the failure from the status and warning.
-    if (results.length > 0 && errors.length === 0) {
+    // Hybrid may serve a rewrite live, but a shared hit bypasses standalone filtering.
+    const cacheable = !checkSuffixes || !ctx.deferResultFilter || results.every(page =>
+      directUrls.has(canonicalResultUrl(page.url).key) || matchesCaller(displayQuery, page),
+    );
+    if (cacheable && results.length > 0 && errors.length === 0) {
       try {
         cacheSearchResults(cacheKey, results, enginesUsed);
       } catch (err) {

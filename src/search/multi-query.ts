@@ -1,4 +1,3 @@
-import { matchesCaller } from './core/off-query.js';
 import type { RawSearchResult, SearchEngine, SearchEngineOptions } from '../types.js';
 import type { MergedSearchResult } from './dedup.js';
 import { latinOnly, markDispatch } from './bing-script.js';
@@ -41,7 +40,7 @@ export function normalizeQueries(queries: string[]): string[] {
 
 export interface FanOutOptions {
   originalQuery?: string;
-  checkSuffixes?: boolean;
+  acceptResult?: (query: string, page: RawSearchResult) => boolean;
   offQueryRenewed?: Set<string>;
   maxResults: number;
   timeRange?: string;
@@ -116,10 +115,8 @@ export async function fanOutSearch(
       const promises = batch.map(async ({ engine, query }) => {
         try {
           const results = await engine.search(query, engineOptions);
-          const caller = options.originalQuery;
-          const generated = options.checkSuffixes && caller && query !== queries[0];
           for (const r of results) {
-            if (generated && !matchesCaller(caller, r)) continue;
+            if (options.acceptResult && !options.acceptResult(query, r)) continue;
             allResults.push(markDispatch(r, latinOnly(query)));
             enginesUsed.add(engine.name);
           }
