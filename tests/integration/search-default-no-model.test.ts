@@ -87,3 +87,43 @@ describe('default search ranks without a model', () => {
     expect(getRerankProvider).toHaveBeenCalled();
   });
 });
+
+describe('search objective', () => {
+  const cars = 'https://a.example/item';
+  const cats = 'https://b.example/item';
+  const query = 'jaguar';
+
+  beforeEach(() => {
+    verticalState.general = [entry('bing', [
+      { ...result('bing', cars, 'Jaguar guide'), snippet: 'Luxury cars and motors' },
+      { ...result('bing', cats, 'Jaguar guide'), snippet: 'Rainforest habitat and diet' },
+    ])];
+  });
+
+  it('keeps the original order and scores byte-for-byte for keyword callers', async () => {
+    const out = await new CoreSearchProvider().search({ query, force_refresh: true }, ctx);
+    if (!out.ok) throw new Error(out.error_reason);
+    expect(JSON.stringify(out.data.results.map(r => [r.url, r.relevance_score]))).toBe(
+      JSON.stringify([[cars, 1], [cats, 0.9838709677419355]]),
+    );
+  });
+
+  it('uses snippet matches to disambiguate cached keywords without sending the goal to engines', async () => {
+    const { initDatabase, closeDatabase } = await import('../../src/cache/db.js');
+    initDatabase(':memory:');
+    try {
+      const provider = new CoreSearchProvider();
+      const plain = await provider.search({ query }, ctx);
+      if (!plain.ok) throw new Error(plain.error_reason);
+      expect(plain.data.results.map(r => r.url)).toEqual([cars, cats]);
+      const out = await provider.search({ query, objective: 'Find rainforest habitat and diet.' }, ctx);
+      if (!out.ok) throw new Error(out.error_reason);
+      expect(out.data.results[0]?.url).toBe(cats);
+      expect(vi.mocked(verticalState.general[0].engine.search).mock.calls.map(([q]) => q)).toEqual([query, query]);
+      expect(getRerankProvider).not.toHaveBeenCalled();
+      expect(getEmbedProvider).not.toHaveBeenCalled();
+    } finally {
+      closeDatabase();
+    }
+  });
+});

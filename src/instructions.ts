@@ -42,7 +42,7 @@ Wigolo returns structured evidence — YOU write the final answer from it.
 ## Rules
 
 - Cache before search. Run \`cache\` first; hits return instantly.
-- Keyword queries, not questions. Pass an array of 3-5 variants for broader recall.
+- Keyword queries, not questions. Pass an array of 3-5 variants for broader recall. Set \`objective\` to guide ranking.
 - Scope library/framework queries with \`include_domains\` (e.g. \`["react.dev"]\`). Skip for error strings + broad exploration.
 - \`format: 'answer'\` for direct answers; \`read: 3\` for citable evidence.
 - \`search_depth\`: 'ultra-fast' (cache-only) | 'fast' | 'balanced' (default) | 'deep'.
@@ -122,6 +122,8 @@ For docs, tutorials, and reference pages, let the cache work -- much faster.
 Before every \`search\` or \`fetch\`, consider a \`cache\` call. Pages read this session or earlier return instantly with full markdown -- no network. \`research\` and \`agent\` check the cache internally.
 
 ## Multi-query search strategy
+
+Use \`objective\` to say what you need in one sentence. Engines receive the keywords.
 
 For broad queries, pass an array of 3-5 semantically varied keyword forms rather than one natural-language question. Example: instead of "how does React handle state management", pass \`["react state management", "useState useReducer", "react hooks state", "react context vs redux"]\`. Sub-queries are deduplicated automatically.
 
@@ -213,6 +215,7 @@ Returns title, markdown, links, images, metadata, \`fetch_method\` (cache/http/t
 
 Key parameters:
 - query: string or string[] array (3-5 keyword variants; deduplicated).
+- objective: one sentence to guide ranking.
 - include_domains / exclude_domains: scope sites. Always scope library/framework queries.
 - category: "general" | "news" | "code" | "docs" | "papers" | "images". Image results carry image_url + thumbnail_url + width/height.
 - from_date / to_date: ISO YYYY-MM-DD. time_range: 'day' | 'week' | 'month' | 'year'.

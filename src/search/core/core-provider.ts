@@ -284,7 +284,9 @@ export class CoreSearchProvider implements SearchProvider {
     // Cache key includes filter params (sub-ticket 2.3) — without this,
     // include_domains / max_results / exclude_domains are silently ignored
     // on cache hits.
+    const objective = typeof input.objective === 'string' ? input.objective.trim() || undefined : undefined;
     const cacheKey = buildSearchCacheKey(queries.join(' | '), {
+      objective,
       category: input.category,
       include_domains: input.include_domains,
       exclude_domains: input.exclude_domains,
@@ -404,6 +406,7 @@ export class CoreSearchProvider implements SearchProvider {
           runV1Search({
             query: q,
             defaultRanking,
+            objective,
             category,
             fromDate: input.from_date,
             toDate: input.to_date,
@@ -661,8 +664,9 @@ export class CoreSearchProvider implements SearchProvider {
       const lexicalPool = errorTokenMisses.size > 0 && errorTokenMisses.size < processed.length
         ? processed.filter((r) => !errorTokenMisses.has(r.url))
         : processed;
+      const rankingQueries = objective ? [objective] : queries;
       const sharedWordsOf = (r: RawSearchResult): number =>
-        Math.max(...queries.map((q) => sharedQueryWords(q, r.title, r.snippet, r.url)));
+        Math.max(...rankingQueries.map((q) => sharedQueryWords(q, r.title, r.snippet, r.url)));
       const floored =
         defaultRanking && poolIsDegraded && !rescored
           ? applyLexicalFloor(lexicalPool, lexicalAlignmentOf, sharedWordsOf)

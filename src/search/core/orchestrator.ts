@@ -197,6 +197,7 @@ function applyFreshnessWindow(
 export interface OrchestratorInput {
   defaultRanking?: boolean;
   query: string;
+  objective?: string;
   category?: Vertical;
   fromDate?: string;
   toDate?: string;
@@ -718,7 +719,7 @@ export async function runV1Search(
       const key = canonKey(r.url);
       const base = r.relevance_score;
       const dq = domainQualityScore(r.url, vertical, query);
-      const la = lexicalAlignment(query, r.title, r.snippet, defaultRanking ? r.url : undefined);
+      const la = lexicalAlignment(input.objective ?? query, r.title, r.snippet, defaultRanking ? r.url : undefined);
       const primaryCount = urlPrimaryCount.get(key) ?? 0;
       const secondaryCount = urlSecondaryCount.get(key) ?? 0;
       const isSecondaryOnly = primaryCount === 0 && secondaryCount > 0;

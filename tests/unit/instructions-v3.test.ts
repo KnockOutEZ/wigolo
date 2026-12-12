@@ -321,3 +321,11 @@ describe('ToolName type', () => {
     expect(validNames.length).toBe(10);
   });
 });
+
+it('keeps the optional ranking goal discoverable alongside search keywords', () => {
+  expect(SEARCH_TOOL_SCHEMA.properties.objective).toMatchObject({ type: 'string' });
+  expect(SEARCH_TOOL_SCHEMA.required).not.toContain('objective');
+  for (const text of [WIGOLO_INSTRUCTIONS, WIGOLO_INSTRUCTIONS_FULL, TOOL_DESCRIPTIONS.search]) {
+    expect(text).toContain('objective');
+  }
+});
