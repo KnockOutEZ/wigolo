@@ -239,15 +239,23 @@ describe('a Bing session that served an off-topic set is renewed', () => {
     });
   }
 
-  async function readGuides(rows: string[], mode?: 'core' | 'hybrid' | 'legacy', fallback?: 'same' | 'different') {
+  const samplingWarning = 'Client does not support MCP sampling; returning heuristic key-point summary instead of synthesized answer | ' +
+    'WIGOLO_LLM_PROVIDER not set and no provider API key detected (ANTHROPIC_API_KEY / OPENAI_API_KEY / GEMINI_API_KEY / GROQ_API_KEY, or WIGOLO_LLM_API_KEY with WIGOLO_LLM_PROVIDER set)';
+
+  async function readGuides(
+    rows: string[], mode?: 'core' | 'hybrid' | 'legacy',
+    fallback?: 'same' | 'different' | 'unavailable',
+    format: 'answer' | 'stream_answer' = 'answer',
+    warning?: string,
+  ) {
     const core = new CoreSearchProvider();
     const legacy = new LegacySearxngProvider();
-    const provider = mode === 'hybrid' ? new HybridSearchProvider(core, legacy) : mode === 'legacy' ? legacy : core;
-    if (fallback) {
+    const provider = mode === 'hybrid' ? new HybridSearchProvider(core, legacy, fallback !== 'unavailable') : mode === 'legacy' ? legacy : core;
+    if (fallback && fallback !== 'unavailable') {
       vi.spyOn(legacy, 'search').mockResolvedValue({
         ok: true,
         data: {
-          query: 'sqlalchemy session', engines_used: ['duckduckgo'], total_time_ms: 1,
+          query: 'sqlalchemy session', warning, engines_used: ['duckduckgo'], total_time_ms: 1,
           results: [{ url: fallback === 'same' ? page : page + '/different', title: guides[0],
             snippet: guides[0], engine: 'duckduckgo', relevance_score: 0.5 }],
         },
@@ -263,7 +271,7 @@ describe('a Bing session that served an off-topic set is renewed', () => {
     const out = await provider.search(
       { query: 'sqlalchemy session', from_date: '2026-11-12', search_engines: ['bing'],
         ...(fallback && { include_domains: ['site0.example'], max_results: 1 }),
-        search_depth: 'balanced', read: 2, format: mode ? 'answer' : undefined, citation_format: 'anthropic_tags', force_refresh: true },
+        search_depth: 'balanced', read: 2, format: mode ? format : undefined, citation_format: 'anthropic_tags', force_refresh: true },
       { engines: [new BingEngine()], router: {} as never },
     );
     if (!out.ok) throw new Error(out.error);
@@ -297,6 +305,23 @@ describe('a Bing session that served an off-topic set is renewed', () => {
     expect(data.citations?.map(c => c.url)).toEqual([url]);
     expect(data.citations_xml).toContain(url);
     expect(data.citations_xml).not.toContain('site0.example');
+  });
+
+  describe.each(['answer', 'stream_answer'] as const)('zero-drop hybrid %s', format => {
+    it.each([
+      ['identical', 'same', samplingWarning],
+      ['different', 'same', 'Fallback service degraded'],
+      ['unavailable', 'unavailable', undefined],
+    ] as const)('ignores %s fallback warning because synthesis takes precedence', async (_, fallback, warning) => {
+      const data = await readGuides(['SQLAlchemy session guide', 'SQLAlchemy session tutorial'], 'hybrid', fallback, format, warning);
+      expect(data.results.map(r => r.url)).toEqual([page]);
+      expect(data.fallback_signal).toBe('include_domains_over_filter');
+      expect(data.warning).toBe(samplingWarning);
+      expect(data.engine_warnings).toEqual([]);
+      expect(data.brand_collision_warning).toBeUndefined();
+      expect(data.notice).toBeUndefined();
+      expect(data.streaming).toBe(format === 'stream_answer' ? true : undefined);
+    });
   });
 
   it('keeps the dated guide in the answer because fallback independently found the same page', async () => {

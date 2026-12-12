@@ -274,7 +274,7 @@ async function applyAnswer(
     if (synthResult.data.citations.length > 0) {
       data.citations = synthResult.data.citations;
     }
-    if (synthResult.data.warning) {
+    if (synthResult.data.warning && synthResult.data.warning !== data.warning) {
       data.warning = data.warning ? `${data.warning}; ${synthResult.data.warning}` : synthResult.data.warning;
     }
     if (synthResult.data.synthesis_status) {
