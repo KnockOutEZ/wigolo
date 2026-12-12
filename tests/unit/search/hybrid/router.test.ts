@@ -1,4 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { buildSearchContentBlocks } from '../../../../src/server/search-response.js';
+import { dispatchQuery } from '../../../../src/search/dispatch.js';
 import { HybridSearchProvider } from '../../../../src/search/hybrid/router.js';
 import { LEGACY_NO_RESULTS_REASON } from '../../../../src/search/legacy/searxng-orchestrator.js';
 import { MAX_READ } from '../../../../src/search/page-read.js';
@@ -136,6 +138,209 @@ describe('HybridSearchProvider', () => {
     expect(new Set(out.data.engines_used)).toEqual(
       new Set(['bing', 'searxng:google']),
     );
+  });
+
+  describe('fallback after core refuses off-topic results', () => {
+    const search = (input: SearchInput, fallbackOutput: Partial<SearchOutput>) => {
+      const core = mockProvider('core', () => ok({
+        warning: input.format ? 'synthesis failed: No sources returned content for this query' : 'all engines failed or no results',
+        engine_outcomes: [{ engine: 'mdn', ok: true, latency_ms: 1, result_count: 5 }],
+        status: 'failed', reason: 'off_query',
+        engine_pool: { healthy: 1, total: 1, degraded: true, reasons: ['off_query'] },
+      }));
+      const fallback = mockProvider('searxng', () => ok(fallbackOutput));
+      return new HybridSearchProvider(core, fallback).search(input, ctx);
+    };
+
+    const guide = makeResult('Vue Composition API FAQ', 'https://vuejs.org/faq');
+    const citations = [{ index: 1, url: guide.url, title: guide.title, snippet: guide.snippet }];
+    const answer = 'Vue 2.7 supports the Composition API [1].';
+    const warning = 'Answer based on snippets.';
+
+    async function recoveredPayload(format?: SearchInput['format'], citationFormat?: SearchInput['citation_format']) {
+      const input = { query: 'vue composition api', format, citation_format: citationFormat, include_engine_outcomes: true };
+      const result = await search(input, {
+        results: [guide],
+        ...(format ? { answer, citations, warning } : {}),
+      });
+      if (!result.ok) throw new Error(result.error_reason);
+      return JSON.parse(buildSearchContentBlocks(input, result.data)[0].text);
+    }
+
+    it('returns the fallback answer and citations so callers can verify its sources', async () => {
+      expect(await recoveredPayload('answer')).toMatchObject({ status: 'ok', answer, citations, notice: warning });
+    });
+
+    it('renders the fallback source for callers that consume XML citations', async () => {
+      const payload = await recoveredPayload('answer', 'anthropic_tags');
+      expect(payload.citations_xml).toMatch(/<source id="[a-f0-9]{12}">Vue Composition API FAQ\nhttps:\/\/vuejs\.org\/faq\n<\/source>/);
+    });
+
+    it('streams the fallback answer so a recovered search delivers text to the caller', async () => {
+      expect(await recoveredPayload('stream_answer')).toMatchObject({ status: 'ok', stream: answer, citations });
+    });
+
+    it('keeps the core diagnostics without telling list callers that recovery found no results', async () => {
+      const payload = await recoveredPayload();
+      expect(payload).toMatchObject({
+        status: 'ok', results: [{ url: guide.url }], fallback_signal: 'all_engines_failed',
+        engine_pool: { reasons: ['off_query'] }, engine_outcomes: [{ engine: 'mdn', result_count: 5 }],
+      });
+      expect(payload.notice).toBeUndefined();
+    });
+
+    it.each([
+      { query: 'tidal energy', snippet: 'A guide to tidal energy', titles: ['Sourdough', 'Brioche', 'Focaccia'] },
+      { query: 'vue 2 vs vue 3 composition api', snippet: '' },
+      { query: 'planet', titles: ['Gardening', 'Sowing', 'Seedlings'], snippet: 'Plant the seeds in damp soil' },
+      { query: 'vitamin D', titles: ['Oranges', 'Lemons', 'Limes'], snippet: 'Fresh citrus provides vitamin C' },
+      { query: 'rust', snippet: 'Bake until the crust is golden brown' },
+      { query: ['The Who discography', 'The Who'], snippet: 'Kitchen tips' },
+    ])('preserves fallback order because only core checks relevance for $query', async ({
+      query, snippet, titles = ['bread', 'pizza', 'bagels'],
+    }) => {
+      const results = titles.map((title, i) => ({
+        ...makeResult(title, `https://example.test/${i}`), snippet,
+        [dispatchQuery]: typeof query === 'string' ? query : query[0],
+      }));
+      expect(await search({ query }, { results })).toMatchObject({
+        ok: true, data: { status: 'ok', results: titles.map(title => ({ title })) },
+      });
+    });
+
+    it.each([false, true])('keeps synonyms when only snippets say mountain lion (exact_match=%s)', async exact_match => {
+      const results = ['Cougar habitat', 'Puma concolor', 'Florida panther'].map((title, i) => ({
+        ...makeResult(title, `https://example.test/${i}`), snippet: 'Mountain lion habitat', [dispatchQuery]: 'mountain lion',
+      }));
+      expect(await search({ query: 'mountain lion', exact_match }, { results })).toMatchObject({
+        ok: true, data: { status: 'ok', results: results.map(({ title }) => ({ title })) },
+      });
+    });
+
+    it('recovers exactly as an empty core would because refusal supplies no pages to merge', async () => {
+      const input = { query: 'tidal energy' };
+      const results = ['bread', 'pizza', 'bagels'].map(title => ({
+        ...makeResult(title, `https://example.test/${title}`), [dispatchQuery]: input.query,
+      }));
+      const fallback = mockProvider('searxng', () => ok({ results }));
+      const run = (output: Partial<SearchOutput>) =>
+        new HybridSearchProvider(mockProvider('core', () => ok(output)), fallback).search(input, ctx);
+      const empty = await run({});
+      expect(empty).toMatchObject({ ok: true, data: { status: 'ok', results: results.map(({ url }) => ({ url })) } });
+      expect(await run({ status: 'failed', reason: 'off_query' })).toEqual(empty);
+    });
+
+    it('keeps the top three when each fallback page answers a different caller variant', async () => {
+      const query = ['cougar', 'puma', 'mountain lion'];
+      const results = query.map((term, i) => ({
+        ...makeResult(`${term} habitat`, `https://wildlife.example/${i}`, 1 - i / 10), [dispatchQuery]: term,
+      }));
+      expect(await search({ query, max_results: 3 }, { results })).toMatchObject({
+        ok: true, data: {
+          status: 'ok', fallback_signal: 'all_engines_failed',
+          results: results.map(({ title }) => ({ title })),
+        },
+      });
+    });
+
+    const motavita = 'In which year was the municipality of Motavita, Boyacá, Colombia, founded?';
+    it.each([
+      { query: [motavita, 'Puma'] },
+      { query: [motavita.toLowerCase(), 'puma'] },
+      { query: ['Puma', motavita] },
+    ])('keeps Motavita pages because the caller names the subject even when fallback lowercases $query', async ({ query }) => {
+      const results = [
+        makeResult('Motavita - Wikipedia', 'https://en.wikipedia.org/wiki/Motavita', 0.91),
+        makeResult('Motavita - Wikidata', 'https://www.wikidata.org/wiki/Q1577790', 0.82),
+        makeResult('Motavita - Reference.org', 'https://reference.org/facts/Motavita/AAk3ge9b', 0.73),
+      ].map(page => ({ ...page, [dispatchQuery]: motavita.toLowerCase() }));
+      expect(await search({ query }, { results })).toMatchObject({
+        ok: true, data: { status: 'ok', results: results.map(({ url }) => ({ url })) },
+      });
+    });
+
+    it('keeps the merged order when fallback pages answer a caller query variant', async () => {
+      const guides = [
+        makeResult('Composition API FAQ', 'https://vuejs.org/faq', 0.91),
+        makeResult('Vue 3 guide', 'https://vuejs.org/guide', 0.82),
+        makeResult('Vue 2 guide', 'https://v2.vuejs.org/guide', 0.73),
+      ];
+      expect(await search({ query: ['react hooks', 'vue composition api'] }, {
+        results: guides.map(page => ({ ...page, [dispatchQuery]: 'vue composition api' })),
+      })).toMatchObject({
+        ok: true, data: {
+          status: 'ok', fallback_signal: 'all_engines_failed',
+          results: guides.map(({ url }) => ({ url })),
+        },
+      });
+    });
+  });
+
+  it.each([
+    { query: ['mountain lion', 'cougar'] },
+    { query: ['cougar', 'mountain lion'] },
+  ])('keeps shared URLs because either provider can supply the cougar dispatch in $query', async ({ query }) => {
+    const pages = (term: string) => ['Cougar habitat', 'Cougar diet', 'Cougar range'].map((title, i) => ({
+      ...makeResult(title, `https://example.com/${i}`), [dispatchQuery]: term,
+    }));
+    const core = mockProvider('core', () => ok({
+      results: [makeResult('Wildlife guide', 'https://example.com/guide', 1), ...pages(query[0])],
+    }));
+    const fallback = mockProvider('searxng', () => ok({ results: pages(query[1]) }));
+    const out = await new HybridSearchProvider(core, fallback).search({
+      query, max_results: 3,
+    }, ctx);
+    expect(fallback.search).toHaveBeenCalled();
+    expect(out).toMatchObject({
+      ok: true, data: { status: 'ok', results: pages('cougar').map(({ url }) => ({ url })) },
+    });
+  });
+
+  it('keeps cached core and fresh fallback pages in fusion order because they are ranked independently', async () => {
+    const cached = { ...makeResult('The Rust Programming Language', 'https://example.com/book'), cached: true };
+    const results = ['Rust Reference', 'Focaccia', 'Brioche'].map((title, i) => ({
+      ...makeResult(title, `https://example.com/${i}`), [dispatchQuery]: 'rust',
+    }));
+    const core = mockProvider('core', () => ok({ results: [cached] }));
+    const fallback = mockProvider('searxng', () => ok({ results }));
+    const out = await new HybridSearchProvider(core, fallback).search({
+      query: 'rust', include_domains: ['example.com'], max_results: 4,
+    }, ctx);
+    expect(out).toMatchObject({
+      ok: true, data: { status: 'ok', results: [{ title: cached.title, cached: true }, ...results.map(({ title }) => ({ title }))] },
+    });
+  });
+
+  it.each([
+    { query: ['Rust', 'Puma'] },
+    { query: ['Puma', 'Rust'] },
+  ])('keeps bread split across providers because fusion does no relevance check for $query', async ({ query }) => {
+    const core = mockProvider('core', () => ok({
+      results: ['Sourdough', 'Focaccia'].map((title, i) => ({
+        ...makeResult(title, `https://example.com/${i}`, 1), [dispatchQuery]: 'Rust',
+      })),
+    }));
+    const fallback = mockProvider('searxng', () => ok({
+      results: [{ ...makeResult('Brioche', 'https://example.com/2'), [dispatchQuery]: 'rust' }],
+    }));
+    const out = await new HybridSearchProvider(core, fallback).search({ query, max_results: 3 }, ctx);
+    expect(out).toMatchObject({
+      ok: true, data: { status: 'ok', results: [{ title: 'Sourdough' }, { title: 'Brioche' }, { title: 'Focaccia' }] },
+    });
+  });
+
+  it('keeps core citations because adding fallback pages leaves the core answer intact', async () => {
+    const guide = makeResult('Vue Composition API', 'https://example.com/vue', 0.9);
+    const citations = [{ index: 1, url: guide.url, title: guide.title, snippet: guide.snippet }];
+    const core = mockProvider('core', () => ok({ results: [guide], citations }));
+    const results = ['bread', 'pizza', 'bagels'].map(title => makeResult(title, `https://example.com/${title}`));
+    const fallback = mockProvider('searxng', () => ok({ results }));
+    const out = await new HybridSearchProvider(core, fallback).search({
+      query: 'vue composition api', include_domains: ['example.com'],
+    }, ctx);
+    expect(out).toMatchObject({
+      ok: true, data: { status: 'ok', citations, results: [guide, ...results].map(({ title }) => ({ title })) },
+    });
   });
 
   it('only runs searxng once even when multiple signals fire', async () => {
@@ -435,8 +640,8 @@ describe('HybridSearchProvider', () => {
       const core = mockProvider('core', () =>
         ok({
           results: [
-            withText('core-1', 'https://example.com/core-1', 1),
-            { ...withText('core-2', 'https://example.com/core-2', 0.8), content_truncated: true },
+            withText('core-1', 'https://example.com/kubernetes/core-1', 1),
+            { ...withText('core-2', 'https://example.com/kubernetes/core-2', 0.8), content_truncated: true },
           ],
           engines_used: ['bing'],
         }),
@@ -444,8 +649,8 @@ describe('HybridSearchProvider', () => {
       const sx = mockProvider('searxng', () =>
         ok({
           results: [
-            { ...withText('fb-1', 'https://example.com/fb-1', 0.9), content_from_snippet: true },
-            { ...makeResult('fb-2', 'https://example.com/fb-2', 0.8), fetch_failed: 'http_error' },
+            { ...withText('fb-1', 'https://example.com/kubernetes/fb-1', 0.9), content_from_snippet: true },
+            { ...makeResult('fb-2', 'https://example.com/kubernetes/fb-2', 0.8), fetch_failed: 'http_error' },
           ],
           engines_used: ['searxng:google'],
         }),
@@ -497,8 +702,8 @@ describe('HybridSearchProvider', () => {
       const core = mockProvider('core', () =>
         ok({
           results: [
-            withText('core-0', 'https://example.com/core-0', 1),
-            { ...makeResult('core-1', 'https://example.com/core-1', 0.8), content_truncated: true },
+            withText('core-0', 'https://example.com/kubernetes/core-0', 1),
+            { ...makeResult('core-1', 'https://example.com/kubernetes/core-1', 0.8), content_truncated: true },
           ],
           engines_used: ['bing'],
         }),
@@ -506,8 +711,8 @@ describe('HybridSearchProvider', () => {
       const sx = mockProvider('searxng', () =>
         ok({
           results: [
-            withText('fb-0', 'https://example.com/fb-0', 0.9),
-            withText('fb-1', 'https://example.com/fb-1', 0.8),
+            withText('fb-0', 'https://example.com/kubernetes/fb-0', 0.9),
+            withText('fb-1', 'https://example.com/kubernetes/fb-1', 0.8),
           ],
           engines_used: ['searxng:google'],
         }),
@@ -529,7 +734,7 @@ describe('HybridSearchProvider', () => {
           const urls = [`${prefix}-0`, `${prefix}-1`, 'shared', `${prefix}-3`];
           return ok({
             results: urls.map((u, i) => ({
-              ...makeResult(u, `https://example.com/${u}`, i === 0 ? topScore : 0.5 - i * 0.05),
+              ...makeResult(u, `https://example.com/kubernetes/${u}`, i === 0 ? topScore : 0.5 - i * 0.05),
               ...(i < (input.read ?? 0) ? { markdown_content: `${u} page text` } : {}),
             })),
             engines_used: [name],
@@ -583,10 +788,7 @@ describe('HybridSearchProvider', () => {
 
     await hybrid.search({ query: 'q', include_domains: ['example.com'] }, ctx);
 
-    expect(core.search).toHaveBeenCalledWith(
-      expect.anything(),
-      ctx,
-    );
-    expect(sx.search).toHaveBeenCalledWith(expect.anything(), ctx);
+    expect(vi.mocked(core.search).mock.calls[0][1]).toBe(ctx);
+    expect(vi.mocked(sx.search).mock.calls[0][1]).toBe(ctx);
   });
 });

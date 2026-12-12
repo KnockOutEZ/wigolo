@@ -18,9 +18,7 @@ export function engineCountsFromTelemetry(data: Pick<SearchOutput, 'engine_telem
 
 // ok: results, no engine failed. partial: results, some engine failed.
 // empty: no results, and every engine that ran answered ok with nothing.
-// failed: no results and any engine failed. The reason is off_query when the
-// pool dropped off-topic answers, all_engines_failed when every engine failed,
-// else some_engines_failed.
+// failed: the returned set was off-query, or no results remain after engine failures.
 export function computeSearchStatus(
   data: Pick<SearchOutput, 'results' | 'engine_telemetry' | 'engine_pool'>,
   counts: EngineCounts = engineCountsFromTelemetry(data),
@@ -28,8 +26,8 @@ export function computeSearchStatus(
   if (data.results.length > 0) {
     return counts.failed > 0 ? { status: 'partial', reason: 'some_engines_failed' } : { status: 'ok' };
   }
-  if (counts.failed === 0) return { status: 'empty', reason: 'no_results' };
   if (data.engine_pool?.reasons?.includes(OFF_QUERY_REASON)) return { status: 'failed', reason: 'off_query' };
+  if (counts.failed === 0) return { status: 'empty', reason: 'no_results' };
   return {
     status: 'failed',
     reason: counts.failed >= counts.total ? 'all_engines_failed' : 'some_engines_failed',

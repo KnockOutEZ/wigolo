@@ -1,3 +1,4 @@
+import type { Dispatched } from './search/dispatch.js';
 import type { JsonSchema } from './extraction/schema.js';
 
 export type Mode = 'cache' | 'default' | 'stealth';
@@ -575,7 +576,7 @@ export interface FreshnessSignal {
   confidence: FreshnessConfidence;
 }
 
-export interface SearchResultItem {
+export interface SearchResultItem extends Dispatched {
   title: string;
   url: string;
   snippet: string;
@@ -983,7 +984,7 @@ export interface EvidenceScore {
   explanation: string;
 }
 
-export interface RawSearchResult {
+export interface RawSearchResult extends Dispatched {
   title: string;
   url: string;
   snippet: string;

@@ -1,3 +1,5 @@
+import { HybridSearchProvider } from '../../../../src/search/hybrid/router.js';
+import { dispatchQuery } from '../../../../src/search/dispatch.js';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { initDatabase, closeDatabase } from '../../../../src/cache/db.js';
 import {
@@ -131,6 +133,51 @@ describe('CoreSearchProvider — cache key + post-lookup re-filter (sub-ticket 2
     for (const r of result.data.results) {
       expect(r.url).toMatch(/nextjs\.org/);
     }
+  });
+
+  it('drops dispatch labels because they only describe fresh results', async () => {
+    const query = ['The Who discography', 'The Who'];
+    const pages = ['Tommy', 'Quadrophenia', "Who's Next"].map((title, i) => ({
+      ...cachedItems[i], title, [dispatchQuery]: i === 0 ? query : query[1],
+    }));
+    cacheSearchResults(
+      buildSearchCacheKey(query.join(' | '), { search_depth: 'ultra-fast', reranker: getConfig().reranker }),
+      pages, ['bing'],
+    );
+    const result = await new CoreSearchProvider().search({ query, search_depth: 'ultra-fast' }, mockCtx());
+    if (!result.ok) throw new Error(result.error_reason);
+    expect(result.data.results.map(page => page.title)).toEqual(pages.map(page => page.title));
+    expect(result.data.results.every(page => !(dispatchQuery in page))).toBe(true);
+    expect(JSON.stringify(result.data.results)).not.toContain('The Who');
+  });
+
+  it.each(['core', 'hybrid'])('%s keeps albums from an older row because their caller variant is unknown', async mode => {
+    const query = ['The Who discography', 'The Who'];
+    const titles = ['Tommy', 'Quadrophenia', "Who's Next"];
+    cacheSearchResults(
+      buildSearchCacheKey(query.join(' | '), { search_depth: 'ultra-fast', reranker: getConfig().reranker }),
+      titles.map((title, i) => ({ ...cachedItems[i], title })), ['bing'],
+    );
+    const core = new CoreSearchProvider();
+    const provider = mode === 'core' ? core : new HybridSearchProvider(core, {
+      name: 'searxng',
+      search: async () => ({
+        ok: true, data: { query: query[0], results: [], engines_used: [], total_time_ms: 1 },
+      }),
+    });
+    const out = await provider.search({ query, search_depth: 'ultra-fast' }, mockCtx());
+    expect(out).toMatchObject({ ok: true, data: { results: titles.map(title => ({ title, cached: true })) } });
+  });
+
+  it('serves an older bread row unchanged because cache hits bypass the ranked check', async () => {
+    const query = 'rust';
+    const pages = ['Sourdough', 'Brioche', 'Focaccia'].map((title, i) => ({ ...cachedItems[i], title }));
+    cacheSearchResults(
+      buildSearchCacheKey(query, { search_depth: 'ultra-fast', reranker: getConfig().reranker }),
+      pages, ['bing'],
+    );
+    expect(await new CoreSearchProvider().search({ query, search_depth: 'ultra-fast' }, mockCtx()))
+      .toMatchObject({ ok: true, data: { status: 'ok', results: pages.map(({ title }) => ({ title, cached: true })) } });
   });
 
   it('cache hit re-applies max_results as defence-in-depth when payload is longer', async () => {

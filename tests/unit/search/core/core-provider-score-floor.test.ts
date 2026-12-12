@@ -1,5 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import type { RawSearchResult } from '../../../../src/types.js';
+import { guardOffQuery, isOffQuerySet } from '../../../../src/search/core/off-query.js';
+import ubuntuResults from '../../../fixtures/search/vue-mdn-47307384964.json';
 import type { Config } from '../../../../src/config.js';
 
 const runV1Search = vi.fn();
@@ -31,8 +33,8 @@ vi.mock('../../../../src/config.js', () => ({ getConfig }));
 
 const { CoreSearchProvider } = await import('../../../../src/search/core/core-provider.js');
 
-function res(url: string, score: number): RawSearchResult {
-  return { title: url, url, snippet: 's', relevance_score: score, engine: 'e1' };
+function res(url: string, score: number, title = url): RawSearchResult {
+  return { title, url, snippet: 's', relevance_score: score, engine: 'e1' };
 }
 
 function dispatchOf(results: RawSearchResult[]) {
@@ -48,13 +50,98 @@ describe('core-provider relevance-score floor (final-ordering seam)', () => {
     getConfig.mockReturnValue(cfg());
   });
 
+  it.each([
+    { titles: ['Croissants', 'Danish pastries', 'Puff pastry'], accepted: false },
+    { titles: ['Tidal power', 'Energy generation', 'Puff pastry'], accepted: true },
+  ])('agrees with the engine guard for identical ranked pages despite a query echo ($accepted)', async ({ titles, accepted }) => {
+    const query = 'tidal energy';
+    const results = titles.map((title, i) => ({
+      ...res(`https://example.test/${i}`, 1 - i / 10, title), snippet: 'A guide to tidal energy',
+    }));
+    const [engine] = guardOffQuery(query, [{ engine: 'e1', ok: true, results, latencyMs: 1 }]);
+    expect(engine.ok).toBe(accepted);
+    const refused = isOffQuerySet(query, results);
+    runV1Search.mockResolvedValue(dispatchOf(results));
+    const out = await new CoreSearchProvider().search(
+      { query, max_results: 3, force_refresh: true }, { router: undefined } as never,
+    );
+    expect(out).toMatchObject({
+      ok: true, data: !refused ? { status: 'ok', results: titles.map(title => ({ title })) }
+        : { status: 'failed', reason: 'off_query', results: [] },
+    });
+  });
+
+  it.each([
+    { why: 'plant cannot vouch for planet', query: 'planet', titles: ['Gardening', 'Sowing', 'Seedlings'],
+      snippet: 'Plant the seeds in damp soil' },
+    { why: 'vitamin C cannot vouch for vitamin D', query: 'vitamin D', titles: ['Oranges', 'Lemons', 'Limes'],
+      snippet: 'Fresh citrus provides vitamin C' },
+    { why: 'crust cannot vouch for rust', query: 'rust', snippet: 'Bake until the crust is golden brown' },
+    { why: 'a stopword variant cannot vouch for recipes', query: ['The Who discography', 'The Who'], snippet: 'Kitchen tips' },
+  ])('refuses pages because $why', async ({ query, snippet, titles = ['bread', 'pizza', 'bagels'] }) => {
+    const results = titles.map((title, i) => ({
+      ...res(`https://example.test/${i}`, 1 - i / 10, title), snippet,
+    }));
+    runV1Search.mockResolvedValueOnce(dispatchOf(results)).mockResolvedValue(dispatchOf([]));
+    const out = await new CoreSearchProvider().search(
+      { query, max_results: 3, force_refresh: true }, { router: undefined } as never,
+    );
+    expect(out).toMatchObject({
+      ok: true, data: { status: 'failed', reason: 'off_query', results: [] },
+    });
+  });
+
+  it('does not let the hook rewrite rescue fishing pages from the original dispatch', async () => {
+    const pages = [1, 2, 3].map(i => res(`https://example.test/${i}`, 1, 'Fishing hook'));
+    runV1Search.mockResolvedValueOnce(dispatchOf(pages)).mockResolvedValue(dispatchOf([]));
+    const out = await new CoreSearchProvider().search(
+      { query: 'useState', force_refresh: true }, { router: undefined } as never,
+    );
+    expect(out).toMatchObject({ ok: true, data: { status: 'failed', reason: 'off_query', results: [] } });
+  });
+
+  it.each([
+    { query: ['mountain lion', 'cougar'] },
+    { query: ['cougar', 'mountain lion'] },
+  ])('keeps shared URLs because they answer the cougar dispatch in $query', async ({ query }) => {
+    const shared = ['Cougar habitat', 'Cougar diet', 'Cougar range'].map((title, i) =>
+      res(`https://wildlife.example/${i}`, 0.9, title),
+    );
+    runV1Search.mockImplementation(async ({ query: term }) => dispatchOf([
+      res(`https://wildlife.example/guide-${query.indexOf(term)}`, 1, term), ...shared,
+    ]));
+    const out = await new CoreSearchProvider().search(
+      { query, max_results: 3, force_refresh: true }, { router: undefined } as never,
+    );
+    expect(out).toMatchObject({
+      ok: true, data: { status: 'ok', results: shared.map(({ url }) => ({ url })) },
+    });
+  });
+
+  it('keeps the top three when each page answers a different caller variant', async () => {
+    const query = ['cougar', 'puma', 'mountain lion'];
+    runV1Search.mockImplementation(async ({ query: term }) => {
+      const pages = ['habitat', 'diet', 'range'].map((topic, i) =>
+        res(`https://wildlife.example/${query.indexOf(term)}/${i}`, 1 - i / 10, `${term} ${topic}`),
+      );
+      expect(isOffQuerySet(term, pages)).toBe(false);
+      return dispatchOf(pages);
+    });
+    const out = await new CoreSearchProvider().search(
+      { query, max_results: 3, force_refresh: true }, { router: undefined } as never,
+    );
+    expect(out).toMatchObject({
+      ok: true, data: { status: 'ok', results: query.map((term) => ({ title: `${term} habitat` })) },
+    });
+  });
+
   it('drops the A1 near-zero tail from the returned top-N (fast tier, single dispatch)', async () => {
     // Scores mirror the post-rerank A1 distribution: 3 on-topic above the
     // floor, 2 Cambridge-dictionary results in the tier-0 near-zero band.
     runV1Search.mockResolvedValue(
       dispatchOf([
         res('https://en.wikipedia.org/wiki/Reciprocal_rank_fusion', 1.0),
-        res('https://safjan.com/rrf-python', 0.71),
+        res('https://safjan.com/rrf-python', 0.71, 'Reciprocal rank fusion in Python'),
         res('https://plg.uwaterloo.ca/cormack-rrf.pdf', 0.63),
         res('https://dictionary.cambridge.org/dictionary/english/reciprocal', 0.0097),
         res('https://dictionary.cambridge.org/dictionary/english/rank', 0.0003),
@@ -78,7 +165,7 @@ describe('core-provider relevance-score floor (final-ordering seam)', () => {
 
   it('keeps all results when none fall below the floor', async () => {
     runV1Search.mockResolvedValue(
-      dispatchOf([res('https://a.com', 1.0), res('https://b.com', 0.4), res('https://c.com', 0.2)]),
+      dispatchOf([res('https://a.com', 1.0, 'Query syntax'), res('https://b.com', 0.4, 'Query examples'), res('https://c.com', 0.2)]),
     );
     const provider = new CoreSearchProvider();
     const out = await provider.search(
@@ -118,7 +205,7 @@ describe('core-provider relevance-score floor (final-ordering seam)', () => {
     runV1Search.mockResolvedValue(
       dispatchOf([
         res('https://en.wikipedia.org/wiki/Reciprocal_rank_fusion', 0.6),
-        res('https://safjan.com/rrf-python', 0.55),
+        res('https://safjan.com/rrf-python', 0.55, 'Reciprocal rank fusion in Python'),
         res('https://plg.uwaterloo.ca/cormack-rrf.pdf', 0.52),
         res('https://dictionary.cambridge.org/dictionary/english/reciprocal', 0.51),
         res('https://dictionary.cambridge.org/dictionary/english/rank', 0.5),
@@ -128,7 +215,7 @@ describe('core-provider relevance-score floor (final-ordering seam)', () => {
     // dictionary results down into the tier-0 near-zero band (0.0097 / 0.0003).
     foldRerankIntoOrdering.mockResolvedValue([
       res('https://en.wikipedia.org/wiki/Reciprocal_rank_fusion', 0.98),
-      res('https://safjan.com/rrf-python', 0.71),
+      res('https://safjan.com/rrf-python', 0.71, 'Reciprocal rank fusion in Python'),
       res('https://plg.uwaterloo.ca/cormack-rrf.pdf', 0.63),
       res('https://dictionary.cambridge.org/dictionary/english/reciprocal', 0.0097),
       res('https://dictionary.cambridge.org/dictionary/english/rank', 0.0003),
@@ -150,5 +237,61 @@ describe('core-provider relevance-score floor (final-ordering seam)', () => {
     expect(urls).not.toContain('https://dictionary.cambridge.org/dictionary/english/rank');
     expect(urls).toContain('https://en.wikipedia.org/wiki/Reciprocal_rank_fusion');
     expect(out.data.results).toHaveLength(3);
+  });
+});
+
+describe('off-topic check on the returned order (#908)', () => {
+  const query = 'vue 2 vs vue 3 composition api';
+  const mdn = (title: string, path: string, score: number): RawSearchResult => ({
+    title, url: `https://developer.mozilla.org/en-US/docs/Web/${path}`,
+    snippet: '', relevance_score: score, engine: 'mdn',
+  });
+  const event = mdn('CompositionEvent', 'API/CompositionEvent', 0.64);
+  const locale = mdn('CompositionEvent: locale property', 'API/CompositionEvent/locale', 0.82);
+  const monitoring = mdn('Performance Monitoring: RUM vs. synthetic monitoring', 'Performance/Guides/Rum-vs-Synthetic', 0.73);
+  const timing = mdn('Performance best practices', 'Performance/Guides/Fundamentals', 0.55);
+  const css = mdn('animation-composition CSS property', 'CSS/Reference/Properties/animation-composition', 0.91);
+  const engineOrder = [event, locale, monitoring, timing, css];
+
+  function searchWithRanking(ranked: RawSearchResult[], dispatched = engineOrder, maxResults = 3) {
+    getConfig.mockReturnValue(cfg({ reranker: 'onnx' }));
+    runV1Search.mockResolvedValue({
+      ...dispatchOf(dispatched), enginesUsed: ['mdn'],
+      outcomes: [{ engine: 'mdn', ok: true, results: dispatched, latencyMs: 1 }],
+    });
+    foldRerankIntoOrdering.mockResolvedValue(ranked);
+    return new CoreSearchProvider().search(
+      { query, max_results: maxResults, force_refresh: true }, { router: undefined } as never,
+    );
+  }
+
+  it('refuses the Vue search when ranking leaves only one matching MDN page in the top three', async () => {
+    const ranked = [locale, monitoring, timing, event, css];
+    expect(isOffQuerySet(query, engineOrder)).toBe(false);
+    expect(isOffQuerySet(query, ranked.slice(0, 3))).toBe(true);
+    expect(await searchWithRanking(ranked)).toMatchObject({
+      ok: true, data: { results: [], status: 'failed', reason: 'off_query' },
+    });
+  });
+
+  it('returns all five MDN results from Ubuntu run 47307384964 in trace order', async () => {
+    // Under #788 the CSS animation-composition and CompositionEvent locale pages
+    // both match, so the recorded top three pass. The refusal test changes that order and set.
+    const ranked = ubuntuResults.map((result) => ({ ...result, engine: 'mdn' }));
+    expect(await searchWithRanking(ranked, ranked, 5)).toMatchObject({
+      ok: true, data: { status: 'ok', results: ubuntuResults },
+    });
+  });
+
+  it('keeps the ranked order and scores when two of the returned MDN pages carry the Vue query', async () => {
+    const ranked = [css, locale, monitoring, event, timing];
+    expect(isOffQuerySet(query, ranked.slice(0, 3))).toBe(false);
+    expect(await searchWithRanking(ranked)).toMatchObject({
+      ok: true, data: { status: 'ok', results: [
+        { url: css.url, relevance_score: 0.91 },
+        { url: locale.url, relevance_score: 0.82 },
+        { url: monitoring.url, relevance_score: 0.73 },
+      ] },
+    });
   });
 });

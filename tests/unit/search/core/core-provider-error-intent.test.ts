@@ -47,6 +47,7 @@ describe('core-provider error-intent behaviour', () => {
         r('uudised | ERR', 'https://www.err.ee/x', 'estonian broadcaster', 1.0),
         r('ERR | Cambridge Dictionary', 'https://dictionary.cambridge.org/err', 'definition of err', 0.9),
         r('Error [ERR_MODULE_NOT_FOUND]: Cannot find module', 'https://stackoverflow.com/q/1', 'node esm import', 0.5),
+        r('Troubleshooting ERR_MODULE_NOT_FOUND: package exports', 'https://nodejs.org/api/packages', '', 0.3),
       ]),
     );
     const provider = new CoreSearchProvider();
@@ -66,8 +67,8 @@ describe('core-provider error-intent behaviour', () => {
   it('does NOT reorder results for a non-error query (gate is per-error-intent)', async () => {
     runV1Search.mockResolvedValue(
       dispatch([
-        r('React docs', 'https://react.dev/a', 'hooks', 1.0),
-        r('MDN useState', 'https://developer.mozilla.org/b', 'state', 0.9),
+        r('React hook guide', 'https://react.dev/a', 'hooks', 1.0),
+        r('Using the useState hook', 'https://developer.mozilla.org/b', 'state', 0.9),
         r('Blog', 'https://blog.example.com/c', 'tutorial', 0.5),
       ]),
     );

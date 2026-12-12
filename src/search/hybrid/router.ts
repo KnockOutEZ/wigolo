@@ -10,6 +10,7 @@ import type {
 import { createLogger } from '../../logger.js';
 import { evaluateSignals } from './signals.js';
 import { mergeResults } from './merge.js';
+import { applyRequestedCitations } from '../evidence.js';
 import { capMergedPageReads } from '../page-read.js';
 import { withSearchStatus, engineCountsFromTelemetry } from '../status.js';
 import { LEGACY_NO_RESULTS_REASON } from '../legacy/searxng-orchestrator.js';
@@ -135,7 +136,17 @@ export class HybridSearchProvider implements SearchProvider {
       delete data.engine_outcomes;
     }
 
-    if (searxngResult.data.warning && !data.warning) {
+    if (coreResult.data.results.length === 0 && merged.results.length > 0) {
+      // Only the fallback synthesized from the pages we are returning.
+      const fallback = searxngResult.data;
+      const returnedUrls = new Set(data.results.map(page => page.url));
+      data.answer = fallback.answer;
+      data.warning = fallback.warning;
+      data.evidence = fallback.evidence?.filter(passage => returnedUrls.has(passage.url));
+      data.citations = fallback.citations?.filter(citation => returnedUrls.has(citation.url));
+      delete data.citations_xml;
+      applyRequestedCitations(input.citation_format, data);
+    } else if (searxngResult.data.warning && !data.warning) {
       data.warning = searxngResult.data.warning;
     }
 

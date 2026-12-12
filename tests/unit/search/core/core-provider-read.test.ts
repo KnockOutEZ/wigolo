@@ -5,6 +5,12 @@ import { buildSearchCacheKey, cacheSearchResults } from '../../../../src/cache/s
 import { getConfig, resetConfig } from '../../../../src/config.js';
 import { coerceFlags } from '../../../../src/cli/flag-bridge.js';
 
+// These page-read fixtures use query labels as cache keys and return the same five pages.
+vi.mock('../../../../src/search/core/off-query.js', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../../../src/search/core/off-query.js')>(),
+  isOffQueryAfterRanking: () => false,
+}));
+
 const runV1Search = vi.fn();
 vi.mock('../../../../src/search/core/orchestrator.js', () => ({ runV1Search }));
 

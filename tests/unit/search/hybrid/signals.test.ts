@@ -153,6 +153,15 @@ describe('isAllEnginesFailed', () => {
     expect(isAllEnginesFailed(input, output).fires).toBe(false);
   });
 
+  it('still requests fallback when diagnostics show the engine that supplied the refused set', () => {
+    const input: SearchInput = { query: 'vue 2 vs vue 3 composition api', include_engine_outcomes: true };
+    const output = makeOutput({
+      status: 'failed', reason: 'off_query',
+      engine_outcomes: [{ engine: 'mdn', ok: true, latency_ms: 1, result_count: 5 }],
+    });
+    expect(isAllEnginesFailed(input, output).fires).toBe(true);
+  });
+
   it('does not fire when at least one engine succeeded', () => {
     const input: SearchInput = { query: 'q' };
     const output = makeOutput({

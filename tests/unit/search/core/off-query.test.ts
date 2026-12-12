@@ -1,3 +1,4 @@
+import { dispatchQuery } from '../../../../src/search/dispatch.js';
 // Set-level off-query check. Each clause is exercised by a test that fails if
 // that clause is deleted; the must-not-fire cases are the main risk (a false
 // drop hides correct results from the agent).
@@ -6,6 +7,7 @@ import type { RawSearchResult } from '../../../../src/types.js';
 import type { EngineOutcome } from '../../../../src/search/core/engine-base.js';
 import {
   isOffQuerySet,
+  isOffQueryAfterRanking,
   guardOffQuery,
   queryTokens,
 } from '../../../../src/search/core/off-query.js';
@@ -411,7 +413,17 @@ describe('isOffQuerySet — a set matched on one query word is off-topic (#788)'
     expect(isOffQuerySet('rust tokio spawn_blocking vs spawn', set)).toBe(true);
   });
 
-  it('reads titles and URLs only: a query word in every snippet does not rescue the set', () => {
+  it('cannot judge a set when the query consists of stopwords', () => {
+    expect(isOffQuerySet('The Who', JUNK)).toBe(false);
+  });
+
+  it('ignores even a full query echo in snippets because engines can insert it', () => {
+    const pages = JUNK.map(page => ({ ...page, snippet: 'A guide to database migration.' }));
+    expect(isOffQuerySet('database migration', pages)).toBe(true);
+    expect(isOffQuerySet('migrate database schema', pages)).toBe(true);
+  });
+
+  it('refuses a partial query echo in every snippet', () => {
     // Engines echo the query into snippets; the issue's reading counts what the page is titled.
     const set = [1, 2, 3].map((i) =>
       r('Error - Wikipedia', 'permission denied for schema public in postgres', `https://wiki.test/error/${i}`),
@@ -697,6 +709,48 @@ describe('queryTokens', () => {
   it('emits bigrams for unspaced scripts and a single char as itself', () => {
     expect(queryTokens('東京天')).toEqual(['東京', '京天']);
     expect(queryTokens('猫')).toEqual(['猫']);
+  });
+});
+
+describe('ranked dispatches', () => {
+  const pages = (query: string, title: string, count = 3) => Array.from({ length: count }, (_, i) => ({
+    ...r(title, '', `https://example.test/${i}`), [dispatchQuery]: query,
+  }));
+
+  it('keeps the whole set when one judgeable dispatch accepts', () => {
+    expect(isOffQueryAfterRanking(['rust', 'puma'], [...pages('rust', 'Bread'), ...pages('puma', 'Puma')])).toBe(false);
+  });
+
+  it('two matching pages cannot rescue a refused dispatch', () => {
+    expect(isOffQueryAfterRanking(['rust', 'puma'], [...pages('puma', 'Puma', 2), ...pages('rust', 'Bread')])).toBe(true);
+  });
+
+  it('judges small rewrites together because they answer the same caller', () => {
+    expect(isOffQueryAfterRanking(['rust'], [...pages('rust guide', 'Bread', 2), ...pages('rust', 'Bread', 1)])).toBe(true);
+  });
+
+  it('ignores untagged pages without shielding a judgeable group', () => {
+    const unknown = r('Rust', '', 'https://example.test/old');
+    expect(isOffQueryAfterRanking(['rust'], [unknown, ...pages('rust', 'Bread')])).toBe(true);
+  });
+
+  it('keeps the group when a contributing rewrite explains the ranked pages', () => {
+    expect(isOffQueryAfterRanking(['useState'], [...pages('useState', 'Fishing hook', 2), ...pages('hook', 'Fishing hook', 1)])).toBe(false);
+  });
+
+  it('keeps the group when only the caller explains the ranked pages', () => {
+    expect(isOffQueryAfterRanking(['rust'], pages('hook', 'Rust'))).toBe(false);
+  });
+
+  it('counts a shared page once so two pages cannot trigger a refusal', () => {
+    const shared = pages('rust', 'Bread', 2).map(page => ({
+      ...page, [dispatchQuery]: ['rust', 'rust guide'],
+    }));
+    expect(isOffQueryAfterRanking(['rust'], shared)).toBe(false);
+  });
+
+  it('cannot judge three pages split across caller variants', () => {
+    expect(isOffQueryAfterRanking(['rust', 'puma'], [...pages('puma', 'Bread', 2), ...pages('rust', 'Bread', 1)])).toBe(false);
   });
 });
 

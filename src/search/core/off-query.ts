@@ -12,6 +12,8 @@
 // judged and are left out.
 
 import type { EngineOutcome } from './engine-base.js';
+import { queryKey } from '../query.js';
+import { dispatches, dispatchQuery, type Dispatched } from '../dispatch.js';
 import type { RawSearchResult } from '../../types.js';
 
 export const OFF_QUERY_REASON = 'off_query';
@@ -166,11 +168,13 @@ export function queryTokens(query: string): string[] {
   return [...new Set(queryTerms(query).main.flat())];
 }
 
-function visibleText(r: RawSearchResult): string {
+type ResultText = Pick<RawSearchResult, 'title' | 'url' | 'snippet'>;
+
+function visibleText(r: ResultText): string {
   return normalise(`${r.title ?? ''} ${r.snippet ?? ''}`);
 }
 
-function urlText(r: RawSearchResult): string {
+function urlText(r: ResultText): string {
   let url = r.url ?? '';
   try {
     url = decodeURIComponent(url);
@@ -255,7 +259,7 @@ function tokenPresent(tok: string, text: string, words: Set<string>): boolean {
   return false;
 }
 
-export function isOffQuerySet(query: string, results: RawSearchResult[]): boolean {
+export function isOffQuerySet(query: string, results: ResultText[]): boolean {
   if (results.length < MIN_SET_SIZE) return false;
   // A token in a script the set's titles and snippets never use cannot be
   // judged (cross-language results), so it is not counted against the set.
@@ -281,7 +285,7 @@ export function isOffQuerySet(query: string, results: RawSearchResult[]): boolea
   // Java but not Java 17 or 21.
   const subjectWords = /\p{N}/u.test(query) ? new Set<string>() : subjectTokens(query);
   const subject = terms.filter((g) => g.some((t) => subjectWords.has(t)));
-  const carries = (r: RawSearchResult) => {
+  const carries = (r: ResultText) => {
     // Hyphenated compounds in titles also match their joined form; URLs are
     // left alone (en-US is not a word).
     const title = normalise(r.title ?? '');
@@ -305,12 +309,45 @@ export function isStrictOnTopicSet(query: string, results: RawSearchResult[]): b
   const tokens = queryTokens(query);
   if (tokens.length === 0) return false;
   const need = tokens.length === 1 ? 1 : Math.max(2, Math.ceil(tokens.length / 2));
-  const carries = (r: RawSearchResult) => {
+  const carries = (r: ResultText) => {
     const t = `${normalise(r.title ?? '')} ${urlText(r)}`;
     const words = new Set(t.split(SPLIT_RE));
     return tokens.filter((tok) => tokenPresent(tok, t, words)).length >= need;
   };
   return results.slice(0, 3).filter(carries).length >= 2;
+}
+
+export function isOffQueryAfterRanking(queries: readonly string[], results: (ResultText & Dispatched)[]): boolean {
+  const originals = new Map(queries.map(query => [queryKey(query), query]));
+  const groups = new Map<string, { pages: ResultText[]; queries: Set<string> }>();
+  for (const page of results) {
+    const counted = new Set<string>();
+    for (const label of dispatches(page[dispatchQuery])) {
+      if (!label) continue;
+      const source = originals.get(queryKey(label)) ?? label;
+      // Automatic rewrites only run for a single caller query.
+      const caller = queries.length === 1 ? queries[0] : source;
+      const key = queryKey(caller);
+      let group = groups.get(key);
+      if (!group) {
+        group = { pages: [], queries: new Set([caller]) };
+        groups.set(key, group);
+      }
+      if (!counted.has(key)) group.pages.push(page);
+      counted.add(key);
+      group.queries.add(source);
+    }
+  }
+
+  let refused = false;
+  for (const group of groups.values()) {
+    if (group.pages.length < MIN_SET_SIZE) continue;
+    for (const query of group.queries) {
+      if (!isOffQuerySet(query, group.pages)) return false;
+    }
+    refused = true;
+  }
+  return refused;
 }
 
 export function guardOffQuery(query: string, outcomes: EngineOutcome[]): EngineOutcome[] {

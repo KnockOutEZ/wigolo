@@ -15,6 +15,9 @@ import type {
   SearchResultItem,
   StageResult,
 } from '../../types.js';
+import { normalizeQueryVariants } from '../query.js';
+import { dispatchQuery, mergeDispatches } from '../dispatch.js';
+import { isOffQueryAfterRanking, OFF_QUERY_REASON } from './off-query.js';
 import { runV1Search, type OrchestratorOutput } from './orchestrator.js';
 import { SEARCH_ENGINE_DEADLINE_MS, type EngineOutcome } from './engine-base.js';
 import { applyContextRank } from './context-rank.js';
@@ -36,7 +39,7 @@ import { extractErrorTokens, resultMatchesErrorToken } from './error-intent.js';
 import { buildEngineWarnings } from './engine-warnings.js';
 import { faviconUrlFor } from './favicon.js';
 import { runSynthesis } from '../answer-synthesis.js';
-import { applyEvidenceDefault, renderCitationsXml } from '../evidence.js';
+import { applyEvidenceDefault, applyRequestedCitations } from '../evidence.js';
 import { fetchContentForResults, SHUTDOWN_FLAG, TIMEOUT_FLAGS } from '../content-fetch.js';
 import { MACHINE_FAILURE_CODES } from '../../fetch/machine-failure.js';
 import { noteIncludeContentDeprecated, pageReadPlan, readRefusal } from '../page-read.js';
@@ -47,7 +50,6 @@ import {
 } from '../../cache/store.js';
 import { getConfig } from '../../config.js';
 import { createLogger } from '../../logger.js';
-import type { Citation } from '../../types.js';
 import { withSearchStatus } from '../status.js';
 
 const log = createLogger('search');
@@ -141,30 +143,17 @@ function bufferedMaxResults(maxResults: number | undefined): number | undefined 
   return maxResults + Math.ceil(maxResults * RECALL_BUFFER_RATIO);
 }
 
-function normalizeArrayQueries(queries: string[]): string[] {
-  const seen = new Set<string>();
-  const out: string[] = [];
-  for (const raw of queries) {
-    if (typeof raw !== 'string') continue;
-    const q = raw.trim();
-    if (q.length === 0) continue;
-    const key = q.toLowerCase().replace(/\s+/g, ' ');
-    if (seen.has(key)) continue;
-    seen.add(key);
-    out.push(q);
-  }
-  return out;
-}
-
-function fuseRankedLists(lists: RawSearchResult[][]): RawSearchResult[] {
+function fuseRankedLists(dispatches: OrchestratorOutput[], queries: string[]): RawSearchResult[] {
   const scores = new Map<string, number>();
   const firstSeen = new Map<string, RawSearchResult>();
-  for (const list of lists) {
+  for (const [i, { results: list }] of dispatches.entries()) {
     for (let rank = 0; rank < list.length; rank++) {
       const r = list[rank];
       const prev = scores.get(r.url) ?? 0;
       scores.set(r.url, prev + 1 / (RRF_K + rank + 1));
-      if (!firstSeen.has(r.url)) firstSeen.set(r.url, r);
+      const existing = firstSeen.get(r.url);
+      if (existing) existing[dispatchQuery] = mergeDispatches(existing[dispatchQuery], queries[i]);
+      else firstSeen.set(r.url, { ...r, [dispatchQuery]: queries[i] });
     }
   }
   const maxScore = Math.max(0, ...scores.values());
@@ -238,11 +227,7 @@ export class CoreSearchProvider implements SearchProvider {
 
   async search(input: SearchInput, ctx: SearchContext): Promise<StageResult<SearchOutput>> {
     const isArray = Array.isArray(input.query);
-    const queries = isArray
-      ? normalizeArrayQueries(input.query as string[])
-      : typeof input.query === 'string' && input.query.trim() !== ''
-        ? [input.query.trim()]
-        : [];
+    const queries = normalizeQueryVariants(input.query);
 
     if (queries.length === 0) {
       return {
@@ -375,11 +360,14 @@ export class CoreSearchProvider implements SearchProvider {
     // queries so cache hits and ultra-fast misses still report what was asked.
     const queriesExecuted: string[] = [...queries];
 
-    if (!servedFromCache && !ultraFastMiss) {
-      // A caller who passes several queries supplied their own variants.
+    const liveSearch = !servedFromCache && !ultraFastMiss;
+    if (liveSearch) {
       const rewrite = category !== 'images' && queries.length === 1 ? chooseRewrite(queries[0]) : null;
-      const dispatchQueries = rewrite ? [...queries, rewrite] : [...queries];
-      if (rewrite) log.debug('query rewrite firing', { original: queries[0], rewrite });
+      if (rewrite) {
+        autoRewrites.push(rewrite);
+        log.debug('query rewrite firing', { original: queries[0], rewrite });
+      }
+      const dispatchQueries = [...queries, ...autoRewrites];
 
       // Recall backfill: the orchestrator slices to the
       // maxResults it is handed, so the downstream score-floor + stale
@@ -418,7 +406,6 @@ export class CoreSearchProvider implements SearchProvider {
         ),
       );
 
-      if (rewrite) autoRewrites.push(rewrite);
       // A variant every engine skipped (paced out of the time budget, or
       // resting) reached no engine, so it is not reported as run.
       queriesExecuted.length = 0;
@@ -427,7 +414,7 @@ export class CoreSearchProvider implements SearchProvider {
       const fused =
         dispatches.length === 1
           ? dispatches[0].results
-          : fuseRankedLists(dispatches.map((d) => d.results));
+          : fuseRankedLists(dispatches, dispatchQueries);
 
       const enginesUsedSet = new Set<string>();
       for (const d of dispatches) {
@@ -657,6 +644,7 @@ export class CoreSearchProvider implements SearchProvider {
       items = processed.slice(0, maxResults).map((r) => {
         const freshness = computeFreshnessSignal(r.url, r.published_date);
         return {
+          [dispatchQuery]: r[dispatchQuery] ?? queries[0],
           title: r.title,
           url: r.url,
           snippet: r.snippet,
@@ -679,6 +667,12 @@ export class CoreSearchProvider implements SearchProvider {
           ...(r._score_breakdown ? { _score_breakdown: r._score_breakdown } : {}),
         };
       });
+
+      if (!input.exact_match && isOffQueryAfterRanking(queries, items)) {
+        items = [];
+        poolReasons.add(OFF_QUERY_REASON);
+        allDegraded = true;
+      }
 
       searchElapsed = Date.now() - start;
 
@@ -770,9 +764,9 @@ export class CoreSearchProvider implements SearchProvider {
     // degrade reason (e.g. starvation re-dispatch). Single "pool degraded to N
     // engines" surface. Cache hits omit it (no telemetry to source from). An
     // engine the search stopped waiting for on agreement is in neither count.
-    const enginePool = engineTelemetry
+    const enginePool = engineTelemetry || poolReasons.size > 0
       ? (() => {
-          const counted = engineTelemetry.filter((t) => t.reason !== 'not_needed');
+          const counted = (engineTelemetry ?? []).filter((t) => t.reason !== 'not_needed');
           const total = counted.length;
           const healthy = counted.filter((t) => t.result_count > 0).length;
           const reasons = [...poolReasons];
@@ -892,20 +886,7 @@ export class CoreSearchProvider implements SearchProvider {
       await applyEvidenceDefault(input, data, items, displayQuery);
     }
 
-    if (input.citation_format) {
-      if (!data.citations || data.citations.length === 0) {
-        const built: Citation[] = items.map((r, i) => ({
-          index: i + 1,
-          url: r.url,
-          title: r.title,
-          snippet: r.snippet,
-        }));
-        if (built.length > 0) data.citations = built;
-      }
-      if (input.citation_format === 'anthropic_tags' && data.citations && data.citations.length > 0 && !data.citations_xml) {
-        data.citations_xml = renderCitationsXml(data.citations);
-      }
-    }
+    applyRequestedCitations(input.citation_format, data);
 
     return withSearchStatus({ ok: true, data });
   }
