@@ -97,6 +97,52 @@ describe('a Bing session that served an off-topic set is renewed', () => {
     expect(pathsOn(fake, 2)).toEqual(['/', '/search']);
   });
 
+  it('waits for TaskGroup because removing Han pages can promote generic titles into agreement', async () => {
+    bing(() => bingPage([
+      'Python 编程语言入门教程详解',
+      'Python 开发环境安装与配置指南',
+      'Python asyncio event loops',
+      'Python asyncio futures',
+      'Python asyncio transports',
+    ]));
+    const delayed = (name: string, topics: string[], ms: number): EngineEntry => ({
+      engine: {
+        name,
+        async search() {
+          await new Promise((resolve) => setTimeout(resolve, ms));
+          return topics.map((topic, i) => ({
+            title: `Python asyncio ${topic}`, url: `https://${name}${i}.example/${topic}`,
+            snippet: '', engine: name, relevance_score: 1,
+          }));
+        },
+      },
+      quality: 'medium',
+    });
+    const topics = ['TaskGroup', 'TaskGroup-examples', 'TaskGroup-cancellation'];
+    rosters.general.push(
+      delayed('wikipedia', ['overview', 'coroutines', 'streams'], 200),
+      delayed('duckduckgo', topics, 1_100),
+    );
+
+    vi.useFakeTimers();
+    try {
+      const start = Date.now();
+      const pending = runV1Search({ query: QUERY, maxResults: 5 }).then((out) => ({ out, elapsed: Date.now() - start }));
+      await vi.advanceTimersByTimeAsync(1_100);
+      const { out, elapsed } = await pending;
+      const urls = out.results.map((r) => r.url);
+      expect.soft(urls.slice(0, 3).sort()).toEqual(topics.map((topic, i) => `https://duckduckgo${i}.example/${topic}`));
+      expect.soft(urls.filter((url) => url.includes('TaskGroup'))).toHaveLength(3);
+      expect.soft(out.outcomes.find((o) => o.engine === 'bing')?.results.map((r) => r.url)).toEqual(
+        [2, 3, 4].map((i) => `https://site${i}.example/page`),
+      );
+      expect.soft(elapsed).toBe(1_100);
+      expect(out.outcomes.find((o) => o.engine === 'duckduckgo')?.notAwaited ?? false).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   const english = [
     'Python asyncio TaskGroup tutorial',
     'Structured concurrency with task groups',

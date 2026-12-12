@@ -512,12 +512,8 @@ export async function runV1Search(
     return outcome;
   };
 
-  // What the search keeps of one engine's raw set: the off-query guard, then
-  // the domain, date-window and exact-phrase filters the merged list goes
-  // through below. Agreement reads sets this way, so it never rests on results
-  // the search throws away.
-  const keptForAgreement = (settled: readonly EngineOutcome[], dated = true): EngineOutcome[] =>
-    settled.map(checkAnswer).map((o) => ({
+  const applyCallerFilters = (answers: readonly EngineOutcome[], dated = true): EngineOutcome[] =>
+    answers.map((o) => ({
       ...o,
       results: applyDomainFilters(o.results, input.includeDomains, input.excludeDomains).filter(
         (r) =>
@@ -581,7 +577,8 @@ export async function runV1Search(
     // A request with less than this left would be cut off before it answered.
     if (poolLeftMs !== undefined && poolLeftMs < MIN_WAVE_MS) return [];
     // As applyFreshnessWindow does, the date window gives way when it would drop every result.
-    const count = keptCount(keptForAgreement(settled)) || keptCount(keptForAgreement(settled, false));
+    const answers = settled.map(checkAnswer);
+    const count = keptCount(applyCallerFilters(answers)) || keptCount(applyCallerFilters(answers, false));
     const wanted = count < requestedMax ? [...broadEntries] : [];
     // A topic pool with nothing at all is left to the fallback to general below.
     if (count > 0 && count < starvationFloor) wanted.push(...generalEntries);
@@ -596,8 +593,14 @@ export async function runV1Search(
     softDeadlineMs: Math.min(ENGINE_POOL_SOFT_DEADLINE_MS, timeLeft()),
     chronicSoftDeadlineMs: ENGINE_POOL_CHRONIC_SOFT_DEADLINE_MS,
     enough: (settled) => {
-      const kept = keptForAgreement(settled);
-      return keptCount(kept) >= requestedMax && independentAgreement(query, kept);
+      const answers = settled.map(checkAnswer);
+      const kept = applyCallerFilters(answers);
+      if (keptCount(kept) < requestedMax || !independentAgreement(query, kept)) return false;
+
+      // Script filtering can promote generic titles into the top three and create agreement.
+      if (!answers.some((o, i) => o.ok && o.results.length !== settled[i].results.length)) return true;
+      const parsed = answers.map((o, i) => (o.ok ? settled[i] : o));
+      return independentAgreement(query, applyCallerFilters(parsed));
     },
     graceMs: AGREEMENT_GRACE_MS,
     reserves: reserveEntries,
