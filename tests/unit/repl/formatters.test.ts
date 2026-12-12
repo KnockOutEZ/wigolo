@@ -69,6 +69,12 @@ describe('formatSearchResults', () => {
     expect(stripAnsi(formatted)).toContain('No results found');
   });
 
+  it('names the browser in the header so readers need no internal engine identifiers', () => {
+    const text = stripAnsi(formatSearchResults({ ...searchOutput, engines_used: ['bing_browser'] }));
+    expect(text).toContain('engines: Bing (browser)');
+    expect(text).not.toContain('bing_browser');
+  });
+
   it('explains why the last resort failed without requiring JSON after direct refusals', () => {
     const formatted = formatSearchResults({
       query: 'Apollo 11 lunar landing',

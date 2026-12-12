@@ -92,6 +92,18 @@ describe('last-resort lane', () => {
     expect(out.outcomes.map((o) => o.engine)).toEqual(['bing', 'duckduckgo', 'bing_browser']);
   });
 
+  it('removes weather from browser outcomes so callers cannot recover rejected rows', async () => {
+    const browser = lane();
+    browser.spy.mockResolvedValue([1, 2, 3].map(i => ({
+      title: '天气预报', snippet: '今天晴转多云', url: `https://docs.rust-lang.org/rust-ownership/${i}`,
+      engine: 'bing_browser', relevance_score: 1,
+    })));
+    roster.general = [engine('bing', 'fail').entry, browser.entry];
+    const out = await runV1Search({ query: 'rust ownership', category: 'general' });
+    expect(out.results).toEqual([]);
+    expect(out.outcomes.find(o => o.engine === 'bing_browser')).toMatchObject({ ok: true, results: [] });
+  });
+
   function useDirectBing(results: RawSearchResult[]) {
     const bing = engine('bing', 'ok');
     bing.spy.mockResolvedValue(results.map(r => ({ ...r, engine: 'bing' })));

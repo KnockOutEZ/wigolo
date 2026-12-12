@@ -1,6 +1,8 @@
 import { parseHTML } from 'linkedom';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { BingBrowserEngine, createBrowserLane, type BrowserLaneDeps } from '../../../../src/search/engines/bing-browser.js';
+import { finalResults, markDispatch } from '../../../../src/search/bing-script.js';
+import { scriptByUrl } from '../../../../src/search/dedup.js';
 import { BingEngine } from '../../../../src/search/engines/bing.js';
 import * as code from '../../../../src/search/core/verticals/code.js';
 import * as general from '../../../../src/search/core/verticals/general.js';
@@ -251,13 +253,41 @@ describe('BingBrowserEngine', () => {
           max_results, exclude_domains, force_refresh: true, include_content: false,
         }, {} as SearchContext);
         if (!out.ok) throw new Error(out.error);
-        const variants = Array.isArray(input) ? input.length : input === query ? 1 : 2;
+        const variants = Array.isArray(input) ? input.length : input === query || input === 'rust ownership' ? 1 : 2;
         expect(h.launched).toHaveLength(direct ? 0 : variants);
         return out.data;
       } finally {
         roster.mockRestore();
       }
     }
+
+    const weather = bingPage([1, 2, 3].map(i => [
+      '今日天气预报', `https://docs.rust-lang.org/rust-ownership/${i}`, '明天多云转晴，局部地区有大雨',
+    ]));
+
+    it.each([true, false])('rejects weather forecasts even when Rust URLs match the query (direct=%s)', async direct => {
+      const data = await search(weather, direct, [], 'rust ownership');
+      expect(data.results).toEqual([]);
+    });
+
+    it('keeps weather only with a non-Bing canonical contributor or an unmarked cache hit', () => {
+      const row = new BingEngine().parseResults(weather)[0];
+      const browser = markDispatch({ ...row, engine: 'bing_browser' }, true);
+      const shared = { ...row, url: row.url + '#section' };
+      for (const engine of ['bing', 'duckduckgo']) {
+        const restore = scriptByUrl([browser, markDispatch({ ...shared, engine }, true)]);
+        const fresh = restore({ ...row });
+        expect(finalResults('rust ownership', [fresh])).toHaveLength(engine === 'bing' ? 0 : 1);
+        expect(finalResults('rust ownership', [{ ...fresh }])).toHaveLength(1);
+      }
+    });
+
+    it('filters weather on standalone browser searches but leaves raw rows for contributor checks', async () => {
+      const browser = new BingBrowserEngine(harness({ page: weather }).deps);
+      expect(await browser.search('rust ownership', { rawResults: true })).toHaveLength(3);
+      expect(await browser.search('rust ownership')).toEqual([]);
+      expect(await browser.search('天气')).toHaveLength(3);
+    });
 
     async function titles(page: string, direct: boolean, excludedDomains: string[] = []) {
       return (await search(page, direct, excludedDomains, query)).results.map(r => r.title);
@@ -484,7 +514,7 @@ describe('BingBrowserEngine', () => {
   it('fails with a clear reason, starting nothing, when no browser is installed', async () => {
     const h = harness({ edge: null, chrome: null });
     await expect(new BingBrowserEngine(h.deps).search('rust ownership')).rejects.toThrow(
-      /no installed Edge or Chrome/,
+      /^(?!.*browser lane).*no installed Edge or Chrome/i,
     );
     expect(h.launched).toEqual([]);
   });
