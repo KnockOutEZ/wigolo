@@ -1,6 +1,7 @@
 import { parseHTML } from 'linkedom';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { BingBrowserEngine, createBrowserLane, type BrowserLaneDeps } from '../../../../src/search/engines/bing-browser.js';
+import { BingEngine } from '../../../../src/search/engines/bing.js';
 import * as code from '../../../../src/search/core/verticals/code.js';
 import * as general from '../../../../src/search/core/verticals/general.js';
 import { CoreSearchProvider } from '../../../../src/search/core/core-provider.js';
@@ -212,6 +213,48 @@ describe('BingBrowserEngine', () => {
     ['links arrive 1,450 ms after load', { page: pad(download, '</body>', 639), afterLoadPage: java, afterLoadMs: 1_450 }],
   ] as const)('rejects the Java decoy before limiting to one result (%s)', async (_, cfg) => {
     await expectDecoyRejected(harness(cfg), 1, 'off_query');
+  });
+
+  describe('mixed page', () => {
+    const answers: Array<[string, string, string]> = [
+      ['Java CompletableFuture thenCompose vs thenApply', 'https://www.baeldung.com/java-completablefuture', ''],
+      ['thenCompose vs thenApply in CompletableFuture', 'https://stackoverflow.com/questions/12345', ''],
+    ];
+    const mixed = pad(bingPage([...answers, ...decoys]).replaceAll('<div class="b_caption"><p></p></div>', ''), '</body>', 585);
+    const excluded = ['baeldung.com', 'stackoverflow.com'];
+
+    async function titles(page: string, direct: boolean, exclude_domains: string[] = []) {
+      const h = harness({ page });
+      const bing = new BingEngine();
+      const refused = async () => { throw new Error('403'); };
+      const roster = vi.spyOn(general, 'getGeneralEngines').mockReturnValue([
+        { engine: { name: 'bing', search: direct ? async () => bing.parseResults(page) : refused }, quality: 'medium' },
+        { engine: { name: 'duckduckgo', search: refused }, quality: 'medium' },
+        { engine: { name: 'brave', search: refused }, quality: 'medium' },
+        { engine: new BingBrowserEngine(h.deps), lastResort: true, quality: 'medium' },
+      ]);
+      try {
+        const out = await new CoreSearchProvider().search({
+          query: 'java CompletableFuture thenCompose vs thenApply', category: 'general',
+          exclude_domains, force_refresh: true, include_content: false,
+        }, {} as SearchContext);
+        expect(h.launched).toHaveLength(direct ? 0 : 1);
+        return out.ok && out.data.results.map(r => r.title);
+      } finally {
+        roster.mockRestore();
+      }
+    }
+
+    it('preserves direct Bing answer order without promoting generic links', async () => {
+      const direct = await titles(mixed, true);
+      expect(direct).toEqual([answers[0][0]]);
+      expect(await titles(mixed, false)).toEqual(direct);
+    });
+
+    it.each([2, 3])('does not promote %i generic links after excluding both answer domains', async count => {
+      const page = count === 2 ? mixed : bingPage([...answers, ...decoys, ['Java Documentation', 'https://docs.oracle.com/en/java/', '']]);
+      expect(await titles(page, false, excluded)).toEqual([]);
+    });
   });
 
   const staticTwoLinks = pad(twoLinks.replaceAll('<div class="b_caption"><p></p></div>', ''), '</body>', 275);
