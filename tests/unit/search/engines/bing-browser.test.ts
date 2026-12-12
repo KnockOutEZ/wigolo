@@ -1,3 +1,4 @@
+import { buildEngineWarnings } from '../../../../src/search/core/engine-warnings.js';
 import { parseHTML } from 'linkedom';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { BingBrowserEngine, createBrowserLane, type BrowserLaneDeps } from '../../../../src/search/engines/bing-browser.js';
@@ -170,7 +171,7 @@ function harness(cfg: {
               const early = onBing && bingPolls++ < (cfg.resultsAfterPolls ?? 0);
               loadedAt ??= Date.now();
               const elapsed = Date.now() - loadedAt;
-              const firstHost = onBing && elapsed < 1_800 && cfg.firstResultHost;
+              const firstHost = onBing && elapsed < 2_100 && cfg.firstResultHost;
               const partial = onBing && elapsed < 1_800 && cfg.partialPage;
               const html = firstHost
                 ? bingPage([['Wrong site', 'https://wrong.example/', '']])
@@ -498,7 +499,16 @@ describe('BingBrowserEngine', () => {
     },
   );
 
-  // A redirect to a lookalike must not supply the result page.
+  it('waits for a complete document before starting the sparse-page timer', async () => {
+    const h = harness({ partialPage: download, page: relevant });
+    await expect(new BingBrowserEngine(h.deps).search('rust ownership')).resolves.toHaveLength(3);
+  });
+
+  it('waits for later answers before trusting a loaded page with just one link', async () => {
+    const h = harness({ page: download, afterLoadPage: relevant, afterLoadMs: 1_450 });
+    await expect(new BingBrowserEngine(h.deps).search('rust ownership')).resolves.toHaveLength(3);
+  });
+
   it('waits past a result page on a lookalike host', async () => {
     const h = harness({ firstResultHost: 'notbing.com' });
     await expect(new BingBrowserEngine(h.deps).search('rust ownership')).resolves.toHaveLength(2);
@@ -633,6 +643,26 @@ describe('BingBrowserEngine', () => {
     const h = harness({ version: HEADLESS_UA.replace('HeadlessChrome', 'Chrome') });
     await new BingBrowserEngine(h.deps).search('rust ownership');
     expect(h.sent.some((s) => s.method === 'Network.setUserAgentOverride')).toBe(false);
+  });
+
+  it.each([
+    ['browser lane: could not connect to the browser', 'Browser search could not connect to the browser.'],
+    ['browser lane: navigation failed: net::ERR_NAME_NOT_RESOLVED', 'Browser search could not find the address for Bing.'],
+    ['browser lane: navigation failed: net::ERR_FAILED', 'Browser search could not load Bing.'],
+    ['browser lane: no installed browser started (Edge: SIGABRT)', 'Browser search could not start an installed browser.'],
+    ['browser lane: timed out waiting to start a browser', 'Browser search timed out before the browser could start.'],
+    ['browser lane: timed out waiting for the browser', 'Browser search timed out waiting for the browser to respond.'],
+    ['browser lane: timed out waiting for the result page', 'Browser search timed out waiting for results.'],
+    ['browser lane: the configured proxy cannot be applied to the browser', 'Browser search could not use the configured proxy.'],
+    ['Bing showed the browser lane a challenge', 'Bing asked the browser to complete a verification check.'],
+    ['off_query: 3 results share too little with the query', 'Browser search found no results it could verify for your query.'],
+    ['Browser search lost its connection', 'Browser search lost its connection.'],
+    ['Browser search found no installed Edge or Chrome. No browser was downloaded.', 'Browser search found no installed Edge or Chrome. No browser was downloaded.'],
+    ['ECONNRESET', 'Browser search could not complete the search.'],
+  ])('explains browser failures without exposing technical details (%s)', (error, message) => {
+    const warnings = buildEngineWarnings([{ name: 'bing_browser', outcome: 'error', error,
+      result_count: 0, dedup_kept: 0, latency_ms: 1 }]);
+    expect(warnings[0].message).toBe(message);
   });
 
   it('closes the browser when it cannot connect to it', async () => {
