@@ -330,7 +330,7 @@ function dedupWithinEngine(results: RawSearchResult[]): RawSearchResult[] {
 }
 
 interface RunV1SearchOptions {
-  _isFallback?: boolean;
+  priorDirectOutcomes?: readonly EngineOutcome[];
 }
 
 function withoutOptIn(entries: EngineEntry[]): EngineEntry[] {
@@ -485,7 +485,8 @@ export async function runV1Search(
   }
 
   // Last-resort engines wait until the rest of the search has failed.
-  const onlyLastResort = named && entries.every(e => e.lastResort);
+  const priorDirect = opts.priorDirectOutcomes ?? [];
+  const onlyLastResort = priorDirect.length === 0 && named && entries.every(e => e.lastResort);
   const lastResortEntries = input.skipLastResort
     ? []
     : entries.filter((e) => e.lastResort === true);
@@ -823,7 +824,9 @@ export async function runV1Search(
   // soft deadline or was paced out is healthy, and the lane stays shut: pacing
   // is shared by every search in a process, so a burst paces every engine out.
   // The lane's set goes through the same off-topic check.
-  const usedLastResort = lastResortEntries.length > 0 && allOutcomes.length > 0
+  const usedLastResort = lastResortEntries.length > 0
+    && (priorDirect.length > 0 || allOutcomes.length > 0)
+    && !priorDirect.some(healthyOutcome)
     && !allOutcomes.some(healthyOutcome)
     && (!input.allowLastResort || await input.allowLastResort());
   if (usedLastResort) {
@@ -970,7 +973,7 @@ export async function runV1Search(
   // search would be confused to receive HTML-page results, so a degraded
   // image vertical surfaces empty + engine_warnings rather than silently
   // morphing into a general search.
-  if (degraded && vertical !== 'general' && vertical !== 'images' && !opts._isFallback) {
+  if (degraded && vertical !== 'general' && vertical !== 'images' && !opts.priorDirectOutcomes) {
     // Keep a RECOGNIZED engineFilter restricted across the fallback. If the
     // filter matched configured engines in this vertical but none of them
     // exist in the general roster, recursing would re-enter the allowlist
@@ -996,9 +999,8 @@ export async function runV1Search(
           category: 'general',
           deadlineAt,
           offQueryRenewed,
-          skipLastResort: input.skipLastResort || allOutcomes.some(healthyOutcome),
         },
-        { _isFallback: true },
+        { priorDirectOutcomes: allOutcomes },
       );
       // Keep every engine this vertical dispatched (failures, skips, off-query
       // drops and empty answers) so the response reports what really ran; the
