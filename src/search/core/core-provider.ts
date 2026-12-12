@@ -38,7 +38,7 @@ import { extractErrorTokens, resultMatchesErrorToken } from './error-intent.js';
 import { buildEngineWarnings } from './engine-warnings.js';
 import { faviconUrlFor } from './favicon.js';
 import { runSynthesis } from '../answer-synthesis.js';
-import { applyEvidenceDefault, applyRequestedCitations } from '../evidence.js';
+import { applyEvidenceDefault, renderCitationsXml } from '../evidence.js';
 import { fetchContentForResults, SHUTDOWN_FLAG, TIMEOUT_FLAGS } from '../content-fetch.js';
 import { MACHINE_FAILURE_CODES } from '../../fetch/machine-failure.js';
 import { noteIncludeContentDeprecated, pageReadPlan, readRefusal } from '../page-read.js';
@@ -49,6 +49,7 @@ import {
 } from '../../cache/store.js';
 import { getConfig } from '../../config.js';
 import { createLogger } from '../../logger.js';
+import type { Citation } from '../../types.js';
 import { isOffQuerySet, MIN_SET_SIZE, OFF_QUERY_REASON } from './off-query.js';
 import { withSearchStatus } from '../status.js';
 
@@ -378,15 +379,12 @@ export class CoreSearchProvider implements SearchProvider {
     // queries so cache hits and ultra-fast misses still report what was asked.
     const queriesExecuted: string[] = [...queries];
 
-    const liveSearch = !servedFromCache && !ultraFastMiss;
-    if (liveSearch) {
+    if (!servedFromCache && !ultraFastMiss) {
+      // A caller who passes several queries supplied their own variants.
       const rewrite = category !== 'images' && queries.length === 1 ? chooseRewrite(queries[0]) : null;
-      if (rewrite) {
-        autoRewrites.push(rewrite);
-        log.debug('query rewrite firing', { original: queries[0], rewrite });
-      }
-      const dispatchQueries = [...queries, ...autoRewrites];
+      const dispatchQueries = rewrite ? [...queries, rewrite] : queries;
       const callers = rewrite ? [...queries, queries[0]] : queries;
+      if (rewrite) log.debug('query rewrite firing', { original: queries[0], rewrite });
 
       // Recall backfill: the orchestrator slices to the
       // maxResults it is handed, so the downstream score-floor + stale
@@ -444,6 +442,7 @@ export class CoreSearchProvider implements SearchProvider {
         }),
       );
 
+      if (rewrite) autoRewrites.push(rewrite);
       // A variant every engine skipped (paced out of the time budget, or
       // resting) reached no engine, so it is not reported as run.
       queriesExecuted.length = 0;
@@ -580,6 +579,7 @@ export class CoreSearchProvider implements SearchProvider {
       if (input.agent_context?.recent_urls?.length) {
         processed = dedupAgainstRecentUrls(processed, input.agent_context.recent_urls);
       }
+
       const excludedRecent = processed.length < beforeExclusion;
 
       // Cross-encoder rerank-fold: the LAST reorder, after
@@ -696,17 +696,12 @@ export class CoreSearchProvider implements SearchProvider {
         candidates.length < MIN_SET_SIZE || queries.every(q => isOffQuerySet(q, candidates))
       );
       let selected = unverified ? [] : candidates.slice(0, maxResults);
-      // Only actual exclusions can hide evidence from the original fusion order.
-      const rankedRefusal = !input.exact_match && isOffQuerySet(queries, selected) &&
-        (!excludedRecent || isOffQuerySet(queries, fused));
-      if (rankedRefusal) {
-        if (ctx.onRankedRefusal) {
-          ctx.onRankedRefusal();
-        } else {
-          selected = [];
-          poolReasons.add(OFF_QUERY_REASON);
-          allDegraded = true;
-        }
+      // Hybrid defers filtering until after fusion and must see the original ranked pages.
+      if (!ctx.deferResultFilter && !input.exact_match && isOffQuerySet(queries, selected) &&
+          (!excludedRecent || isOffQuerySet(queries, fused))) {
+        selected = [];
+        poolReasons.add(OFF_QUERY_REASON);
+        allDegraded = true;
       }
       const laneRejected = dispatches.some(d => d.outcomes?.some(o => o.engine === 'bing_browser' && o.offQuery));
       if (unverified || (candidates.length === 0 && laneRejected)) {
@@ -793,7 +788,7 @@ export class CoreSearchProvider implements SearchProvider {
         contentFetched = true;
       }
 
-      if (!rankedRefusal && selected.some(r => r.engine !== 'bing_browser')) {
+      if (selected.some(r => r.engine !== 'bing_browser')) {
         try {
           cacheSearchResults(cacheKey, items, enginesUsed);
         } catch (err) {
@@ -830,9 +825,9 @@ export class CoreSearchProvider implements SearchProvider {
     // degrade reason (e.g. starvation re-dispatch). Single "pool degraded to N
     // engines" surface. Cache hits omit it (no telemetry to source from). An
     // engine the search stopped waiting for on agreement is in neither count.
-    const enginePool = engineTelemetry || poolReasons.size > 0
+    const enginePool = engineTelemetry
       ? (() => {
-          const counted = (engineTelemetry ?? []).filter((t) => t.reason !== 'not_needed');
+          const counted = engineTelemetry.filter((t) => t.reason !== 'not_needed');
           const total = counted.length;
           const healthy = counted.filter((t) => t.result_count > 0).length;
           const reasons = [...poolReasons];
@@ -952,8 +947,24 @@ export class CoreSearchProvider implements SearchProvider {
       await applyEvidenceDefault(input, data, items, displayQuery);
     }
 
-    applyRequestedCitations(input.citation_format, data);
+    if (input.citation_format) {
+      if (!data.citations || data.citations.length === 0) {
+        const built: Citation[] = items.map((r, i) => ({
+          index: i + 1,
+          url: r.url,
+          title: r.title,
+          snippet: r.snippet,
+        }));
+        if (built.length > 0) data.citations = built;
+      }
+      if (input.citation_format === 'anthropic_tags' && data.citations && data.citations.length > 0 && !data.citations_xml) {
+        data.citations_xml = renderCitationsXml(data.citations);
+      }
+    }
 
+    if (!ctx.deferResultFilter && !items.length && poolReasons.has(OFF_QUERY_REASON)) {
+      return finishSearch(input.query, { ok: true, data: { status: 'failed', reason: 'off_query', ...data } });
+    }
     const result = withSearchStatus({ ok: true, data });
     return ctx.deferResultFilter ? result : finishSearch(input.query, result);
   }
