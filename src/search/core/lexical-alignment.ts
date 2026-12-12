@@ -7,7 +7,7 @@
 // (typical brand-collision pattern: query about a technology, result is
 // a retail homepage with no technical tokens).
 
-import { siteDocumentForms, siteQueryTerms, tokenizeRankingText } from './text-tokenizer.js';
+import { tokenizeRankingText } from './text-tokenizer.js';
 
 const STOPWORDS: ReadonlySet<string> = new Set([
   'the', 'a', 'an',
@@ -74,19 +74,6 @@ function overlap(query: string, title: string, snippet: string, url?: string): {
  */
 export function lexicalAlignment(query: string, title: string, snippet: string, url?: string): number {
   const { shared, total } = overlap(query, title, snippet, url);
-  return total === 0 ? 0 : shared / total;
-}
-
-/** Site diversity must distinguish error identifiers and versions without changing fusion scores. */
-export function siteCoverage(query: string, title: string, snippet: string, url: string): number {
-  const fields = [title, snippet, urlText(url)].map(siteDocumentForms);
-  let shared = 0;
-  let total = 0;
-  for (const [term, form] of siteQueryTerms(query)) {
-    if ((term.length < 2 && !/\d/.test(term)) || STOPWORDS.has(term)) continue;
-    total++;
-    if (fields.some((field) => field[form].has(term))) shared++;
-  }
   return total === 0 ? 0 : shared / total;
 }
 

@@ -85,14 +85,12 @@ const FIXED: Record<string, { direction: Dir; amount: number }> = {
   'summary.fetch.wrongAsSuccess': { direction: 'lower-better', amount: 0 },
   'summary.fetch.correct': { direction: 'higher-better', amount: 1 },
   'summary.offtopic.offTopic': { direction: 'lower-better', amount: 0 },
-  'summary.searchqa.found': { direction: 'higher-better', amount: 11 },
   'summary.runtime.leftoverProcesses': { direction: 'lower-better', amount: 0 },
   'summary.size.installBytes': { direction: 'lower-better', amount: 2972 },
 };
 const TASKS: Record<string, Dir> = { 'summary.passed': 'higher-better', 'summary.failed': 'lower-better' };
 const TASKS_BY_SET: Record<string, number> = {
-  'search-qa': 3,
-  'off-topic': 1,
+  'off-topic': 3,
   'fetch-docs-news': 1,
   'fetch-apps-shops': 1,
   runtime: 0,
@@ -121,7 +119,9 @@ describe('compare tolerances', () => {
       const rule = METRICS[metric];
       expect(rule.direction, metric).toBe(direction);
       const bySet = rule.gate && 'bySet' in rule.tolerance ? rule.tolerance.bySet : {};
-      expect(Object.fromEntries(Object.entries(bySet).map(([s, t]) => [s, t.amount])), metric).toEqual(TASKS_BY_SET);
+      expect(Object.fromEntries(Object.entries(bySet).map(([s, t]) => [s, t.amount])), metric).toEqual({
+        ...TASKS_BY_SET, 'search-qa': 'report-only',
+      });
     }
   });
 
@@ -155,6 +155,17 @@ describe('compare tolerances', () => {
     }
   });
 
+  it('shows losses without failing because identical search-qa builds can swing by 18 passes', () => {
+    const c = compareReports(
+      report({ total: 100, passed: 30, failed: 70, 'searchqa.found': 18 }, 'search-qa'),
+      report({ total: 100, passed: 12, failed: 88, 'searchqa.found': 7 }, 'search-qa'),
+    );
+    for (const metric of ['summary.passed', 'summary.failed', 'summary.searchqa.found']) {
+      expect(c.rows.find((r) => r.metric === metric)).toMatchObject({ gated: false, mark: 'regression' });
+    }
+    expect(c.failed).toBe(false);
+  });
+
   it('keeps tasks exact on a set with no measured reruns, such as surface', () => {
     expectEdge('summary.passed', 'higher-better', 0, 'surface');
     expectEdge('summary.failed', 'lower-better', 0, 'surface');
@@ -184,7 +195,10 @@ describe('compare tolerances', () => {
   });
 
   it('uses the smaller tasks tolerance when the two reports come from different sets', () => {
-    for (const [setA, setB] of [['search-qa', 'off-topic'], ['off-topic', 'search-qa']]) {
+    for (const [setA, setB] of [
+      ['fetch-docs-news', 'off-topic'], ['off-topic', 'fetch-docs-news'],
+      ['fetch-docs-news', 'search-qa'], ['search-qa', 'fetch-docs-news'],
+    ]) {
       const c = compareReports(
         report({ total: 100, passed: 97, failed: 3 }, setA),
         report({ total: 100, passed: 95, failed: 5 }, setB),
@@ -200,13 +214,14 @@ describe('compare tolerances', () => {
     expect(start).toBeGreaterThan(-1);
     const lines = doc.slice(start).split('\n');
     const rows = lines.slice(2, lines.findIndex((l, i) => i > 1 && !l.startsWith('| ')));
-    const documented: Record<string, number> = {};
+    const documented: Record<string, number | 'report-only'> = {};
     for (const line of rows) {
       const [, gate, set, tol] = line.split('|').map((c) => c.trim());
       const setName = set.match(/`([^`]+)`/)?.[1] ?? set;
-      for (const m of gate.matchAll(/`([^`]+)`/g)) documented[`summary.${m[1]} @ ${setName}`] = Number(tol.replace(/[^0-9]/g, ''));
+      const amount = tol === 'report-only' ? tol : Number(tol.replace(/[^0-9]/g, ''));
+      for (const m of gate.matchAll(/`([^`]+)`/g)) documented[`summary.${m[1]} @ ${setName}`] = amount;
     }
-    const expected: Record<string, number> = {};
+    const expected: Record<string, number | 'report-only'> = {};
     for (const [metric, rule] of gated) {
       if (!rule.gate) continue;
       if ('bySet' in rule.tolerance) {

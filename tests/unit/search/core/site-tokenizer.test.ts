@@ -1,39 +1,14 @@
 import { expect, it } from 'vitest';
-import { siteCoverage } from '../../../../src/search/core/lexical-alignment.js';
-import { siteDocumentForms } from '../../../../src/search/core/text-tokenizer.js';
+import { capPerSite } from '../../../../src/search/core/site-cap.js';
 
-it.each([
-  ['Python-3-migration-guide', ['python-3-migration-guide', 'python', '3', 'migration', 'guide']],
-  ['MIGRATION-GUIDE', ['migration-guide', 'migration', 'guide']],
-  ['migration_guide', ['migration_guide', 'migration', 'guide']],
-  ['HTTPServerGuide', ['httpserverguide', 'http', 'server', 'guide']],
-  ['node/import.package', ['node/import.package', 'node', 'import', 'package']],
-  ['ERR_MODULE_NOT_FOUND', ['err_module_not_found', 'err', 'module', 'not', 'found']],
-  ['3.12', ['3.12']],
-])('keeps both whole and constituent forms of %s so ordinary words remain searchable', (text, forms) => {
-  expect(siteDocumentForms(text).all).toEqual(new Set(forms));
-});
-
-it.each([
-  ['E0502', 'other-E0502'],
-  ['err_module_not_found', 'err_module_not_found_extra'],
-  ['3', '2.3'],
-  ['3', '3.11'],
-  ['3', 'python-2.3-migration'],
-  ['3.12', '3.12.1'],
-  ['ERR-MODULE-NOT-FOUND', 'ERR-PACKAGE-NOT-FOUND module'],
-])('rejects partial code matches for %s so a different identifier cannot tie', (query, miss) => {
-  expect(siteCoverage(query, '', miss, '')).toBe(0);
-  expect(siteCoverage(query, '', '', `https://docs.example/${query}/`)).toBe(1);
-});
-
-it.each([
-  ['python-3-migration-guide', 0.75],
-  ['Python_3_MigrationGuide', 0.75],
-  ['Python/3/migration.guide', 1],
-] as const)('counts ordinary words in %s but requires a standalone version digit', (snippet, expected) => {
-  expect(siteCoverage('python 3 migration guide', '', snippet, '')).toBe(expected);
-});
+function displaces(query: string, title: string, snippet = '') {
+  const pages = ['a', 'a', 'a', 'b'].map((site, i) => ({
+    url: 'https://' + site + '.example/' + i,
+    title: i === 3 ? title : '',
+    snippet: i === 3 ? snippet : '',
+  }));
+  return capPerSite(pages, 2, [query])[2] === pages[3];
+}
 
 it.each([
   ['ERR_MODULE_NOT_FOUND', 'err_module_not_found', 'err module not found'],
@@ -55,7 +30,7 @@ it.each([
   ['0x80070005', '0X80070005', 'win-0x80070005'],
   ['0x80072EE7', '0x80072ee7', '0x80072EE70'],
   ['3.12.0', '3.12.0', '3.12.0rc1'],
-  ['3.12.0', '3.12.0.html', '3.12.0.rc1.html'],
+  ['3.12.0', '3.12.0', '3.12.0.html'],
   ['3.12.0', '3.12.0', '3.12.0.rc1'],
   ['3.12.0', '3.12.0', '3.12.0.dev1'],
   ['3.12.0', '3.12.0', '3.12.0.post1'],
@@ -83,7 +58,7 @@ it.each([
   ['3.12.0rc1', '3.12.0RC1', '3.12.0 rc1'],
   ['3.12.0-beta', '3.12.0-BETA', '3.12.0 beta'],
   ['1.2.3-alpha.beta', '1.2.3-alpha.beta', '1.2.3-alpha.gamma'],
-  ['node import', 'node+import', 'node+export'],
+  ['node import', 'node import', 'node+import'],
   ['1.2.3-rc.1', '1.2.3-RC.1', '1.2.3-rc.2'],
   ['1.2.3', '1.2.3', '1.2.3+build.7'],
   ['1.2.3+build.7', '1.2.3+build.7', '1.2.3+build.8'],
@@ -96,17 +71,28 @@ it.each([
   ['Vue 3', 'Vue 3', 'Vue v3'],
   ['Python3', 'python3', 'Python 3'],
   ['node18-guide', 'Node18-guide', 'node18 guide'],
-  ['migration-guide', 'migration_guide', 'migration only'],
+  ['migration-guide', 'migration-guide', 'migration_guide'],
   ['migration_guide', 'migration_guide', 'migration guide'],
-  ['MIGRATION-GUIDE', 'migration-guide', 'migration guide'],
-  ['migration guide', 'migrationGuide', 'migrationGuidebook'],
-  ['node import', 'node-import-package', 'node imports'],
-  ['node import', 'node_import_package', 'node exporting'],
-  ['module found', 'ERR_MODULE_NOT_FOUND', 'ERR_PACKAGE_NOT_FOUND'],
-  ['dns fix', 'DNSFix', 'DNSFixed'],
-])('requires complete coverage for %s so %s can rank ahead of %s', (query, hit, miss) => {
-  expect(siteCoverage(query, hit, '', '')).toBe(1);
-  expect(siteCoverage(query, '', miss, '')).toBeLessThan(1);
-  expect(siteCoverage(query, '', '', `https://docs.example/${encodeURIComponent(hit)}/`)).toBe(1);
-  expect(siteCoverage(query, '', '', `https://docs.example/${encodeURIComponent(miss)}/`)).toBeLessThan(1);
+  ['migration guide', 'migration guide', 'migrationGuide'],
+  ['node import', 'node import', 'node-import-package'],
+  ['node import', 'node import', 'node_import_package'],
+  ['module found', 'module found', 'ERR_MODULE_NOT_FOUND'],
+  ['dns fix', 'DNS FIX', 'DNSFix'],
+  ['(Ｒ) programming?', '“r” PROGRAMMING.', 'C programming'],
+  ['the fix', 'fix\tthe', 'fix'],
+  ['1!3.12.0', '1!3.12.0', '3.12.0'],
+  ['ENOENT', 'enoent', 'ENOENT_EXTRA'],
+  ['eai-again', 'EAI-AGAIN', 'eai-fail try again'],
+  ['node/import', 'node/import', 'node import'],
+  ['guide', 'guide', 'guides'],
+  ['東京', '東京', '東京都'],
+])('requires every whole token of %s so only %s can displace a page, never %s', (query, hit, miss) => {
+  expect(displaces(query, hit)).toBe(true);
+  expect(displaces(query, '', miss)).toBe(false);
+});
+
+it('combines title and snippet evidence but a URL alone cannot justify displacement', () => {
+  expect(displaces('example guide', 'Guide', 'example')).toBe(true);
+  expect(displaces('example guide', 'Guide')).toBe(false);
+  expect(displaces('... ?', 'Guide')).toBe(false);
 });

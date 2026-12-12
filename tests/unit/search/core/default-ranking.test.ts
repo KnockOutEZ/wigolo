@@ -97,7 +97,7 @@ describe('the lexical score reads the URL', () => {
 
 describe('the per-site cap runs before the orchestrator cuts its list', () => {
   it('a site that fills the first N slots does not push every other site past the cut', async () => {
-    const page = (url: string): RawSearchResult => ({ title: 'cap page', url, snippet: 'cap page', relevance_score: 1, engine: 'bing' });
+    const page = (url: string): RawSearchResult => ({ title: 'cap page', url, snippet: new URL(url).hostname.split('.')[0], relevance_score: 1, engine: 'bing' });
     const urls = [...Array.from({ length: 8 }, (_, i) => `https://big.example/${i}`), 'https://small.example/a', 'https://other.example/b'];
     verticalState.general = [{ engine: { name: 'bing', search: vi.fn(async () => urls.map(page)) } }];
     const out = await runV1Search({ query: 'cap page', callerQueries: ['cap page small', 'cap page other'], maxResults: 5 });

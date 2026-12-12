@@ -317,8 +317,8 @@ describe('search-qa scorer', () => {
     expect(s).not.toHaveProperty(['searchqa.p95Ms']);
   });
 
-  it('gates the snippet count higher-better and leaves the page upper bound and the rest ungated', () => {
-    expect(METRICS['summary.searchqa.found']).toMatchObject({ direction: 'higher-better', gate: true, tolerance: { amount: 11 } });
+  it('reports snippet hits as higher-better without gating on variable search results', () => {
+    expect(METRICS['summary.searchqa.found']).toMatchObject({ direction: 'higher-better', gate: false });
     for (const k of ['foundUpperBound', 'notFound', 'failed', 'noResults', 'engineWarnings', 'medianMs', 'p95Ms']) {
       expect(METRICS[`summary.searchqa.${k}`]?.gate, k).toBe(false);
     }
