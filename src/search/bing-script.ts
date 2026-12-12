@@ -58,10 +58,14 @@ export function mergeScript(target: object, contributor: object): void {
   else if (bingOnly.has(target) && !bingOnly.get(contributor)) bingOnly.set(target, false);
 }
 
-export function filterBingResults(query: string, results: RawSearchResult[]): RawSearchResult[] {
-  const kept = latinOnly(query)
+export function filterBingOutcome(query: string, results: RawSearchResult[]): RawSearchResult[] {
+  return latinOnly(query)
     ? results.filter((r) => !isBingEngine(r.engine) || mixedEngines.has(r) || !otherScript(r))
     : results;
+}
+
+export function filterBingResults(query: string, results: RawSearchResult[]): RawSearchResult[] {
+  const kept = filterBingOutcome(query, results);
   log.debug('Bing script filter', { dropped: results.length - kept.length });
   return kept;
 }
@@ -75,6 +79,7 @@ export function finishSearch(
   query: string | string[],
   result: StageResult<SearchOutput>,
   earlyDrops = 0,
+  resultKey: (url: string) => string = url => url,
 ): StageResult<SearchOutput> {
   if (!result.ok) return result;
   const results = finalResults(query, result.data.results);
@@ -83,13 +88,19 @@ export function finishSearch(
   if (!dropped) return result;
 
   const data = { ...result.data, results };
-  const visible = new Set(results.map(r => r.url));
+  const visible = new Map(results.map(r => [resultKey(r.url), r.url]));
+  function retained<T extends { url: string }>(item: T): T[] {
+    const url = visible.get(resultKey(item.url));
+    if (url === undefined) return [];
+    return [url === item.url ? item : { ...item, url }];
+  }
+
   if (data.evidence) {
-    data.evidence = data.evidence.filter(e => visible.has(e.url));
+    data.evidence = data.evidence.flatMap(retained);
     if (!data.evidence.length) delete data.evidence;
   }
   if (data.citations) {
-    data.citations = data.citations.filter(c => visible.has(c.url));
+    data.citations = data.citations.flatMap(retained);
     if (!data.citations.length) delete data.citations;
   }
   if (data.citations_xml) {

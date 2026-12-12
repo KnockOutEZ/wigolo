@@ -10,6 +10,7 @@ import type {
 } from '../../types.js';
 import { createLogger } from '../../logger.js';
 import { evaluateSignals } from './signals.js';
+import { canonicalResultUrl } from '../dedup.js';
 import { mergeResults } from './merge.js';
 import { capMergedPageReads } from '../page-read.js';
 import { withSearchStatus, engineCountsFromTelemetry } from '../status.js';
@@ -48,7 +49,7 @@ export class HybridSearchProvider implements SearchProvider {
   ): Promise<StageResult<SearchOutput>> {
     const scriptFilterStats = { dropped: 0 };
     const result = await this.searchBatch(input, this.searxngAvailable ? ctx : { ...ctx, scriptFilterStats });
-    return finishSearch(input.query, result, scriptFilterStats.dropped);
+    return finishSearch(input.query, result, scriptFilterStats.dropped, url => canonicalResultUrl(url).key);
   }
 
   private async searchBatch(input: SearchInput, ctx: SearchContext): Promise<StageResult<SearchOutput>> {

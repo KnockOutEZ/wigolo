@@ -1,4 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { markDispatch } from '../../../../src/search/bing-script.js';
+import { buildEvidenceItem, renderCitationsXml } from '../../../../src/search/evidence.js';
 import { HybridSearchProvider } from '../../../../src/search/hybrid/router.js';
 import { LEGACY_NO_RESULTS_REASON } from '../../../../src/search/legacy/searxng-orchestrator.js';
 import { MAX_READ } from '../../../../src/search/page-read.js';
@@ -76,6 +78,28 @@ describe('HybridSearchProvider', () => {
     const sx = mockProvider('searxng', () => ok({ results: [] }));
     const hybrid = new HybridSearchProvider(core, sx);
     expect(hybrid.name).toBe('hybrid');
+  });
+
+  it('keeps the read passage because the fallback changed only the spelling of the surviving URL', async () => {
+    const page = makeResult('Guide', 'https://www.example.com/guide/');
+    const url = 'https://example.com/guide';
+    const evidence = buildEvidenceItem({ ...page, sectionHeading: null, excerpt: 'Guide text',
+      score: 1, sourceSpan: { start: 0, end: 10 } });
+    const citations = [{ ...page, index: 1, citation_id: evidence.citation_id }];
+    const core = mockProvider('core', () => ok({
+      results: [page], evidence: [evidence], citations, citations_xml: renderCitationsXml(citations),
+    }));
+    const fallback = mockProvider('searxng', () => ok({ results: [
+      markDispatch({ ...makeResult('Guide', url, 1), engine: 'bing' }, true),
+      markDispatch({ ...makeResult('隐藏指南', 'https://example.com/hidden'), engine: 'bing' }, true),
+    ] }));
+    const hybrid = new HybridSearchProvider(core, fallback);
+    const out = await hybrid.search({ query: 'guide', include_domains: ['example.com'], read: 1 }, ctx);
+    if (!out.ok) throw new Error(out.error);
+    expect(out.data.results.map(r => r.url)).toEqual([url]);
+    expect(out.data.evidence).toEqual([{ ...evidence, url }]);
+    expect(out.data.citations).toEqual([{ ...citations[0], url }]);
+    expect(out.data.citations_xml).toContain(url);
   });
 
   it('returns core results unchanged when no signal fires', async () => {

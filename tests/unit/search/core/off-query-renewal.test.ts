@@ -19,9 +19,10 @@ vi.mock('../../../../src/search/content-fetch.js', () => ({ fetchContentForResul
 vi.mock('../../../../src/search/validator.js', () => ({ validateLinks: async (results: unknown[]) => results }));
 
 // Every logger's info line, so a test can see whether a renewal was announced.
+const logDebug = vi.hoisted(() => vi.fn());
 const logInfo = vi.hoisted(() => vi.fn());
 vi.mock('../../../../src/logger.js', () => ({
-  createLogger: () => ({ debug: vi.fn(), info: logInfo, warn: vi.fn(), error: vi.fn() }),
+  createLogger: () => ({ debug: logDebug, info: logInfo, warn: vi.fn(), error: vi.fn() }),
 }));
 
 const { runV1Search } = await import('../../../../src/search/core/orchestrator.js');
@@ -742,6 +743,19 @@ describe('a Bing session that served an off-topic set is renewed', () => {
     const out = await runV1Search({ query: QUERY });
     expect(out.outcomes.find((o) => o.engine === 'bing')?.results).toHaveLength(2);
     expect(fake.closed).toEqual([]);
+  });
+
+  it('counts hidden pages once because engine outcomes repeat the same search results', async () => {
+    const english = Array.from({ length: 7 }, (_, i) => 'Python asyncio TaskGroup tutorial ' + i);
+    const han = ['基础', '进阶', '实例'].map(level => level + '异步编程入门教程');
+    bing(() => bingPage([...english, ...han]));
+    logDebug.mockClear();
+    const out = await runV1Search({ query: QUERY });
+    expect(out.results).toHaveLength(7);
+    expect(out.outcomes.find(o => o.engine === 'bing')?.results).toHaveLength(7);
+    expect(logDebug.mock.calls.filter(([msg]) => msg === 'Bing script filter')).toEqual([
+      ['Bing script filter', { dropped: 3 }],
+    ]);
   });
 
   it('a set that loses only a few results to the script filter keeps the session', async () => {
