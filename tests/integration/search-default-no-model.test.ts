@@ -186,18 +186,39 @@ describe('default search ranks without a model', () => {
   });
 });
 
-describe.each(['garden herb tutorial', 'node import package tutorial'])('with %s alternatives', (alternative) => {
-  it.each([3, 4, 5, 6])('keeps exact error matches ahead of other sites at limit %i', async (max_results) => {
-    reranker = 'none';
-    const query = 'ERR_MODULE_NOT_FOUND node import package';
-    const docs = [1, 2, 3].map((i) => `https://docs.example/${i}`);
-    verticalState.general = ['bing', 'brave'].map((engine) => entry(engine, [
-      ...docs.map((url, i) => result(engine, url, `${query} ${i + 1}`)),
-      ...[1, 2].map((i) => result(engine, `https://${engine}${i}.example/about`, `${alternative} ${i}`)),
-    ]));
+const moduleQuery = 'ERR_MODULE_NOT_FOUND node import package';
 
-    const out = await new CoreSearchProvider().search({ query, max_results, force_refresh: true }, ctx);
-    if (!out.ok) throw new Error('search failed');
-    expect(out.data.results.slice(0, 3).map((r) => r.url)).toEqual(docs);
+function matchingDocs(query: string, alternative: string) {
+  reranker = 'none';
+  const docs = [1, 2, 3].map((i) => `https://docs.example/${i}`);
+  verticalState.general = ['bing', 'brave'].map((engine) => entry(engine, [
+    ...docs.map((url, i) => result(engine, url, `${query} ${i + 1}`)),
+    ...[1, 2].map((i) => result(engine, `https://${engine}${i}.example/about`, `${alternative} ${i}`)),
+  ]));
+  return docs;
+}
+
+describe.each(['garden herb tutorial', 'node import package tutorial'])('with %s alternatives', (alternative) => {
+  describe.each([
+    { query: moduleQuery },
+    { query: 'ERR_PACKAGE_PATH_NOT_EXPORTED node import package' },
+    { query: moduleQuery.toLowerCase() },
+    { query: [moduleQuery, `${moduleQuery} fix`] },
+  ])('for $query', ({ query }) => {
+    it.each([3, 4, 5, 6])('keeps all three exact matches ahead of weaker sites at limit %i', async (max_results) => {
+      const docs = matchingDocs(typeof query === 'string' ? query : query[0], alternative);
+      const out = await new CoreSearchProvider().search({ query, max_results, force_refresh: true }, ctx);
+      if (!out.ok) throw new Error('search failed');
+      expect(out.data.results.slice(0, 3).map((r) => r.url)).toEqual(docs);
+    });
   });
+});
+
+it('diversifies even exact error matches when another site covers the same terms', async () => {
+  const docs = matchingDocs(moduleQuery, moduleQuery);
+  const out = await new CoreSearchProvider().search({ query: moduleQuery, max_results: 3, force_refresh: true }, ctx);
+  if (!out.ok) throw new Error('search failed');
+  const urls = out.data.results.map((r) => r.url);
+  expect(urls.slice(0, 2)).toEqual(docs.slice(0, 2));
+  expect(urls[2]).toMatch(/^https:\/\/(bing|brave)1\.example\//);
 });

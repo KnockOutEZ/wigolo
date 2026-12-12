@@ -52,6 +52,7 @@ export class HybridSearchProvider implements SearchProvider {
   private async searchBatch(input: SearchInput, ctx: SearchContext): Promise<StageResult<SearchOutput>> {
     const callContext = {
       ...ctx,
+      ...(this.searxngAvailable && { skipLastResort: true }),
       offQueryRenewed: new Set<string>(),
       deferResultFilter: true,
       scriptSources: new Map<string, object>(),

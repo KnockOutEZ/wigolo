@@ -4,7 +4,7 @@ import type { Config } from '../../../../src/config.js';
 import { capPerSite, MAX_RESULTS_PER_SITE } from '../../../../src/search/core/site-cap.js';
 
 // Why: one site filling the top of the list hides every other source. The cap
-// moves a site's extra results below the other sites' results; it never drops
+// moves extra pages behind equally or better matched sites. It never drops
 // them, so a search that only one site answers still returns everything.
 
 const runV1Search = vi.fn();
@@ -15,13 +15,13 @@ vi.mock('../../../../src/config.js', () => ({ getConfig }));
 
 const { CoreSearchProvider } = await import('../../../../src/search/core/core-provider.js');
 
-const u = (url: string) => ({ url });
+const u = (url: string) => ({ url, title: '', snippet: '' });
 const urls = (xs: { url: string }[]) => xs.map((x) => x.url);
 
 describe('capPerSite', () => {
   it('keeps malformed URLs in place because they have no shared site', () => {
     const input = ['bad one', 'bad two', 'bad three', 'https://valid.example/'].map(u);
-    expect(capPerSite(input, 2)).toEqual(input);
+    expect(capPerSite(input, 2, ['page'])).toEqual(input);
   });
 
   it('moves a site past its cap below the other sites, keeping every result', () => {
@@ -29,31 +29,40 @@ describe('capPerSite', () => {
       u('https://a.com/1'), u('https://a.com/2'), u('https://a.com/3'), u('https://a.com/4'),
       u('https://b.com/1'), u('https://c.com/1'),
     ];
-    const out = capPerSite(input, 2);
+    const out = capPerSite(input, 2, ['page']);
     expect(urls(out)).toEqual([
       'https://a.com/1', 'https://a.com/2', 'https://b.com/1', 'https://c.com/1',
       'https://a.com/3', 'https://a.com/4',
     ]);
   });
 
+  it('only promotes a partial match past pages it covers as well, using the best caller query', () => {
+    const pages = ['one', 'two', 'alpha beta gamma', 'delta', 'alpha beta'].map((title, i) => ({
+      ...u(`https://${i === 4 ? 'b' : 'a'}.com/${i}`), title,
+    }));
+    expect(capPerSite(pages, 2, ['alpha beta delta', 'alpha beta gamma'])).toEqual([
+      pages[0], pages[1], pages[2], pages[4], pages[3],
+    ]);
+  });
+
   it('treats www and the bare host as one site', () => {
-    const out = capPerSite([u('https://www.a.com/1'), u('https://a.com/2'), u('https://A.com/3'), u('https://b.com/1')], 2);
+    const out = capPerSite([u('https://www.a.com/1'), u('https://a.com/2'), u('https://A.com/3'), u('https://b.com/1')], 2, ['page']);
     expect(urls(out)).toEqual(['https://www.a.com/1', 'https://a.com/2', 'https://b.com/1', 'https://A.com/3']);
   });
 
   it('MUST-NOT-FIRE: a list with no site over the cap keeps its order', () => {
     const input = [u('https://a.com/1'), u('https://b.com/1'), u('https://a.com/2'), u('https://c.com/1'), u('https://b.com/2')];
-    expect(capPerSite(input, 2)).toEqual(input);
+    expect(capPerSite(input, 2, ['page'])).toEqual(input);
   });
 
   it('MUST-NOT-FIRE: a single-site list keeps every result in order', () => {
     const input = [u('https://docs.x.dev/1'), u('https://docs.x.dev/2'), u('https://docs.x.dev/3'), u('https://docs.x.dev/4')];
-    expect(capPerSite(input, 2)).toEqual(input);
+    expect(capPerSite(input, 2, ['page'])).toEqual(input);
   });
 
   it('MUST-NOT-FIRE: an unparseable URL is its own site and is never moved', () => {
     const input = [u('not a url'), u('also not'), u('https://a.com/1')];
-    expect(capPerSite(input, 2)).toEqual(input);
+    expect(capPerSite(input, 2, ['page'])).toEqual(input);
   });
 
   it('caps at two results per site by default', () => {
