@@ -836,12 +836,13 @@ export async function runV1Search(
       engines: lastResortEntries.map((e) => e.engine.name),
     });
     // Its own wait, not the call deadline: without the lane this search returns nothing.
-    const lane = guardOffQuery(
-      query,
-      await runEnginesParallel(lastResortEntries, primaryDispatchQuery, options, {
-        softDeadlineMs: LAST_RESORT_SOFT_DEADLINE_MS,
-      }),
-    );
+    const rendered = await runEnginesParallel(lastResortEntries, primaryDispatchQuery, options, {
+      softDeadlineMs: LAST_RESORT_SOFT_DEADLINE_MS,
+    });
+    const lane = guardOffQuery(query, rendered.map(o => ({
+      ...o,
+      results: applyDomainFilters(o.results, input.includeDomains, input.excludeDomains),
+    })));
     allOutcomes.push(...(input.originalQuery ? guardOffQuery(input.originalQuery, lane) : lane));
     dispatchedEntries.push(...lastResortEntries);
     merged = scoreOutcomes(allOutcomes, dispatchedEntries);

@@ -48,6 +48,7 @@ import {
 import { getConfig } from '../../config.js';
 import { createLogger } from '../../logger.js';
 import type { Citation } from '../../types.js';
+import { isOffQuerySet, OFF_QUERY_REASON } from './off-query.js';
 import { withSearchStatus } from '../status.js';
 
 const log = createLogger('search');
@@ -671,10 +672,20 @@ export class CoreSearchProvider implements SearchProvider {
       if (poolIsDegraded && floored.kept.length === 0 && processed.length > 0) {
         poolReasons.add('no_lexical_match');
       }
-      processed = floored.kept;
-
       const maxResults = input.max_results ?? DEFAULT_MAX_RESULTS;
-      items = processed.slice(0, maxResults).map((r) => {
+      let selected = floored.kept.slice(0, maxResults);
+      // Fusion can combine several pages too small to judge individually.
+      const browserOnly = selected.length > 0 && selected.every(r => r.engine === 'bing_browser');
+      if (browserOnly && dispatchQueries.every(q => isOffQuerySet(q, selected))) {
+        selected = [];
+        poolReasons.add(OFF_QUERY_REASON);
+      }
+      const laneRejected = dispatches.some(d => d.outcomes?.some(o => o.engine === 'bing_browser' && o.offQuery));
+      if (selected.length === 0 && (browserOnly || laneRejected)) {
+        allDegraded = true;
+        dispatchWarning = 'Browser results did not match the query and were discarded.';
+      }
+      items = selected.map((r) => {
         const freshness = computeFreshnessSignal(r.url, r.published_date);
         return {
           title: r.title,
