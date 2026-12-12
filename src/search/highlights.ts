@@ -13,6 +13,9 @@ const DEFAULT_MAX_HIGHLIGHTS = 10;
 // The cross-encoder costs 10 to 25 ms a passage; a long reference page yields over 1,000.
 // Past this many, a lexical first pass picks which passages of a page reach the model.
 export const MAX_RERANK_PASSAGES_PER_PAGE = 64;
+// A search of 20 long pages would otherwise send 1,280. Pages with fewer passages than their
+// share leave the rest to the others.
+export const MAX_RERANK_PASSAGES_PER_SEARCH = 256;
 const BM25_K1 = 1.2;
 const BM25_B = 0.75;
 
@@ -169,22 +172,36 @@ export async function extractHighlights(
   results: SearchResultItem[],
   maxHighlights: number = DEFAULT_MAX_HIGHLIGHTS,
 ): Promise<HighlightSynthesisResult> {
-  const citations: Citation[] = [];
-  const candidates: PassageCandidate[] = [];
+  const citations: Citation[] = results.map((r, i) => ({
+    index: i + 1,
+    url: r.url,
+    title: r.title,
+    snippet: r.snippet,
+  }));
 
+  // The passages below only feed the model; without it the first paragraph of each page is used.
+  const cfg = getConfig();
+  if (cfg.reranker !== 'onnx' && cfg.reranker !== 'remote') {
+    return { highlights: fallbackHighlights(results, maxHighlights), citations, reranker_used: false };
+  }
+
+  const pages = results.map((r) => {
+    const source = r.markdown_content ?? r.snippet ?? '';
+    return mapPassageHeadings(source, splitIntoPassages(source));
+  });
+  const quota = new Array<number>(pages.length).fill(0);
+  let remaining = MAX_RERANK_PASSAGES_PER_SEARCH;
+  const bySize = pages.map((_, i) => i).sort((a, b) => pages[a].length - pages[b].length);
+  bySize.forEach((page, k) => {
+    const share = Math.floor(remaining / (bySize.length - k));
+    quota[page] = Math.min(pages[page].length, share, MAX_RERANK_PASSAGES_PER_PAGE);
+    remaining -= quota[page];
+  });
+
+  const candidates: PassageCandidate[] = [];
   for (let i = 0; i < results.length; i++) {
     const r = results[i];
-    citations.push({
-      index: i + 1,
-      url: r.url,
-      title: r.title,
-      snippet: r.snippet,
-    });
-
-    const source = r.markdown_content ?? r.snippet ?? '';
-    const passages = splitIntoPassages(source);
-    const annotated = mapPassageHeadings(source, passages);
-    for (const p of keepLexicalTop(query, annotated, MAX_RERANK_PASSAGES_PER_PAGE)) {
+    for (const p of keepLexicalTop(query, pages[i], quota[i])) {
       candidates.push({
         text: p.text,
         sourceIndex: i + 1,
@@ -205,33 +222,30 @@ export async function extractHighlights(
     };
   }
 
-  const cfg = getConfig();
-  if (cfg.reranker === 'onnx' || cfg.reranker === 'remote') {
-    try {
-      const provider = await getRerankProvider();
-      const scored = await provider.rerank(
-        query,
-        candidates.map((c, i) => ({ id: String(i), text: c.text })),
-      );
-      if (scored.length > 0) {
-        const ranked = scored.slice(0, maxHighlights);
-        const highlights = ranked.map<Highlight>((s) => {
-          const cand = candidates[Number(s.id)];
-          return {
-            text: cand.text,
-            source_index: cand.sourceIndex,
-            relevance_score: s.score,
-            source_url: cand.sourceUrl,
-            source_title: cand.sourceTitle,
-            section_heading: cand.sectionHeading,
-            source_span: { start: cand.charStart, end: cand.charEnd },
-          };
-        });
-        return { highlights, citations, reranker_used: true };
-      }
-    } catch (err) {
-      log.debug('rerank provider failed, using fallback passages', { error: String(err) });
+  try {
+    const provider = await getRerankProvider();
+    const scored = await provider.rerank(
+      query,
+      candidates.map((c, i) => ({ id: String(i), text: c.text })),
+    );
+    if (scored.length > 0) {
+      const ranked = scored.slice(0, maxHighlights);
+      const highlights = ranked.map<Highlight>((s) => {
+        const cand = candidates[Number(s.id)];
+        return {
+          text: cand.text,
+          source_index: cand.sourceIndex,
+          relevance_score: s.score,
+          source_url: cand.sourceUrl,
+          source_title: cand.sourceTitle,
+          section_heading: cand.sectionHeading,
+          source_span: { start: cand.charStart, end: cand.charEnd },
+        };
+      });
+      return { highlights, citations, reranker_used: true };
     }
+  } catch (err) {
+    log.debug('rerank provider failed, using fallback passages', { error: String(err) });
   }
 
   return { highlights: fallbackHighlights(results, maxHighlights), citations, reranker_used: false };
