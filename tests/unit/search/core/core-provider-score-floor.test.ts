@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import type { RawSearchResult } from '../../../../src/types.js';
 import { isOffQuerySet } from '../../../../src/search/core/off-query.js';
+import ubuntuResults from '../../../fixtures/search/vue-mdn-47307384964.json';
 import type { Config } from '../../../../src/config.js';
 
 const runV1Search = vi.fn();
@@ -156,26 +157,26 @@ describe('core-provider relevance-score floor (final-ordering seam)', () => {
 
 describe('off-topic check on the returned order (#908)', () => {
   const query = 'vue 2 vs vue 3 composition api';
-  const mdn = (title: string, path: string): RawSearchResult => ({
+  const mdn = (title: string, path: string, score: number): RawSearchResult => ({
     title, url: `https://developer.mozilla.org/en-US/docs/Web/${path}`,
-    snippet: '', relevance_score: 0.8, engine: 'mdn',
+    snippet: '', relevance_score: score, engine: 'mdn',
   });
-  const event = mdn('CompositionEvent', 'API/CompositionEvent');
-  const locale = mdn('CompositionEvent: locale property', 'API/CompositionEvent/locale');
-  const monitoring = mdn('Performance Monitoring: RUM vs. synthetic monitoring', 'Performance/Guides/Rum-vs-Synthetic');
-  const timing = mdn('Performance best practices', 'Performance/Guides/Fundamentals');
-  const css = mdn('animation-composition CSS property', 'CSS/Reference/Properties/animation-composition');
+  const event = mdn('CompositionEvent', 'API/CompositionEvent', 0.64);
+  const locale = mdn('CompositionEvent: locale property', 'API/CompositionEvent/locale', 0.82);
+  const monitoring = mdn('Performance Monitoring: RUM vs. synthetic monitoring', 'Performance/Guides/Rum-vs-Synthetic', 0.73);
+  const timing = mdn('Performance best practices', 'Performance/Guides/Fundamentals', 0.55);
+  const css = mdn('animation-composition CSS property', 'CSS/Reference/Properties/animation-composition', 0.91);
   const engineOrder = [event, locale, monitoring, timing, css];
 
-  function searchWithRanking(ranked: RawSearchResult[]) {
+  function searchWithRanking(ranked: RawSearchResult[], dispatched = engineOrder, maxResults = 3) {
     getConfig.mockReturnValue(cfg({ reranker: 'onnx' }));
     runV1Search.mockResolvedValue({
-      ...dispatchOf(engineOrder), enginesUsed: ['mdn'],
-      outcomes: [{ engine: 'mdn', ok: true, results: engineOrder, latencyMs: 1 }],
+      ...dispatchOf(dispatched), enginesUsed: ['mdn'],
+      outcomes: [{ engine: 'mdn', ok: true, results: dispatched, latencyMs: 1 }],
     });
     foldRerankIntoOrdering.mockResolvedValue(ranked);
     return new CoreSearchProvider().search(
-      { query, max_results: 3, force_refresh: true }, { router: undefined } as never,
+      { query, max_results: maxResults, force_refresh: true }, { router: undefined } as never,
     );
   }
 
@@ -188,14 +189,24 @@ describe('off-topic check on the returned order (#908)', () => {
     });
   });
 
+  it('returns all five MDN results from Ubuntu run 47307384964 in trace order', async () => {
+    // Under #788 the CSS animation-composition and CompositionEvent locale pages
+    // both match, so the recorded top three pass. The refusal test changes that order and set.
+    const ranked = ubuntuResults.map((result) => ({ ...result, engine: 'mdn' }));
+    expect(await searchWithRanking(ranked, ranked, 5)).toMatchObject({
+      ok: true, data: { status: 'ok', results: ubuntuResults },
+    });
+  });
+
   it('keeps the ranked order and scores when two of the returned MDN pages carry the Vue query', async () => {
-    // The original trace's CSS page and locale page both pass the rule from #788.
     const ranked = [css, locale, monitoring, event, timing];
     expect(isOffQuerySet(query, ranked.slice(0, 3))).toBe(false);
     expect(await searchWithRanking(ranked)).toMatchObject({
-      ok: true, data: { status: 'ok', results: [css, locale, monitoring].map(
-        ({ title, url, snippet, relevance_score }) => ({ title, url, snippet, relevance_score }),
-      ) },
+      ok: true, data: { status: 'ok', results: [
+        { url: css.url, relevance_score: 0.91 },
+        { url: locale.url, relevance_score: 0.82 },
+        { url: monitoring.url, relevance_score: 0.73 },
+      ] },
     });
   });
 });
