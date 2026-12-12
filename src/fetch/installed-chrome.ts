@@ -16,6 +16,7 @@ const log = createLogger('fetch');
  */
 
 const CHROME_APP_ID = 'com.google.Chrome';
+const EDGE_APP_ID = 'com.microsoft.edgemac';
 
 const DEFAULT_TIMEOUT_MS = 15_000;
 const PORT_POLL_MS = 25;
@@ -50,11 +51,16 @@ const RESERVED_SWITCHES = new Set([
   'disable-background-networking',
   // Lets the named web origins drive the browser over the debugging port.
   'remote-allow-origins',
+  // Pages would load with the renderer sandbox off. A browser that cannot
+  // start with the sandbox does not start.
+  'no-sandbox',
+  'disable-setuid-sandbox',
   // On Windows the rest of the command line becomes one argument, safety switches included.
   'single-argument',
 ]);
 
 export interface LaunchOptions {
+  browserName?: 'Chrome' | 'Edge';
   /** Extra Chrome switches, each `--name` or `--name=value`. Safety switches are refused. */
   args?: string[];
   timeoutMs?: number;
@@ -86,6 +92,8 @@ export interface ChromeSearch {
   fixedPaths: string[];
   /** Folders whose `*.app` bundles are matched by app ID (macOS). */
   appDirs: string[];
+  /** The app ID matched in `appDirs`. Chrome's when unset. */
+  appId?: string;
 }
 
 function defaultChromeSearch(): ChromeSearch {
@@ -108,6 +116,31 @@ function defaultChromeSearch(): ChromeSearch {
   }
   return {
     fixedPaths: ['/usr/bin/google-chrome', '/usr/bin/google-chrome-stable', '/opt/google/chrome/chrome'],
+    appDirs: [],
+  };
+}
+
+/** Microsoft Edge, for the search lane only: Bing answers it from addresses where it refuses Chrome. */
+function defaultEdgeSearch(): ChromeSearch {
+  const home = homedir();
+  if (process.platform === 'darwin') {
+    const inBundle = join('Microsoft Edge.app', 'Contents', 'MacOS', 'Microsoft Edge');
+    return {
+      fixedPaths: [join('/Applications', inBundle), join(home, 'Applications', inBundle)],
+      appDirs: ['/Applications', join(home, 'Applications')],
+    };
+  }
+  if (process.platform === 'win32') {
+    const roots = [process.env['PROGRAMFILES(X86)'], process.env.PROGRAMFILES];
+    return {
+      fixedPaths: roots
+        .filter((r): r is string => Boolean(r))
+        .map((r) => join(r, 'Microsoft', 'Edge', 'Application', 'msedge.exe')),
+      appDirs: [],
+    };
+  }
+  return {
+    fixedPaths: ['/usr/bin/microsoft-edge', '/usr/bin/microsoft-edge-stable', '/opt/microsoft/msedge/msedge'],
     appDirs: [],
   };
 }
@@ -139,23 +172,23 @@ async function readSmallFile(path: string, maxBytes: number): Promise<string | n
   }
 }
 
-async function chromeInBundle(bundle: string): Promise<string | null> {
+async function programInBundle(bundle: string, appId: string): Promise<string | null> {
   const xml = await readSmallFile(join(bundle, 'Contents', 'Info.plist'), MAX_PLIST_BYTES);
-  if (!xml || plistString(xml, 'CFBundleIdentifier') !== CHROME_APP_ID) return null;
+  if (!xml || plistString(xml, 'CFBundleIdentifier') !== appId) return null;
   const exe = plistString(xml, 'CFBundleExecutable');
   if (!exe || exe !== basename(exe) || exe === '.' || exe === '..') return null;
   const bin = join(bundle, 'Contents', 'MacOS', exe);
   return (await isFile(bin)) ? bin : null;
 }
 
-async function findByAppId(dir: string): Promise<string | null> {
+async function findByAppId(dir: string, appId: string): Promise<string | null> {
   let names: string[];
   try {
     names = (await readdir(dir)).filter((n) => n.endsWith('.app')).sort();
   } catch {
     return null;
   }
-  const found = await Promise.all(names.map((n) => chromeInBundle(join(dir, n))));
+  const found = await Promise.all(names.map((n) => programInBundle(join(dir, n), appId)));
   return found.find((p): p is string => p !== null) ?? null;
 }
 
@@ -170,10 +203,15 @@ export async function locateInstalledChrome(search: ChromeSearch = defaultChrome
     if (await isFile(path)) return path;
   }
   for (const dir of search.appDirs) {
-    const found = await findByAppId(dir);
+    const found = await findByAppId(dir, search.appId ?? CHROME_APP_ID);
     if (found) return found;
   }
   return null;
+}
+
+/** Path of the installed Microsoft Edge program, or null. Found the same way as Chrome. */
+export function locateInstalledEdge(search: ChromeSearch = defaultEdgeSearch()): Promise<string | null> {
+  return locateInstalledChrome({ ...search, appId: EDGE_APP_ID });
 }
 
 function checkCallerArgs(args: string[]): void {
@@ -332,6 +370,7 @@ function waitForDevToolsPort(
   profileDir: string,
   timeoutMs: number,
   signal: AbortSignal | undefined,
+  browserName: string,
 ): Promise<PortWait> {
   return new Promise((resolve) => {
     let done = false;
@@ -347,8 +386,8 @@ function waitForDevToolsPort(
       resolve(result);
     };
     const onExit = (code: number | null, sig: NodeJS.Signals | null) =>
-      finish({ ok: false, detail: `Chrome exited during start (code ${code}, signal ${sig})` });
-    const onError = (err: Error) => finish({ ok: false, detail: `Chrome could not be started: ${err.message}` });
+      finish({ ok: false, detail: `${browserName} exited during start (code ${code}, signal ${sig})` });
+    const onError = (err: Error) => finish({ ok: false, detail: `${browserName} could not be started: ${err.message}` });
     const onAbort = () => finish({ ok: false, detail: 'aborted during start' });
     const timer = setTimeout(
       () => finish({ ok: false, detail: `timed out after ${timeoutMs} ms waiting for the debugging port` }),
@@ -393,8 +432,9 @@ export async function launchInstalledChrome(
     ...overrides,
   };
 
+  const browserName = opts.browserName ?? 'Chrome';
   const chromePath = await deps.locate();
-  if (!chromePath) return { ok: false, reason: 'not-installed', detail: 'Google Chrome is not installed' };
+  if (!chromePath) return { ok: false, reason: 'not-installed', detail: `${browserName} is not installed` };
 
   void sweepStaleProfilesOnce(deps.tmpRoot);
   let profileDir: string;
@@ -418,11 +458,11 @@ export async function launchInstalledChrome(
     });
   } catch (err) {
     await removeProfile(profileDir);
-    return { ok: false, reason: 'launch-failed', detail: `Chrome could not be started: ${String(err)}` };
+    return { ok: false, reason: 'launch-failed', detail: `${browserName} could not be started: ${String(err)}` };
   }
   // Kept for the child's whole life: a failed kill also emits 'error', and an
   // unhandled one would crash the server.
-  child.on('error', (err) => log.debug('installed Chrome process error', { error: err.message }));
+  child.on('error', (err) => log.debug('installed browser process error', { browserName, error: err.message }));
   const release = child.pid === undefined ? () => {} : guardBrowser(child.pid, profileDir);
 
   let closing: Promise<void> | null = null;
@@ -437,10 +477,10 @@ export async function launchInstalledChrome(
     return closing;
   };
 
-  const ready = await waitForDevToolsPort(child, profileDir, opts.timeoutMs ?? DEFAULT_TIMEOUT_MS, opts.signal);
+  const ready = await waitForDevToolsPort(child, profileDir, opts.timeoutMs ?? DEFAULT_TIMEOUT_MS, opts.signal, browserName);
   if (!ready.ok || child.pid === undefined) {
     await close();
-    return { ok: false, reason: 'launch-failed', detail: ready.ok ? 'Chrome has no process id' : ready.detail };
+    return { ok: false, reason: 'launch-failed', detail: ready.ok ? `${browserName} has no process id` : ready.detail };
   }
 
   return {

@@ -84,7 +84,7 @@ export async function discoverSessions(
     const { statusCode, body } = await httpGet(jsonUrl, timeoutMs);
 
     if (statusCode !== 200) {
-      log.warn('CDP endpoint returned non-200', { statusCode, url: jsonUrl });
+      log.debug('CDP endpoint returned non-200', { statusCode, url: jsonUrl });
       return [];
     }
 
@@ -94,7 +94,7 @@ export async function discoverSessions(
       sessions = sessions.filter(s => s.type === 'page' || s.type === undefined);
     }
 
-    log.info('CDP sessions discovered', { count: sessions.length, url: jsonUrl });
+    log.debug('CDP sessions discovered', { count: sessions.length, url: jsonUrl });
     return sessions;
   } catch (err) {
     log.debug('CDP discovery failed', {

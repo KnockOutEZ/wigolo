@@ -1,4 +1,4 @@
-import { filterBingResults, noteMixedEngines } from '../bing-script.js';
+import { filterBingResults, isBingEngine, noteMixedEngines } from '../bing-script.js';
 import type {
   EnginePoolHealth,
   EvidenceScore,
@@ -14,6 +14,7 @@ import {
   type Vertical,
 } from './intent-router.js';
 import {
+  healthyOutcome,
   renewOffQuerySession,
   runEnginesParallel,
   SEARCH_ENGINE_DEADLINE_MS,
@@ -99,6 +100,8 @@ const ENGINE_POOL_SOFT_DEADLINE_MS = 3_500;
 // perma-failing engine's straggler cost on every call while a healthy or
 // transiently-slow engine keeps the full pool deadline. Generic + data-driven.
 const ENGINE_POOL_CHRONIC_SOFT_DEADLINE_MS = 1_200;
+// A last-resort engine starts a browser, so it gets its own, longer wait.
+const LAST_RESORT_SOFT_DEADLINE_MS = 16_000;
 /** A wave that cannot wait this long for its engines is not started: their
  * requests would be cut off before they could answer. */
 export const MIN_WAVE_MS = 1_000;
@@ -198,7 +201,7 @@ function applyFreshnessWindow(
 
 export interface OrchestratorInput {
   defaultRanking?: boolean;
-  exemptFromSiteCap?: (result: RawSearchResult) => boolean;
+  callerQueries?: readonly string[];
   query: string;
   objective?: string;
   originalQuery?: string;
@@ -230,6 +233,13 @@ export interface OrchestratorInput {
    * name matches an entry (case-insensitive) are dispatched. Wired from
    * SearchInput.search_engines via the MCP schema and CLI --search-engines. */
   engineFilter?: string[];
+  /** When true, the last-resort engines never run. Set by a caller that has
+   * its own fallback ready (hybrid mode with a ready sidecar). */
+  skipLastResort?: boolean;
+  /** Wait for the other variants' direct engines before starting a browser. */
+  allowLastResort?: () => Promise<boolean>;
+  /** The provider needs the full browser set for verification after fusion. */
+  deferBrowserLimit?: boolean;
   /** Epoch ms by which every wave of this call must be done. Pass the same
    * value to each call of one search. Defaults to now +
    * {@link SEARCH_ENGINE_DEADLINE_MS}. */
@@ -245,6 +255,7 @@ export interface OrchestratorOutput {
   enginesUsed: string[];
   outcomes: EngineOutcome[];
   degraded: boolean;
+  warning?: string;
   /** Set when the engine pool degraded during this dispatch — e.g. a thin
    * vertical starved and was backfilled from the general pool. Carries the
    * merged engine count + the reasons that fired. Consumed by core-provider,
@@ -326,6 +337,7 @@ function dedupWithinEngine(results: RawSearchResult[]): RawSearchResult[] {
 }
 
 interface RunV1SearchOptions {
+  priorDirectOutcomes?: readonly EngineOutcome[];
   rawResults?: boolean;
   _isFallback?: boolean;
 }
@@ -392,7 +404,7 @@ export async function runV1Search(
   return {
     ...out,
     results: filter(out.results),
-    outcomes: out.outcomes.map((o) => o.engine === 'bing' ? { ...o, results: filter(o.results) } : o),
+    outcomes: out.outcomes.map((o) => isBingEngine(o.engine) ? { ...o, results: filter(o.results) } : o),
   };
 }
 
@@ -493,6 +505,14 @@ async function runBatch(input: OrchestratorInput, opts: RunV1SearchOptions): Pro
     }
   }
 
+  // Last-resort engines wait until the rest of the search has failed.
+  const priorDirect = opts.priorDirectOutcomes ?? [];
+  const onlyLastResort = priorDirect.length === 0 && named && entries.every(e => e.lastResort);
+  const lastResortEntries = input.skipLastResort
+    ? []
+    : entries.filter((e) => e.lastResort === true);
+  entries = entries.filter((e) => e.lastResort !== true);
+
   const options: SearchEngineOptions = {
     rawResults: true,
     originalQuery: input.originalQuery ?? query,
@@ -586,7 +606,7 @@ async function runBatch(input: OrchestratorInput, opts: RunV1SearchOptions): Pro
       : (engineAllowlist && engineAllowlist.length > 0
           ? applyEngineAllowlist(getGeneralEngines(), engineAllowlist)
           : withoutOptIn(getGeneralEngines()).filter((e) => !e.reserve)
-        ).filter((e) => !asked.has(e.engine.name.toLowerCase()));
+        ).filter((e) => e.lastResort !== true && !asked.has(e.engine.name.toLowerCase()));
   const starvationFloor = Math.min(requestedMax, STARVATION_FLOOR);
   const fill = (settled: readonly EngineOutcome[], poolLeftMs: number | undefined): EngineEntry[] => {
     // A request with less than this left would be cut off before it answered.
@@ -695,7 +715,7 @@ async function runBatch(input: OrchestratorInput, opts: RunV1SearchOptions): Pro
         const base = weight / (RRF_K + rank);
         const recMul = wantsRecency ? recencyMultiplier(r.published_date) : 1.0;
         const key = canonKey(r.url);
-        if (r.engine !== 'bing') nonBingUrls.add(key);
+        if (!isBingEngine(r.engine)) nonBingUrls.add(key);
         const engineUrlKey = `${engineName} ${key}`;
         if (countedByEngine.has(engineUrlKey)) {
           // Same engine already contributed this URL in an earlier wave —
@@ -839,8 +859,47 @@ async function runBatch(input: OrchestratorInput, opts: RunV1SearchOptions): Pro
     };
   }
 
-  const maxResults = requestedMax;
-  let results = defaultRanking ? merged : merged.slice(0, maxResults);
+  // Every direct engine refused: it failed, was resting or had its set dropped
+  // as off-topic. An engine that answered (even with nothing), only missed the
+  // soft deadline or was paced out is healthy, and the lane stays shut: pacing
+  // is shared by every search in a process, so a burst paces every engine out.
+  // The lane's set goes through the same off-topic check.
+  const allDirectRefused = (priorDirect.length > 0 || allOutcomes.length > 0)
+    && !priorDirect.some(healthyOutcome)
+    && !allOutcomes.some(healthyOutcome);
+  const usedLastResort = lastResortEntries.length > 0
+    && allDirectRefused
+    && (!input.allowLastResort || await input.allowLastResort());
+  if (usedLastResort) {
+    log.info('no engine gave a usable set, running the last-resort lane', {
+      vertical,
+      engines: lastResortEntries.map((e) => e.engine.name),
+    });
+    // Its own wait, not the call deadline: without the lane this search returns nothing.
+    const rendered = await runEnginesParallel(lastResortEntries, primaryDispatchQuery, options, {
+      softDeadlineMs: LAST_RESORT_SOFT_DEADLINE_MS,
+    });
+    const lane = guardOffQuery(query, rendered.map(o => ({
+      ...o,
+      results: applyDomainFilters(o.results, input.includeDomains, input.excludeDomains),
+    })));
+    allOutcomes.push(...(input.originalQuery ? guardOffQuery(input.originalQuery, lane) : lane));
+    dispatchedEntries.push(...lastResortEntries);
+    merged = scoreOutcomes(allOutcomes, dispatchedEntries);
+    merged = applyDomainFilters(merged, input.includeDomains, input.excludeDomains);
+    merged = applyFreshnessWindow(merged, effectiveFromDate, effectiveToDate);
+    if (exactPhrase) {
+      merged = merged.filter((r) => {
+        const key = canonKey(r.url);
+        if (urlExactMatchHit.has(key)) return true;
+        const hay = `${r.title} ${r.snippet}`.toLowerCase();
+        return hay.includes(exactPhrase);
+      });
+    }
+  }
+
+  const deferLimit = usedLastResort && input.deferBrowserLimit;
+  let results = defaultRanking || deferLimit ? merged : merged.slice(0, requestedMax);
 
   // Pool COLLAPSE signal (distinct from a benign start of the general pool):
   // the primary wave left fewer than half the dispatched engines healthy — the
@@ -849,8 +908,9 @@ async function runBatch(input: OrchestratorInput, opts: RunV1SearchOptions): Pro
   // downstream zero-lexical junk-floor gates; a thin-vertical starvation
   // re-dispatch (which recovered genuine recall) must NOT. Surfaced as a
   // dedicated reason so the core-provider floor can gate on it precisely.
-  const poolCollapsed =
-    primaryCounted > 0 && primaryHealthy < poolHealthFloor(primaryCounted);
+  // The fallback may have no direct engines of its own.
+  const poolCollapsed = allDirectRefused ||
+    (primaryCounted > 0 && primaryHealthy < poolHealthFloor(primaryCounted));
   if (poolCollapsed) {
     const reasons = poolDegraded?.reasons ?? [];
     poolDegraded = {
@@ -889,6 +949,14 @@ async function runBatch(input: OrchestratorInput, opts: RunV1SearchOptions): Pro
       reasons: reasons.includes('thin_pool') ? reasons : [...reasons, 'thin_pool'],
     };
   }
+  if (usedLastResort) {
+    poolDegraded = {
+      healthy: allOutcomes.filter((o) => o.ok && o.results.length > 0).length,
+      total: poolCount(allOutcomes),
+      degraded: true,
+      reasons: [...(poolDegraded?.reasons ?? []), 'last_resort'],
+    };
+  }
   if (results.length > 0) {
     const maxFinal = Math.max(...results.map((r) => r.relevance_score));
     // Skip the stretch-to-1.0 only on a COLLAPSED pool whose top pre-normalised
@@ -909,8 +977,9 @@ async function runBatch(input: OrchestratorInput, opts: RunV1SearchOptions): Pro
   }
   // Cap per site after the threshold and before the cut, so other sites'
   // results are still in the list and dropped results take no slot.
-  if (defaultRanking) {
-    results = capPerSite(results, MAX_RESULTS_PER_SITE, input.exemptFromSiteCap).slice(0, maxResults);
+  if (defaultRanking && !deferLimit) {
+    const callerQueries = input.callerQueries ?? [input.originalQuery ?? query];
+    results = capPerSite(results, MAX_RESULTS_PER_SITE, callerQueries).slice(0, requestedMax);
   }
 
   if (breakdowns) {
@@ -970,7 +1039,7 @@ async function runBatch(input: OrchestratorInput, opts: RunV1SearchOptions): Pro
     }
     if (!skipFallback) {
       log.info('vertical degraded, falling back to general', { from: vertical });
-      const fb = await runBatch({ ...input, category: 'general', deadlineAt, offQueryRenewed }, { _isFallback: true });
+      const fb = await runBatch({ ...input, category: 'general', deadlineAt, offQueryRenewed }, { _isFallback: true, priorDirectOutcomes: allOutcomes });
       // Keep every engine this vertical dispatched (failures, skips, off-query
       // drops and empty answers) so the response reports what really ran; the
       // reason follows the combined result.
@@ -989,7 +1058,7 @@ async function runBatch(input: OrchestratorInput, opts: RunV1SearchOptions): Pro
   }
 
   for (const row of results) {
-    if (row.engine === 'bing' && nonBingUrls.has(canonKey(row.url))) noteMixedEngines(row);
+    if (isBingEngine(row.engine) && nonBingUrls.has(canonKey(row.url))) noteMixedEngines(row);
   }
 
   poolDegraded = withOffQueryReason(results, allOutcomes, poolDegraded);
@@ -1000,6 +1069,7 @@ async function runBatch(input: OrchestratorInput, opts: RunV1SearchOptions): Pro
     enginesUsed,
     outcomes: allOutcomes,
     degraded,
+    ...(onlyLastResort ? { warning: 'Select at least one direct engine. Browser search runs only after all direct engines refuse.' } : {}),
     ...(poolDegraded ? { pool_degraded: poolDegraded } : {}),
   };
 }

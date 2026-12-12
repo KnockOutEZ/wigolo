@@ -33,14 +33,17 @@ describe('getGeneralEngines', () => {
   // breaker on every run — pure latency tax, zero contribution. The
   // exact-set assertion below is what enforces the removal: nothing outside
   // this list (and no re-added wiby) can register.
-  it('returns six entries by default (bing, duckduckgo, wikipedia, mojeek, marginalia, mwmbl)', () => {
-    expect(getGeneralEngines()).toHaveLength(6);
+  // bing_browser is the last-resort lane: registered here, dispatched only
+  // when every other engine in the search failed.
+  it('returns seven entries by default (bing, duckduckgo, wikipedia, mojeek, marginalia, mwmbl, bing_browser)', () => {
+    expect(getGeneralEngines()).toHaveLength(7);
   });
 
-  it('wraps exactly bing, duckduckgo, wikipedia, mojeek, marginalia, mwmbl — no wiby, no dropped engines', () => {
+  it('wraps exactly bing, duckduckgo, wikipedia, mojeek, marginalia, mwmbl, bing_browser — no wiby, no dropped engines', () => {
     const names = getGeneralEngines().map((e) => e.engine.name).sort();
     expect(names).toEqual([
       'bing',
+      'bing_browser',
       'duckduckgo',
       'marginalia',
       'mojeek',

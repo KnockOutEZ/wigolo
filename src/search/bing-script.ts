@@ -29,12 +29,16 @@ const log = createLogger('search');
 const bingOnly = new WeakMap<object, boolean>();
 const mixedEngines = new WeakSet<RawSearchResult>();
 
+export function isBingEngine(engine: string): boolean {
+  return engine === 'bing' || engine === 'bing_browser';
+}
+
 export function noteMixedEngines(row: RawSearchResult): void {
   mixedEngines.add(row);
 }
 
 export function markDispatch(row: RawSearchResult, latin: boolean): RawSearchResult {
-  if (row.engine !== 'bing' || mixedEngines.has(row)) return row;
+  if (!isBingEngine(row.engine) || mixedEngines.has(row)) return row;
   const copy = { ...row };
   bingOnly.set(copy, latin);
   return copy;
@@ -53,10 +57,10 @@ export function mergeScript(target: object, contributor: object): void {
 
 export function filterBingResults(query: string, results: RawSearchResult[]): RawSearchResult[] {
   if (!latinOnly(query)) return results;
-  return results.filter((r) => r.engine !== 'bing' || mixedEngines.has(r) || !otherScript(r));
+  return results.filter((r) => !isBingEngine(r.engine) || mixedEngines.has(r) || !otherScript(r));
 }
 
-export function finalResults(query: string | string[], results: SearchResultItem[]): SearchResultItem[] {
+export function finalResults<T extends SearchResultItem>(query: string | string[], results: T[]): T[] {
   const latin = typeof query === 'string' ? latinOnly(query) : undefined;
   return results.filter(row => !bingOnly.has(row) || !(latin ?? bingOnly.get(row)) || !otherScript(row));
 }
