@@ -26,7 +26,7 @@ import { lexicalAlignment } from './lexical-alignment.js';
 import { detectRareTerms, rareTermFactor, isRareTermMiss } from './rare-terms.js';
 import { resolveTimeRange, isDatedOutOfWindow, type TimeRange } from './time-range.js';
 import { getConfig } from '../../config.js';
-import { guardOffQuery, OFF_QUERY_REASON } from './off-query.js';
+import { guardOffQuery, MIN_SET_SIZE, OFF_QUERY_REASON } from './off-query.js';
 import { independentAgreement } from './engine-families.js';
 
 // Hosts matching this regex are demoted when the query is ≤2 tokens — short
@@ -829,6 +829,7 @@ export async function runV1Search(
     && !priorDirect.some(healthyOutcome)
     && !allOutcomes.some(healthyOutcome)
     && (!input.allowLastResort || await input.allowLastResort());
+  let verifiedLastResort = false;
   if (usedLastResort) {
     log.info('no engine gave a usable set, running the last-resort lane', {
       vertical,
@@ -841,7 +842,9 @@ export async function runV1Search(
         softDeadlineMs: LAST_RESORT_SOFT_DEADLINE_MS,
       }),
     );
-    allOutcomes.push(...(input.originalQuery ? guardOffQuery(input.originalQuery, lane) : lane));
+    const checkedLane = input.originalQuery ? guardOffQuery(input.originalQuery, lane) : lane;
+    verifiedLastResort = checkedLane.some(o => o.ok && o.results.length >= MIN_SET_SIZE);
+    allOutcomes.push(...checkedLane);
     dispatchedEntries.push(...lastResortEntries);
     merged = scoreOutcomes(allOutcomes, dispatchedEntries);
     merged = applyDomainFilters(merged, input.includeDomains, input.excludeDomains);
@@ -922,9 +925,8 @@ export async function runV1Search(
     // A benign starvation-redispatch degrade still normalises — it recovered
     // real recall and its results must not be starved below the score floor. A
     // healthy pool, or a confident-collapsed top, also still normalises.
-    // A last-resort set is not a burst survivor: it passed the off-topic check
-    // as a whole engine answer, so it normalises like a healthy pool.
-    const skipStretch = poolCollapsed && !usedLastResort && maxFinal < RANK_DEGRADED_CONFIDENCE_FLOOR;
+    // Sparse browser sets are too small for the off-topic check to judge.
+    const skipStretch = poolCollapsed && !verifiedLastResort && maxFinal < RANK_DEGRADED_CONFIDENCE_FLOOR;
     if (maxFinal > 0 && !skipStretch) {
       results = results.map((r) => ({ ...r, relevance_score: r.relevance_score / maxFinal }));
     }
