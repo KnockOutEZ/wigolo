@@ -38,6 +38,7 @@ export function normalizeQueries(queries: string[]): string[] {
 }
 
 export interface FanOutOptions {
+  originalQuery?: string;
   offQueryRenewed?: Set<string>;
   maxResults: number;
   timeRange?: string;
@@ -79,6 +80,7 @@ export async function fanOutSearch(
     const overfetchFactor = hasFilterAttrition ? 3 : 2;
 
     const engineOptions: SearchEngineOptions = {
+      originalQuery: options.originalQuery,
       offQueryRenewed: options.offQueryRenewed ?? new Set(),
       maxResults: options.maxResults * overfetchFactor,
       timeRange: options.timeRange,

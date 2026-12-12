@@ -15,6 +15,7 @@ vi.mock('../../../../src/search/core/verticals/docs.js', () => ({
   _resetDocsEnginesForTest: () => {},
 }));
 vi.mock('../../../../src/search/content-fetch.js', () => ({ fetchContentForResults: vi.fn(async () => {}) }));
+vi.mock('../../../../src/search/validator.js', () => ({ validateLinks: async (results: unknown[]) => results }));
 
 // Every logger's info line, so a test can see whether a renewal was announced.
 const logInfo = vi.hoisted(() => vi.fn());
@@ -94,6 +95,71 @@ describe('a Bing session that served an off-topic set is renewed', () => {
     expect(pathsOn(fake, 1)).toEqual(['/', '/search']);
     // One warm-up visit, then the query, on the new session.
     expect(pathsOn(fake, 2)).toEqual(['/', '/search']);
+  });
+
+  const english = [
+    'Python asyncio TaskGroup tutorial',
+    'Structured concurrency with task groups',
+    'Cancelling a group of coroutines together',
+  ];
+  const mixed = bingPage(['Python asyncio 异步编程任务组使用方法详细介绍', ...english]);
+
+  it('keeps the three English pages because removing a topic match must not change the verdict', async () => {
+    const fake = bing(() => mixed);
+    const out = await runV1Search({ query: QUERY });
+
+    expect(out.outcomes[0].results.map((r) => r.title)).toEqual(english);
+    expect(fake.closed).toEqual([]);
+  });
+
+  it('matches the core topic verdict on the parsed answer even when the survivors would fail', async () => {
+    const topic = await import('../../../../src/search/core/off-query.js');
+    const { isOffQuerySet } = topic;
+    const parsed = new BingEngine().parseResults(mixed, 10);
+    expect(isOffQuerySet(QUERY, parsed)).toBe(false);
+    expect(isOffQuerySet(QUERY, parsed.slice(1))).toBe(true);
+    bing(() => mixed);
+
+    const guard = vi.spyOn(topic, 'guardOffQuery');
+    try {
+      const out = await runV1Search({ query: QUERY, maxResults: 4 });
+
+      expect(Boolean(out.outcomes[0].offQuery)).toBe(isOffQuerySet(QUERY, parsed));
+      expect(guard).toHaveBeenCalledTimes(1);
+      expect(guard.mock.calls[0][1][0].results).toEqual(parsed);
+    } finally {
+      guard.mockRestore();
+    }
+  });
+
+  it('keeps a Han page found only by hybrid expansion because guide is generated text', async () => {
+    const title = '3000 端口冲突的排查方法';
+    const fake = bing((url) => bingPage(new URL(url).searchParams.get('q') === '3000 guide' ? [title] : []));
+    const provider = new HybridSearchProvider(new CoreSearchProvider(), new LegacySearxngProvider());
+
+    const out = await provider.search(
+      { query: '3000', language: 'zh', search_depth: 'fast', include_content: false, force_refresh: true },
+      { engines: [new BingEngine()], router: {} as never },
+    );
+
+    expect(fake.calls.map((c) => new URL(c.url).searchParams.get('q'))).toContain('3000 guide');
+    expect(out.ok && out.data.results.map((r) => r.title)).toEqual([title]);
+    expect(fake.closed).toEqual([]);
+  });
+
+  it('preserves the hybrid fallback verdict because only core applies the topic guard on main', async () => {
+    let searches = 0;
+    const fake = bing(() => ++searches === 1 ? bingPage([]) : OFF_TOPIC);
+    const provider = new HybridSearchProvider(new CoreSearchProvider(), new LegacySearxngProvider());
+
+    const out = await provider.search(
+      { query: [QUERY], search_depth: 'fast', include_content: false, force_refresh: true },
+      { engines: [new BingEngine()], router: {} as never },
+    );
+
+    expect(searches).toBe(2);
+    expect(out.ok && out.data.results).toHaveLength(5);
+    expect(fake.closed).toEqual([]);
   });
 
   it('rejects three decoys before script filtering can hide the third result from the topic check', async () => {

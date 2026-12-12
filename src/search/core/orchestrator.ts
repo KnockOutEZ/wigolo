@@ -475,7 +475,9 @@ export async function runV1Search(
     }
   }
 
+  const filters = new WeakMap<RawSearchResult[], () => RawSearchResult[]>();
   const options: SearchEngineOptions = {
+    deferResultFilter: (answer, filter) => filters.set(answer, filter),
     originalQuery: input.originalQuery ?? query,
     offQueryRenewed,
     maxResults: input.maxResults ?? DEFAULT_MAX_RESULTS,
@@ -498,12 +500,24 @@ export async function runV1Search(
     }
   };
 
+  // Agreement, fill and final ranking all revisit the same engine answers.
+  const checked = new Map<EngineOutcome, EngineOutcome>();
+  const checkAnswer = (answer: EngineOutcome): EngineOutcome => {
+    const cached = checked.get(answer);
+    if (cached) return cached;
+    const [guarded] = guardOffQuery(query, [answer]);
+    const filter = guarded.ok && filters.get(answer.results);
+    const outcome = filter ? { ...guarded, results: filter() } : guarded;
+    checked.set(answer, outcome);
+    return outcome;
+  };
+
   // What the search keeps of one engine's raw set: the off-query guard, then
   // the domain, date-window and exact-phrase filters the merged list goes
   // through below. Agreement reads sets this way, so it never rests on results
   // the search throws away.
   const keptForAgreement = (settled: readonly EngineOutcome[], dated = true): EngineOutcome[] =>
-    guardOffQuery(query, [...settled]).map((o) => ({
+    settled.map(checkAnswer).map((o) => ({
       ...o,
       results: applyDomainFilters(o.results, input.includeDomains, input.excludeDomains).filter(
         (r) =>
@@ -583,7 +597,7 @@ export async function runV1Search(
     chronicSoftDeadlineMs: ENGINE_POOL_CHRONIC_SOFT_DEADLINE_MS,
     enough: (settled) => {
       const kept = keptForAgreement(settled);
-      return keptCount(kept) >= requestedMax && independentAgreement(query, kept);
+      return keptCount(kept) >= requestedMax && independentAgreement(query, kept, { topicChecked: true });
     },
     graceMs: AGREEMENT_GRACE_MS,
     reserves: reserveEntries,
@@ -591,7 +605,7 @@ export async function runV1Search(
     fill,
     onStart: (e) => dispatchedEntries.push(e),
   });
-  const outcomes = guardOffQuery(query, answered);
+  const outcomes = answered.map(checkAnswer);
   // An engine whose set was dropped resets through its hook, once per search;
   // the query is not retried here. A plain-request answer had no session.
   outcomes.forEach((o, i) => {

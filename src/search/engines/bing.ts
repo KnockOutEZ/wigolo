@@ -2,7 +2,6 @@ import { parseHTML } from 'linkedom';
 import type { SearchEngine, SearchEngineOptions, RawSearchResult } from '../../types.js';
 import { createLogger } from '../../logger.js';
 import { EngineSession } from '../../fetch/tls-session.js';
-import { rememberUnfilteredResults } from '../core/off-query.js';
 import { engineHttpError, renewOffQuerySession } from '../core/engine-base.js';
 
 const log = createLogger('search');
@@ -154,15 +153,18 @@ export class BingEngine implements SearchEngine {
     if (response.status < 200 || response.status >= 300) throw engineHttpError('Bing', response);
 
     const parsed = this.parseResults(response.text, maxResults);
-    const kept = dropOtherScriptResults(options.originalQuery ?? query, parsed);
-    rememberUnfilteredResults(kept, parsed);
-    if (response.session) answeredBy.set(kept, response.session);
-    // A set mostly in another script is what a stuck session serves. What is
-    // left is often too small for the off-topic check, the usual renewal path.
-    if (kept.length * 2 < parsed.length && renewOffQuerySession(this, kept, options.offQueryRenewed)) {
-      log.info('Bing set mostly in another script; renewing its session', { query });
-    }
-    return kept;
+    if (response.session) answeredBy.set(parsed, response.session);
+    const filter = () => {
+      const kept = dropOtherScriptResults(options.originalQuery ?? query, parsed);
+      if (response.session) answeredBy.set(kept, response.session);
+      if (kept.length * 2 < parsed.length && renewOffQuerySession(this, parsed, options.offQueryRenewed)) {
+        log.info('Bing set mostly in another script; renewing its session', { query });
+      }
+      return kept;
+    };
+    if (!options.deferResultFilter) return filter();
+    options.deferResultFilter(parsed, filter);
+    return parsed;
   }
 
   parseResults(html: string, maxResults: number): RawSearchResult[] {

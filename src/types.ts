@@ -1014,6 +1014,8 @@ export interface RawSearchResult {
 export interface SearchEngineOptions {
   /** Caller text before automatic rewrites and search operators. */
   originalQuery?: string;
+  /** Core applies engine filters only after judging the full answer. */
+  deferResultFilter?: (answer: RawSearchResult[], filter: () => RawSearchResult[]) => void;
   /** Shared by all dispatches of one search, including rewrites and fallbacks. */
   offQueryRenewed?: Set<string>;
   maxResults?: number;

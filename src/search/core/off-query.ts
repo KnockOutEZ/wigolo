@@ -313,26 +313,16 @@ export function isStrictOnTopicSet(query: string, results: RawSearchResult[]): b
   return results.slice(0, 3).filter(carries).length >= 2;
 }
 
-// Filtering can change the top three or leave too few results to judge.
-const unfiltered = new WeakMap<RawSearchResult[], RawSearchResult[]>();
-
-export function rememberUnfilteredResults(kept: RawSearchResult[], parsed: RawSearchResult[]): void {
-  if (kept.length < parsed.length) unfiltered.set(kept, parsed);
-}
-
 export function guardOffQuery(query: string, outcomes: EngineOutcome[]): EngineOutcome[] {
-  return outcomes.map((o) => {
-    if (!o.ok) return o;
-    const parsed = unfiltered.get(o.results);
-    const sets = parsed ? [parsed, o.results] : [o.results];
-    const rejected = sets.find((results) => isOffQuerySet(query, results));
-    if (!rejected) return o;
-    return {
-      ...o,
-      ok: false,
-      results: [],
-      offQuery: true,
-      error: `${OFF_QUERY_REASON}: ${rejected.length} results share too little with the query`,
-    };
-  });
+  return outcomes.map((o) =>
+    o.ok && isOffQuerySet(query, o.results)
+      ? {
+          ...o,
+          ok: false,
+          results: [],
+          offQuery: true,
+          error: `${OFF_QUERY_REASON}: ${o.results.length} results share too little with the query`,
+        }
+      : o,
+  );
 }

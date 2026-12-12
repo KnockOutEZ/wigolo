@@ -21,10 +21,14 @@ export function engineFamily(engine: string): string {
 /** True when engines from at least two index families returned strictly
  * on-topic sets for the query. A set the off-query guard will drop never
  * counts, so agreement only rests on results the search keeps. */
-export function independentAgreement(query: string, settled: readonly EngineOutcome[]): boolean {
+export function independentAgreement(
+  query: string,
+  settled: readonly EngineOutcome[],
+  { topicChecked = false } = {},
+): boolean {
   const families = new Set<string>();
   for (const o of settled) {
-    if (o.ok && isStrictOnTopicSet(query, o.results) && !isOffQuerySet(query, o.results)) {
+    if (o.ok && isStrictOnTopicSet(query, o.results) && (topicChecked || !isOffQuerySet(query, o.results))) {
       families.add(engineFamily(o.engine));
     }
   }
