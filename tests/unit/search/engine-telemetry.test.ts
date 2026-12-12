@@ -5,6 +5,7 @@ import type {
   RawSearchResult,
 } from '../../../src/types.js';
 import type { EngineEntry } from '../../../src/search/core/engine-base.js';
+import { makeFakeBackend } from '../../helpers/fake-tls-session.js';
 
 const verticalState: {
   general: EngineEntry[];
@@ -375,6 +376,45 @@ describe('engine_warnings (M2) — top-level search response surface', () => {
 });
 
 describe('engine_telemetry transport', () => {
+  it('keeps a plain Bing answer marked degraded when a session-backed search finishes during its body read', async () => {
+    // Overlapping searches share Bing's session. Each caller needs to know how its own answer arrived.
+    const { BingEngine, _resetBingSessionForTests } = await import('../../../src/search/engines/bing.js');
+    const { _setTlsBackendForTests } = await import('../../../src/fetch/tls-tier.js');
+    const { _resetEngineTransports } = await import('../../../src/fetch/tls-session.js');
+    const html = '<li class="b_algo"><h2><a href="https://react.dev/">React tutorial</a></h2></li>';
+    const body = new TransformStream<Uint8Array, Uint8Array>();
+    const writer = body.writable.getWriter();
+    const response = new Response(body.readable);
+    await _resetBingSessionForTests();
+    _setTlsBackendForTests({ fetch: vi.fn() });
+    vi.stubGlobal('fetch', vi.fn(async () => response));
+    verticalState.general = [{ engine: new BingEngine() }];
+    const provider = new CoreSearchProvider();
+    const search = (query: string) => provider.search({ query, include_content: false }, { router: undefined } as never);
+    try {
+      const plain = search('react tutorial introduction');
+      await writer.write(new TextEncoder().encode(html));
+      _setTlsBackendForTests(makeFakeBackend(() => ({ status: 200, body: html })).backend);
+      const session = await search('react tutorial basics');
+      await writer.close();
+      const fallback = await plain;
+
+      expect(session.ok && session.data.engine_telemetry).toEqual([
+        expect.objectContaining({ name: 'bing', outcome: 'ok' }),
+      ]);
+      expect(session.ok && session.data.engine_telemetry?.[0].transport).toBeUndefined();
+      expect(fallback.ok && fallback.data.engine_telemetry).toEqual([
+        expect.objectContaining({ name: 'bing', outcome: 'ok', transport: 'degraded' }),
+      ]);
+    } finally {
+      await writer.abort();
+      await _resetBingSessionForTests();
+      _setTlsBackendForTests(null);
+      _resetEngineTransports();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('reports an engine whose session fell back to a plain request as degraded', async () => {
     // WHY: with the impersonation tier missing, an engine still answers over a
     // plain request, but the spike measured that lane far worse (0/20 on-topic
@@ -444,9 +484,8 @@ describe('engine_telemetry transport', () => {
   });
 
   it('does not mark a breaker skip or a soft-deadline timeout as a request that went out plain, except the timeout that did', async () => {
-    // WHY: the degraded mark is per engine for the process. A call the breaker
-    // rejects sends no request, so it must not claim a plain one went out. A
-    // call abandoned at the pool deadline did dispatch, so it keeps the mark.
+    // Only a request that actually went out plain can explain this timeout.
+    // A prior fallback for the same engine tells us nothing about this call.
     const { runEnginesParallel, BreakerOpenError } = await import('../../../src/search/core/engine-base.js');
     const { EngineSession, _resetEngineTransports } = await import('../../../src/fetch/tls-session.js');
     const { _setTlsBackendForTests } = await import('../../../src/fetch/tls-tier.js');
@@ -454,15 +493,23 @@ describe('engine_telemetry transport', () => {
     _setTlsBackendForTests({ fetch: vi.fn() });
     vi.stubGlobal('fetch', vi.fn(async () => new Response('ok', { status: 200 })));
     try {
-      for (const engine of ['skipped', 'slow']) {
+      for (const engine of ['skipped', 'unsent']) {
         await new EngineSession({ engine, browser: 'chrome_142' }).fetch('https://engine.test/');
       }
       const skipped: SearchEngine = { name: 'skipped', search: async () => { throw new BreakerOpenError('skipped', 5000); } };
-      const slow: SearchEngine = { name: 'slow', search: () => new Promise(() => {}) };
-      const out = await runEnginesParallel([{ engine: skipped }, { engine: slow }], 'q', undefined, { softDeadlineMs: 20 });
+      const unsent: SearchEngine = { name: 'unsent', search: () => new Promise(() => {}) };
+      const slow: SearchEngine = {
+        name: 'slow',
+        search: async () => {
+          await new EngineSession({ engine: 'slow', browser: 'chrome_142' }).fetch('https://engine.test/');
+          return new Promise(() => {});
+        },
+      };
+      const out = await runEnginesParallel([{ engine: skipped }, { engine: slow }, { engine: unsent }], 'q', undefined, { softDeadlineMs: 20 });
       expect(out.find((o) => o.engine === 'skipped')).toMatchObject({ skipped: true });
       expect(out.find((o) => o.engine === 'skipped')!.transport).toBeUndefined();
       expect(out.find((o) => o.engine === 'slow')).toMatchObject({ timedOut: true, transport: 'degraded' });
+      expect(out.find((o) => o.engine === 'unsent')!.transport).toBeUndefined();
     } finally {
       _setTlsBackendForTests(null);
       _resetEngineTransports();

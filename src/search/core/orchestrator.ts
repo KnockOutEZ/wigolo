@@ -590,30 +590,28 @@ export async function runV1Search(
   // deadline; a chronically-tripped engine gets the tighter budget. It stops
   // waiting once two independent engines agree (plus a short grace).
   const dispatchedEntries: EngineEntry[] = [...entries];
-  const outcomes = guardOffQuery(
-    query,
-    await runEnginesParallel(entries, primaryDispatchQuery, options, {
-      softDeadlineMs: Math.min(ENGINE_POOL_SOFT_DEADLINE_MS, timeLeft()),
-      chronicSoftDeadlineMs: ENGINE_POOL_CHRONIC_SOFT_DEADLINE_MS,
-      enough: (settled) => {
-        const kept = keptForAgreement(settled);
-        return keptCount(kept) >= requestedMax && independentAgreement(query, kept);
-      },
-      graceMs: AGREEMENT_GRACE_MS,
-      reserves: reserveEntries,
-      hedgeMs: RESERVE_HEDGE_MS,
-      fill,
-      onStart: (e) => dispatchedEntries.push(e),
-    }),
-  );
+  const answered = await runEnginesParallel(entries, primaryDispatchQuery, options, {
+    softDeadlineMs: Math.min(ENGINE_POOL_SOFT_DEADLINE_MS, timeLeft()),
+    chronicSoftDeadlineMs: ENGINE_POOL_CHRONIC_SOFT_DEADLINE_MS,
+    enough: (settled) => {
+      const kept = keptForAgreement(settled);
+      return keptCount(kept) >= requestedMax && independentAgreement(query, kept);
+    },
+    graceMs: AGREEMENT_GRACE_MS,
+    reserves: reserveEntries,
+    hedgeMs: RESERVE_HEDGE_MS,
+    fill,
+    onStart: (e) => dispatchedEntries.push(e),
+  });
+  const outcomes = guardOffQuery(query, answered);
   // An engine whose set was dropped resets through its hook, once per search;
-  // the query is not retried here.
+  // the query is not retried here. A plain-request answer had no session.
   outcomes.forEach((o, i) => {
     const hook = dispatchedEntries[i]?.engine.onOffQuery;
     if (!o.offQuery || !hook || offQueryRenewed.has(o.engine)) return;
+    if (!hook(answered[i].results)) return;
     offQueryRenewed.add(o.engine);
     log.info('engine answered off the query; renewing its session', { engine: o.engine });
-    hook().catch((err) => log.warn('engine session renewal failed', { engine: o.engine, error: String(err) }));
   });
   // The first engines and any started reserves make up the pool whose health
   // is judged below; fill engines only add answers.

@@ -16,6 +16,12 @@ vi.mock('../../../../src/search/core/verticals/docs.js', () => ({
 }));
 vi.mock('../../../../src/search/content-fetch.js', () => ({ fetchContentForResults: vi.fn(async () => {}) }));
 
+// Every logger's info line, so a test can see whether a renewal was announced.
+const logInfo = vi.hoisted(() => vi.fn());
+vi.mock('../../../../src/logger.js', () => ({
+  createLogger: () => ({ debug: vi.fn(), info: logInfo, warn: vi.fn(), error: vi.fn() }),
+}));
+
 const { runV1Search } = await import('../../../../src/search/core/orchestrator.js');
 const { CoreSearchProvider } = await import('../../../../src/search/core/core-provider.js');
 const { BingEngine, _resetBingSessionForTests } = await import('../../../../src/search/engines/bing.js');
@@ -166,7 +172,7 @@ describe('a Bing session that served an off-topic set is renewed', () => {
     const inFlight = engine.search(QUERY);
     await vi.waitFor(() => expect(pathsOn(fake, 1)).toEqual(['/', '/search']));
 
-    await engine.onOffQuery();
+    await _resetBingSessionForTests();
     expect(fake.closed).toEqual([1]);
     await engine.search(QUERY);
 
@@ -193,5 +199,172 @@ describe('a Bing session that served an off-topic set is renewed', () => {
     expect(fake.createSession).toHaveBeenCalledTimes(1);
     expect(fake.closed).toEqual([]);
     expect(pathsOn(fake, 1)).toEqual(['/', '/search', '/search']);
+  });
+
+  it('two concurrent searches whose answers came from the same session cause one warm-up, not two', async () => {
+    // WHY: parallel calls to one server share Bing's session. When two of them
+    // get off-topic sets from it, the first renewal replaces it; the second
+    // must not throw away the replacement too, or the next request pays a
+    // second warm-up for a session that never answered off-topic.
+    const gates = new Map<number, () => void>();
+    let searches = 0;
+    const fake = makeFakeBackend((url) =>
+      url === HOME ? { status: 200, body: '', setCookie: 'MUID=warm' } : { status: 200, body: ++searches <= 2 ? OFF_TOPIC : ON_TOPIC },
+    );
+    _setTlsBackendForTests({
+      ...fake.backend,
+      createSession: async (opts: { browser?: string; os?: string }) => {
+        const s = await fake.createSession(opts);
+        return {
+          ...s,
+          fetch: async (url: string, init?: { headers?: Record<string, string>; method?: string; body?: string }) => {
+            const r = await s.fetch(url, init);
+            const n = searches;
+            if (url !== HOME && n <= 2) await new Promise<void>((done) => gates.set(n, done));
+            return r;
+          },
+        };
+      },
+    });
+    // Unpaced, so both searches are on the wire at once.
+    rosters.general = [{ engine: new BingEngine(), weight: 1, quality: 'medium' }];
+
+    const first = runV1Search({ query: QUERY });
+    const second = runV1Search({ query: QUERY });
+    await vi.waitFor(() => expect(gates.size).toBe(2));
+    expect(pathsOn(fake, 1)).toEqual(['/', '/search', '/search']);
+
+    gates.get(1)!();
+    expect((await first).outcomes.find((o) => o.engine === 'bing')?.offQuery).toBe(true);
+    await vi.waitFor(() => expect(fake.closed).toEqual([1]));
+    // A request after the renewal warms the new session.
+    await runV1Search({ query: QUERY });
+
+    gates.get(2)!();
+    expect((await second).outcomes.find((o) => o.engine === 'bing')?.offQuery).toBe(true);
+    await runV1Search({ query: QUERY });
+
+    expect(fake.createSession).toHaveBeenCalledTimes(2);
+    expect(fake.closed).toEqual([1]);
+    expect(pathsOn(fake, 2)).toEqual(['/', '/search', '/search']);
+  });
+
+  it('an off-topic answer from an already-replaced session leaves the new session in place', async () => {
+    // WHY: an answer can arrive after its session was replaced (renewed by
+    // another search, or aged out). Its renewal is stale: the live session
+    // never answered off-topic, and dropping it costs a warm-up for nothing.
+    const fake = bing(() => OFF_TOPIC);
+    const engine = new BingEngine();
+
+    const oldAnswer = await engine.search(QUERY);
+    await _resetBingSessionForTests();
+    await engine.search(QUERY);
+    expect(fake.createSession).toHaveBeenCalledTimes(2);
+
+    await engine.onOffQuery(oldAnswer);
+    await engine.search(QUERY);
+
+    expect(fake.closed).toEqual([1]);
+    expect(fake.createSession).toHaveBeenCalledTimes(2);
+    expect(pathsOn(fake, 2)).toEqual(['/', '/search', '/search']);
+  });
+
+  it('a fallback answer logs no renewal', async () => {
+    // WHY: over the plain-request fallback there is no session to renew. A
+    // "renewing its session" line there would send whoever reads the logs
+    // after a session problem that does not exist.
+    logInfo.mockClear();
+    _setTlsBackendForTests({ fetch: vi.fn() });
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(OFF_TOPIC, { status: 200 })));
+    try {
+      const out = await runV1Search({ query: QUERY });
+      const bingOutcome = out.outcomes.find((o) => o.engine === 'bing');
+      expect(bingOutcome?.offQuery).toBe(true);
+      expect(bingOutcome?.transport).toBe('degraded');
+      expect(logInfo.mock.calls.map(([msg]) => msg)).not.toContain('engine answered off the query; renewing its session');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('a stale site-scoped answer leaves the renewal available for the broad fill', async () => {
+    // Another search can replace the session before the site-scoped answer arrives.
+    // The fill can then be the first answer in this search that actually needs a discard.
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const fake = makeFakeBackend(async (url) => {
+      if (url === HOME) return { status: 200, body: '' };
+      if (new URL(url).searchParams.get('q')?.includes('site:')) await gate;
+      return { status: 200, body: OFF_TOPIC };
+    });
+    _setTlsBackendForTests(fake.backend);
+    rosters.general = [{ engine: new BingEngine(), weight: 1, quality: 'medium' }];
+
+    const scoped = runV1Search({ query: QUERY, includeDomains: ['docs.python.org'] });
+    try {
+      await vi.waitFor(() => expect(pathsOn(fake, 1)).toEqual(['/', '/search']));
+      await runV1Search({ query: QUERY });
+      await vi.waitFor(() => expect(fake.closed).toEqual([1]));
+    } finally {
+      release();
+    }
+    const out = await scoped;
+
+    expect(out.outcomes.filter((o) => o.engine === 'bing' && o.offQuery)).toHaveLength(2);
+    expect(pathsOn(fake, 2)).toEqual(['/', '/search']);
+    await vi.waitFor(() => expect(fake.closed).toEqual([1, 2]));
+  });
+
+  it('a plain answer logs no renewal when a concurrent request uses a session', async () => {
+    // The fallback can finish after another request has overwritten Bing's last transport.
+    // Only the dropped answer knows whether it has a session to renew.
+    logInfo.mockClear();
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const plainFetch = vi.fn(async () => {
+      await gate;
+      return new Response(OFF_TOPIC);
+    });
+    vi.stubGlobal('fetch', plainFetch);
+    _setTlsBackendForTests({ fetch: vi.fn() });
+    rosters.general = [{ engine: new BingEngine(), weight: 1, quality: 'medium' }];
+    const plain = runV1Search({ query: QUERY });
+    try {
+      await vi.waitFor(() => expect(plainFetch).toHaveBeenCalledOnce());
+      const fake = bing(() => ON_TOPIC);
+      await runV1Search({ query: QUERY });
+      expect(pathsOn(fake, 1)).toEqual(['/', '/search']);
+      release();
+      const out = await plain;
+
+      expect(out.outcomes.find((o) => o.engine === 'bing')?.offQuery).toBe(true);
+      expect(fake.closed).toEqual([]);
+      expect(logInfo.mock.calls.map(([msg]) => msg)).not.toContain('engine answered off the query; renewing its session');
+    } finally {
+      release();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('a site-scoped search renews Bing when its broad fill answers off-topic', async () => {
+    // WHY: a site-scoped search that finds too few pages asks the same engines
+    // again without the site: group, through a wrapper. If that wrapper drops
+    // the hook, an off-topic broad answer keeps the bad session for every
+    // later query.
+    // On-topic but off the domain with the site: group; off-topic without it.
+    const fake = makeFakeBackend((url) =>
+      url === HOME
+        ? { status: 200, body: '', setCookie: 'MUID=warm' }
+        : { status: 200, body: new URL(url).searchParams.get('q')?.includes('site:') ? ON_TOPIC : OFF_TOPIC },
+    );
+    _setTlsBackendForTests(fake.backend);
+
+    const out = await runV1Search({ query: QUERY, includeDomains: ['docs.python.org'] });
+
+    const bingOutcomes = out.outcomes.filter((o) => o.engine === 'bing');
+    expect(bingOutcomes).toHaveLength(2);
+    expect(bingOutcomes[0].offQuery).toBeFalsy();
+    expect(bingOutcomes[1].offQuery).toBe(true);
+    await vi.waitFor(() => expect(fake.closed).toEqual([1]));
   });
 });

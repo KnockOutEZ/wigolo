@@ -1037,10 +1037,9 @@ export interface SearchEngineOptions {
 export interface SearchEngine {
   name: string;
   search(query: string, options?: SearchEngineOptions): Promise<RawSearchResult[]>;
-  /** Called when the off-query check drops this engine's set, at most once per
-   * search. An engine whose later answers stay off-topic for its current state
-   * (a session, say) resets that state here. */
-  onOffQuery?(): Promise<void>;
+  /** Receives the dropped array from search(). Return true when the state
+   * that produced it was discarded, consuming this search's one renewal. */
+  onOffQuery?(answer: RawSearchResult[]): boolean;
 }
 
 // --- Crawl layer types ---
