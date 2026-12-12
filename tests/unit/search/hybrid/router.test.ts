@@ -143,7 +143,9 @@ describe('HybridSearchProvider', () => {
     const search = (input: SearchInput, fallbackOutput: Partial<SearchOutput>) => {
       const core = mockProvider('core', () => ok({
         warning: input.format ? 'synthesis failed: No sources returned content for this query' : 'all engines failed or no results',
-        engine_outcomes: [{ engine: 'mdn', ok: true, latency_ms: 1, result_count: 5 }],
+        engine_outcomes: input.include_engine_outcomes
+          ? [{ engine: 'mdn', ok: true, latency_ms: 1, result_count: 5 }]
+          : undefined,
         status: 'failed', reason: 'off_query',
         engine_pool: { healthy: 1, total: 1, degraded: true, reasons: ['off_query'] },
       }));
@@ -157,7 +159,7 @@ describe('HybridSearchProvider', () => {
     const warning = 'Answer based on snippets.';
 
     async function recoveredPayload(format?: SearchInput['format'], citationFormat?: SearchInput['citation_format']) {
-      const input = { query: 'vue composition api', format, citation_format: citationFormat, include_engine_outcomes: true };
+      const input = { query: 'vue composition api', format, citation_format: citationFormat };
       const result = await search(input, {
         results: [guide],
         ...(format ? { answer, citations, warning } : {}),
@@ -183,13 +185,25 @@ describe('HybridSearchProvider', () => {
       const payload = await recoveredPayload();
       expect(payload).toMatchObject({
         status: 'ok', results: [{ url: guide.url }], fallback_signal: 'all_engines_failed',
-        engine_pool: { reasons: ['off_query'] }, engine_outcomes: [{ engine: 'mdn', result_count: 5 }],
+        engine_pool: { reasons: ['off_query'] },
       });
       expect(payload.notice).toBeUndefined();
     });
 
+    it('preserves the tidal energy refusal because a successful engine rules out failure fallback', async () => {
+      const results = ['Croissants', 'Baguette', 'Scones'].map((title, i) =>
+        makeResult(title, `https://example.test/${i}`),
+      );
+      expect(await search({ query: 'tidal energy', include_engine_outcomes: true }, { results })).toMatchObject({
+        ok: true, data: {
+          status: 'failed', reason: 'off_query', results: [], fallback_signal: null,
+          engine_outcomes: [expect.objectContaining({ ok: true })],
+        },
+      });
+    });
+
     it.each([
-      { query: 'tidal energy', snippet: 'A guide to tidal energy', titles: ['Sourdough', 'Brioche', 'Focaccia'] },
+      { query: 'tidal energy', snippet: '', titles: ['Tidal energy', 'Tidal power', 'Tidal energy resources'] },
       { query: 'vue 2 vs vue 3 composition api', snippet: '' },
       { query: 'planet', titles: ['Gardening', 'Sowing', 'Seedlings'], snippet: 'Plant the seeds in damp soil' },
       { query: 'vitamin D', titles: ['Oranges', 'Lemons', 'Limes'], snippet: 'Fresh citrus provides vitamin C' },
