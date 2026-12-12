@@ -1,3 +1,4 @@
+import { finalResults, markDispatch } from '../../../../src/search/bing-script.js';
 import { describe, it, expect } from 'vitest';
 import { mergeResults } from '../../../../src/search/hybrid/merge.js';
 import type { SearchOutput, SearchResultItem } from '../../../../src/types.js';
@@ -22,6 +23,16 @@ function makeOutput(partial: Partial<SearchOutput>): SearchOutput {
 }
 
 describe('mergeResults', () => {
+  it('keeps a Bing fallback match because DuckDuckGo also found the guide in core', () => {
+    const guide = makeResult('3000 端口冲突的排查方法', 'https://site0.example/page');
+    const fallback = markDispatch({ ...guide, engine: 'bing', relevance_score: 1 }, true);
+    const merged = mergeResults(
+      makeOutput({ results: [guide], engines_used: ['duckduckgo'] }),
+      makeOutput({ results: [fallback], engines_used: ['bing'] }),
+    );
+    expect(finalResults('port 3000', merged.results).map(row => row.url)).toEqual([guide.url]);
+  });
+
   it('merges two non-overlapping lists ranked by RRF', () => {
     const core = makeOutput({
       results: [

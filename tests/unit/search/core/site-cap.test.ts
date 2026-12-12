@@ -19,6 +19,11 @@ const u = (url: string) => ({ url });
 const urls = (xs: { url: string }[]) => xs.map((x) => x.url);
 
 describe('capPerSite', () => {
+  it('keeps malformed URLs in place because they have no shared site', () => {
+    const input = ['bad one', 'bad two', 'bad three', 'https://valid.example/'].map(u);
+    expect(capPerSite(input, 2)).toEqual(input);
+  });
+
   it('moves a site past its cap below the other sites, keeping every result', () => {
     const input = [
       u('https://a.com/1'), u('https://a.com/2'), u('https://a.com/3'), u('https://a.com/4'),
