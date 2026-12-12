@@ -236,6 +236,12 @@ function skipReason(o: EngineOutcome): NonNullable<EngineTelemetry['reason']> {
   return o.restReason ?? 'breaker_open';
 }
 
+function isRankedOffQuery(queries: string[], results: RawSearchResult[]): boolean {
+  return isOffQuerySet(queries, results.map(page => ({
+    ...page, title: `${page.title ?? ''} ${page.snippet ?? ''}`,
+  })));
+}
+
 export class CoreSearchProvider implements SearchProvider {
   readonly name = 'core' as const;
 
@@ -697,7 +703,7 @@ export class CoreSearchProvider implements SearchProvider {
       );
       let selected = unverified ? [] : candidates.slice(0, maxResults);
       // Hybrid defers filtering until after fusion and must see the original ranked pages.
-      if (!ctx.deferResultFilter && !input.exact_match && isOffQuerySet(queries, selected) &&
+      if (!ctx.deferResultFilter && !input.exact_match && isRankedOffQuery(queries, selected) &&
           (!excludedRecent || isOffQuerySet(queries, fused))) {
         selected = [];
         poolReasons.add(OFF_QUERY_REASON);

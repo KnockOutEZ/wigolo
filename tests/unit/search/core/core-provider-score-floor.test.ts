@@ -4,6 +4,9 @@ import { guardOffQuery, isOffQuerySet } from '../../../../src/search/core/off-qu
 import ubuntuResults from '../../../fixtures/search/vue-mdn-47307384964.json';
 import type { Config } from '../../../../src/config.js';
 
+const embed = vi.fn();
+vi.mock('../../../../src/providers/embed-provider.js', () => ({ getEmbedProvider: async () => ({ embed }) }));
+
 const runV1Search = vi.fn();
 vi.mock('../../../../src/search/core/orchestrator.js', () => ({ runV1Search }));
 vi.mock('../../../../src/search/content-fetch.js', () => ({ fetchContentForResults: vi.fn(async () => {}) }));
@@ -54,41 +57,54 @@ describe('core-provider relevance-score floor (final-ordering seam)', () => {
   it.each([
     { titles: ['Croissants', 'Danish pastries', 'Puff pastry'], accepted: false },
     { titles: ['Tidal power', 'Energy generation', 'Puff pastry'], accepted: true },
-  ])('agrees with the engine guard for identical ranked pages despite a query echo ($accepted)', async ({ titles, accepted }) => {
+  ])('counts snippet echoes only after ranking because engines must pass on titles and URLs ($accepted)', async ({ titles, accepted }) => {
     const query = 'tidal energy';
     const results = titles.map((title, i) => ({
       ...res(`https://example.test/${i}`, 1 - i / 10, title), snippet: 'A guide to tidal energy',
     }));
     const [engine] = guardOffQuery(query, [{ engine: 'e1', ok: true, results, latencyMs: 1 }]);
     expect(engine.ok).toBe(accepted);
-    const refused = isOffQuerySet(query, results);
     runV1Search.mockResolvedValue(dispatchOf(results));
     const out = await new CoreSearchProvider().search(
       { query, max_results: 3, force_refresh: true }, { router: undefined } as never,
     );
     expect(out).toMatchObject({
-      ok: true, data: !refused ? { status: 'ok', results: titles.map(title => ({ title })) }
-        : { status: 'failed', reason: 'off_query', results: [] },
+      ok: true, data: { status: 'ok', results: titles.map(title => ({ title })) },
     });
   });
 
   it.each([
-    { why: 'plant cannot vouch for planet', query: 'planet', titles: ['Gardening', 'Sowing', 'Seedlings'],
+    { why: 'plant is one deletion from planet', query: 'planet', titles: ['Gardening', 'Sowing', 'Seedlings'],
       snippet: 'Plant the seeds in damp soil' },
-    { why: 'vitamin C cannot vouch for vitamin D', query: 'vitamin D', titles: ['Oranges', 'Lemons', 'Limes'],
+    { why: 'vitamin is the only judgeable term', query: 'vitamin D', titles: ['Oranges', 'Lemons', 'Limes'],
       snippet: 'Fresh citrus provides vitamin C' },
-    { why: 'crust cannot vouch for rust', query: 'rust', snippet: 'Bake until the crust is golden brown' },
-  ])('refuses pages because $why', async ({ query, snippet, titles = ['bread', 'pizza', 'bagels'] }) => {
+    { why: 'crust contains rust', query: 'rust', snippet: 'Bake until the crust is golden brown' },
+  ])('uses the same term rule on ranked snippets because $why', async ({ query, snippet, titles = ['bread', 'pizza', 'bagels'] }) => {
     const results = titles.map((title, i) => ({
       ...res(`https://example.test/${i}`, 1 - i / 10, title), snippet,
     }));
+    expect(isOffQuerySet(query, results)).toBe(true);
     runV1Search.mockResolvedValueOnce(dispatchOf(results)).mockResolvedValue(dispatchOf([]));
     const out = await new CoreSearchProvider().search(
       { query, max_results: 3, force_refresh: true }, { router: undefined } as never,
     );
     expect(out).toMatchObject({
-      ok: true, data: { status: 'failed', reason: 'off_query', results: [] },
+      ok: true, data: { status: 'ok', results: titles.map(title => ({ title })) },
     });
+  });
+
+  it.each([
+    { snippet: 'panther', status: 'failed' },
+    { snippet: 'panther habitat', status: 'ok' },
+  ])('counts each caller separately because four terms require two matches in "$snippet"', async ({ snippet, status }) => {
+    const pages = ['cougar', snippet, 'wildlife'].map((text, i) => ({
+      ...res(`https://example.test/${i}`, 1, 'Field guide'), snippet: text,
+    }));
+    runV1Search.mockResolvedValue(dispatchOf(pages));
+    const out = await new CoreSearchProvider().search({
+      query: ['cougar', 'panther habitat range diet'], max_results: 3, force_refresh: true,
+    }, { router: undefined } as never);
+    expect(out).toMatchObject({ ok: true, data: { status } });
   });
 
   it('keeps pages when a caller variant has no judgeable terms', async () => {
@@ -195,6 +211,26 @@ describe('core-provider relevance-score floor (final-ordering seam)', () => {
       { title: 'Puma range', relevance_score: 0.25 },
     ] } });
     expect(foldRerankIntoOrdering.mock.calls[0][0]).toEqual(pages.slice(1));
+  });
+
+  it('keeps context-ranked aliases because their snippets identify mountain lions', async () => {
+    const query = 'mountain lion';
+    const titles = ['Mountain lion habitat', 'Mountain lion diet', 'Cougar', 'Puma concolor', 'Florida panther'];
+    const pages = titles.map((title, i) => ({
+      ...res(`https://wildlife.example/${i}`, 0.8 - i / 100, title),
+      snippet: `${title} — a field guide to mountain lions`,
+    }));
+    expect(isOffQuerySet(query, pages)).toBe(false);
+    expect(isOffQuerySet(query, pages.slice(2))).toBe(true);
+    runV1Search.mockResolvedValue(dispatchOf(pages));
+    embed.mockResolvedValueOnce([1, -1, -1, 1, 1, 1].map(x => Float32Array.of(x)));
+    const out = await new CoreSearchProvider().search({
+      query, max_results: 3, search_depth: 'balanced', force_refresh: true,
+      agent_context: { text: 'Regional names for big cats' },
+    }, { router: undefined } as never);
+    expect(out).toMatchObject({ ok: true, data: { status: 'ok', results: pages.slice(2).map(
+      ({ title, url, snippet }) => ({ title, url, snippet }),
+    ) } });
   });
 
   it('keeps aliases because the fused titles name the mountain lion before recent URLs are removed', async () => {
