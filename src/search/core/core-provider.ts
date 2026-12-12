@@ -16,7 +16,7 @@ import type {
   StageResult,
 } from '../../types.js';
 import { normalizeQueryVariants } from '../query.js';
-import { dispatchQuery } from '../dispatch.js';
+import { dispatchQuery, mergeDispatches } from '../dispatch.js';
 import { isOffQueryAfterRanking, OFF_QUERY_REASON } from './off-query.js';
 import { runV1Search, type OrchestratorOutput } from './orchestrator.js';
 import { SEARCH_ENGINE_DEADLINE_MS, type EngineOutcome } from './engine-base.js';
@@ -151,7 +151,9 @@ function fuseRankedLists(dispatches: OrchestratorOutput[], queries: string[]): R
       const r = list[rank];
       const prev = scores.get(r.url) ?? 0;
       scores.set(r.url, prev + 1 / (RRF_K + rank + 1));
-      if (!firstSeen.has(r.url)) firstSeen.set(r.url, { ...r, [dispatchQuery]: queries[i] });
+      const existing = firstSeen.get(r.url);
+      if (existing) existing[dispatchQuery] = mergeDispatches(existing[dispatchQuery], queries[i]);
+      else firstSeen.set(r.url, { ...r, [dispatchQuery]: queries[i] });
     }
   }
   const maxScore = Math.max(0, ...scores.values());

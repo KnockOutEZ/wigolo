@@ -100,6 +100,24 @@ describe('core-provider relevance-score floor (final-ordering seam)', () => {
     expect(out).toMatchObject({ ok: true, data: { status: 'failed', reason: 'off_query', results: [] } });
   });
 
+  it.each([
+    { query: ['mountain lion', 'cougar'] },
+    { query: ['cougar', 'mountain lion'] },
+  ])('keeps shared URLs because they answer the cougar dispatch in $query', async ({ query }) => {
+    const shared = ['Cougar habitat', 'Cougar diet', 'Cougar range'].map((title, i) =>
+      res(`https://wildlife.example/${i}`, 0.9, title),
+    );
+    runV1Search.mockImplementation(async ({ query: term }) => dispatchOf([
+      res(`https://wildlife.example/guide-${query.indexOf(term)}`, 1, term), ...shared,
+    ]));
+    const out = await new CoreSearchProvider().search(
+      { query, max_results: 3, force_refresh: true }, { router: undefined } as never,
+    );
+    expect(out).toMatchObject({
+      ok: true, data: { status: 'ok', results: shared.map(({ url }) => ({ url })) },
+    });
+  });
+
   it('keeps the top three when each page answers a different caller variant', async () => {
     const query = ['cougar', 'puma', 'mountain lion'];
     runV1Search.mockImplementation(async ({ query: term }) => {

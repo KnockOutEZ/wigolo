@@ -138,7 +138,7 @@ describe('CoreSearchProvider — cache key + post-lookup re-filter (sub-ticket 2
   it('remembers the album dispatch across cache reads without exposing it in JSON', async () => {
     const query = ['The Who discography', 'The Who'];
     const pages = ['Tommy', 'Quadrophenia', "Who's Next"].map((title, i) => ({
-      ...cachedItems[i], title, [dispatchQuery]: query[1],
+      ...cachedItems[i], title, [dispatchQuery]: i === 0 ? query : query[1],
     }));
     cacheSearchResults(
       buildSearchCacheKey(query.join(' | '), { search_depth: 'ultra-fast', reranker: getConfig().reranker }),
@@ -147,6 +147,7 @@ describe('CoreSearchProvider — cache key + post-lookup re-filter (sub-ticket 2
     const result = await new CoreSearchProvider().search({ query, search_depth: 'ultra-fast' }, mockCtx());
     if (!result.ok) throw new Error(result.error_reason);
     expect(result.data.results.map(page => page.title)).toEqual(pages.map(page => page.title));
+    expect(result.data.results.map(page => page[dispatchQuery])).toEqual(pages.map(page => page[dispatchQuery]));
     expect(JSON.stringify(result.data.results)).not.toContain('The Who');
   });
 
@@ -173,6 +174,19 @@ describe('CoreSearchProvider — cache key + post-lookup re-filter (sub-ticket 2
     const sources = [query, 'tidal energy guide', 'tidal energy tutorial'];
     cacheSearchResults(
       buildSearchCacheKey(query, { search_depth: 'ultra-fast', reranker: getConfig().reranker }),
+      ['Sourdough', 'Brioche', 'Focaccia'].map((title, i) => ({
+        ...cachedItems[i], title, [dispatchQuery]: sources[i],
+      })), ['bing'],
+    );
+    expect(await new CoreSearchProvider().search({ query, search_depth: 'ultra-fast' }, mockCtx()))
+      .toMatchObject({ ok: true, data: { status: 'failed', reason: 'off_query', results: [] } });
+  });
+
+  it('refuses cached bread because spacing and case cannot split one caller group', async () => {
+    const query = ['Tidal Energy', 'Puma'];
+    const sources = ['Tidal Energy', ' tidal  energy ', 'TIDAL ENERGY'];
+    cacheSearchResults(
+      buildSearchCacheKey(query.join(' | '), { search_depth: 'ultra-fast', reranker: getConfig().reranker }),
       ['Sourdough', 'Brioche', 'Focaccia'].map((title, i) => ({
         ...cachedItems[i], title, [dispatchQuery]: sources[i],
       })), ['bing'],

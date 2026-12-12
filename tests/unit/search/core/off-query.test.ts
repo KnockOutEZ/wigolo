@@ -742,6 +742,13 @@ describe('ranked dispatches', () => {
     expect(isOffQueryAfterRanking(['rust'], pages('hook', 'Rust'))).toBe(false);
   });
 
+  it('counts a shared page once so two pages cannot trigger a refusal', () => {
+    const shared = pages('rust', 'Bread', 2).map(page => ({
+      ...page, [dispatchQuery]: ['rust', 'rust guide'],
+    }));
+    expect(isOffQueryAfterRanking(['rust'], shared)).toBe(false);
+  });
+
   it('cannot judge three pages split across caller variants', () => {
     expect(isOffQueryAfterRanking(['rust', 'puma'], [...pages('puma', 'Bread', 2), ...pages('rust', 'Bread', 1)])).toBe(false);
   });

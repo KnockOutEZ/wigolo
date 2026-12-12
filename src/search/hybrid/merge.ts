@@ -1,4 +1,5 @@
 import { normalizeUrl } from '../../cache/store.js';
+import { dispatchQuery, mergeDispatches } from '../dispatch.js';
 import { normalizeResultUrl } from '../url-unwrap.js';
 import {
   buildRankMap,
@@ -55,7 +56,10 @@ function collectKeyedResults(
     const key = canonicalKey(r.url);
     keys.push(key);
     const existing = byKey.get(key);
-    byKey.set(key, existing ? preferred(existing, r) : r);
+    byKey.set(key, existing ? {
+      ...preferred(existing, r),
+      [dispatchQuery]: mergeDispatches(existing[dispatchQuery], r[dispatchQuery]),
+    } : r);
   }
   return keys;
 }

@@ -229,7 +229,7 @@ describe('HybridSearchProvider', () => {
 
     it('keeps phrase-filtered fallback pages when only snippets contain the phrase', async () => {
       const results = ['Cougar habitat', 'Puma concolor', 'Florida panther'].map((title, i) => ({
-        ...makeResult(title, `https://example.test/${i}`), snippet: 'Mountain lion habitat',
+        ...makeResult(title, `https://example.test/${i}`), [dispatchQuery]: 'mountain lion', snippet: 'Mountain lion habitat',
       }));
       expect(await search({ query: 'mountain lion', exact_match: true }, { results })).toMatchObject({
         ok: true, data: { status: 'ok', results: results.map(({ title }) => ({ title })) },
@@ -264,6 +264,44 @@ describe('HybridSearchProvider', () => {
         },
       });
     });
+  });
+
+  it.each([
+    { query: ['mountain lion', 'cougar'] },
+    { query: ['cougar', 'mountain lion'] },
+  ])('keeps shared URLs because either provider can supply the cougar dispatch in $query', async ({ query }) => {
+    const pages = (term: string) => ['Cougar habitat', 'Cougar diet', 'Cougar range'].map((title, i) => ({
+      ...makeResult(title, `https://example.com/${i}`), [dispatchQuery]: term,
+    }));
+    const core = mockProvider('core', () => ok({
+      results: [makeResult('Wildlife guide', 'https://example.com/guide', 1), ...pages(query[0])],
+    }));
+    const fallback = mockProvider('searxng', () => ok({ results: pages(query[1]) }));
+    const out = await new HybridSearchProvider(core, fallback).search({
+      query, max_results: 3,
+    }, ctx);
+    expect(fallback.search).toHaveBeenCalled();
+    expect(out).toMatchObject({
+      ok: true, data: { status: 'ok', results: pages('cougar').map(({ url }) => ({ url })) },
+    });
+  });
+
+  it.each([
+    { query: ['Rust', 'Puma'] },
+    { query: ['Puma', 'Rust'] },
+  ])('refuses bread because the fallback completes the Rust group in $query', async ({ query }) => {
+    const core = mockProvider('core', () => ok({
+      results: ['Sourdough', 'Focaccia'].map((title, i) => ({
+        ...makeResult(title, `https://example.com/${i}`, 1), [dispatchQuery]: 'Rust',
+      })),
+    }));
+    const fallback = mockProvider('searxng', () => ok({
+      results: [{ ...makeResult('Brioche', 'https://example.com/2'), [dispatchQuery]: 'rust' }],
+    }));
+    const out = await new HybridSearchProvider(core, fallback).search({
+      query, max_results: 3,
+    }, ctx);
+    expect(out).toMatchObject({ ok: true, data: { status: 'failed', reason: 'off_query', results: [] } });
   });
 
   it('drops core evidence when fusion puts off-topic pages in the top three', async () => {

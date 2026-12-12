@@ -1,8 +1,18 @@
+import { dispatchQuery } from '../../../src/search/dispatch.js';
 import { describe, it, expect } from 'vitest';
 import { deduplicateResults } from '../../../src/search/dedup.js';
 import type { RawSearchResult } from '../../../src/types.js';
 
 describe('deduplicateResults', () => {
+  it('credits both fallback dispatches even when the second page wins on score', () => {
+    const page = { title: 'Cougar', url: 'https://example.com', snippet: '', engine: 'a' };
+    const [merged] = deduplicateResults([
+      { ...page, relevance_score: 0.5, [dispatchQuery]: 'mountain lion' },
+      { ...page, relevance_score: 1, [dispatchQuery]: 'cougar' },
+    ]);
+    expect(merged[dispatchQuery]).toEqual(['mountain lion', 'cougar']);
+  });
+
   it('merges duplicate URLs keeping highest score', () => {
     const results: RawSearchResult[] = [
       { title: 'React Docs', url: 'https://react.dev/learn', snippet: 'Learn React', relevance_score: 0.9, engine: 'searxng' },

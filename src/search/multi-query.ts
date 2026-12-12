@@ -1,3 +1,4 @@
+import { queryKey } from './query.js';
 import { dispatchQuery } from './dispatch.js';
 import type { RawSearchResult, SearchEngine, SearchEngineOptions } from '../types.js';
 import type { MergedSearchResult } from './dedup.js';
@@ -16,7 +17,7 @@ export function normalizeQueries(queries: string[]): string[] {
     const normalized: string[] = [];
 
     for (const raw of queries) {
-      const q = raw.toLowerCase().trim().replace(/\s+/g, ' ');
+      const q = queryKey(raw);
       if (q.length === 0) continue;
       if (seen.has(q)) continue;
       seen.add(q);

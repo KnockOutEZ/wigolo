@@ -12,7 +12,8 @@
 // judged and are left out.
 
 import type { EngineOutcome } from './engine-base.js';
-import { dispatchQuery, type Dispatched } from '../dispatch.js';
+import { queryKey } from '../query.js';
+import { dispatches, dispatchQuery, type Dispatched } from '../dispatch.js';
 import type { RawSearchResult } from '../../types.js';
 
 export const OFF_QUERY_REASON = 'off_query';
@@ -319,17 +320,21 @@ export function isStrictOnTopicSet(query: string, results: RawSearchResult[]): b
 export function isOffQueryAfterRanking(queries: readonly string[], results: (ResultText & Dispatched)[]): boolean {
   const groups = new Map<string, { pages: ResultText[]; queries: Set<string> }>();
   for (const page of results) {
-    const source = page[dispatchQuery];
-    if (!source) continue;
-    // Automatic rewrites only run for a single caller query.
-    const caller = queries.length === 1 ? queries[0] : source;
-    let group = groups.get(caller);
-    if (!group) {
-      group = { pages: [], queries: new Set([caller]) };
-      groups.set(caller, group);
+    const counted = new Set<string>();
+    for (const source of dispatches(page[dispatchQuery])) {
+      if (!source) continue;
+      // Automatic rewrites only run for a single caller query.
+      const caller = queries.length === 1 ? queries[0] : source;
+      const key = queryKey(caller);
+      let group = groups.get(key);
+      if (!group) {
+        group = { pages: [], queries: new Set([caller]) };
+        groups.set(key, group);
+      }
+      if (!counted.has(key)) group.pages.push(page);
+      counted.add(key);
+      group.queries.add(source);
     }
-    group.pages.push(page);
-    group.queries.add(source);
   }
 
   let refused = false;

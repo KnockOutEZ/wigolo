@@ -429,7 +429,7 @@ export function buildSearchCacheKey(
 }
 
 function readSearchResults(json: string): SearchResultItem[] {
-  const pages: (SearchResultItem & { _dispatch?: string })[] = JSON.parse(json);
+  const pages: (SearchResultItem & { _dispatch?: SearchResultItem[typeof dispatchQuery] })[] = JSON.parse(json);
   for (const page of pages) {
     if (page._dispatch) {
       page[dispatchQuery] = page._dispatch;
