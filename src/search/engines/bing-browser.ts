@@ -140,9 +140,10 @@ async function presentHeadfulName(t: CdpTransport, deadline: number): Promise<vo
   let hints: Record<string, unknown> | null = null;
   const until = Math.min(deadline, Date.now() + HINTS_WAIT_MS);
   while (!hints && Date.now() < until) {
-    const raw = await evaluate(t, HINTS_EXPRESSION, true).catch(() => '');
+    const raw = await beforeDeadline(evaluate(t, HINTS_EXPRESSION, true), until).catch(() => '');
+    throwIfShuttingDown();
     if (typeof raw === 'string' && raw) hints = JSON.parse(raw) as Record<string, unknown>;
-    else await pause(POLL_MS);
+    else await pause(Math.min(POLL_MS, Math.max(0, until - Date.now())));
   }
   if (!hints) {
     log.debug('browser lane: client hints unreadable; keeping the headless name');
@@ -176,7 +177,7 @@ async function readResultPage(t: CdpTransport, url: string, deadline: number): P
     if (typeof raw !== 'string' || !raw) continue;
     const page = JSON.parse(raw) as { host: string; ready: string; results: boolean; html: string };
     // Until the search page commits, the previous page is still in the tab.
-    if (!page.host.endsWith('bing.com')) continue;
+    if (page.host !== 'bing.com' && !page.host.endsWith('.bing.com')) continue;
     if (page.results) return page.html;
     if (page.ready !== 'complete') continue;
     loadedAt ??= Date.now();
@@ -223,7 +224,7 @@ export class BingBrowserEngine implements SearchEngine {
       // A server stop cancels the start like the deadline does.
       const scope = anySignal([AbortSignal.timeout(left), shutdownSignal()]);
       const res = await this.deps
-        .launch({ args, timeoutMs: Math.min(LAUNCH_TIMEOUT_MS, left), signal: scope.signal }, locate)
+        .launch({ args, browserName: name, timeoutMs: Math.min(LAUNCH_TIMEOUT_MS, left), signal: scope.signal }, locate)
         .finally(() => scope.cleanup());
       if (res.ok) {
         if (shutdownSignal().aborted) {
@@ -260,7 +261,8 @@ export class BingBrowserEngine implements SearchEngine {
       const timed: CdpTransport = { send: (m, p) => beforeDeadline(raw.send(m, p), deadline), close: raw.close };
       await presentHeadfulName(timed, deadline);
       const html = await readResultPage(timed, bingSearchUrl(query, options.country), deadline);
-      const results = this.parser.parseResults(html, options.maxResults ?? 10);
+      // The orchestrator checks the whole page for off-topic results before applying the caller’s limit.
+      const results = this.parser.parseResults(html);
       if (results.length === 0 && isCaptchaHtml(html)) {
         throw new EngineChallengeError('Bing showed the browser lane a challenge');
       }

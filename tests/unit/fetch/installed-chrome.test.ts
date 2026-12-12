@@ -376,6 +376,13 @@ describe('launchInstalledChrome: teardown', () => {
     expect(readdirSync(tmpRoot)).toEqual([]);
   });
 
+  // The caller needs to know which installed browser failed before fallback.
+  it('names Edge when it exits during start', async () => {
+    process.env.FAKE_CHROME_MODE = 'exit';
+    const res = await launchInstalledChrome({ browserName: 'Edge' }, deps());
+    expect(res.ok ? '' : res.detail).toContain('Edge exited during start');
+  });
+
   it('a Chrome that never opens its debugging port is killed after the timeout', async () => {
     process.env.FAKE_CHROME_MODE = 'hang';
     const t0 = Date.now();

@@ -60,6 +60,7 @@ const RESERVED_SWITCHES = new Set([
 ]);
 
 export interface LaunchOptions {
+  browserName?: 'Chrome' | 'Edge';
   /** Extra Chrome switches, each `--name` or `--name=value`. Safety switches are refused. */
   args?: string[];
   timeoutMs?: number;
@@ -369,6 +370,7 @@ function waitForDevToolsPort(
   profileDir: string,
   timeoutMs: number,
   signal: AbortSignal | undefined,
+  browserName: string,
 ): Promise<PortWait> {
   return new Promise((resolve) => {
     let done = false;
@@ -384,8 +386,8 @@ function waitForDevToolsPort(
       resolve(result);
     };
     const onExit = (code: number | null, sig: NodeJS.Signals | null) =>
-      finish({ ok: false, detail: `Chrome exited during start (code ${code}, signal ${sig})` });
-    const onError = (err: Error) => finish({ ok: false, detail: `Chrome could not be started: ${err.message}` });
+      finish({ ok: false, detail: `${browserName} exited during start (code ${code}, signal ${sig})` });
+    const onError = (err: Error) => finish({ ok: false, detail: `${browserName} could not be started: ${err.message}` });
     const onAbort = () => finish({ ok: false, detail: 'aborted during start' });
     const timer = setTimeout(
       () => finish({ ok: false, detail: `timed out after ${timeoutMs} ms waiting for the debugging port` }),
@@ -430,8 +432,9 @@ export async function launchInstalledChrome(
     ...overrides,
   };
 
+  const browserName = opts.browserName ?? 'Chrome';
   const chromePath = await deps.locate();
-  if (!chromePath) return { ok: false, reason: 'not-installed', detail: 'Google Chrome is not installed' };
+  if (!chromePath) return { ok: false, reason: 'not-installed', detail: `${browserName} is not installed` };
 
   void sweepStaleProfilesOnce(deps.tmpRoot);
   let profileDir: string;
@@ -455,11 +458,11 @@ export async function launchInstalledChrome(
     });
   } catch (err) {
     await removeProfile(profileDir);
-    return { ok: false, reason: 'launch-failed', detail: `Chrome could not be started: ${String(err)}` };
+    return { ok: false, reason: 'launch-failed', detail: `${browserName} could not be started: ${String(err)}` };
   }
   // Kept for the child's whole life: a failed kill also emits 'error', and an
   // unhandled one would crash the server.
-  child.on('error', (err) => log.debug('installed Chrome process error', { error: err.message }));
+  child.on('error', (err) => log.debug('installed browser process error', { browserName, error: err.message }));
   const release = child.pid === undefined ? () => {} : guardBrowser(child.pid, profileDir);
 
   let closing: Promise<void> | null = null;
@@ -474,10 +477,10 @@ export async function launchInstalledChrome(
     return closing;
   };
 
-  const ready = await waitForDevToolsPort(child, profileDir, opts.timeoutMs ?? DEFAULT_TIMEOUT_MS, opts.signal);
+  const ready = await waitForDevToolsPort(child, profileDir, opts.timeoutMs ?? DEFAULT_TIMEOUT_MS, opts.signal, browserName);
   if (!ready.ok || child.pid === undefined) {
     await close();
-    return { ok: false, reason: 'launch-failed', detail: ready.ok ? 'Chrome has no process id' : ready.detail };
+    return { ok: false, reason: 'launch-failed', detail: ready.ok ? `${browserName} has no process id` : ready.detail };
   }
 
   return {

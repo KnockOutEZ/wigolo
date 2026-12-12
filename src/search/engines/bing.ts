@@ -129,7 +129,7 @@ export class BingEngine implements SearchEngine {
     return results;
   }
 
-  parseResults(html: string, maxResults: number): RawSearchResult[] {
+  parseResults(html: string, maxResults = Infinity): RawSearchResult[] {
     const { document } = parseHTML(html);
     const results: RawSearchResult[] = [];
 

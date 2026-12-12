@@ -1,5 +1,8 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { BingBrowserEngine, createBrowserLane, type BrowserLaneDeps } from '../../../../src/search/engines/bing-browser.js';
+import * as general from '../../../../src/search/core/verticals/general.js';
+import { CoreSearchProvider } from '../../../../src/search/core/core-provider.js';
+import type { SearchContext } from '../../../../src/providers/search-provider.js';
 import { restRemainingMs } from '../../../../src/search/core/engine-ledger.js';
 import { getGeneralEngines, _resetGeneralEnginesForTest } from '../../../../src/search/core/verticals/general.js';
 import { EngineChallengeError } from '../../../../src/search/core/engine-base.js';
@@ -65,6 +68,8 @@ function harness(cfg: {
   /** Polls of a loaded Bing page before its results show. */
   resultsAfterPolls?: number;
   hintsReadable?: boolean;
+  hintsHang?: boolean;
+  firstResultHost?: string;
 } = {}): Harness {
   const sent: Harness['sent'] = [];
   const launched: Harness['launched'] = [];
@@ -136,12 +141,16 @@ function harness(cfg: {
                 pending = null;
               }
               if (expr.includes('getHighEntropyValues')) {
+                if (cfg.hintsHang) return new Promise(() => {});
                 const readable = cfg.hintsReadable !== false && location.startsWith('chrome://');
                 return { result: { value: readable ? JSON.stringify(HINTS) : '' } };
               }
               const onBing = location.startsWith('https://www.bing.com/');
               const early = onBing && bingPolls++ < (cfg.resultsAfterPolls ?? 0);
-              const html = onBing
+              const firstHost = onBing && bingPolls === 1 && cfg.firstResultHost;
+              const html = firstHost
+                ? bingPage([['Wrong site', 'https://wrong.example/', '']])
+                : onBing
                 ? early
                   ? '<html><body><ol id="b_results"></ol></body></html>'
                   : (cfg.page ?? RUST_PAGE)
@@ -149,7 +158,7 @@ function harness(cfg: {
               return {
                 result: {
                   value: JSON.stringify({
-                    host: new URL(location.startsWith('http') ? location : 'chrome://version').hostname,
+                    host: firstHost || new URL(location.startsWith('http') ? location : 'chrome://version').hostname,
                     ready: 'complete',
                     results: onBing && html.includes('b_algo'),
                     html,
@@ -168,6 +177,54 @@ function harness(cfg: {
 }
 
 describe('BingBrowserEngine', () => {
+  // #788 needs at least three candidates to recognize a page of generic Java links.
+  // Asking for one answer must not let the first download link escape that check.
+  it('rejects the full Java decoy page when the caller asks for one result', async () => {
+    const h = harness({ page: bingPage([
+      ['Download Java', 'https://www.java.com/en/download/', ''],
+      ['Java | Oracle', 'https://www.java.com/', ''],
+      ['Java Documentation - Get Started - Oracle Help Center', 'https://docs.oracle.com/en/java/', ''],
+    ]) });
+    const browser = new BingBrowserEngine(h.deps);
+    const roster = vi.spyOn(general, 'getGeneralEngines').mockReturnValue([
+      { engine: { name: 'bing', search: async () => { throw new Error('403'); } }, quality: 'medium' },
+      { engine: browser, lastResort: true, quality: 'medium' },
+    ]);
+    try {
+      const out = await new CoreSearchProvider().search({
+        query: 'java CompletableFuture thenCompose vs thenApply', category: 'general',
+        max_results: 1, force_refresh: true, include_content: false,
+      }, {} as SearchContext);
+      expect(h.launched.length).toBeGreaterThan(0);
+      expect(out.ok && out.data.results).toEqual([]);
+      expect(out.ok && out.data.engine_pool?.reasons).toContain('off_query');
+    } finally {
+      roster.mockRestore();
+    }
+  });
+
+  // A pending optional read must leave enough of the lane budget to get the page.
+  it('returns usable results when one client-hints read stalls', async () => {
+    vi.useFakeTimers();
+    try {
+      const h = harness({ hintsHang: true });
+      const started = Date.now();
+      const result = new BingBrowserEngine(h.deps).search('rust ownership').then(rows => {
+        expect(rows.map(r => r.url)).toContain('https://doc.rust-lang.org/book/');
+        expect(Date.now() - started).toBeLessThan(3_000);
+      });
+      await Promise.all([expect(result).resolves.toBeUndefined(), vi.advanceTimersByTimeAsync(16_000)]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  // A redirect to a lookalike must not supply the result page.
+  it('waits past a result page on a lookalike host', async () => {
+    const h = harness({ firstResultHost: 'notbing.com' });
+    await expect(new BingBrowserEngine(h.deps).search('rust ownership')).resolves.toHaveLength(2);
+  });
+
   // From datacenter addresses Bing answers Edge and refuses Chrome, so Edge
   // goes first wherever it is installed.
   it('searches Bing through the installed Edge when there is one', async () => {
