@@ -6,6 +6,7 @@ import {
   _resetSearchProviderForTest,
   type SearchContext,
 } from '../../src/providers/search-provider.js';
+import { HybridSearchProvider } from '../../src/search/hybrid/router.js';
 import { CoreSearchProvider } from '../../src/search/core/core-provider.js';
 import { _resetBreakersForTest } from '../../src/search/core/engine-base.js';
 import { _resetOrchestratorVerticalsForTest } from '../../src/search/core/orchestrator.js';
@@ -59,6 +60,14 @@ const BING_HTML = `<html><body>
     <div class="b_caption"><p>snippet B</p></div>
   </li>
 </body></html>`;
+
+function installBingRows(rows: { title: string; snippet: string }[]): void {
+  const html = rows.map(({ title, snippet }, i) =>
+    `<li class="b_algo"><h2><a href="https://wildlife.example/${i}">${title}</a></h2>
+     <div class="b_caption"><p>${snippet}</p></div></li>`,
+  );
+  installFetchRoutes([{ match: (url) => url.includes('bing.com/search'), text: `<html><body>${html.join('')}</body></html>` }]);
+}
 
 const DDG_HTML = `<html><body>
   <a class="result-link" href="https://ddg.example.test/a">Photos of cats</a>
@@ -146,6 +155,36 @@ describe('search v1 pipeline — factory + provider integration', () => {
     const provider = await getSearchProvider();
     expect(provider).toBeInstanceOf(CoreSearchProvider);
     expect(provider.name).toBe('core');
+  });
+
+  it.each(['core', 'hybrid'])('%s keeps exact matches when only the snippets name the species', async (mode) => {
+    const titles = ['Cougar habitat', 'Puma concolor', 'Florida panther'];
+    installBingRows([
+      { title: 'Mountain wildlife', snippet: 'Wildlife guide' },
+      { title: 'Lion conservation', snippet: 'Wildlife guide' },
+      ...titles.map(title => ({ title, snippet: 'Learn about the mountain lion.' })),
+    ]);
+    const core = new CoreSearchProvider();
+    const provider = mode === 'core' ? core : new HybridSearchProvider(core, {
+      name: 'searxng',
+      search: async () => ({
+        ok: true, data: { query: 'mountain lion', results: [], engines_used: [], total_time_ms: 1 },
+      }),
+    });
+    const result = await provider.search({
+      query: 'mountain lion', exact_match: true, max_results: 3, search_engines: ['bing'], force_refresh: true,
+    }, mockCtx());
+    expect(result).toMatchObject({ ok: true, data: { status: 'ok', results: titles.map(title => ({ title })) } });
+  });
+
+  it('keeps an engine set when different pages answer different caller variants', async () => {
+    const query = ['cougar', 'puma', 'mountain lion'];
+    const titles = query.map(term => `${term} habitat`);
+    installBingRows(titles.map(title => ({ title, snippet: 'Wildlife guide' })));
+    const result = await new CoreSearchProvider().search({
+      query, max_results: 3, search_engines: ['bing'], force_refresh: true,
+    }, mockCtx());
+    expect(result).toMatchObject({ ok: true, data: { status: 'ok', results: titles.map(title => ({ title })) } });
   });
 
   it('runs a general-vertical query and returns populated results via factory', async () => {

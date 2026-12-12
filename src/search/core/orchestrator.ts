@@ -195,6 +195,8 @@ function applyFreshnessWindow(
 
 export interface OrchestratorInput {
   query: string;
+  /** All caller queries and rewrites shared by the engine and returned-set guards. */
+  queryVariants?: string[];
   category?: Vertical;
   fromDate?: string;
   toDate?: string;
@@ -381,6 +383,7 @@ export async function runV1Search(
   const query = typeof input.query === 'string' ? input.query.trim() : '';
   const deadlineAt = input.deadlineAt ?? Date.now() + SEARCH_ENGINE_DEADLINE_MS;
   const timeLeft = () => deadlineAt - Date.now();
+  const variants = input.queryVariants ?? query;
   const offQueryRenewed = input.offQueryRenewed ?? new Set<string>();
   if (query.length === 0 || timeLeft() < MIN_WAVE_MS) {
     if (query.length === 0) log.warn('orchestrator received empty query');
@@ -499,7 +502,7 @@ export async function runV1Search(
   // through below. Agreement reads sets this way, so it never rests on results
   // the search throws away.
   const keptForAgreement = (settled: readonly EngineOutcome[], dated = true): EngineOutcome[] =>
-    guardOffQuery(query, [...settled]).map((o) => ({
+    guardOffQuery(variants, [...settled]).map((o) => ({
       ...o,
       results: applyDomainFilters(o.results, input.includeDomains, input.excludeDomains).filter(
         (r) =>
@@ -587,7 +590,7 @@ export async function runV1Search(
     fill,
     onStart: (e) => dispatchedEntries.push(e),
   });
-  const outcomes = guardOffQuery(query, answered);
+  const outcomes = guardOffQuery(variants, answered);
   // An engine whose set was dropped resets through its hook, once per search;
   // the query is not retried here. A plain-request answer had no session.
   outcomes.forEach((o, i) => {

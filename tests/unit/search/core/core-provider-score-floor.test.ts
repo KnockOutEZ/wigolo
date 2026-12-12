@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import type { RawSearchResult } from '../../../../src/types.js';
-import { isOffQuerySet } from '../../../../src/search/core/off-query.js';
+import { guardOffQuery, isOffQuerySet } from '../../../../src/search/core/off-query.js';
 import ubuntuResults from '../../../fixtures/search/vue-mdn-47307384964.json';
 import type { Config } from '../../../../src/config.js';
 
@@ -48,6 +48,26 @@ describe('core-provider relevance-score floor (final-ordering seam)', () => {
     foldRerankIntoOrdering.mockImplementation(async (results: RawSearchResult[]) => results);
     getConfig.mockReset();
     getConfig.mockReturnValue(cfg());
+  });
+
+  it('agrees with the engine guard when ranking leaves the same three pages', async () => {
+    const pages = ['Croissants', 'Danish pastries', 'Puff pastry'].map((title, i) =>
+      res(`https://bakery.example/${i}`, 1 - i / 10, title),
+    );
+    for (const snippet of ['A guide to tidal energy', 'A guide to baking']) {
+      const results = pages.map(page => ({ ...page, snippet }));
+      const query = 'tidal energy';
+      const [engine] = guardOffQuery(query, [{ engine: 'e1', ok: true, results, latencyMs: 1 }]);
+      runV1Search.mockResolvedValue(dispatchOf(results));
+      const out = await new CoreSearchProvider().search(
+        { query, max_results: 3, force_refresh: true }, { router: undefined } as never,
+      );
+      expect(engine.ok).toBe(snippet.includes(query));
+      expect(out).toMatchObject({
+        ok: true, data: engine.ok ? { status: 'ok', results: pages.map(({ title }) => ({ title })) }
+          : { status: 'failed', reason: 'off_query', results: [] },
+      });
+    }
   });
 
   it('keeps the top three when each page answers a different caller variant', async () => {

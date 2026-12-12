@@ -382,6 +382,7 @@ export class CoreSearchProvider implements SearchProvider {
         dispatchQueries.map((q) =>
           runV1Search({
             query: q,
+            queryVariants: dispatchQueries,
             category,
             fromDate: input.from_date,
             toDate: input.to_date,

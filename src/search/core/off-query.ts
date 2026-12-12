@@ -4,7 +4,8 @@
 //
 // A set is on-topic when at least two of its top three results carry, in their
 // title or URL, half of the query's terms (rounded down, at least one, at most
-// two), or the whole name the question is about when the query has no number.
+// two), or the whole subject when the query has no number. A snippet that
+// contains the full query also counts.
 // A set matched on a single word of a query with four or more terms, such as
 // dictionary pages for "error" against a Postgres error message, is off-topic.
 // Matching allows for typos, numeronyms, spelling variants and word forms
@@ -291,7 +292,10 @@ function pageMatcher(query: string, readable: (token: string) => boolean): (page
   // Java but not Java 17 or 21.
   const subjectWords = /\p{N}/u.test(query) ? new Set<string>() : subjectTokens(query);
   const subject = terms.filter((g) => g.some((t) => subjectWords.has(t)));
+  const phrase = normalise(query.trim().replace(/^"|"$/g, ''));
   return (r) => {
+    // Partial query echoes in snippets are common even on unrelated pages.
+    if (normalise(r.snippet ?? '').includes(phrase)) return true;
     // Hyphenated compounds in titles also match their joined form; URLs are
     // left alone (en-US is not a word).
     const title = normalise(r.title ?? '');
@@ -322,7 +326,7 @@ export function isStrictOnTopicSet(query: string, results: RawSearchResult[]): b
   return results.slice(0, 3).filter(carries).length >= 2;
 }
 
-export function guardOffQuery(query: string, outcomes: EngineOutcome[]): EngineOutcome[] {
+export function guardOffQuery(query: string | string[], outcomes: EngineOutcome[]): EngineOutcome[] {
   return outcomes.map((o) =>
     o.ok && isOffQuerySet(query, o.results)
       ? {
