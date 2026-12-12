@@ -1,4 +1,5 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { initDatabase, closeDatabase } from '../../../../src/cache/db.js';
 import type { RawSearchResult, SearchEngine, SearchOutput, StageResult } from '../../../../src/types.js';
 import type { SearchContext } from '../../../../src/providers/search-provider.js';
 import {
@@ -196,6 +197,78 @@ describe('last-resort lane', () => {
   // A refusal for one variant must not make the caller wait for a browser
   // while the original query is still getting relevant direct answers.
   const rustError = 'rust error[E0502] cannot borrow';
+  describe('search cache', () => {
+    beforeEach(() => { initDatabase(':memory:'); });
+    afterEach(() => { closeDatabase(); });
+
+    async function search(query: string | string[], force_refresh = false) {
+      const out = await new CoreSearchProvider().search({
+        query, category: 'general', include_content: false, force_refresh,
+      }, {} as SearchContext);
+      if (!out.ok) throw new Error(out.error);
+      return out.data.results;
+    }
+
+    const java = 'how does Java handle asynchronous exceptions';
+    it.each([
+      {
+        collision: 'case folding',
+        first: [java, java + ' in threads'],
+        second: [java.toLowerCase(), java.toLowerCase() + ' in threads'],
+        results: [
+          ['Download Java', 'https://www.java.com/en/download/'],
+          ['Java | Oracle', 'https://www.java.com/'],
+          ['Java Documentation', 'https://docs.oracle.com/en/java/'],
+        ].map(([title, url]) => ({ title, url, snippet: '', engine: 'bing_browser', relevance_score: 1 })),
+      },
+      {
+        collision: 'joining caller phrasings',
+        first: [rustError, 'E0502'],
+        second: rustError + ' | E0502',
+        results: [1, 2, 3].map(i => ({
+          title: `E0502 lighting catalog ${i}`, snippet: 'Lighting fixtures',
+          url: `https://lights.example/E0502/${i}`, engine: 'bing_browser', relevance_score: 1,
+        })),
+      },
+    ])('rechecks browser answers when $collision hides a change in intent', async ({ first, second, results }) => {
+      const browser = lane();
+      browser.spy.mockResolvedValue(results);
+      roster.general = [engine('bing', 'fail').entry, browser.entry];
+      expect(await search(first, true)).toHaveLength(3);
+      browser.spy.mockClear();
+      expect(await search(second)).toEqual([]);
+      expect(browser.spy).toHaveBeenCalled();
+    });
+
+    it('retries direct engines even when the same query got verified browser answers', async () => {
+      const direct = engine('bing', 'fail');
+      const browser = lane();
+      const query = ['rust ownership', 'rust ownership guide'];
+      browser.spy.mockResolvedValue([1, 2, 3].map(i => ({
+        title: `Rust ownership guide ${i}`, url: `https://guide${i}.example/rust-ownership`,
+        snippet: 'Rust ownership', engine: 'bing_browser', relevance_score: 1,
+      })));
+      roster.general = [direct.entry, browser.entry];
+      const first = await search(query, true);
+      expect(first.length).toBeGreaterThanOrEqual(3);
+      direct.spy.mockClear();
+      expect((await search(query)).map(r => r.url)).toEqual(first.map(r => r.url));
+      expect(direct.spy).toHaveBeenCalled();
+    });
+
+    it('reuses mixed answers so a direct contribution still benefits from caching', async () => {
+      const direct = engine('bing', 'ok');
+      roster.general = [direct.entry, engine('bing_browser', 'ok').entry];
+      const first = await search(QUERY, true);
+      expect(new Set(first.map(r => new URL(r.url).hostname))).toEqual(new Set(['bing.example', 'bing_browser.example']));
+      direct.spy.mockClear();
+      const second = await search(QUERY);
+      expect(second.map(r => r.url)).toEqual(first.map(r => r.url));
+      expect(second.every(r => r.cached)).toBe(true);
+      expect(direct.spy).not.toHaveBeenCalled();
+    });
+  });
+
   it.each([
     ['automatic rewrite', rustError],
     ['query array', ['E0502', rustError]],
