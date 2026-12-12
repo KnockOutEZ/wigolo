@@ -714,7 +714,7 @@ export class CoreSearchProvider implements SearchProvider {
             r.evidence_score?.components.cross_encoder === undefined)) {
         const carriesQuery = recoveryMatcher(displayQuery);
         const matches = processed.filter(r =>
-          r.relevance_score >= configuredThreshold && carriesQuery(r.title, r.snippet),
+          r.relevance_score >= configuredThreshold && carriesQuery(r.title, r.snippet, r.url),
         );
         if (matches.length >= MIN_SET_SIZE && !isOffQuerySet(displayQuery, matches)) floored.kept = matches;
       }

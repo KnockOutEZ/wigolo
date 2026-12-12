@@ -73,17 +73,30 @@ describe('recoveryMatcher', () => {
     expect(matches('Use', term + '0')).toBe(false);
   });
 
-  it('requires each identifier even when ordinary terms already meet the coverage threshold', () => {
+  it('requires each identifier even when all ordinary terms match', () => {
     const matches = recoveryMatcher('python 3.12 foo_bar release date');
     expect(matches('Python 3.12 release date', 'foo_baz')).toBe(false);
     expect(matches('Python 3.120 release date', 'foo_bar')).toBe(false);
-    expect(matches('Python 3.12 release', 'foo_bar')).toBe(true);
+    expect(matches('Python 3.12 release date', 'foo_bar')).toBe(true);
   });
 
-  it('rounds up so three matches cannot rescue a five-term query', () => {
+  it('rejects a missing qualifier even when four of five terms match', () => {
     const matches = recoveryMatcher('rust borrow checker lifetime rules');
     expect(matches('Rust borrow checker', '')).toBe(false);
-    expect(matches('Rust borrow checker', 'lifetime')).toBe(true);
+    expect(matches('Rust borrow checker', 'lifetime')).toBe(false);
+  });
+
+  it('keeps dotted versions intact so separate numbers cannot stand in for a release', () => {
+    const matches = recoveryMatcher('python 3.12');
+    expect(matches('Python 3', '12 examples')).toBe(false);
+    expect(matches('Python 3.12', 'examples')).toBe(true);
+  });
+
+  it('uses whole URL words for missing context without splitting identifiers', () => {
+    const matches = recoveryMatcher('rust ownership transfer rules');
+    expect(matches('Rust ownership', 'rules', 'https://docs.example/transfer-guide')).toBe(true);
+    expect(matches('Rust ownership', 'rules', 'https://docs.example/transfers')).toBe(false);
+    expect(recoveryMatcher('python 3.12')('Python', '', 'https://docs.example/3/12')).toBe(false);
   });
 });
 

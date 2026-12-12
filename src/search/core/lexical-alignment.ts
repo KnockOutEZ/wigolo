@@ -6,6 +6,7 @@
 // (typical brand-collision pattern: query about a technology, result is
 // a retail homepage with no technical tokens).
 
+import { urlText } from './off-query.js';
 import { CJK_RUN, tokenizeRankingText } from './text-tokenizer.js';
 
 const STOPWORDS: ReadonlySet<string> = new Set([
@@ -60,11 +61,12 @@ function recoveryTerms(text: string): Set<string> {
 
 export function recoveryMatcher(query: string) {
   const terms = [...recoveryTerms(query)];
-  const identifiers = terms.filter(term => /[\p{Nd}_]/u.test(term));
-  const required = terms.length <= 3 ? terms.length : Math.ceil(terms.length * 2 / 3);
-  return (title: string, snippet: string): boolean => {
+  return (title: string, snippet: string, url = ''): boolean => {
     const visible = recoveryTerms(`${title} ${snippet}`);
-    if (!identifiers.every(term => visible.has(term))) return false;
-    return required > 0 && terms.filter(t => visible.has(t)).length >= required;
+    const missing = terms.filter(term => !visible.has(term));
+    if (missing.length === terms.length) return false;
+    if (!missing.length) return true;
+    const words = recoveryTerms(urlText({ url }).replace(/[._-]/g, ' '));
+    return missing.every(term => /^\p{L}+$/u.test(term) && words.has(term));
   };
 }

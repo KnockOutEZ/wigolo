@@ -170,7 +170,7 @@ function visibleText(r: RawSearchResult): string {
   return normalise(`${r.title ?? ''} ${r.snippet ?? ''}`);
 }
 
-function urlText(r: RawSearchResult): string {
+export function urlText(r: Pick<RawSearchResult, 'url'>): string {
   let url = r.url ?? '';
   try {
     url = decodeURIComponent(url);
