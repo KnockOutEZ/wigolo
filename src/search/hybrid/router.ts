@@ -48,8 +48,18 @@ export class HybridSearchProvider implements SearchProvider {
     ctx: SearchContext,
   ): Promise<StageResult<SearchOutput>> {
     const scriptFilterStats = { dropped: 0 };
-    const result = await this.searchBatch(input, this.searxngAvailable ? ctx : { ...ctx, scriptFilterStats });
-    return finishSearch(input.query, result, scriptFilterStats.dropped, url => canonicalResultUrl(url).key);
+    const deferredAnswer: NonNullable<SearchContext['deferredAnswer']> = {};
+    const result = await this.searchBatch(input, {
+      ...ctx,
+      ...((input.format === 'answer' || input.format === 'stream_answer') && { deferredAnswer }),
+      ...(!this.searxngAvailable && { scriptFilterStats }),
+    });
+    const finished = finishSearch(input.query, result, scriptFilterStats.dropped, url => canonicalResultUrl(url).key);
+    if (result.ok && finished.ok && deferredAnswer.apply) {
+      const filtered = finished.data.results.length < result.data.results.length;
+      await deferredAnswer.apply(finished.data, filtered);
+    }
+    return finished;
   }
 
   private async searchBatch(input: SearchInput, ctx: SearchContext): Promise<StageResult<SearchOutput>> {

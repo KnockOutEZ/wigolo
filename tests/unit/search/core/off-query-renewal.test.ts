@@ -239,10 +239,20 @@ describe('a Bing session that served an off-topic set is renewed', () => {
     });
   }
 
-  async function readGuides(rows: string[], mode?: 'core' | 'hybrid' | 'legacy') {
+  async function readGuides(rows: string[], mode?: 'core' | 'hybrid' | 'legacy', fallback?: 'same' | 'different') {
     const core = new CoreSearchProvider();
     const legacy = new LegacySearxngProvider();
     const provider = mode === 'hybrid' ? new HybridSearchProvider(core, legacy) : mode === 'legacy' ? legacy : core;
+    if (fallback) {
+      vi.spyOn(legacy, 'search').mockResolvedValue({
+        ok: true,
+        data: {
+          query: 'sqlalchemy session', engines_used: ['duckduckgo'], total_time_ms: 1,
+          results: [{ url: fallback === 'same' ? page : page + '/different', title: guides[0],
+            snippet: guides[0], engine: 'duckduckgo', relevance_score: 0.5 }],
+        },
+      });
+    }
     datedBing(rows);
     const { fetchContentForResults } = await import('../../../../src/search/content-fetch.js');
     vi.mocked(fetchContentForResults).mockImplementationOnce(async items => {
@@ -252,6 +262,7 @@ describe('a Bing session that served an off-topic set is renewed', () => {
     });
     const out = await provider.search(
       { query: 'sqlalchemy session', from_date: '2026-11-12', search_engines: ['bing'],
+        ...(fallback && { include_domains: ['site0.example'], max_results: 1 }),
         search_depth: 'balanced', read: 2, format: mode ? 'answer' : undefined, citation_format: 'anthropic_tags', force_refresh: true },
       { engines: [new BingEngine()], router: {} as never },
     );
@@ -286,6 +297,24 @@ describe('a Bing session that served an off-topic set is renewed', () => {
     expect(data.citations?.map(c => c.url)).toEqual([url]);
     expect(data.citations_xml).toContain(url);
     expect(data.citations_xml).not.toContain('site0.example');
+  });
+
+  it('keeps the dated guide in the answer because fallback independently found the same page', async () => {
+    const data = await readGuides(guides, 'hybrid', 'same');
+    expect(data.engines_used).toContain('duckduckgo');
+    expect(data.results.map(r => r.url)).toEqual([page]);
+    expect(data.answer).toContain('[1] ' + guides[0] + ' — ' + page);
+    expect(data.citations).toMatchObject([{ index: 1, url: page }]);
+    expect(data.citations_xml).toContain(page);
+  });
+
+  it('omits the dated guide from the answer because fallback found a different page', async () => {
+    const data = await readGuides(guides, 'hybrid', 'different');
+    expect(data.engines_used).toContain('duckduckgo');
+    expect(data.results.map(r => r.url)).not.toContain(page);
+    expect(data.answer).toBeUndefined();
+    expect(data.citations).toBeUndefined();
+    expect(data.citations_xml).toBeUndefined();
   });
 
   describe.each(['core', 'hybrid', 'legacy'] as const)('%s answer sources', mode => {

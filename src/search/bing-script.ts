@@ -75,6 +75,15 @@ export function finalResults<T extends SearchResultItem>(query: string | string[
   return results.filter(row => !bingOnly.has(row) || !(latin ?? bingOnly.get(row)) || !otherScript(row));
 }
 
+export function retainVisibleSources(results: SearchResultItem[], resultKey: (url: string) => string) {
+  const visible = new Map(results.map(r => [resultKey(r.url), r.url]));
+  return function retained<T extends { url: string }>(item: T): T[] {
+    const url = visible.get(resultKey(item.url));
+    if (url === undefined) return [];
+    return [url === item.url ? item : { ...item, url }];
+  };
+}
+
 export function finishSearch(
   query: string | string[],
   result: StageResult<SearchOutput>,
@@ -88,12 +97,7 @@ export function finishSearch(
   if (!dropped) return result;
 
   const data = { ...result.data, results };
-  const visible = new Map(results.map(r => [resultKey(r.url), r.url]));
-  function retained<T extends { url: string }>(item: T): T[] {
-    const url = visible.get(resultKey(item.url));
-    if (url === undefined) return [];
-    return [url === item.url ? item : { ...item, url }];
-  }
+  const retained = retainVisibleSources(results, resultKey);
 
   if (data.evidence) {
     data.evidence = data.evidence.flatMap(retained);
