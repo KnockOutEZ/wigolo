@@ -249,6 +249,21 @@ describe('HybridSearchProvider', () => {
       });
     });
 
+    const motavita = 'In which year was the municipality of Motavita, Boyacá, Colombia, founded?';
+    it.each([
+      { query: [motavita, 'Puma'] },
+      { query: ['Puma', motavita] },
+    ])('keeps Motavita pages because the caller names the subject even when fallback lowercases $query', async ({ query }) => {
+      const results = [
+        makeResult('Motavita - Wikipedia', 'https://en.wikipedia.org/wiki/Motavita', 0.91),
+        makeResult('Motavita - Wikidata', 'https://www.wikidata.org/wiki/Q1577790', 0.82),
+        makeResult('Motavita - Reference.org', 'https://reference.org/facts/Motavita/AAk3ge9b', 0.73),
+      ].map(page => ({ ...page, [dispatchQuery]: motavita.toLowerCase() }));
+      expect(await search({ query }, { results })).toMatchObject({
+        ok: true, data: { status: 'ok', results: results.map(({ url }) => ({ url })) },
+      });
+    });
+
     it('keeps the merged order when fallback pages answer a caller query variant', async () => {
       const guides = [
         makeResult('Composition API FAQ', 'https://vuejs.org/faq', 0.91),

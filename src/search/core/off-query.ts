@@ -318,11 +318,13 @@ export function isStrictOnTopicSet(query: string, results: RawSearchResult[]): b
 }
 
 export function isOffQueryAfterRanking(queries: readonly string[], results: (ResultText & Dispatched)[]): boolean {
+  const originals = new Map(queries.map(query => [queryKey(query), query]));
   const groups = new Map<string, { pages: ResultText[]; queries: Set<string> }>();
   for (const page of results) {
     const counted = new Set<string>();
-    for (const source of dispatches(page[dispatchQuery])) {
-      if (!source) continue;
+    for (const label of dispatches(page[dispatchQuery])) {
+      if (!label) continue;
+      const source = originals.get(queryKey(label)) ?? label;
       // Automatic rewrites only run for a single caller query.
       const caller = queries.length === 1 ? queries[0] : source;
       const key = queryKey(caller);
