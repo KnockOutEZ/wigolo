@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { initDatabase, closeDatabase } from '../../../../src/cache/db.js';
-import type { RawSearchResult, SearchEngine, SearchOutput, StageResult } from '../../../../src/types.js';
+import type { RawSearchResult, SearchEngine, SearchInput, SearchOutput, StageResult } from '../../../../src/types.js';
 import type { SearchContext } from '../../../../src/providers/search-provider.js';
 import {
   BreakerOpenError,
@@ -307,6 +307,98 @@ describe('last-resort lane', () => {
     expect(l.spy).not.toHaveBeenCalled();
   });
 
+  async function browserSearch(browser: ReturnType<typeof lane>, options: Partial<SearchInput> = {}) {
+    roster.general = [engine('bing', 'fail').entry, browser.entry];
+    const result = await new CoreSearchProvider().search({
+      query: QUERY, category: 'general', include_content: false, force_refresh: true, ...options,
+    }, {} as SearchContext);
+    if (!result.ok) throw new Error(result.error);
+    return result.data;
+  }
+
+  it.each([
+    ['rust ownership', 3], ['rust ownership', 10], ['java CompletableFuture thenCompose vs thenApply', 10],
+  ] as const)('keeps enough matching answers to verify one %s search with %i links', async (query, count) => {
+    const browser = lane();
+    const rows = Array.from({ length: count }, (_, i) => ({
+      title: `${query} guide ${i}`, snippet: query, engine: 'bing_browser',
+      url: `https://guide${i}.example/article`, relevance_score: 1,
+    }));
+    browser.spy.mockResolvedValue(rows);
+    const data = await browserSearch(browser, { query });
+    expect(browser.spy).toHaveBeenCalledTimes(1);
+    expect(data.results.length).toBeGreaterThanOrEqual(3);
+    expect(data.results.map(r => r.url)).toEqual(rows.slice(0, data.results.length).map(r => r.url));
+  });
+
+  it('does not rescue a weak fourth link alongside three strong matches', async () => {
+    const browser = lane();
+    const answers = onTopic('bing_browser').slice(0, 3);
+    browser.spy.mockResolvedValue([...answers, { ...offTopic('bing_browser')[0], title: 'Rust paint' }]);
+    const data = await browserSearch(browser);
+    expect(data.results.map(r => r.url)).toEqual(answers.map(r => r.url));
+  });
+
+  it.each([true, false])('keeps a successful browser summary despite a rejected rewrite (original succeeds=%s)', async first => {
+    const browser = lane();
+    const good = onTopic('bing_browser').map(r => ({ ...r, title: rustError }));
+    browser.spy.mockImplementation(async (q: string) => q.includes('cannot borrow') === first ? good : offTopic('bing_browser'));
+    const data = await browserSearch(browser, { query: rustError });
+    const summary = data.engine_telemetry?.find(t => t.name === 'bing_browser');
+    const success = { outcome: 'ok', result_count: 4 };
+    const failure = { outcome: 'error', result_count: 0, error: expect.stringContaining('off_query') };
+    expect(summary).toMatchObject({ outcome: 'ok', variants: [
+      { query: rustError, ...(first ? success : failure) },
+      { query: 'E0502', ...(first ? failure : success) },
+    ] });
+    expect(summary?.error).toBeUndefined();
+    expect(data.engine_warnings?.some(w => w.engine === 'bing_browser')).toBe(false);
+  });
+
+  it('explains when domain exclusions remove every browser answer', async () => {
+    const data = await browserSearch(lane(), { exclude_domains: ['bing_browser.example'] });
+    expect(data.results).toEqual([]);
+    expect(data.warning).toMatch(/browser.*domain/i);
+  });
+
+  it('explains why URL matches alone cannot establish lexical relevance', async () => {
+    const browser = lane();
+    browser.spy.mockResolvedValue(offTopic('bing_browser').map((r, i) => ({
+      ...r, url: `https://guide.example/rust-borrow-checker-lifetimes/${i}`,
+    })));
+    const data = await browserSearch(browser);
+    expect(data.results).toEqual([]);
+    expect(data.engine_pool?.reasons).toContain('no_lexical_match');
+    expect(data.warning).toMatch(/browser.*titles.*snippets.*query/i);
+  });
+
+  it('names both failed attempts so callers know both selected engines ran', async () => {
+    const browser = lane();
+    browser.spy.mockRejectedValue(new Error('browser lane: could not connect to the browser'));
+    const data = await browserSearch(browser, { search_engines: ['bing', 'bing_browser'] });
+    expect(data.warning).toBe('Bing refused the direct search. Browser search could not connect to the browser.');
+  });
+
+  it('verifies the full browser page before a one-answer limit can hide its supporting links', async () => {
+    const data = await browserSearch(lane(), { max_results: 1 });
+    expect(data.results.map(r => r.url)).toEqual([onTopic('bing_browser')[0].url]);
+  });
+
+  it('requires three distinct answers even when two strong matches survive fusion', async () => {
+    const browser = lane();
+    browser.spy.mockResolvedValue(onTopic('bing_browser').slice(0, 2));
+    const data = await browserSearch(browser, { query: [QUERY, 'rust borrow checker'] });
+    expect(data.engine_telemetry?.find(t => t.name === 'bing_browser')?.result_count).toBe(4);
+    expect(data.results).toEqual([]);
+    expect(data.reason).toBe('off_query');
+  });
+
+  it('checks the dispatched phrase even when the original would accept the page', async () => {
+    roster.general = [engine('bing', 'fail').entry, lane().entry];
+    const data = await runV1Search({ query: 'solar eclipse prediction', originalQuery: QUERY, category: 'general' });
+    expect(data.outcomes.find(o => o.engine === 'bing_browser')).toMatchObject({ offQuery: true, results: [] });
+  });
+
   it('prevents the automatic E0502 rewrite from restoring lighting catalogs rejected for Rust', async () => {
     const search = vi.fn(async () => [1, 2, 3].map(i => ({
       title: `E0502 lighting catalog ${i}`, snippet: 'Lighting fixtures',
@@ -318,6 +410,7 @@ describe('last-resort lane', () => {
       query: rustError, category: 'general', include_content: false, force_refresh: true,
     }, {} as SearchContext);
     expect(search).toHaveBeenCalledTimes(2);
+    expect(out.ok && out.data.engine_telemetry?.find(t => t.name === 'bing_browser')?.result_count).toBe(0);
     expect(out.ok && out.data.results).toEqual([]);
     expect(out.ok && out.data.engine_pool?.reasons).toContain('off_query');
   });
@@ -350,8 +443,7 @@ describe('last-resort lane', () => {
     }, {} as SearchContext);
     const urls = control.ok && control.data.results.map(r => r.url);
     expect(urls).toEqual([results[0].url]);
-    expect(out.ok && out.data.results).toEqual([]);
-    expect(out.ok && out.data.reason).toBe('off_query');
+    expect(out.ok && out.data.results.map(r => r.url)).toEqual(results.map(r => r.url));
   });
 
   it('requires a direct refusal even when the caller selects only the browser', async () => {

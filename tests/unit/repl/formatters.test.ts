@@ -90,6 +90,15 @@ describe('formatSearchResults', () => {
     expect(stripAnsi(formatted)).toContain('no installed Edge or Chrome');
   });
 
+  it('prints the browser failure once when both attempts are explained together', () => {
+    const message = 'Browser search timed out waiting for results.';
+    const text = stripAnsi(formatSearchResults({
+      ...searchOutput, results: [], warning: `Bing refused the direct search. ${message}`,
+      engine_warnings: [{ engine: 'bing_browser', code: 'error', message }],
+    }));
+    expect(text.split(message)).toHaveLength(2);
+  });
+
   it('handles results with warning', () => {
     const withWarning: SearchOutput = {
       ...searchOutput,

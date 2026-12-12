@@ -493,7 +493,8 @@ export class CoreSearchProvider implements SearchProvider {
       // dispatches (multi-query): sum latency, result_count, dedup_kept.
       const telemetryByEngine = new Map<string, EngineTelemetry>();
       const fusedUrlSet = new Set(fused.map((r) => r.url));
-      for (const d of dispatches) {
+      const browserVariants: NonNullable<EngineTelemetry['variants']> = [];
+      for (const [i, d] of dispatches.entries()) {
         for (const o of d.outcomes ?? []) {
           const existing = telemetryByEngine.get(o.engine);
           const skipped = o.skipped || o.notAwaited;
@@ -502,6 +503,12 @@ export class CoreSearchProvider implements SearchProvider {
             : o.ok
               ? 'ok'
               : 'error';
+          if (o.engine === 'bing_browser') {
+            browserVariants.push({
+              query: dispatchQueries[i], outcome, result_count: o.results.length,
+              ...(o.error ? { error: o.error } : {}),
+            });
+          }
           const kept = o.results.reduce(
             (acc, r) => (fusedUrlSet.has(r.url) ? acc + 1 : acc),
             0,
@@ -540,6 +547,16 @@ export class CoreSearchProvider implements SearchProvider {
               ...(o.transport ? { transport: o.transport } : {}),
             });
           }
+        }
+      }
+      const browser = telemetryByEngine.get('bing_browser');
+      if (browser && browserVariants.length > 1) {
+        browser.variants = browserVariants;
+        if (browserVariants.some(v => v.outcome === 'ok')) {
+          browser.outcome = 'ok';
+          delete browser.error;
+          delete browser.reason;
+          delete browser.cooldown_remaining_ms;
         }
       }
       engineTelemetry = [...telemetryByEngine.values()];
@@ -682,8 +699,20 @@ export class CoreSearchProvider implements SearchProvider {
       // the response is empty rather than a bare zero-result.
       if (poolIsDegraded && floored.kept.length === 0 && processed.length > 0) {
         poolReasons.add('no_lexical_match');
+        if (processed.every(r => r.engine === 'bing_browser')) {
+          allDegraded = true;
+          dispatchWarning = 'Browser search found no titles or snippets that matched your query closely enough.';
+        }
       }
       const maxResults = input.max_results ?? DEFAULT_MAX_RESULTS;
+      // A lone browser has no other engine votes to lift its raw scores.
+      // Keep a strongly matching set for verification without changing scores.
+      if (dispatches.length === 1 && floored.kept.length < MIN_SET_SIZE &&
+          processed.length >= MIN_SET_SIZE && processed.every(r => r.engine === 'bing_browser' &&
+            r.evidence_score?.components.cross_encoder === undefined)) {
+        const matches = processed.filter(r => lexicalAlignmentOf(r) >= 0.5 && r.relevance_score >= configuredThreshold);
+        if (matches.length >= MIN_SET_SIZE) floored.kept = matches;
+      }
       const hasBrowser = floored.kept.some(r => r.engine === 'bing_browser');
       const candidates = hasBrowser
         ? finalResults(input.query, floored.kept.map(r => restoreScript({ ...r })))
@@ -881,6 +910,15 @@ export class CoreSearchProvider implements SearchProvider {
 
     if (allDegraded) {
       data.warning = dispatchWarning ?? 'all engines failed or no results';
+      const selected = input.search_engines?.map(name => name.toLowerCase());
+      if (!items.length && selected?.includes('bing') && selected.includes('bing_browser')) {
+        const direct = engineWarnings.find(w => w.engine === 'bing');
+        const browser = engineWarnings.find(w => w.engine === 'bing_browser');
+        if (direct && browser) {
+          const reason = direct.code === 'http_403' ? 'Bing refused the direct search.' : 'The direct Bing search failed.';
+          data.warning = `${reason} ${browser.message}`;
+        }
+      }
     }
 
     if (ultraFastMiss) {

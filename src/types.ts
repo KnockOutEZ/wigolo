@@ -519,6 +519,8 @@ export interface EngineOutcomeSummary {
 }
 
 export interface EngineTelemetry {
+  /** Browser attempts in dispatch order, including automatic rewrites. */
+  variants?: Array<Pick<EngineTelemetry, 'outcome' | 'result_count' | 'error'> & { query: string }>;
   name: string;
   latency_ms: number;
   result_count: number;
