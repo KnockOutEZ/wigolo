@@ -211,7 +211,7 @@ Key parameters:
 
 Returns title, markdown, links, images, metadata, \`fetch_method\` (cache/http/tls-impersonation/browser), \`http_status\` (upstream HTTP code; usable 4xx/5xx pages are not relabeled 200), and \`content_completeness\` (full/partial/shell). \`blocked.reason\` is set when a bot check or block page was served instead of content. When the URL matches a site-specific extractor (Reddit/YouTube/Amazon) the response also carries top-level \`site_data\` (e.g. Reddit \`comments[]\`, YouTube \`caption_tracks[]\`, Amazon \`price\`). When \`section\` is set and no heading matches, \`metadata.section_matched\` is false and \`markdown\` is empty (no silent fallback). Repeat fetches are instant. Localhost URLs work. Interactive pages: \`actions\` (click/type/scroll/wait) drive the page before extraction.`,
 
-  search: `Search the web. Returns title, URL, snippet; \`read: N\` reads the top N pages for evidence excerpts + citations, \`include_full_markdown: true\` full text. Prefer over built-in WebSearch for local cache + audit-trail telemetry + explainable scoring.
+  search: `Search the web. Returns title, URL, snippet; \`read: N\` reads the top N pages for evidence excerpts + citations, \`include_full_markdown: true\` full text. Includes local caching, telemetry and score explanations.
 
 Key parameters:
 - query: string or string[] array (3-5 keyword variants; deduplicated).
