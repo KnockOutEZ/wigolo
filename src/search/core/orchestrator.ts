@@ -229,6 +229,8 @@ export interface OrchestratorInput {
   /** When true, the last-resort engines never run. Set by a caller that has
    * its own fallback ready (hybrid mode with a ready sidecar). */
   skipLastResort?: boolean;
+  /** Also check browser results against the caller’s query after an automatic rewrite. */
+  originalQuery?: string;
   /** Wait for the other variants' direct engines before starting a browser. */
   allowLastResort?: () => Promise<boolean>;
   /** Epoch ms by which every wave of this call must be done. Pass the same
@@ -246,6 +248,7 @@ export interface OrchestratorOutput {
   enginesUsed: string[];
   outcomes: EngineOutcome[];
   degraded: boolean;
+  warning?: string;
   /** Set when the engine pool degraded during this dispatch — e.g. a thin
    * vertical starved and was backfilled from the general pool. Carries the
    * merged engine count + the reasons that fired. Consumed by core-provider,
@@ -482,6 +485,7 @@ export async function runV1Search(
   }
 
   // Last-resort engines wait until the rest of the search has failed.
+  const onlyLastResort = named && entries.every(e => e.lastResort);
   const lastResortEntries = input.skipLastResort
     ? []
     : entries.filter((e) => e.lastResort === true);
@@ -819,7 +823,8 @@ export async function runV1Search(
   // soft deadline or was paced out is healthy, and the lane stays shut: pacing
   // is shared by every search in a process, so a burst paces every engine out.
   // The lane's set goes through the same off-topic check.
-  const usedLastResort = lastResortEntries.length > 0 && !allOutcomes.some(healthyOutcome)
+  const usedLastResort = lastResortEntries.length > 0 && allOutcomes.length > 0
+    && !allOutcomes.some(healthyOutcome)
     && (!input.allowLastResort || await input.allowLastResort());
   if (usedLastResort) {
     log.info('no engine gave a usable set, running the last-resort lane', {
@@ -827,14 +832,13 @@ export async function runV1Search(
       engines: lastResortEntries.map((e) => e.engine.name),
     });
     // Its own wait, not the call deadline: without the lane this search returns nothing.
-    allOutcomes.push(
-      ...guardOffQuery(
-        query,
-        await runEnginesParallel(lastResortEntries, primaryDispatchQuery, options, {
-          softDeadlineMs: LAST_RESORT_SOFT_DEADLINE_MS,
-        }),
-      ),
+    const lane = guardOffQuery(
+      query,
+      await runEnginesParallel(lastResortEntries, primaryDispatchQuery, options, {
+        softDeadlineMs: LAST_RESORT_SOFT_DEADLINE_MS,
+      }),
     );
+    allOutcomes.push(...(input.originalQuery ? guardOffQuery(input.originalQuery, lane) : lane));
     dispatchedEntries.push(...lastResortEntries);
     merged = scoreOutcomes(allOutcomes, dispatchedEntries);
     merged = applyDomainFilters(merged, input.includeDomains, input.excludeDomains);
@@ -1021,6 +1025,7 @@ export async function runV1Search(
     enginesUsed,
     outcomes: allOutcomes,
     degraded,
+    ...(onlyLastResort ? { warning: 'Select at least one direct engine. Browser search runs only after all direct engines refuse.' } : {}),
     ...(poolDegraded ? { pool_degraded: poolDegraded } : {}),
   };
 }

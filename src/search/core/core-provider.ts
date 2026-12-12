@@ -305,6 +305,7 @@ export class CoreSearchProvider implements SearchProvider {
     let items: SearchResultItem[] = [];
     let enginesUsed: string[] = [];
     let allDegraded = false;
+    let dispatchWarning: string | undefined;
     let searchElapsed = 0;
     let fetchElapsed = 0;
     let contentFetched = false;
@@ -406,6 +407,7 @@ export class CoreSearchProvider implements SearchProvider {
           const report = reportHealth[i];
           const out = await runV1Search({
             query: q,
+            originalQuery: i >= queries.length ? queries[0] : undefined,
             category,
             fromDate: input.from_date,
             toDate: input.to_date,
@@ -451,6 +453,7 @@ export class CoreSearchProvider implements SearchProvider {
         for (const e of d.enginesUsed) enginesUsedSet.add(e);
       }
       enginesUsed = [...enginesUsedSet];
+      dispatchWarning = dispatches.find(d => d.warning)?.warning;
       allDegraded = dispatches.every((d) => d.degraded);
       for (const d of dispatches) {
         for (const reason of d.pool_degraded?.reasons ?? []) poolReasons.add(reason);
@@ -852,7 +855,7 @@ export class CoreSearchProvider implements SearchProvider {
     }
 
     if (allDegraded) {
-      data.warning = 'all engines failed or no results';
+      data.warning = dispatchWarning ?? 'all engines failed or no results';
     }
 
     if (ultraFastMiss) {

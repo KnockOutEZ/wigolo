@@ -62,7 +62,7 @@ const HINTS_EXPRESSION = `(async () => {
 const PAGE_EXPRESSION = `(() => {
   const results = !!document.querySelector('li.b_algo h2 a');
   const ready = document.readyState;
-  const html = results || ready === 'complete' ? document.documentElement.outerHTML.slice(0, ${MAX_PAGE_CHARS}) : '';
+  const html = ready === 'complete' ? document.documentElement.outerHTML.slice(0, ${MAX_PAGE_CHARS}) : '';
   return JSON.stringify({ host: location.hostname, ready, results, html });
 })()`;
 
@@ -138,12 +138,11 @@ async function presentHeadfulName(t: CdpTransport, deadline: number): Promise<vo
   if (!ua.includes('HeadlessChrome/')) return;
   await t.send('Page.navigate', { url: 'chrome://version' });
   let hints: Record<string, unknown> | null = null;
-  const until = Math.min(deadline, Date.now() + HINTS_WAIT_MS);
-  while (!hints && Date.now() < until) {
-    const raw = await beforeDeadline(evaluate(t, HINTS_EXPRESSION, true), until).catch(() => '');
+  while (!hints && Date.now() < deadline) {
+    const raw = await evaluate(t, HINTS_EXPRESSION, true);
     throwIfShuttingDown();
     if (typeof raw === 'string' && raw) hints = JSON.parse(raw) as Record<string, unknown>;
-    else await pause(Math.min(POLL_MS, Math.max(0, until - Date.now())));
+    else await pause(Math.min(POLL_MS, Math.max(0, deadline - Date.now())));
   }
   if (!hints) {
     log.debug('browser lane: client hints unreadable; keeping the headless name');
@@ -166,7 +165,7 @@ async function presentHeadfulName(t: CdpTransport, deadline: number): Promise<vo
   });
 }
 
-/** The result page's HTML once results show, or once it has loaded with none. */
+/** The result page's HTML after load, allowing empty pages time to settle. */
 async function readResultPage(t: CdpTransport, url: string, deadline: number): Promise<string> {
   const nav = (await t.send('Page.navigate', { url, transitionType: 'typed' })) as { errorText?: string };
   if (nav?.errorText) throw new Error(`browser lane: navigation failed: ${nav.errorText}`);
@@ -178,8 +177,8 @@ async function readResultPage(t: CdpTransport, url: string, deadline: number): P
     const page = JSON.parse(raw) as { host: string; ready: string; results: boolean; html: string };
     // Until the search page commits, the previous page is still in the tab.
     if (page.host !== 'bing.com' && !page.host.endsWith('.bing.com')) continue;
-    if (page.results) return page.html;
     if (page.ready !== 'complete') continue;
+    if (page.results) return page.html;
     loadedAt ??= Date.now();
     if (Date.now() - loadedAt >= SETTLE_AFTER_LOAD_MS) return page.html;
   }
@@ -258,9 +257,18 @@ export class BingBrowserEngine implements SearchEngine {
       );
       if (!transport) throw new Error('browser lane: could not connect to the browser');
       const raw = transport;
-      const timed: CdpTransport = { send: (m, p) => beforeDeadline(raw.send(m, p), deadline), close: raw.close };
-      await presentHeadfulName(timed, deadline);
-      const html = await readResultPage(timed, bingSearchUrl(query, options.country), deadline);
+      const timed = (until: number): CdpTransport => ({
+        send: (m, p) => beforeDeadline(raw.send(m, p), until),
+        close: raw.close,
+      });
+      const identityDeadline = Math.min(deadline, Date.now() + HINTS_WAIT_MS);
+      try {
+        await presentHeadfulName(timed(identityDeadline), identityDeadline);
+      } catch {
+        throwIfShuttingDown();
+        log.debug('browser lane: continuing with the default browser identity');
+      }
+      const html = await readResultPage(timed(deadline), bingSearchUrl(query, options.country), deadline);
       // The orchestrator checks the whole page for off-topic results before applying the caller’s limit.
       const results = this.parser.parseResults(html);
       if (results.length === 0 && isCaptchaHtml(html)) {
