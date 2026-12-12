@@ -158,6 +158,18 @@ describe('HybridSearchProvider', () => {
     const answer = 'Vue 2.7 supports the Composition API [1].';
     const warning = 'Answer based on snippets.';
 
+    it('drops unrelated evidence because every recovered passage must belong to a returned page', async () => {
+      const passage = {
+        title: guide.title, url: guide.url, section_heading: null, excerpt: answer,
+        score: 1, citation_id: 'guide', source_span: { start: 0, end: answer.length },
+      };
+      const result = await search({ query: 'vue composition api' }, {
+        results: [guide],
+        evidence: [passage, { ...passage, url: 'https://example.org/other', citation_id: 'other' }],
+      });
+      expect(result).toMatchObject({ ok: true, data: { evidence: [passage] } });
+    });
+
     async function recoveredPayload(format?: SearchInput['format'], citationFormat?: SearchInput['citation_format']) {
       const input = { query: 'vue composition api', format, citation_format: citationFormat };
       const result = await search(input, {
@@ -801,7 +813,10 @@ describe('HybridSearchProvider', () => {
     await hybrid.search({ query: 'q', include_domains: ['example.com'] }, ctx);
 
     const callContext = core.search.mock.calls[0][1];
-    expect(callContext).toEqual({ ...ctx, offQueryRenewed: new Set(), deferResultFilter: true, scriptSources: expect.any(Map) });
+    expect(callContext).toEqual({
+      ...ctx, offQueryRenewed: new Set(), deferResultFilter: true, scriptSources: expect.any(Map),
+      onRankedRefusal: expect.any(Function),
+    });
     expect(sx.search.mock.calls[0][1]).toBe(callContext);
 
     await hybrid.search({ query: 'q', include_domains: ['example.com'] }, ctx);

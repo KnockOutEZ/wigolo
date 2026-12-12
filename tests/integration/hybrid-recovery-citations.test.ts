@@ -1,5 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { cacheSearchResults } from '../../src/cache/store.js';
+import { isOffQuerySet } from '../../src/search/core/off-query.js';
+import * as rerank from '../../src/search/core/context-rank.js';
 import { legacyCacheKey } from '../../src/search/legacy/searxng-orchestrator.js';
 import { expandIfSingle, normalizeQueries } from '../../src/search/multi-query.js';
 import { closeDatabase, initDatabase } from '../../src/cache/db.js';
@@ -57,6 +59,26 @@ afterAll(() => closeDatabase());
 
 const core = new CoreSearchProvider();
 const hybrid = new HybridSearchProvider(core, new LegacySearxngProvider());
+
+it('recovers through fallback because a successful engine can lose all relevant pages from the ranked top three', async () => {
+  const dispatched = [...guides.slice(0, 2), ...unrelated];
+  const ranked = [...unrelated, ...guides.slice(0, 2)];
+  expect(isOffQuerySet(query, dispatched)).toBe(false);
+  expect(isOffQuerySet(query, ranked)).toBe(true);
+  const rank = vi.spyOn(rerank, 'applyContextRank').mockResolvedValueOnce(ranked);
+  try {
+    const input = { query, agent_context: { text: 'Vue guides' }, include_engine_outcomes: true, force_refresh: true };
+    const recovered = await payload(hybrid, input, dispatched);
+    expect(rank).toHaveBeenCalled();
+    expect(recovered).toMatchObject({
+      status: 'ok', fallback_signal: 'all_engines_failed',
+      engine_pool: { reasons: ['off_query'] },
+      results: guides.map(({ url }) => ({ url })),
+    });
+  } finally {
+    rank.mockRestore();
+  }
+});
 
 describe.each([0, 1])('fallback recovery with read: %i', (read) => {
   describe.each(['json', 'anthropic_tags'] as const)('%s citations', (citation_format) => {

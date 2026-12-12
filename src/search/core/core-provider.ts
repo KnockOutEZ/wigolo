@@ -632,6 +632,7 @@ export class CoreSearchProvider implements SearchProvider {
           (processed === ranked || isOffQuerySet(queries, processed))) {
         processed = [];
         poolReasons.add(OFF_QUERY_REASON);
+        ctx.onRankedRefusal?.();
         allDegraded = true;
       }
 

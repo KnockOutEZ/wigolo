@@ -51,8 +51,10 @@ export class HybridSearchProvider implements SearchProvider {
   }
 
   private async searchBatch(input: SearchInput, ctx: SearchContext): Promise<StageResult<SearchOutput>> {
+    let rankedRefusal = false;
     const callContext = {
       ...ctx,
+      onRankedRefusal: () => { rankedRefusal = true; },
       offQueryRenewed: new Set<string>(),
       deferResultFilter: true,
       scriptSources: new Map<string, object>(),
@@ -66,7 +68,10 @@ export class HybridSearchProvider implements SearchProvider {
       return coreResult;
     }
 
-    const fired = evaluateSignals(input, coreResult.data);
+    // Ranking can discard a successful engine's pages along with the top-result signal.
+    const fired = evaluateSignals(input, rankedRefusal
+      ? { ...coreResult.data, engine_outcomes: undefined }
+      : coreResult.data);
 
     if (fired.length === 0) {
       log.debug('no fallback signal fired; returning core result');

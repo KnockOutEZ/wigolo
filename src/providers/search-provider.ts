@@ -17,6 +17,7 @@ const log = createLogger('providers');
 export interface SearchContext {
   /** Engines whose answering session was discarded during this hybrid call. */
   offQueryRenewed?: Set<string>;
+  onRankedRefusal?: () => void;
   deferResultFilter?: boolean;
   /** Contributions before either hybrid provider caps its results. */
   scriptSources?: Map<string, object>;
