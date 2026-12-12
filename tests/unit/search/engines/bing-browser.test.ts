@@ -63,6 +63,7 @@ function harness(cfg: {
   chrome?: string | null;
   edgeStarts?: boolean;
   page?: string;
+  pages?: string[];
   connects?: boolean;
   version?: string;
   navDelayMs?: number;
@@ -169,7 +170,7 @@ function harness(cfg: {
                 : onBing
                 ? early
                   ? '<html><body><ol id="b_results"></ol></body></html>'
-                  : (partial || cfg.page || RUST_PAGE)
+                  : (partial || cfg.pages?.[launched.length - 1] || cfg.page || RUST_PAGE)
                 : '<html><body>version</body></html>';
               const delayed = cfg.afterLoadPage && elapsed >= (cfg.afterLoadMs ?? 1_000);
               const { document } = parseHTML(delayed ? cfg.afterLoadPage! : html);
@@ -223,27 +224,78 @@ describe('BingBrowserEngine', () => {
     const mixed = pad(bingPage([...answers, ...decoys]).replaceAll('<div class="b_caption"><p></p></div>', ''), '</body>', 585);
     const excluded = ['baeldung.com', 'stackoverflow.com'];
 
-    async function titles(page: string, direct: boolean, exclude_domains: string[] = []) {
-      const h = harness({ page });
+    const query = 'java CompletableFuture thenCompose vs thenApply';
+    const compound = query + ' non-blocking';
+    const phrasings = [query, 'java CompletableFuture thenApply versus thenCompose'];
+    const docs: [string, string, string] = ['Java Documentation', 'https://docs.oracle.com/en/java/', ''];
+    const relevantAnswers: typeof answers = [
+      ['Java CompletableFuture thenCompose vs thenApply non-blocking', 'https://www.baeldung.com/java', ''],
+      ['Non-blocking thenCompose vs thenApply in Java CompletableFuture', 'https://stackoverflow.com/questions/1', ''],
+    ];
+    const five = pad(bingPage([...relevantAnswers, ...decoys, docs]), '</body>', 835);
+
+    async function search(page: string | string[], direct: boolean, exclude_domains: string[], input: string | string[]) {
+      const pages = Array.isArray(page) ? page : [page];
+      const h = harness({ page: pages[0], pages });
       const bing = new BingEngine();
       const refused = async () => { throw new Error('403'); };
       const roster = vi.spyOn(general, 'getGeneralEngines').mockReturnValue([
-        { engine: { name: 'bing', search: direct ? async () => bing.parseResults(page) : refused }, quality: 'medium' },
+        { engine: { name: 'bing', search: direct ? async () => bing.parseResults(pages[0]) : refused }, quality: 'medium' },
         { engine: { name: 'duckduckgo', search: refused }, quality: 'medium' },
         { engine: { name: 'brave', search: refused }, quality: 'medium' },
         { engine: new BingBrowserEngine(h.deps), lastResort: true, quality: 'medium' },
       ]);
       try {
         const out = await new CoreSearchProvider().search({
-          query: 'java CompletableFuture thenCompose vs thenApply', category: 'general',
+          query: input, category: 'general', include_engine_outcomes: true,
           exclude_domains, force_refresh: true, include_content: false,
         }, {} as SearchContext);
-        expect(h.launched).toHaveLength(direct ? 0 : 1);
-        return out.ok && out.data.results.map(r => r.title);
+        if (!out.ok) throw new Error(out.error);
+        const variants = input === query ? 1 : 2;
+        expect(h.launched).toHaveLength(direct ? 0 : variants);
+        return out.data;
       } finally {
         roster.mockRestore();
       }
     }
+
+    async function titles(page: string, direct: boolean, excludedDomains: string[] = []) {
+      return (await search(page, direct, excludedDomains, query)).results.map(r => r.title);
+    }
+
+    it('rejects the 835-byte page before fusion because excluded answers cannot validate generic links', async () => {
+      const data = await search(five, false, excluded, compound);
+      expect(data.results.map(r => r.title)).toEqual([]);
+      expect(data).toMatchObject({ status: 'failed', reason: 'off_query' });
+      expect(data.warning).toMatch(/browser.*query/i);
+      expect(data.engine_outcomes).toContainEqual(expect.objectContaining({
+        engine: 'bing_browser', ok: false, result_count: 0, error: expect.stringContaining('off_query'),
+      }));
+    });
+
+    it('keeps both answers first when the rewrite can use the full 835-byte page', async () => {
+      const data = await search(five, false, [], compound);
+      expect(data.results.slice(0, 2).map(r => r.title)).toEqual(relevantAnswers.map(a => a[0]));
+    });
+
+    it('rejects the same 487-byte page when both caller phrasings lose their answers', async () => {
+      const links = [...answers, ...decoys, docs].map(([title, url]) =>
+        `<li class=b_algo><h2><a href=${new URL(url).origin}${url.includes("download") ? "/download" : ""}>${title}</a></h2>`);
+      const page = pad(`<body>${links.join('')}</body>`, '</body>', 487);
+      const data = await search(page, false, excluded, phrasings);
+      expect(data.results.map(r => r.title)).toEqual([]);
+      expect(data).toMatchObject({ status: 'failed', reason: 'off_query' });
+    });
+
+    it('rejects generic links that only form a full set after both sparse pages settle', async () => {
+      // Neither two-link page can be judged until fusion combines the links.
+      const pages = [decoys[1], docs].map(last =>
+        pad(bingPage([decoys[0], last]), '</body>', 487));
+      const data = await search(pages, false, excluded, phrasings);
+      expect(data.results.map(r => r.title)).toEqual([]);
+      expect(data).toMatchObject({ status: 'failed', reason: 'off_query' });
+      expect(data.warning).toMatch(/browser.*query/i);
+    });
 
     it('preserves direct Bing answer order without promoting generic links', async () => {
       const direct = await titles(mixed, true);
