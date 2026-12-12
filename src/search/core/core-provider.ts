@@ -270,6 +270,7 @@ export class CoreSearchProvider implements SearchProvider {
     // waste budget. We short-circuit include_content so the orchestrator
     // never spins up the router pool for an images call.
     const isImagesCategory = category === 'images';
+    const defaultRanking = depth === 'balanced' && !isImagesCategory;
     // Result pages are read only on request (see pageReadPlan). A default
     // search returns title, URL and snippet without starting a browser.
     const readPlan = pageReadPlan(input);
@@ -402,6 +403,7 @@ export class CoreSearchProvider implements SearchProvider {
         dispatchQueries.map((q) =>
           runV1Search({
             query: q,
+            defaultRanking,
             category,
             fromDate: input.from_date,
             toDate: input.to_date,
@@ -610,7 +612,7 @@ export class CoreSearchProvider implements SearchProvider {
               { title: r.title, url: r.url, snippet: r.snippet },
               errorIntentTokens,
             );
-            if (!onTarget) errorTokenMisses.add(r.url);
+            if (defaultRanking && !onTarget) errorTokenMisses.add(r.url);
             return {
               r,
               damped: onTarget ? r.relevance_score : r.relevance_score * ERROR_TOKEN_MISS_DAMP,
@@ -662,7 +664,7 @@ export class CoreSearchProvider implements SearchProvider {
       const sharedWordsOf = (r: RawSearchResult): number =>
         Math.max(...queries.map((q) => sharedQueryWords(q, r.title, r.snippet, r.url)));
       const floored =
-        poolIsDegraded && !rescored
+        defaultRanking && poolIsDegraded && !rescored
           ? applyLexicalFloor(lexicalPool, lexicalAlignmentOf, sharedWordsOf)
           : applyScoreFloor(processed, floor, {
               perEngineKeep: 1,
@@ -676,7 +678,7 @@ export class CoreSearchProvider implements SearchProvider {
         poolReasons.add('no_lexical_match');
       }
       processed = floored.kept;
-      processed = capPerSite(processed, MAX_RESULTS_PER_SITE);
+      if (defaultRanking) processed = capPerSite(processed, MAX_RESULTS_PER_SITE);
 
       const maxResults = input.max_results ?? DEFAULT_MAX_RESULTS;
       items = processed.slice(0, maxResults).map((r) => {

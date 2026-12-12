@@ -152,3 +152,24 @@ describe('core-provider relevance-score floor (final-ordering seam)', () => {
     expect(out.data.results).toHaveLength(3);
   });
 });
+
+describe('non-default ranking keeps the score floor and order', () => {
+  it.each([
+    { search_depth: 'fast' },
+    { search_depth: 'deep' },
+    { category: 'images' },
+  ] as const)('does not replace high scores with a lexical gate or move a third hit for %o', async (mode) => {
+    const urls = ['https://a.test/1', 'https://a.test/2', 'https://a.test/3', 'https://b.test/4'];
+    getConfig.mockReturnValue(cfg());
+    runV1Search.mockResolvedValue({
+      ...dispatchOf(urls.map((url, i) => res(url, 1 - i / 10))),
+      pool_degraded: { degraded: true, reasons: ['pool_collapsed'], healthy: 1, total: 5 },
+    });
+    const out = await new CoreSearchProvider().search(
+      { query: 'preserve original scores', ...mode, force_refresh: true },
+      { router: undefined } as never,
+    );
+    expect(out.ok && out.data.results.map((r) => r.url)).toEqual(urls);
+    expect(runV1Search).toHaveBeenLastCalledWith(expect.objectContaining({ defaultRanking: false }));
+  });
+});

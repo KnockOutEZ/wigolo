@@ -141,3 +141,14 @@ describe('the per-site cap runs after the relevance threshold', () => {
     }
   });
 });
+
+it('keeps separate votes, text-only scores and the original cut for non-default searches', async () => {
+  const urls = ['https://a.test/1', 'https://a.test/2', 'https://a.test/3', 'https://b.test/bonus'];
+  verticalState.general = [entry('bing', urls), entry('duckduckgo', ['https://c.test/1', urls[1]])];
+  const { results } = await runV1Search({ query: 'family fusion page bonus', defaultRanking: false });
+  expect(results[0].url).toBe(urls[1]);
+  expect(results.find((r) => r.url === urls[3])?.evidence_score?.components.lexical_alignment).toBe(0.75);
+  verticalState.general = [entry('bing', urls)];
+  const cut = await runV1Search({ query: 'family fusion page', maxResults: 3, defaultRanking: false });
+  expect(cut.results.map((r) => r.url)).toEqual(urls.slice(0, 3));
+});

@@ -195,6 +195,7 @@ function applyFreshnessWindow(
 }
 
 export interface OrchestratorInput {
+  defaultRanking?: boolean;
   query: string;
   category?: Vertical;
   fromDate?: string;
@@ -418,6 +419,7 @@ export async function runV1Search(
     hasDateBound: callerHasDateBound,
   });
   const vertical = classification.vertical;
+  const defaultRanking = input.defaultRanking ?? vertical !== 'images';
   // time_range > from/to_date > inferred-from-query hint.
   const dateHint = timeRangeHint ?? classification.dateHint;
 
@@ -675,7 +677,7 @@ export async function runV1Search(
         }
         countedByEngine.add(engineUrlKey);
         const contribution = base * recMul;
-        const familyUrlKey = `${engineFamily(engineName)} ${key}`;
+        const familyUrlKey = defaultRanking ? `${engineFamily(engineName)} ${key}` : engineUrlKey;
         const prevBest = bestByFamily.get(familyUrlKey) ?? 0;
         const gain = Math.max(0, contribution - prevBest);
         if (gain > 0) bestByFamily.set(familyUrlKey, contribution);
@@ -716,7 +718,7 @@ export async function runV1Search(
       const key = canonKey(r.url);
       const base = r.relevance_score;
       const dq = domainQualityScore(r.url, vertical, query);
-      const la = lexicalAlignment(query, r.title, r.snippet, r.url);
+      const la = lexicalAlignment(query, r.title, r.snippet, defaultRanking ? r.url : undefined);
       const primaryCount = urlPrimaryCount.get(key) ?? 0;
       const secondaryCount = urlSecondaryCount.get(key) ?? 0;
       const isSecondaryOnly = primaryCount === 0 && secondaryCount > 0;
@@ -810,7 +812,7 @@ export async function runV1Search(
   }
 
   const maxResults = requestedMax;
-  let results = merged;
+  let results = defaultRanking ? merged : merged.slice(0, maxResults);
 
   // Pool COLLAPSE signal (distinct from a benign start of the general pool):
   // the primary wave left fewer than half the dispatched engines healthy — the
@@ -879,7 +881,7 @@ export async function runV1Search(
   }
   // Cap per site after the threshold and before the cut, so other sites'
   // results are still in the list and dropped results take no slot.
-  results = capPerSite(results, MAX_RESULTS_PER_SITE).slice(0, maxResults);
+  if (defaultRanking) results = capPerSite(results, MAX_RESULTS_PER_SITE).slice(0, maxResults);
 
   if (breakdowns) {
     results = results.map((r) => {
