@@ -257,22 +257,24 @@ function tokenPresent(tok: string, text: string, words: Set<string>): boolean {
   return false;
 }
 
-function snippetKey(text: string): string {
-  return normalise(text).trim()
-    .replace(/^(?:search )?results? for[:\s]+/u, '')
-    .replace(/^["'“‘«]+|["'”’».…!?]+$/gu, '')
-    .replace(/\s+/gu, ' ');
+function normalizeSnippet(text: string): string {
+  return normalise(text).replace(/[\p{P}\s]+/gu, ' ').trim();
 }
 
 export function rankedEvidence(queries: string[], pages: PageEvidence[]): PageEvidence[] {
-  const echoes = new Set(queries.map(snippetKey));
+  const echoes = queries.map(normalizeSnippet).filter(Boolean).sort((a, b) => b.length - a.length);
   return pages.map(page => {
-    const snippet = page.snippet ?? '';
-    // A single word can identify one subject of a multi-query search.
-    const singleTerm = queries.length > 1 && !/\s/u.test(snippet.trim());
-    return !singleTerm && echoes.has(snippetKey(snippet))
-      ? { ...page, snippet: '' }
-      : { ...page, title: [page.title, snippet].join(' ') };
+    let snippet = normalizeSnippet(page.snippet ?? '');
+    for (const echo of echoes) {
+      // A plural like "mountain lions" adds evidence beyond "mountain lion".
+      snippet = snippet.replaceAll(echo, (match, start: number) => {
+        const end = start + match.length;
+        const whole = (!start || snippet[start - 1] === ' ') && (end === snippet.length || snippet[end] === ' ');
+        return whole || UNSPACED_TEST_RE.test(match) ? ' ' : match;
+      });
+    }
+    snippet = snippet.replace(/ +/g, ' ').trim();
+    return { ...page, snippet, title: [page.title, snippet].join(' ') };
   });
 }
 
