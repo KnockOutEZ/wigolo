@@ -6,7 +6,7 @@
 // (typical brand-collision pattern: query about a technology, result is
 // a retail homepage with no technical tokens).
 
-import { tokenizeRankingText } from './text-tokenizer.js';
+import { CJK_RUN, tokenizeRankingText } from './text-tokenizer.js';
 
 const STOPWORDS: ReadonlySet<string> = new Set([
   'the', 'a', 'an',
@@ -48,9 +48,13 @@ export function lexicalAlignment(query: string, title: string, snippet: string):
 }
 
 // Keep identifiers and versions intact when deciding whether to bypass the score floor.
+const CJK_BOUNDARIES = new RegExp('(' + CJK_RUN + ')', 'u');
+
 function recoveryTerms(text: string): Set<string> {
-  const tokens = text.slice(0, 4096).normalize('NFKC').toLowerCase()
-    .match(/\.net\b|[\p{L}\p{N}]+(?:[._-][\p{L}\p{N}]+)*(?:\+\+|#)?/gu) ?? [];
+  const parts = text.slice(0, 4096).normalize('NFKC').toLowerCase().split(CJK_BOUNDARIES);
+  const tokens = parts.flatMap((part, index) => index % 2
+    ? tokenizeRankingText(part)
+    : part.match(/\.net\b|[\p{L}\p{N}]+(?:[._-][\p{L}\p{N}]+)*(?:\+\+|#)?/gu) ?? []);
   return new Set(tokens.filter(t => !STOPWORDS.has(t) && t !== 'vs'));
 }
 

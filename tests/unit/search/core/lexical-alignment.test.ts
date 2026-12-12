@@ -79,3 +79,9 @@ describe('recoveryMatcher', () => {
     expect(matches('Rust borrow checker', 'lifetime')).toBe(true);
   });
 });
+
+it('recovers an unspaced query inside a longer title without losing adjacent identifiers', () => {
+  const matches = recoveryMatcher('Python 3.12 异步');
+  expect(matches('Python 3.12异步编程教程', '')).toBe(true);
+  expect(matches('Python 3.11异步编程教程', '')).toBe(false);
+});
