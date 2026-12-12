@@ -50,6 +50,7 @@ import {
   getCachedSearchResults,
 } from '../../cache/store.js';
 import { getConfig } from '../../config.js';
+import { normaliseEngineList } from '../../util/engine-list.js';
 import { createLogger } from '../../logger.js';
 import type { Citation } from '../../types.js';
 import { isOffQuerySet, MIN_SET_SIZE, OFF_QUERY_REASON } from './off-query.js';
@@ -317,7 +318,8 @@ export class CoreSearchProvider implements SearchProvider {
     let items: SearchResultItem[] = [];
     let enginesUsed: string[] = [];
     let allDegraded = false;
-    let dispatchWarning: string | undefined;
+    const dispatchWarnings = new Set<string>();
+    const browserFailures = new Map<string, string>();
     let searchElapsed = 0;
     let fetchElapsed = 0;
     let contentFetched = false;
@@ -478,9 +480,9 @@ export class CoreSearchProvider implements SearchProvider {
         for (const e of d.enginesUsed) enginesUsedSet.add(e);
       }
       enginesUsed = [...enginesUsedSet];
-      dispatchWarning = dispatches.find(d => d.warning)?.warning;
       allDegraded = dispatches.every((d) => d.degraded);
       for (const d of dispatches) {
+        if (d.warning) dispatchWarnings.add(d.warning);
         for (const reason of d.pool_degraded?.reasons ?? []) poolReasons.add(reason);
       }
 
@@ -506,7 +508,8 @@ export class CoreSearchProvider implements SearchProvider {
       // dispatches (multi-query): sum latency, result_count, dedup_kept.
       const telemetryByEngine = new Map<string, EngineTelemetry>();
       const fusedUrlSet = new Set(fused.map((r) => r.url));
-      for (const d of dispatches) {
+      const browserVariants: NonNullable<EngineTelemetry['variants']> = [];
+      for (const [i, d] of dispatches.entries()) {
         for (const o of d.outcomes ?? []) {
           const existing = telemetryByEngine.get(o.engine);
           const skipped = o.skipped || o.notAwaited;
@@ -515,6 +518,12 @@ export class CoreSearchProvider implements SearchProvider {
             : o.ok
               ? 'ok'
               : 'error';
+          if (o.engine === 'bing_browser') {
+            browserVariants.push({
+              query: dispatchQueries[i], outcome, result_count: o.results.length,
+              ...(o.error ? { error: o.error } : {}),
+            });
+          }
           const kept = o.results.reduce(
             (acc, r) => (fusedUrlSet.has(r.url) ? acc + 1 : acc),
             0,
@@ -553,6 +562,16 @@ export class CoreSearchProvider implements SearchProvider {
               ...(o.transport ? { transport: o.transport } : {}),
             });
           }
+        }
+      }
+      const browser = telemetryByEngine.get('bing_browser');
+      if (browser && browserVariants.length > 1) {
+        browser.variants = browserVariants;
+        if (browserVariants.some(v => v.outcome === 'ok')) {
+          browser.outcome = 'ok';
+          delete browser.error;
+          delete browser.reason;
+          delete browser.cooldown_remaining_ms;
         }
       }
       engineTelemetry = [...telemetryByEngine.values()];
@@ -718,6 +737,10 @@ export class CoreSearchProvider implements SearchProvider {
       // the response is empty rather than a bare zero-result.
       if (poolIsDegraded && floored.kept.length === 0 && processed.length > 0) {
         poolReasons.add('no_lexical_match');
+        if (processed.every(r => r.engine === 'bing_browser')) {
+          allDegraded = true;
+          dispatchWarnings.add('Browser search found no titles or snippets that matched your query closely enough.');
+        }
       }
       const maxResults = input.max_results ?? DEFAULT_MAX_RESULTS;
       const hasBrowser = floored.kept.some(r => r.engine === 'bing_browser');
@@ -741,7 +764,7 @@ export class CoreSearchProvider implements SearchProvider {
       if (unverified || (candidates.length === 0 && laneRejected)) {
         poolReasons.add(OFF_QUERY_REASON);
         allDegraded = true;
-        dispatchWarning = 'The last-resort browser search found no results it could verify for your query.';
+        browserFailures.set(OFF_QUERY_REASON, 'The last-resort browser search found no results it could verify for your query.');
       }
       items = selected.map((r) => {
         const freshness = computeFreshnessSignal(r.url, r.published_date);
@@ -925,7 +948,18 @@ export class CoreSearchProvider implements SearchProvider {
     }
 
     if (allDegraded) {
-      data.warning = dispatchWarning ?? 'all engines failed or no results';
+      const browser = engineWarnings.find(w => w.engine === 'bing_browser');
+      const selected = normaliseEngineList(input.search_engines);
+      if (!items.length && selected?.includes('bing') && selected.includes('bing_browser')) {
+        const direct = engineWarnings.find(w => w.engine === 'bing');
+        if (direct && browser) {
+          const reason = direct.code === 'http_403' ? 'Bing refused the direct search.' : 'The direct Bing search failed.';
+          dispatchWarnings.add(reason);
+          if (browser.message) browserFailures.set(browser.code, browser.message);
+        }
+      }
+      if (browser && browserFailures.has(browser.code)) browser.in_warning = true;
+      data.warning = [...dispatchWarnings, ...browserFailures.values()].join(' ') || 'all engines failed or no results';
     }
 
     if (ultraFastMiss) {
@@ -948,19 +982,19 @@ export class CoreSearchProvider implements SearchProvider {
         if (synthResult.data.citations.length > 0) {
           data.citations = synthResult.data.citations;
         }
-        if (synthResult.data.warning) {
-          data.warning = synthResult.data.warning
-            ? (data.warning ? `${data.warning}; ${synthResult.data.warning}` : synthResult.data.warning)
-            : data.warning;
-        }
         if (synthResult.data.synthesis_status) {
           data.synthesis_status = synthResult.data.synthesis_status;
           data.synthesis_provider = synthResult.data.synthesis_provider;
           data.synthesis_model = synthResult.data.synthesis_model;
           data.synthesis_advice = synthResult.data.synthesis_advice;
         }
-      } else {
-        data.warning = `synthesis failed: ${synthResult.error_reason}`;
+      }
+      const synthesisWarning = synthResult.ok
+        ? synthResult.data.warning
+        : `Synthesis failed: ${synthResult.error_reason}`;
+      if (synthesisWarning) {
+        const prefix = data.warning?.replace(/[.]?$/, '. ');
+        data.warning = (prefix ?? '') + synthesisWarning;
       }
 
       if (input.format === 'stream_answer') {

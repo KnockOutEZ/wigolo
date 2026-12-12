@@ -255,6 +255,9 @@ describe.each([
 
 describe.each([
   ['Python 3.12.0 migration guide', 'Python 3.12.0 migration', '', 'Python 3.12.0rc1 migration guide'],
+  ['Python 3.12.0 migration guide', 'Python 3.12.0 migration', '', 'Python 3.12.0.rc1 migration guide'],
+  ['Python 3.12.0 migration guide', 'Python 3.12.0 migration', '', 'Python 3.12.0.dev1 migration guide'],
+  ['Python 3.12.0 migration guide', 'Python 3.12.0 migration', '', 'Python 3.12.0.post1 migration guide'],
   ['EAI_AGAIN node dns fix', 'EAI_AGAIN node dns', '', 'EAI_FAIL node dns fix try again'],
   ['ORA-00942 Oracle table fix', 'ORA-00942 Oracle table', '', 'ORA-01031 Oracle table fix 00942'],
   ['Python 3 migration guide', 'Python3 migration guide', '', 'Python 2 migration guide'],
