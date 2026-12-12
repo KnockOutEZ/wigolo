@@ -50,6 +50,8 @@ vi.mock('../../src/config.js', async (importOriginal) => {
   };
 });
 
+vi.mock('../../src/search/core/score-floor.js', { spy: true });
+const { applyLexicalFloor } = await import('../../src/search/core/score-floor.js');
 const { CoreSearchProvider } = await import('../../src/search/core/core-provider.js');
 const { _resetBreakersForTest } = await import('../../src/search/core/engine-base.js');
 
@@ -153,9 +155,8 @@ describe('rerank-fold — D4 junk-floor mechanism fixture (degraded single-junk 
   });
 
   it('deep: once the model rescored a collapsed pool, its scores decide, not the lexical floor', async () => {
-    // The lexical floor stands in for the model only when the model did not
-    // run. Here it did: a page sharing one of four query words (0.25, under the
-    // 0.4 lexical floor) that the model scores as the answer must survive.
+    // A score survivor can pass both floors, so its presence alone cannot prove exclusion.
+    vi.mocked(applyLexicalFloor).mockClear();
     verticalState.general = [
       makeEntry('bing', [
         makeResult('bing', 'https://k8s.example/ingress', 'kubernetes ingress controller setup', 'configure kubernetes ingress controller'),
@@ -164,7 +165,7 @@ describe('rerank-fold — D4 junk-floor mechanism fixture (degraded single-junk 
       emptyEntry('ddg'),
       emptyEntry('wikipedia'),
     ];
-    rerankScores['kubernetes ingress controller setup'] = 6;
+    rerankScores['kubernetes ingress controller setup'] = -6;
     rerankScores['kubernetes networking guide'] = 8;
 
     const out = await new CoreSearchProvider().search(
@@ -174,7 +175,8 @@ describe('rerank-fold — D4 junk-floor mechanism fixture (degraded single-junk 
     expect(out.ok).toBe(true);
     if (!out.ok) return;
     expect(out.data.engine_pool?.degraded).toBe(true);
-    expect(out.data.results.map((r) => r.url)).toContain('https://k8s.example/networking');
+    expect(applyLexicalFloor).not.toHaveBeenCalled();
+    expect(out.data.results[0]?.url).toBe('https://k8s.example/networking');
   });
 
   it('MUST-NOT-FIRE: a HEALTHY pool with a zero-lexical result does NOT empty', async () => {

@@ -680,6 +680,7 @@ async function runBatch(input: OrchestratorInput, opts: RunV1SearchOptions): Pro
   function scoreOutcomes(
     outcomeList: EngineOutcome[],
     entryList: EngineEntry[],
+    useDefaultRanking: boolean,
   ): RawSearchResult[] {
     const fused = new Map<string, number>();
     const urlToResult = new Map<string, RawSearchResult>();
@@ -724,7 +725,7 @@ async function runBatch(input: OrchestratorInput, opts: RunV1SearchOptions): Pro
         }
         countedByEngine.add(engineUrlKey);
         const contribution = base * recMul;
-        const familyUrlKey = defaultRanking ? `${engineFamily(engineName)} ${key}` : engineUrlKey;
+        const familyUrlKey = useDefaultRanking ? `${engineFamily(engineName)} ${key}` : engineUrlKey;
         const prevBest = bestByFamily.get(familyUrlKey) ?? 0;
         const gain = Math.max(0, contribution - prevBest);
         if (gain > 0) bestByFamily.set(familyUrlKey, contribution);
@@ -765,8 +766,7 @@ async function runBatch(input: OrchestratorInput, opts: RunV1SearchOptions): Pro
       const key = canonKey(r.url);
       const base = r.relevance_score;
       const dq = domainQualityScore(r.url, vertical, query);
-      const includeUrl = defaultRanking && r.engine !== 'bing_browser';
-      const la = lexicalAlignment(query, r.title, r.snippet, includeUrl ? r.url : undefined);
+      const la = lexicalAlignment(query, r.title, r.snippet, useDefaultRanking ? r.url : undefined);
       const primaryCount = urlPrimaryCount.get(key) ?? 0;
       const secondaryCount = urlSecondaryCount.get(key) ?? 0;
       const isSecondaryOnly = primaryCount === 0 && secondaryCount > 0;
@@ -812,7 +812,7 @@ async function runBatch(input: OrchestratorInput, opts: RunV1SearchOptions): Pro
   }
 
   const allOutcomes = outcomes;
-  let merged = scoreOutcomes(allOutcomes, dispatchedEntries);
+  let merged = scoreOutcomes(allOutcomes, dispatchedEntries, defaultRanking);
 
   merged = applyDomainFilters(merged, input.includeDomains, input.excludeDomains);
 
@@ -888,7 +888,8 @@ async function runBatch(input: OrchestratorInput, opts: RunV1SearchOptions): Pro
       && lane.every(o => o.ok && !o.results.length);
     allOutcomes.push(...(input.originalQuery ? guardOffQuery(input.originalQuery, lane) : lane));
     dispatchedEntries.push(...lastResortEntries);
-    merged = scoreOutcomes(allOutcomes, dispatchedEntries);
+    // Browser verification requires evidence in the title or snippet.
+    merged = scoreOutcomes(allOutcomes, dispatchedEntries, false);
     merged = applyDomainFilters(merged, input.includeDomains, input.excludeDomains);
     merged = applyFreshnessWindow(merged, effectiveFromDate, effectiveToDate);
     if (exactPhrase) {
