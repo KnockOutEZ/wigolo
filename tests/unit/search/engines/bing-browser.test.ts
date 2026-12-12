@@ -234,7 +234,7 @@ describe('BingBrowserEngine', () => {
     ];
     const five = pad(bingPage([...relevantAnswers, ...decoys, docs]), '</body>', 835);
 
-    async function search(page: string | string[], direct: boolean, exclude_domains: string[], input: string | string[]) {
+    async function search(page: string | string[], direct: boolean, exclude_domains: string[], input: string | string[], max_results?: number) {
       const pages = Array.isArray(page) ? page : [page];
       const h = harness({ page: pages[0], pages });
       const bing = new BingEngine();
@@ -248,10 +248,10 @@ describe('BingBrowserEngine', () => {
       try {
         const out = await new CoreSearchProvider().search({
           query: input, category: 'general', include_engine_outcomes: true,
-          exclude_domains, force_refresh: true, include_content: false,
+          max_results, exclude_domains, force_refresh: true, include_content: false,
         }, {} as SearchContext);
         if (!out.ok) throw new Error(out.error);
-        const variants = input === query ? 1 : 2;
+        const variants = Array.isArray(input) ? input.length : input === query ? 1 : 2;
         expect(h.launched).toHaveLength(direct ? 0 : variants);
         return out.data;
       } finally {
@@ -287,20 +287,54 @@ describe('BingBrowserEngine', () => {
       expect(data).toMatchObject({ status: 'failed', reason: 'off_query' });
     });
 
-    it('rejects generic links that only form a full set after both sparse pages settle', async () => {
-      // Neither two-link page can be judged until fusion combines the links.
+    const rustError = 'rust error[E0502] cannot borrow';
+
+    it.each([{ domains: [] }, { domains: excluded }])(
+      'cannot verify two repeated decoy URLs across phrasings (exclusions $domains)', async ({ domains }) => {
+        const page = pad(twoLinks, '</body>', 487);
+        const data = await search(page, false, domains, phrasings);
+        expect(data.results).toEqual([]);
+        expect(data).toMatchObject({ status: 'failed', reason: 'off_query' });
+        expect(data.warning).toMatch(/browser.*verif/i);
+      },
+    );
+
+    it.each([5, 2, 1])('rejects generic links that only form a full set after fusion before limiting to %i', async limit => {
       const pages = [decoys[1], docs].map(last =>
         pad(bingPage([decoys[0], last]), '</body>', 487));
-      const data = await search(pages, false, excluded, phrasings);
-      expect(data.results.map(r => r.title)).toEqual([]);
+      const data = await search(pages, false, excluded, phrasings, limit);
+      expect(data.results).toEqual([]);
       expect(data).toMatchObject({ status: 'failed', reason: 'off_query' });
       expect(data.warning).toMatch(/browser.*query/i);
     });
 
-    it('preserves direct Bing answer order without promoting generic links', async () => {
+    const catalogs = [[1, 2], [2, 3]].map(ids => bingPage(ids.map(i =>
+      [`E0502 lighting catalog ${i}`, `https://lights.example/E0502/${i}`, 'Lighting fixtures'])));
+
+    it('cannot use an automatic error-code rewrite to verify overlapping lighting catalogs', async () => {
+      const data = await search(catalogs, false, [], rustError);
+      expect(data.results).toEqual([]);
+      expect(data).toMatchObject({ status: 'failed', reason: 'off_query' });
+    });
+
+    it('accepts a fused set when only the second caller phrasing matches', async () => {
+      const data = await search(catalogs, false, [], [rustError, 'E0502']);
+      expect(data.results).toHaveLength(3);
+    });
+
+    it.each([5, 2, 1])('keeps verified answers in order before limiting to %i', async limit => {
+      const links: typeof answers = [1, 2, 3].map(i =>
+        [`Rust ownership guide ${i}`, `https://guide${i}.example/rust-ownership`, 'Rust ownership']);
+      const page = pad(bingPage(links), '</body>', 753);
+      const rendered = limit === 5 ? page.replace('<body>', '<body>' + ' '.repeat(4_000_000)) : page;
+      const data = await search(rendered, false, [], ['rust ownership', 'rust ownership guide'], limit);
+      expect(data.results.map(r => r.url)).toEqual(links.slice(0, limit).map(a => a[1]));
+    });
+
+    it('keeps the direct answer but cannot verify a single browser survivor', async () => {
       const direct = await titles(mixed, true);
       expect(direct).toEqual([answers[0][0]]);
-      expect(await titles(mixed, false)).toEqual(direct);
+      expect(await titles(mixed, false)).toEqual([]);
     });
 
     it.each([2, 3])('does not promote %i generic links after excluding both answer domains', async count => {

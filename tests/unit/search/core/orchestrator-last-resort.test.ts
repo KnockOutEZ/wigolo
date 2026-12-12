@@ -265,8 +265,8 @@ describe('last-resort lane', () => {
     }, {} as SearchContext);
     const urls = control.ok && control.data.results.map(r => r.url);
     expect(urls).toEqual([results[0].url]);
-    expect(out.ok && out.data.results.map(r => r.url)).toEqual(urls);
-    expect(out.ok && out.data.warning).toBeUndefined();
+    expect(out.ok && out.data.results).toEqual([]);
+    expect(out.ok && out.data.reason).toBe('off_query');
   });
 
   it('requires a direct refusal even when the caller selects only the browser', async () => {
