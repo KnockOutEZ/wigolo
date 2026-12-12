@@ -1,5 +1,4 @@
 import type { RawSearchResult, EvidenceScore } from '../../types.js';
-import { getRerankProvider } from '../../providers/rerank-provider.js';
 import { detectRareTerms, isRareTermMiss } from './rare-terms.js';
 import { lexicalAlignment } from './lexical-alignment.js';
 import { createLogger } from '../../logger.js';
@@ -59,6 +58,7 @@ export interface FoldOptions {
 
 function defaultRerankFn(): RerankFn {
   return async (query, candidates) => {
+    const { getRerankProvider } = await import('../../providers/rerank-provider.js');
     const provider = await getRerankProvider();
     const scored = await provider.rerank(query, candidates, candidates.length);
     const m = new Map<string, number>();

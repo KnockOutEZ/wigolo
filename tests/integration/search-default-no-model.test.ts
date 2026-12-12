@@ -1,9 +1,6 @@
-import fs from 'node:fs';
-import { syncBuiltinESMExports } from 'node:module';
-import promises from 'node:fs/promises';
 import { resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { describe, it, expect, vi, beforeEach, onTestFinished } from 'vitest';
+import { describe, it, expect, vi, beforeEach } from 'vitest';
 import type { SearchEngine, RawSearchResult } from '../../src/types.js';
 import type { EngineEntry } from '../../src/search/core/engine-base.js';
 
@@ -11,6 +8,38 @@ import type { EngineEntry } from '../../src/search/core/engine-base.js';
 // the embedding model costs a download, memory and seconds on every search, so
 // a default call must never reach either provider factory, even with the
 // shipped reranker setting ('onnx') in force.
+
+// Capture even module-scope destructuring and nested APIs such as realpathSync.native.
+const modelFiles: string[] = [];
+const roots = ['transformers', 'fastembed'].map(dir => resolve(process.env.WIGOLO_DATA_DIR!, dir));
+
+function inspect(args: unknown[]) {
+  for (const arg of args) {
+    const value = Buffer.isBuffer(arg) ? arg.toString()
+      : arg instanceof URL && arg.protocol === 'file:' ? fileURLToPath(arg) : arg;
+    if (typeof value !== 'string') continue;
+    const path = resolve(value);
+    if (roots.some(root => path === root || path.startsWith(root + sep))) modelFiles.push(path);
+  }
+}
+
+const fsGuard: ProxyHandler<object> = {
+  get(target, key, receiver) {
+    const value = Reflect.get(target, key, receiver);
+    return typeof value === 'function' || key === 'default' || key === 'promises'
+      ? new Proxy(value, fsGuard) : value;
+  },
+  apply(target, receiver, args) {
+    inspect(args);
+    return Reflect.apply(target as Function, receiver, args);
+  },
+  construct(target, args, newTarget) {
+    inspect(args);
+    return Reflect.construct(target as Function, args, newTarget);
+  },
+};
+vi.mock('node:fs', async (original) => new Proxy(await original<typeof import('node:fs')>(), fsGuard));
+vi.mock('node:fs/promises', async (original) => new Proxy(await original<typeof import('node:fs/promises')>(), fsGuard));
 
 let reranker = 'onnx';
 const verticalState: { general: EngineEntry[] } = { general: [] };
@@ -24,7 +53,16 @@ const getRerankProvider = vi.fn(async () => ({
   rerank: async (_q: string, cands: { id: string; text: string }[]) =>
     cands.map((c, i) => ({ id: c.id, score: -i })),
 }));
-vi.mock('../../src/providers/rerank-provider.js', () => ({ getRerankProvider }));
+const modelImports: string[] = [];
+const rerankCacheDir = vi.fn();
+
+function expectNoModelAccess() {
+  expect(modelFiles).toEqual([]);
+  expect(modelImports).toEqual([]);
+  expect(rerankCacheDir).not.toHaveBeenCalled();
+  expect(getRerankProvider).not.toHaveBeenCalled();
+  expect(getEmbedProvider).not.toHaveBeenCalled();
+}
 
 const getEmbedProvider = vi.fn(async () => {
   throw new Error('embedding model must not load on a default search');
@@ -37,11 +75,7 @@ vi.mock('../../src/config.js', async (importOriginal) => {
 });
 
 vi.mock('../../src/search/validator.js', () => ({ validateLinks: async (items: unknown[]) => items }));
-const { runSearxngSearch, legacyCacheKey } = await import('../../src/search/legacy/searxng-orchestrator.js');
-const { applyEvidenceDefault } = await import('../../src/search/evidence.js');
-const { getConfig } = await import('../../src/config.js');
-const { CoreSearchProvider } = await import('../../src/search/core/core-provider.js');
-const { _resetBreakersForTest } = await import('../../src/search/core/engine-base.js');
+let CoreSearchProvider: typeof import('../../src/search/core/core-provider.js').CoreSearchProvider;
 
 function result(engine: string, url: string, title: string): RawSearchResult {
   return { title, url, snippet: `${title} explained`, relevance_score: 1, engine };
@@ -52,11 +86,27 @@ function entry(name: string, results: RawSearchResult[]): EngineEntry {
 }
 const ctx = { router: undefined as never, samplingServer: undefined as never, engines: [], backendStatus: undefined as never };
 
-beforeEach(() => {
+beforeEach(async () => {
+  // A deep search must not prime the module cache for a later default search.
+  vi.resetModules();
+  modelFiles.length = modelImports.length = 0;
+  rerankCacheDir.mockClear();
+  vi.doMock('../../src/providers/rerank-cache.js', () => {
+    modelImports.push('rerank-cache');
+    return { rerankCacheDir };
+  });
+  vi.doMock('../../src/providers/rerank-provider.js', () => {
+    modelImports.push('rerank-provider');
+    return { getRerankProvider };
+  });
+  vi.doMock('../../src/search/reranker/transformers-rerank-provider.js', () => {
+    modelImports.push('local reranker');
+    return {};
+  });
   reranker = 'onnx';
   getRerankProvider.mockClear();
   getEmbedProvider.mockClear();
-  _resetBreakersForTest();
+  ({ CoreSearchProvider } = await import('../../src/search/core/core-provider.js'));
   verticalState.general = [
     entry('bing', [
       result('bing', 'https://a.example/rrf', 'reciprocal rank fusion nomodelq'),
@@ -66,52 +116,10 @@ beforeEach(() => {
   ];
 });
 
-// A tokenizer probe can bypass both factories. Watch named and default imports.
-function watchModelFiles() {
-  const roots = ['transformers', 'fastembed'].map(dir => resolve(getConfig().dataDir, dir));
-  const hits: string[] = [];
-  function inspect(args: unknown[]) {
-    for (const arg of args) {
-      const value = Buffer.isBuffer(arg) ? arg.toString()
-        : arg instanceof URL && arg.protocol === 'file:' ? fileURLToPath(arg) : arg;
-      if (typeof value !== 'string') continue;
-      const path = resolve(value);
-      if (roots.some(root => path === root || path.startsWith(root + sep))) hits.push(path);
-    }
-  }
-
-  const restore: (() => void)[] = [];
-  onTestFinished(() => {
-    for (const undo of restore.reverse()) undo();
-    syncBuiltinESMExports();
-  });
-  for (const api of new Set([fs, promises, fs.promises])) {
-    for (const [key, fn] of Object.entries(api)) {
-      if (typeof fn !== 'function') continue;
-      const wrapper = new Proxy(fn, {
-        apply(target, receiver, args) {
-          inspect(args);
-          return Reflect.apply(target, receiver, args);
-        },
-        construct(target, args, newTarget) {
-          inspect(args);
-          return Reflect.construct(target, args, newTarget);
-        },
-      });
-      const descriptor = Object.getOwnPropertyDescriptor(api, key)!;
-      Object.defineProperty(api, key, { configurable: true, enumerable: true, writable: true, value: wrapper });
-      restore.push(() => Object.defineProperty(api, key, descriptor));
-    }
-  }
-  syncBuiltinESMExports();
-  return () => hits;
-}
-
 describe('default search ranks without a model', () => {
   it('a default search (no depth given) never loads the reranker or embedding model', async () => {
-    const modelFiles = watchModelFiles();
     const out = await new CoreSearchProvider().search({ query: 'reciprocal rank fusion nomodelq', force_refresh: true }, ctx);
-    expect(modelFiles()).toEqual([]);
+    expectNoModelAccess();
     expect(out.ok).toBe(true);
     if (!out.ok) return;
     expect(out.data.results.length).toBeGreaterThan(0);
@@ -119,20 +127,15 @@ describe('default search ranks without a model', () => {
     for (const r of out.data.results) {
       expect(r.evidence_score?.components.cross_encoder).toBeUndefined();
     }
-    expect(getRerankProvider).not.toHaveBeenCalled();
-    expect(getEmbedProvider).not.toHaveBeenCalled();
   });
 
   it('an explicit balanced search never loads a model either', async () => {
-    const modelFiles = watchModelFiles();
     const out = await new CoreSearchProvider().search(
       { query: 'reciprocal rank fusion nomodelq balanced', search_depth: 'balanced', force_refresh: true },
       ctx,
     );
-    expect(modelFiles()).toEqual([]);
+    expectNoModelAccess();
     expect(out.ok).toBe(true);
-    expect(getRerankProvider).not.toHaveBeenCalled();
-    expect(getEmbedProvider).not.toHaveBeenCalled();
   });
 
   it('deep applies model scores, so opening the provider alone is insufficient', async () => {
@@ -160,6 +163,7 @@ describe('default search ranks without a model', () => {
     const query = 'rank fusion nomodelq';
     const results = [{ ...result('bing', 'https://a.example', query), markdown_content: 'Rank fusion explained. '.repeat(30) }];
     const output = { results, query, engines_used: ['bing'], total_time_ms: 1 };
+    const { applyEvidenceDefault } = await import('../../src/search/evidence.js');
     await applyEvidenceDefault({ query, read: 1, include_full_markdown: true }, output, results, query);
     expect(getRerankProvider).not.toHaveBeenCalled();
     await applyEvidenceDefault({ query, read: 1, search_depth: 'deep' }, output, results, query);
@@ -170,6 +174,7 @@ describe('default search ranks without a model', () => {
     const query = 'rank fusion nomodelq';
     const input = { query, read: 0, force_refresh: true } as const;
     const context = { ...ctx, engines: verticalState.general.map(e => e.engine) };
+    const { runSearxngSearch, legacyCacheKey } = await import('../../src/search/legacy/searxng-orchestrator.js');
     const standard = await runSearxngSearch(input, context);
     expect(getRerankProvider).not.toHaveBeenCalled();
     expect(standard.ok && standard.data.ranking_path).toBe('standard');

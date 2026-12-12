@@ -1,5 +1,6 @@
 import { existsSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
+import { rerankCacheDir } from '../../../providers/rerank-cache.js';
 import { createRequire } from 'node:module';
 
 // This project is pure ESM (`"type":"module"`); `require` is not defined at
@@ -264,7 +265,7 @@ export function defaultProbeDeps(): ProbeDeps {
     rerankerInstalled(): boolean {
       try {
         const { getConfig } = require('../../../config.js') as typeof import('../../../config.js');
-        return dirNonEmpty(join(getConfig().dataDir, 'transformers'));
+        return dirNonEmpty(rerankCacheDir(getConfig().dataDir));
       } catch {
         return false;
       }

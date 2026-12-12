@@ -1,5 +1,4 @@
 import type { MergedSearchResult } from './dedup.js';
-import { getRerankProvider } from '../providers/rerank-provider.js';
 import { applyRecencyBoost } from './reranker/recency-boost.js';
 import { applyAuthorityBoost } from './reranker/authority-boost.js';
 import { applyConsensusBoost } from './reranker/consensus-boost.js';
@@ -20,6 +19,7 @@ export async function rerankResults(
 
   if (opts.useReranker !== false && (config.reranker === 'onnx' || config.reranker === 'remote')) {
     try {
+      const { getRerankProvider } = await import('../providers/rerank-provider.js');
       const provider = await getRerankProvider();
       const candidates = results.map((r, i) => ({
         id: String(i),

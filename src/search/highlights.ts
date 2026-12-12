@@ -1,5 +1,4 @@
 import type { SearchResultItem, Citation, Highlight } from '../types.js';
-import { getRerankProvider } from '../providers/rerank-provider.js';
 import { getConfig } from '../config.js';
 import { createLogger } from '../logger.js';
 import { parseHeadings, lineStartCharOffsets } from '../extraction/markdown.js';
@@ -209,6 +208,7 @@ export async function extractHighlights(
   const cfg = getConfig();
   if (useReranker && (cfg.reranker === 'onnx' || cfg.reranker === 'remote')) {
     try {
+      const { getRerankProvider } = await import('../providers/rerank-provider.js');
       const provider = await getRerankProvider();
       const scored = await provider.rerank(
         query,

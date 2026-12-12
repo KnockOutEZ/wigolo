@@ -3,6 +3,7 @@ import { existsSync, readFileSync, readdirSync, writeFileSync, unlinkSync, mkdir
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { rerankCacheDir } from '../providers/rerank-cache.js';
 import { fileURLToPath } from 'node:url';
 import { resolvePythonExe } from '../python-env.js';
 import { probeBrowser, type BrowserName, type BrowserProbeResult } from '../fetch/browser-probe.js';
@@ -155,7 +156,7 @@ export function browserStatusLabel(probe: BrowserProbeResult): string {
 function checkReranker(
   dataDir: string,
 ): { installed: boolean; reason?: string } {
-  const cacheDir = join(dataDir, 'transformers');
+  const cacheDir = rerankCacheDir(dataDir);
   if (!existsSync(cacheDir)) {
     return { installed: false, reason: 'lazy — downloads on first use' };
   }
