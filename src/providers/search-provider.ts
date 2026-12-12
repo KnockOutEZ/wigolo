@@ -18,10 +18,6 @@ export interface SearchContext {
   /** Engines whose answering session was discarded during this hybrid call. */
   offQueryRenewed?: Set<string>;
   deferResultFilter?: boolean;
-  /** Hybrid resolves source visibility after merging both providers. */
-  deferredAnswer?: {
-    apply?: (data: SearchOutput, filtered: boolean) => Promise<void>;
-  };
   scriptFilterStats?: { dropped: number };
   /** Contributions before either hybrid provider caps its results. */
   scriptSources?: Map<string, object>;

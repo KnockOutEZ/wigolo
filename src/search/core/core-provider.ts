@@ -15,8 +15,8 @@ import type {
   SearchResultItem,
   StageResult,
 } from '../../types.js';
-import { finalResults, finishSearch, latinOnly, markDispatch, retainVisibleSources } from '../bing-script.js';
-import { canonicalResultUrl, scriptByUrl } from '../dedup.js';
+import { finalResults, finishSearch, latinOnly, markDispatch } from '../bing-script.js';
+import { scriptByUrl } from '../dedup.js';
 import { runV1Search, type OrchestratorOutput } from './orchestrator.js';
 import { healthyOutcome, SEARCH_ENGINE_DEADLINE_MS, type EngineOutcome } from './engine-base.js';
 import { applyContextRank } from './context-rank.js';
@@ -240,57 +240,6 @@ function isRankedOffQuery(queries: string[], results: RawSearchResult[]): boolea
   return isOffQuerySet(queries, results.map(page => ({
     ...page, title: `${page.title ?? ''} ${page.snippet ?? ''}`,
   })));
-}
-
-function applyCitationFormat(input: SearchInput, data: SearchOutput, sources: SearchResultItem[]): void {
-  if (input.citation_format) {
-    if (!data.citations || data.citations.length === 0) {
-      const built: Citation[] = sources.map((r, i) => ({
-        index: i + 1,
-        url: r.url,
-        title: r.title,
-        snippet: r.snippet,
-      }));
-      if (built.length > 0) data.citations = built;
-    }
-    if (input.citation_format === 'anthropic_tags' && data.citations && data.citations.length > 0 && !data.citations_xml) {
-      data.citations_xml = renderCitationsXml(data.citations);
-    }
-  }
-}
-
-async function applyAnswer(
-  input: SearchInput, ctx: SearchContext, data: SearchOutput, sources: SearchResultItem[],
-): Promise<void> {
-  const synthResult = await runSynthesis({
-    query: data.query,
-    results: sources,
-    samplingServer: ctx.samplingServer,
-    maxTotalChars: input.max_total_chars ?? DEFAULT_MAX_TOTAL_CHARS,
-  });
-
-  if (synthResult.ok) {
-    data.answer = synthResult.data.answer;
-    if (synthResult.data.citations.length > 0) {
-      data.citations = synthResult.data.citations;
-    }
-    if (synthResult.data.warning && synthResult.data.warning !== data.warning) {
-      data.warning = data.warning ? `${data.warning}; ${synthResult.data.warning}` : synthResult.data.warning;
-    }
-    if (synthResult.data.synthesis_status) {
-      data.synthesis_status = synthResult.data.synthesis_status;
-      data.synthesis_provider = synthResult.data.synthesis_provider;
-      data.synthesis_model = synthResult.data.synthesis_model;
-      data.synthesis_advice = synthResult.data.synthesis_advice;
-    }
-  } else {
-    data.warning = `synthesis failed: ${synthResult.error_reason}`;
-  }
-
-  if (input.format === 'stream_answer') {
-    data.streaming = true;
-  }
-  applyCitationFormat(input, data, sources);
 }
 
 export class CoreSearchProvider implements SearchProvider {
@@ -960,32 +909,68 @@ export class CoreSearchProvider implements SearchProvider {
     noteIncludeContentDeprecated(input, data);
 
     const answerMode = input.format === 'answer' || input.format === 'stream_answer';
-    if (answerMode) {
-      if (ctx.deferredAnswer) {
-        // Keep page text for synthesis without changing which copy wins the hybrid merge.
-        const originals = items.map(item => ({ ...item }));
-        ctx.deferredAnswer.apply = async (output, filtered) => {
-          const sources = filtered
-            ? originals.flatMap(retainVisibleSources(output.results, url => canonicalResultUrl(url).key))
-            : originals;
-          if (sources.length || !originals.length) await applyAnswer(input, ctx, output, sources);
-        };
-      } else {
-        const sources = finalResults(input.query, items);
-        if (sources.length || !items.length) await applyAnswer(input, ctx, data, sources);
-      }
-      if (!input.include_full_markdown) {
-        for (const r of items) {
-          if (r.markdown_content !== undefined) r.markdown_content = undefined;
+    const sources = answerMode && !ctx.deferResultFilter ? finalResults(input.query, items) : items;
+    // Preserve synthesis diagnostics for an originally empty search.
+    if (answerMode && (sources.length > 0 || items.length === 0)) {
+      const synthResult = await runSynthesis({
+        query: displayQuery,
+        results: sources,
+        samplingServer: ctx.samplingServer,
+        maxTotalChars: input.max_total_chars ?? DEFAULT_MAX_TOTAL_CHARS,
+      });
+
+      if (synthResult.ok) {
+        data.answer = synthResult.data.answer;
+        if (synthResult.data.citations.length > 0) {
+          data.citations = synthResult.data.citations;
         }
+        if (synthResult.data.warning) {
+          data.warning = synthResult.data.warning
+            ? (data.warning ? `${data.warning}; ${synthResult.data.warning}` : synthResult.data.warning)
+            : data.warning;
+        }
+        if (synthResult.data.synthesis_status) {
+          data.synthesis_status = synthResult.data.synthesis_status;
+          data.synthesis_provider = synthResult.data.synthesis_provider;
+          data.synthesis_model = synthResult.data.synthesis_model;
+          data.synthesis_advice = synthResult.data.synthesis_advice;
+        }
+      } else {
+        data.warning = `synthesis failed: ${synthResult.error_reason}`;
       }
-    } else {
-      if (items.length > 0 && contentFetched) await applyEvidenceDefault(input, data, items, displayQuery);
-      applyCitationFormat(input, data, items);
+
+      if (input.format === 'stream_answer') {
+        data.streaming = true;
+      }
+    } else if (!answerMode && items.length > 0 && contentFetched) {
+      await applyEvidenceDefault(input, data, items, displayQuery);
+    }
+
+    if (answerMode && !input.include_full_markdown) {
+      for (const r of items) {
+        if (r.markdown_content !== undefined) r.markdown_content = undefined;
+      }
+    }
+
+    if (input.citation_format) {
+      if (!data.citations || data.citations.length === 0) {
+        const built: Citation[] = sources.map((r, i) => ({
+          index: i + 1,
+          url: r.url,
+          title: r.title,
+          snippet: r.snippet,
+        }));
+        if (built.length > 0) data.citations = built;
+      }
+      if (input.citation_format === 'anthropic_tags' && data.citations && data.citations.length > 0 && !data.citations_xml) {
+        data.citations_xml = renderCitationsXml(data.citations);
+      }
     }
 
     if (!ctx.deferResultFilter && !items.length && poolReasons.has(OFF_QUERY_REASON)) {
-      return finishSearch(input.query, { ok: true, data: { status: 'failed', reason: 'off_query', ...data } });
+      return finishSearch(input.query, {
+        ok: true, data: { status: 'failed', reason: 'off_query', ...data },
+      }, scriptFilterStats.dropped);
     }
     const result = withSearchStatus({ ok: true, data });
     return ctx.deferResultFilter ? result : finishSearch(input.query, result, scriptFilterStats.dropped);

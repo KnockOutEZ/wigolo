@@ -75,7 +75,7 @@ export function finalResults<T extends SearchResultItem>(query: string | string[
   return results.filter(row => !bingOnly.has(row) || !(latin ?? bingOnly.get(row)) || !otherScript(row));
 }
 
-export function retainVisibleSources(results: SearchResultItem[], resultKey: (url: string) => string) {
+function retainVisibleSources(results: SearchResultItem[], resultKey: (url: string) => string) {
   const visible = new Map(results.map(r => [resultKey(r.url), r.url]));
   return function retained<T extends { url: string }>(item: T): T[] {
     const url = visible.get(resultKey(item.url));
@@ -104,7 +104,9 @@ export function finishSearch(
     if (!data.evidence.length) delete data.evidence;
   }
   if (data.citations) {
-    data.citations = data.citations.flatMap(retained);
+    data.citations = data.answer
+      ? data.citations.filter(c => retained(c).length > 0)
+      : data.citations.flatMap(retained);
     if (!data.citations.length) delete data.citations;
   }
   if (data.citations_xml) {

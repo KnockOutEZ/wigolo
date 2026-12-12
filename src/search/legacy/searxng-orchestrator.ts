@@ -430,7 +430,7 @@ async function runLegacyBatch(input: SearchInput, ctx: SearchContext): Promise<S
     ].filter(Boolean).join('; ');
     if (combinedMq) output.warning = combinedMq;
     if (input.format === 'answer' || input.format === 'stream_answer') {
-      const sources = finalResults(input.query, results);
+      const sources = ctx.deferResultFilter ? results : finalResults(input.query, results);
       if (results.length && !sources.length) {
         stripMarkdownBodiesForAnswerMode(input, results);
         return withSearchStatus({ ok: true, data: output }, legacyEngineCounts(attempted, errors));
@@ -671,7 +671,7 @@ async function runLegacyBatch(input: SearchInput, ctx: SearchContext): Promise<S
   ].filter(Boolean).join('; ');
   if (combinedSq) output.warning = combinedSq;
   if (input.format === 'answer' || input.format === 'stream_answer') {
-    const sources = finalResults(input.query, results);
+    const sources = ctx.deferResultFilter ? results : finalResults(input.query, results);
     if (results.length && !sources.length) {
       stripMarkdownBodiesForAnswerMode(input, results);
       return withSearchStatus({ ok: true, data: output }, legacyEngineCounts(effectiveEngines.length, errors));

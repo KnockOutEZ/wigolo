@@ -10,6 +10,8 @@ import type {
 } from '../../types.js';
 import { createLogger } from '../../logger.js';
 import { evaluateSignals } from './signals.js';
+import { buildStructuredFallback } from '../answer-synthesis.js';
+import { renderCitationsXml } from '../citations.js';
 import { canonicalResultUrl } from '../dedup.js';
 import { mergeResults } from './merge.js';
 import { capMergedPageReads } from '../page-read.js';
@@ -48,30 +50,29 @@ export class HybridSearchProvider implements SearchProvider {
     ctx: SearchContext,
   ): Promise<StageResult<SearchOutput>> {
     const scriptFilterStats = { dropped: 0 };
-    const deferredAnswer: NonNullable<SearchContext['deferredAnswer']> = {};
-    const fallback: Pick<SearchOutput, 'warning'> = {};
-    const result = await this.searchBatch(input, {
-      ...ctx,
-      ...((input.format === 'answer' || input.format === 'stream_answer') && { deferredAnswer }),
-      ...(!this.searxngAvailable && { scriptFilterStats }),
-    }, fallback);
-    const finished = finishSearch(input.query, result, scriptFilterStats.dropped, url => canonicalResultUrl(url).key);
-    if (result.ok && finished.ok && deferredAnswer.apply) {
-      const filtered = finished.data.results.length < result.data.results.length;
-      await deferredAnswer.apply(finished.data, filtered);
-    }
-    // Core warnings, including synthesis, take precedence over either fallback warning.
-    if (finished.ok && !finished.data.warning && fallback.warning) {
-      finished.data.warning = fallback.warning;
+    const result = await this.searchBatch(input, this.searxngAvailable ? ctx : { ...ctx, scriptFilterStats });
+    const key = (url: string) => canonicalResultUrl(url).key;
+    const finished = finishSearch(input.query, result, scriptFilterStats.dropped, key);
+    if (!result.ok || !finished.ok || !result.data.answer || !result.data.citations?.length) return finished;
+
+    const data = finished.data;
+    const visible = new Set(data.results.map(row => key(row.url)));
+    if (result.data.citations.every(c => visible.has(key(c.url)))) return finished;
+
+    const fallback = buildStructuredFallback(data.results, data.query);
+    if (fallback.answer) {
+      data.answer = fallback.answer;
+      data.citations = fallback.citations;
+      if (input.citation_format === 'anthropic_tags') data.citations_xml = renderCitationsXml(fallback.citations);
+    } else {
+      delete data.answer;
+      delete data.citations;
+      delete data.citations_xml;
     }
     return finished;
   }
 
-  private async searchBatch(
-    input: SearchInput,
-    ctx: SearchContext,
-    fallback: Pick<SearchOutput, 'warning'>,
-  ): Promise<StageResult<SearchOutput>> {
+  private async searchBatch(input: SearchInput, ctx: SearchContext): Promise<StageResult<SearchOutput>> {
     const callContext = {
       ...ctx,
       ...(this.searxngAvailable && { skipLastResort: true }),
@@ -108,7 +109,7 @@ export class HybridSearchProvider implements SearchProvider {
         signals: fired,
       });
       const data: SearchOutput = { ...coreResult.data, fallback_signal: signalLabel };
-      fallback.warning = SIDECAR_UNAVAILABLE_WARNING;
+      if (!data.warning) data.warning = SIDECAR_UNAVAILABLE_WARNING;
       return { ok: true, data };
     }
 
@@ -170,7 +171,9 @@ export class HybridSearchProvider implements SearchProvider {
       delete data.engine_outcomes;
     }
 
-    fallback.warning = searxngResult.data.warning;
+    if (searxngResult.data.warning && !data.warning) {
+      data.warning = searxngResult.data.warning;
+    }
 
     // On the merge path the fallback counts as failed when any of its own
     // engines failed; a fallback that answered cleanly, even with nothing, did not.
