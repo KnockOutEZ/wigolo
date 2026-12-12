@@ -137,6 +137,20 @@ describe('core-provider relevance-score floor (final-ordering seam)', () => {
     expect(out).toMatchObject({ ok: true, data: { status: 'ok', results: titles.map(title => ({ title })) } });
   });
 
+  it.each([
+    { titles: ['Puma habitat', 'Brioche', 'Cougar diet'], status: 'ok' },
+    { titles: ['Puma and cougar', 'Brioche', 'Sourdough'], status: 'failed' },
+  ])('requires two distinct matching pages because each page counts once in $titles', async ({ titles, status }) => {
+    const pages = titles.map((title, i) => res(`https://example.test/${i}`, 1 - i / 10, title));
+    runV1Search.mockResolvedValue(dispatchOf(pages));
+    const out = await new CoreSearchProvider().search(
+      { query: ['puma', 'cougar'], max_results: 3, force_refresh: true }, { router: undefined } as never,
+    );
+    expect(out).toMatchObject({ ok: true, data: status === 'ok'
+      ? { status, results: titles.map(title => ({ title })) }
+      : { status, reason: 'off_query', results: [] } });
+  });
+
   it('keeps aliases because the ranked titles name the mountain lion before recent URLs are removed', async () => {
     const titles = ['Mountain lion habitat', 'Mountain lion diet', 'Puma concolor', 'Florida panther', 'Cougar'];
     const pages = titles.map((title, i) => res(`https://example.test/${i}`, 1 - i / 10, title));
@@ -157,21 +171,25 @@ describe('core-provider relevance-score floor (final-ordering seam)', () => {
     expect(out).toMatchObject({ ok: true, data: { status: 'failed', reason: 'off_query', results: [] } });
   });
 
-  it('refuses when no caller variant matches two of the fused top three', async () => {
-    const query = ['cougar', 'puma', 'mountain lion'];
+  it.each([
+    { recent: [], titles: ['Puma habitat', 'Cougar habitat', 'Mountain lion habitat'] },
+    { recent: [2], titles: ['Puma habitat', 'Cougar habitat', 'Puma diet'] },
+    { recent: [0, 1], titles: ['Mountain lion habitat', 'Puma diet', 'Cougar diet'] },
+  ])('keeps diverse results because each page answers a caller query before excluding $recent', async ({ recent, titles }) => {
+    const query = ['puma', 'cougar', 'mountain lion'];
+    const names = ['Puma', 'Cougar', 'Mountain lion'];
+    const url = (variant: number, rank: number) => `https://wildlife.example/${variant}/${rank}`;
     runV1Search.mockImplementation(async ({ query: term }) => {
-      const pages = ['habitat', 'diet', 'range'].map((topic, i) =>
-        res(`https://wildlife.example/${query.indexOf(term)}/${i}`, 1 - i / 10, `${term} ${topic}`),
-      );
-      expect(isOffQuerySet(term, pages)).toBe(false);
-      return dispatchOf(pages);
+      const variant = query.indexOf(term);
+      return dispatchOf(['habitat', 'diet', 'range'].map((topic, i) =>
+        res(url(variant, i), 1 - i / 10, `${names[variant]} ${topic}`),
+      ));
     });
+    const agent_context = { recent_urls: recent.map(i => url(i, 0)) };
     const out = await new CoreSearchProvider().search(
-      { query, max_results: 3, force_refresh: true }, { router: undefined } as never,
+      { query, max_results: 3, agent_context, force_refresh: true }, { router: undefined } as never,
     );
-    expect(out).toMatchObject({
-      ok: true, data: { status: 'failed', reason: 'off_query', results: [] },
-    });
+    expect(out).toMatchObject({ ok: true, data: { status: 'ok', results: titles.map(title => ({ title })) } });
   });
 
   it('drops the A1 near-zero tail from the returned top-N (fast tier, single dispatch)', async () => {

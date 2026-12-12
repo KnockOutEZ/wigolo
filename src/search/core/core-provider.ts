@@ -611,7 +611,7 @@ export class CoreSearchProvider implements SearchProvider {
           .map(({ r, damped }) => ({ ...r, relevance_score: damped }));
       }
 
-      if (!input.exact_match && queries.every((query) => isOffQuerySet(query, processed))) {
+      if (!input.exact_match && isOffQuerySet(queries, processed)) {
         processed = [];
         poolReasons.add(OFF_QUERY_REASON);
         allDegraded = true;
