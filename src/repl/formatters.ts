@@ -53,7 +53,8 @@ function pathFromUrl(url: string, baseUrl?: string): string {
 export function formatSearchResults(output: SearchOutput): string {
   const lines: string[] = [];
 
-  const header = `Search: ${chalk.cyan(`"${output.query}"`)} (${output.results.length} results, ${output.total_time_ms}ms, engines: ${output.engines_used.join(', ')})`;
+  const engines = output.engines_used.map(engine => engine === 'bing_browser' ? 'Bing (browser)' : engine);
+  const header = `Search: ${chalk.cyan(`"${output.query}"`)} (${output.results.length} results, ${output.total_time_ms}ms, engines: ${engines.join(', ')})`;
   lines.push(header);
 
   if (output.warning) {
@@ -68,6 +69,10 @@ export function formatSearchResults(output: SearchOutput): string {
   }
 
   if (output.results.length === 0) {
+    const reason = output.engine_warnings?.find(w => w.engine === 'bing_browser')?.message;
+    if (reason && reason !== output.warning) {
+      lines.push(chalk.yellow(`  Warning: ${reason}`));
+    }
     lines.push('');
     lines.push(chalk.dim('  No results found'));
     return lines.join('\n');
