@@ -69,6 +69,27 @@ describe('formatSearchResults', () => {
     expect(stripAnsi(formatted)).toContain('No results found');
   });
 
+  it('names the browser in the header so readers need no internal engine identifiers', () => {
+    const text = stripAnsi(formatSearchResults({ ...searchOutput, engines_used: ['bing_browser'] }));
+    expect(text).toContain('engines: Bing (browser)');
+    expect(text).not.toContain('bing_browser');
+  });
+
+  it('explains why the last resort failed without requiring JSON after direct refusals', () => {
+    const formatted = formatSearchResults({
+      query: 'Apollo 11 lunar landing',
+      results: [],
+      engines_used: [],
+      total_time_ms: 50,
+      warning: 'all engines failed or no results',
+      engine_warnings: [
+        { engine: 'bing', code: 'http_4xx', message: 'HTTP 403' },
+        { engine: 'bing_browser', code: 'error', message: 'browser lane: no installed Edge or Chrome to search with' },
+      ],
+    });
+    expect(stripAnsi(formatted)).toContain('no installed Edge or Chrome');
+  });
+
   it('handles results with warning', () => {
     const withWarning: SearchOutput = {
       ...searchOutput,
