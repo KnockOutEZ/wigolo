@@ -824,10 +824,11 @@ export async function runV1Search(
   // soft deadline or was paced out is healthy, and the lane stays shut: pacing
   // is shared by every search in a process, so a burst paces every engine out.
   // The lane's set goes through the same off-topic check.
-  const usedLastResort = lastResortEntries.length > 0
-    && (priorDirect.length > 0 || allOutcomes.length > 0)
+  const allDirectRefused = (priorDirect.length > 0 || allOutcomes.length > 0)
     && !priorDirect.some(healthyOutcome)
-    && !allOutcomes.some(healthyOutcome)
+    && !allOutcomes.some(healthyOutcome);
+  const usedLastResort = lastResortEntries.length > 0
+    && allDirectRefused
     && (!input.allowLastResort || await input.allowLastResort());
   let verifiedLastResort = false;
   if (usedLastResort) {
@@ -869,8 +870,9 @@ export async function runV1Search(
   // downstream zero-lexical junk-floor gates; a thin-vertical starvation
   // re-dispatch (which recovered genuine recall) must NOT. Surfaced as a
   // dedicated reason so the core-provider floor can gate on it precisely.
-  const poolCollapsed =
-    primaryCounted > 0 && primaryHealthy < poolHealthFloor(primaryCounted);
+  // The fallback may have no direct engines of its own.
+  const poolCollapsed = allDirectRefused ||
+    (primaryCounted > 0 && primaryHealthy < poolHealthFloor(primaryCounted));
   if (poolCollapsed) {
     const reasons = poolDegraded?.reasons ?? [];
     poolDegraded = {
