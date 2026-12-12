@@ -1,3 +1,4 @@
+import { writeSearchResults } from '../cache-write.js';
 import { dispatchQuery } from '../dispatch.js';
 import type {
   SearchInput,
@@ -22,7 +23,7 @@ import { dispatchQueries, fanOutSearch, synthesizeIntent, expandIfSingle } from 
 import { withSearchStatus, type EngineCounts } from '../status.js';
 import { filterByLanguageWithFallback } from '../language-filter.js';
 import { hasRecencyIntent } from '../reranker/recency.js';
-import { buildSearchCacheKey, cacheSearchResults, getCachedSearchResults } from '../../cache/store.js';
+import { buildSearchCacheKey, getCachedSearchResults } from '../../cache/store.js';
 import { normaliseEngineList } from '../../util/engine-list.js';
 import { fetchContentForResults } from '../content-fetch.js';
 import { pageReadPlan } from '../page-read.js';
@@ -400,11 +401,7 @@ export async function runSearxngSearch(
     // built while an engine failed is incomplete: a hit would skip the retry
     // and drop the failure from the status and warning.
     if (results.length > 0 && errors.length === 0) {
-      try {
-        cacheSearchResults(cacheKey, results, enginesUsed);
-      } catch (err) {
-        log.warn('failed to cache multi-query search results', { error: String(err) });
-      }
+      writeSearchResults(ctx, cacheKey, results, enginesUsed);
     }
 
     const _elapsedMq2 = Date.now() - start;
@@ -633,11 +630,7 @@ export async function runSearxngSearch(
   }
 
   if (results.length > 0 && errors.length === 0) {
-    try {
-      cacheSearchResults(legacyCacheKey(queryStr, input, mode), results, [...enginesUsed]);
-    } catch (err) {
-      log.warn('failed to cache search results', { error: String(err) });
-    }
+    writeSearchResults(ctx, legacyCacheKey(queryStr, input, mode), results, [...enginesUsed]);
   }
 
   const _elapsedSq2 = Date.now() - start;

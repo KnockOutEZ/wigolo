@@ -48,6 +48,15 @@ export class HybridSearchProvider implements SearchProvider {
     input: SearchInput,
     ctx: SearchContext,
   ): Promise<StageResult<SearchOutput>> {
+    const pendingSearchWrites: Array<() => void> = [];
+    const result = await this.searchAndMerge(input, { ...ctx, pendingSearchWrites });
+    if (result.ok && result.data.results.length > 0) {
+      for (const write of pendingSearchWrites) write();
+    }
+    return result;
+  }
+
+  private async searchAndMerge(input: SearchInput, ctx: SearchContext): Promise<StageResult<SearchOutput>> {
     const coreResult = await this.core.search(input, ctx);
     if (!coreResult.ok) {
       log.warn('core search failed; not running fallback', {
@@ -125,7 +134,8 @@ export class HybridSearchProvider implements SearchProvider {
     );
 
     const queries = normalizeQueryVariants(input.query);
-    if (!input.exact_match && isOffQueryAfterRanking(queries, merged.results)) {
+    const fresh = merged.results.filter(page => !page.cached);
+    if (!input.exact_match && fresh.length > 0 && isOffQueryAfterRanking(queries, fresh)) {
       // Keep search diagnostics. Answers, images and citations from core describe an earlier set.
       const core = coreResult.data;
       const pool = core.engine_pool;

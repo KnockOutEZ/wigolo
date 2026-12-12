@@ -1,4 +1,3 @@
-import { dispatchQuery } from '../search/dispatch.js';
 import { createHash } from 'node:crypto';
 import { getDatabase } from './db.js';
 import { getConfig } from '../config.js';
@@ -429,13 +428,9 @@ export function buildSearchCacheKey(
 }
 
 function readSearchResults(json: string): SearchResultItem[] {
-  const pages: (SearchResultItem & { _dispatch?: SearchResultItem[typeof dispatchQuery] })[] = JSON.parse(json);
-  for (const page of pages) {
-    if (page._dispatch) {
-      page[dispatchQuery] = page._dispatch;
-      delete page._dispatch;
-    }
-  }
+  // Older builds stored private dispatch labels alongside the public fields.
+  const pages: (SearchResultItem & { _dispatch?: unknown })[] = JSON.parse(json);
+  for (const page of pages) delete page._dispatch;
   return pages;
 }
 
@@ -459,7 +454,7 @@ export function cacheSearchResults(
   stmt.run({
     query,
     queryHash,
-    results: JSON.stringify(results.map(page => ({ ...page, _dispatch: page[dispatchQuery] }))),
+    results: JSON.stringify(results),
     enginesUsed: JSON.stringify(enginesUsed),
     searchedAt: toIsoSeconds(now),
     expiresAt: toIsoSeconds(expiresAt),

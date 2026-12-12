@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { cacheSearchResults } from '../../src/cache/store.js';
+import { cacheSearchResults, getCachedSearchResults } from '../../src/cache/store.js';
 import { legacyCacheKey } from '../../src/search/legacy/searxng-orchestrator.js';
 import { expandIfSingle, normalizeQueries } from '../../src/search/multi-query.js';
 import { closeDatabase, initDatabase } from '../../src/cache/db.js';
@@ -110,7 +110,7 @@ it('keeps citations and passages traceable to the pages that survive the hybrid 
   expect(recovered.citations_xml).not.toContain(extra.url);
 });
 
-it('keeps the ranked pages because only the generated Motavita query names their subject alone', async () => {
+describe('Tunja and Motavita comparison', () => {
   const variant = 'the founding dates of Motavita municipality';
   const query = 'Compare the founding dates of Tunja municipality and ' + variant;
   const pages = [
@@ -120,24 +120,61 @@ it('keeps the ranked pages because only the generated Motavita query names their
   ].map(([site, url], i) => ({
     title: 'Motavita - ' + site, url, snippet: '', engine: 'docs', relevance_score: 1 - i / 10,
   }));
-  const result = await payload(hybrid, { query, force_refresh: true }, unrelated, {
+  const context = {
     ...ctx,
-    engines: [{ name: 'docs', search: async term => term.toLowerCase() === variant.toLowerCase() ? pages : [] }],
+    engines: [{ name: 'docs', search: async (term: string) => term.toLowerCase() === variant.toLowerCase() ? pages : [] }],
+  };
+  const expected = pages.map(({ url }) => ({ url, cached: true }));
+
+  it('keeps the ranked pages because only the generated Motavita query names their subject alone', async () => {
+    const result = await payload(hybrid, { query, force_refresh: true }, unrelated, context);
+    expect(result).toMatchObject({ status: 'ok', results: pages.map(({ url }) => ({ url })) });
   });
-  expect(result).toMatchObject({ status: 'ok', results: pages.map(({ url }) => ({ url })) });
+
+  it('keeps all three cached pages because main stored no dispatch labels', async () => {
+    cacheSearchResults(fallbackKey(query), pages, ['docs']);
+    expect(await payload(hybrid, { query }, [])).toMatchObject({ status: 'ok', results: expected });
+  });
+
+  it('keeps a lowercase fallback row because capitalization shares the same cache key', async () => {
+    const written = await payload(new LegacySearxngProvider(), { query: query.toLowerCase(), force_refresh: true }, [], context);
+    expect(written.results.map(page => page.url)).toEqual(pages.map(page => page.url));
+    expect(await payload(hybrid, { query }, [])).toMatchObject({ status: 'ok', results: expected });
+  });
+});
+
+function fallbackKey(query: string | string[]) {
+  return legacyCacheKey(normalizeQueries(expandIfSingle(query)), { query }, 'default');
+}
+
+it('reuses accepted hybrid results because capitalization shares a fallback cache key', async () => {
+  const written = await payload(hybrid, { query, force_refresh: true }, unrelated);
+  expect(written.status).toBe('ok');
+  const hit = await payload(hybrid, { query: 'Vue Composition API' }, []);
+  expect(hit).toMatchObject({ status: 'ok', results: guides.map(({ url }) => ({ url, cached: true })) });
+});
+
+it('retries after a fresh refusal because rejected pages must never become a cache hit', async () => {
+  const query = ['rust'];
+  const context = { ...ctx, engines: [{ name: 'docs', search: async () => unrelated }] };
+  const refusal = { status: 'failed', reason: 'off_query', results: [] };
+  expect(await payload(hybrid, { query, force_refresh: true }, unrelated, context)).toMatchObject(refusal);
+  expect(getCachedSearchResults(fallbackKey(query))).toBeNull();
+  expect(await payload(hybrid, { query }, unrelated, context)).toMatchObject(refusal);
 });
 
 function readUntaggedRow(query: string | string[], titles: string[]) {
   cacheSearchResults(
-    legacyCacheKey(normalizeQueries(expandIfSingle(query)), { query }, 'default'),
+    fallbackKey(query),
     titles.map((title, i) => ({ ...unrelated[i], title })), ['docs'],
   );
   return payload(hybrid, { query }, []);
 }
 
-it.each([{ query: ['rust'] }, { query: 'rust' }])('refuses cached bread because $query has only one caller query', async ({ query }) => {
-  const result = await readUntaggedRow(query, ['Sourdough', 'Focaccia', 'Brioche']);
-  expect(result).toMatchObject({ status: 'failed', reason: 'off_query', results: [] });
+it.each([{ query: ['rust'] }, { query: 'rust' }])('keeps cached bread for $query because main returned these pages', async ({ query }) => {
+  const titles = ['Sourdough', 'Focaccia', 'Brioche'];
+  const result = await readUntaggedRow(query, titles);
+  expect(result).toMatchObject({ status: 'ok', results: titles.map(title => ({ title, cached: true })) });
 });
 
 it('keeps cached albums because either caller query could have supplied them', async () => {

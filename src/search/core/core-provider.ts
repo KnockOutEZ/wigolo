@@ -16,6 +16,7 @@ import type {
   StageResult,
 } from '../../types.js';
 import { normalizeQueryVariants } from '../query.js';
+import { writeSearchResults } from '../cache-write.js';
 import { dispatchQuery, mergeDispatches } from '../dispatch.js';
 import { isOffQueryAfterRanking, OFF_QUERY_REASON } from './off-query.js';
 import { runV1Search, type OrchestratorOutput } from './orchestrator.js';
@@ -45,7 +46,6 @@ import { MACHINE_FAILURE_CODES } from '../../fetch/machine-failure.js';
 import { noteIncludeContentDeprecated, pageReadPlan, readRefusal } from '../page-read.js';
 import {
   buildSearchCacheKey,
-  cacheSearchResults,
   getCachedSearchResults,
 } from '../../cache/store.js';
 import { getConfig } from '../../config.js';
@@ -667,15 +667,13 @@ export class CoreSearchProvider implements SearchProvider {
           ...(r._score_breakdown ? { _score_breakdown: r._score_breakdown } : {}),
         };
       });
-    }
 
-    if (!input.exact_match && isOffQueryAfterRanking(queries, items)) {
-      items = [];
-      poolReasons.add(OFF_QUERY_REASON);
-      allDegraded = true;
-    }
+      if (!input.exact_match && isOffQueryAfterRanking(queries, items)) {
+        items = [];
+        poolReasons.add(OFF_QUERY_REASON);
+        allDegraded = true;
+      }
 
-    if (liveSearch) {
       searchElapsed = Date.now() - start;
 
       if (readPages && ctx.router && items.length > 0) {
@@ -730,11 +728,7 @@ export class CoreSearchProvider implements SearchProvider {
       }
 
       if (items.length > 0) {
-        try {
-          cacheSearchResults(cacheKey, items, enginesUsed);
-        } catch (err) {
-          log.debug('search cache write failed', { error: String(err) });
-        }
+        writeSearchResults(ctx, cacheKey, items, enginesUsed);
       }
     }
     void cachedAt;
@@ -764,7 +758,7 @@ export class CoreSearchProvider implements SearchProvider {
     // Pool health: total = engines dispatched, healthy = engines that returned
     // ≥1 result. Degraded when any didn't contribute OR a dispatch flagged a
     // degrade reason (e.g. starvation re-dispatch). Single "pool degraded to N
-    // engines" surface. Cache hits omit it unless their returned set is refused. An
+    // engines" surface. Cache hits omit it (no telemetry to source from). An
     // engine the search stopped waiting for on agreement is in neither count.
     const enginePool = engineTelemetry || poolReasons.size > 0
       ? (() => {

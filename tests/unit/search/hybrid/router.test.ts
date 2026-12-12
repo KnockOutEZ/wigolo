@@ -786,10 +786,9 @@ describe('HybridSearchProvider', () => {
 
     await hybrid.search({ query: 'q', include_domains: ['example.com'] }, ctx);
 
-    expect(core.search).toHaveBeenCalledWith(
-      expect.anything(),
-      ctx,
-    );
-    expect(sx.search).toHaveBeenCalledWith(expect.anything(), ctx);
+    const shared = vi.mocked(core.search).mock.calls[0][1];
+    expect(shared).toMatchObject({ ...ctx, pendingSearchWrites: expect.any(Array) });
+    expect(vi.mocked(sx.search).mock.calls[0][1]).toBe(shared);
+    expect(ctx).not.toHaveProperty('pendingSearchWrites');
   });
 });
