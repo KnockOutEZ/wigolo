@@ -102,6 +102,23 @@ describe('HybridSearchProvider', () => {
     expect(out.data.citations_xml).toContain(url);
   });
 
+  it('rebuilds the whole answer because one citation is absent after an early script drop', async () => {
+    const guide = { ...makeResult('Guide', 'https://example.com/guide'), snippet: 'Visible text' };
+    const core = mockProvider('core', () => ok({}));
+    core.search.mockImplementation(async (_input: SearchInput, context: SearchContext) => {
+      if (context.scriptFilterStats) context.scriptFilterStats.dropped++;
+      return ok({
+        results: [guide], answer: 'Sample [1] [2]',
+        citations: [{ ...guide, index: 1 }, { ...guide, index: 2, url: 'https://example.com/hidden' }],
+      });
+    });
+    const hybrid = new HybridSearchProvider(core, mockProvider('searxng', () => ok({})));
+    const out = await hybrid.search({ query: 'guide', format: 'answer' }, ctx);
+    if (!out.ok) throw new Error(out.error);
+    expect(out.data.answer).toContain('[1] Guide — ' + guide.url);
+    expect(out.data.citations).toMatchObject([{ index: 1, url: guide.url }]);
+  });
+
   it('returns core results unchanged when no signal fires', async () => {
     const coreOut: SearchOutput = {
       results: [
@@ -675,7 +692,7 @@ describe('HybridSearchProvider', () => {
     await hybrid.search({ query: 'q', include_domains: ['example.com'] }, ctx);
 
     const callContext = core.search.mock.calls[0][1];
-    expect(callContext).toEqual({ ...ctx, skipLastResort: true, offQueryRenewed: new Set(), deferResultFilter: true, scriptSources: expect.any(Map) });
+    expect(callContext).toEqual({ ...ctx, skipLastResort: true, offQueryRenewed: new Set(), deferResultFilter: true, scriptSources: expect.any(Map), scriptFilterStats: { dropped: 0 } });
     expect(sx.search.mock.calls[0][1]).toBe(callContext);
 
     await hybrid.search({ query: 'q', include_domains: ['example.com'] }, ctx);

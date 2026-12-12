@@ -361,6 +361,27 @@ describe('a Bing session that served an off-topic set is renewed', () => {
     expect(data.citations).toMatchObject([{ index: 2, url: 'https://site1.example/page' }]);
   });
 
+  it.each([
+    ['answer', 2],
+    ['stream_answer', 2],
+    ['answer', 3],
+  ] as const)('rebuilds %s at cap %i because a script drop makes displaced citations unsafe', async (format, cap) => {
+    const server = sampler(1, 2);
+    const rows = guides.map(title => title + ' guide to using transactions in Python 数据库事务管理会话配置详细教程与使用示例数据库事务管理会话配置详细教程');
+    logDebug.mockClear();
+    const data = await readGuides(rows, 'hybrid', 'different', format, undefined, server, cap);
+    const visible = page + '/different';
+    expect(data.results.map(r => r.url)).toEqual([visible]);
+    expect(logDebug).toHaveBeenCalledWith('Bing script filter', { dropped: cap - 1 });
+    expect(server.createMessage).toHaveBeenCalledTimes(1);
+    expect(data.answer).toContain('[1] ' + guides[0] + ' — ' + visible);
+    expect(data.answer).not.toContain('[2]');
+    expect(data.citations).toMatchObject([{ index: 1, url: visible }]);
+    expect(data.citations_xml).toContain(visible);
+    expect(data.citations_xml).not.toContain('site1.example');
+    expect(data.streaming).toBe(format === 'stream_answer' ? true : undefined);
+  });
+
   describe.each(['answer', 'stream_answer'] as const)('zero-drop hybrid %s', format => {
     it('keeps the sample because the result cap alone displaced its cited guide', async () => {
       const server = sampler(1, 2);

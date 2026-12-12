@@ -95,8 +95,8 @@ export function finishSearch(
     return result;
   }
   const results = finalResults(query, result.data.results);
-  const dropped = result.data.results.length - results.length;
-  log.debug('Bing script filter', { dropped: earlyDrops + dropped });
+  const dropped = earlyDrops + result.data.results.length - results.length;
+  log.debug('Bing script filter', { dropped });
   if (!dropped) return result;
 
   const data = { ...result.data, results };
@@ -107,13 +107,7 @@ export function finishSearch(
     if (!data.evidence.length) delete data.evidence;
   }
   if (data.citations) {
-    if (data.answer) {
-      const removed = new Set(result.data.results.map(row => resultKey(row.url)));
-      for (const row of results) removed.delete(resultKey(row.url));
-      data.citations = data.citations.filter(c => !removed.has(resultKey(c.url)));
-    } else {
-      data.citations = data.citations.flatMap(retained);
-    }
+    data.citations = data.citations.flatMap(retained);
     if (!data.citations.length) delete data.citations;
   }
   if (data.citations_xml) {
