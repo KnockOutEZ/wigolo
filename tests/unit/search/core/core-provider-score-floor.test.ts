@@ -74,6 +74,7 @@ describe('core-provider relevance-score floor (final-ordering seam)', () => {
   });
 
   it.each([
+    { why: 'the number sign identifies the language', query: 'C# features', snippet: 'Use C# for managed applications' },
     { why: 'crust contains rust', query: 'rust', snippet: 'Bake until the crust is golden brown' },
     { why: 'plant is one deletion from planet', query: 'planet', titles: ['Gardening', 'Sowing', 'Seedlings'],
       snippet: 'Plant the seeds in damp soil' },
@@ -105,6 +106,11 @@ describe('core-provider relevance-score floor (final-ordering seam)', () => {
       query: ['cougar', 'panther habitat range diet'], max_results: 3, force_refresh: true,
     }, { router: undefined } as never);
     expect(out).toMatchObject({ ok: true, data: { status } });
+  });
+
+  it('preserves symbol names outside echoes because punctuation can distinguish languages', () => {
+    const page = { ...res('https://example.test/', 1, 'Guide'), snippet: '“C# features”… Use C# with .NET.' };
+    expect(rankedEvidence(['C# features'], [page])[0].snippet).toBe('use c# with .net');
   });
 
   it('removes every caller echo because one snippet can repeat several searches', () => {

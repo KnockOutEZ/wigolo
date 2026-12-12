@@ -257,8 +257,12 @@ function tokenPresent(tok: string, text: string, words: Set<string>): boolean {
   return false;
 }
 
+const SYMBOL_OR_PUNCTUATION = new RegExp(String.raw`(${SYMBOL_RE.source})|\p{P}`, 'gu');
+
 function normalizeSnippet(text: string): string {
-  return normalise(text).replace(/[\p{P}\s]+/gu, ' ').trim();
+  return normalise(text)
+    .replace(SYMBOL_OR_PUNCTUATION, (_, symbol: string | undefined) => symbol ?? ' ')
+    .replace(/\s+/gu, ' ').trim();
 }
 
 export function rankedEvidence(queries: string[], pages: PageEvidence[]): PageEvidence[] {
