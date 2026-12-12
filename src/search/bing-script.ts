@@ -1,4 +1,4 @@
-import { renderCitationsXml } from './evidence.js';
+import { renderCitationsXml } from './citations.js';
 import { withSearchStatus } from './status.js';
 import { createLogger } from '../logger.js';
 import type { RawSearchResult, SearchOutput, SearchResultItem, StageResult } from '../types.js';

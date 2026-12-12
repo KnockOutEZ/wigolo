@@ -47,7 +47,7 @@ export class HybridSearchProvider implements SearchProvider {
     ctx: SearchContext,
   ): Promise<StageResult<SearchOutput>> {
     const scriptFilterStats = { dropped: 0 };
-    const result = await this.searchBatch(input, { ...ctx, scriptFilterStats });
+    const result = await this.searchBatch(input, this.searxngAvailable ? ctx : { ...ctx, scriptFilterStats });
     return finishSearch(input.query, result, scriptFilterStats.dropped);
   }
 

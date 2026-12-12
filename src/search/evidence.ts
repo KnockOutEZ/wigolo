@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { renderCitationsXml, stableCitationId } from './citations.js';
 import type {
   Citation,
   CitationFormat,
@@ -12,6 +12,8 @@ import { extractHighlights } from './highlights.js';
 import { countTokens, truncateByTokens } from './tokens.js';
 import { applyOutputBudget } from './truncate.js';
 import { createLogger } from '../logger.js';
+
+export { escapeXml, renderCitationsXml, stableCitationId } from './citations.js';
 
 const log = createLogger('search');
 
@@ -165,10 +167,6 @@ export function applyTokenBudget(items: EvidenceItem[], maxTokensOut: number): E
     used += countTokens(excerpt);
   }
   return out;
-}
-
-export function stableCitationId(url: string, start: number): string {
-  return createHash('sha1').update(`${url}#${start}`).digest('hex').slice(0, 12);
 }
 
 export function buildEvidenceItem(input: {
@@ -330,23 +328,4 @@ export function buildCitationsFromEvidence(
     out.push(citation);
   }
   return out;
-}
-
-export function renderCitationsXml(citations: Citation[]): string {
-  return citations
-    .map((c) => {
-      const id = c.citation_id ?? stableCitationId(c.url, 0);
-      const inner = escapeXml(`${c.title}\n${c.url}\n${c.snippet}`);
-      return `<source id="${id}">${inner}</source>`;
-    })
-    .join('\n');
-}
-
-export function escapeXml(s: string): string {
-  return s
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&apos;');
 }
