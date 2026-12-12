@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { buildSearchContentBlocks } from '../../../../src/server/search-response.js';
 import { HybridSearchProvider } from '../../../../src/search/hybrid/router.js';
 import { LEGACY_NO_RESULTS_REASON } from '../../../../src/search/legacy/searxng-orchestrator.js';
 import { MAX_READ } from '../../../../src/search/page-read.js';
@@ -139,18 +140,52 @@ describe('HybridSearchProvider', () => {
   });
 
   describe('fallback after core refuses off-topic results', () => {
-    const search = (query: SearchInput['query'], results: SearchResultItem[]) => {
+    const search = (input: SearchInput, fallbackOutput: Partial<SearchOutput>) => {
       const core = mockProvider('core', () => ok({
+        warning: input.format ? 'synthesis failed: No sources returned content for this query' : 'all engines failed or no results',
+        engine_outcomes: [{ engine: 'mdn', ok: true, latency_ms: 1, result_count: 5 }],
         status: 'failed', reason: 'off_query',
         engine_pool: { healthy: 1, total: 1, degraded: true, reasons: ['off_query'] },
       }));
-      const fallback = mockProvider('searxng', () => ok({ results }));
-      return new HybridSearchProvider(core, fallback).search({ query }, ctx);
+      const fallback = mockProvider('searxng', () => ok(fallbackOutput));
+      return new HybridSearchProvider(core, fallback).search(input, ctx);
     };
+
+    const guide = makeResult('Vue Composition API FAQ', 'https://vuejs.org/faq');
+    const citations = [{ index: 1, url: guide.url, title: guide.title, snippet: guide.snippet }];
+    const answer = 'Vue 2.7 supports the Composition API [1].';
+    const warning = 'Answer based on snippets.';
+
+    async function recoveredPayload(format?: SearchInput['format']) {
+      const input = { query: 'vue composition api', format, include_engine_outcomes: true };
+      const result = await search(input, {
+        results: [guide],
+        ...(format ? { answer, citations, warning } : {}),
+      });
+      if (!result.ok) throw new Error(result.error_reason);
+      return JSON.parse(buildSearchContentBlocks(input, result.data)[0].text);
+    }
+
+    it('returns the fallback answer and citations so callers can verify its sources', async () => {
+      expect(await recoveredPayload('answer')).toMatchObject({ status: 'ok', answer, citations, notice: warning });
+    });
+
+    it('streams the fallback answer so a recovered search delivers text to the caller', async () => {
+      expect(await recoveredPayload('stream_answer')).toMatchObject({ status: 'ok', stream: answer, citations });
+    });
+
+    it('keeps the core diagnostics without telling list callers that recovery found no results', async () => {
+      const payload = await recoveredPayload();
+      expect(payload).toMatchObject({
+        status: 'ok', results: [{ url: guide.url }], fallback_signal: 'all_engines_failed',
+        engine_pool: { reasons: ['off_query'] }, engine_outcomes: [{ engine: 'mdn', result_count: 5 }],
+      });
+      expect(payload.notice).toBeUndefined();
+    });
 
     it('refuses bread, pizza and bagels in the merged results for a Vue query', async () => {
       const recipes = ['bread', 'pizza', 'bagels'].map((title) => makeResult(title, `https://example.com/${title}`));
-      expect(await search('vue 2 vs vue 3 composition api', recipes)).toMatchObject({
+      expect(await search({ query: 'vue 2 vs vue 3 composition api' }, { results: recipes })).toMatchObject({
         ok: true, data: { results: [], status: 'failed', reason: 'off_query', fallback_signal: 'all_engines_failed' },
       });
     });
@@ -161,7 +196,7 @@ describe('HybridSearchProvider', () => {
         makeResult('Vue 3 guide', 'https://vuejs.org/guide', 0.82),
         makeResult('Vue 2 guide', 'https://v2.vuejs.org/guide', 0.73),
       ];
-      expect(await search(['react hooks', 'vue composition api'], guides)).toMatchObject({
+      expect(await search({ query: ['react hooks', 'vue composition api'] }, { results: guides })).toMatchObject({
         ok: true, data: {
           status: 'ok', fallback_signal: 'all_engines_failed',
           results: guides.map(({ url }) => ({ url })),

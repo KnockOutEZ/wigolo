@@ -169,7 +169,12 @@ export class HybridSearchProvider implements SearchProvider {
       delete data.engine_outcomes;
     }
 
-    if (searxngResult.data.warning && !data.warning) {
+    if (coreResult.data.results.length === 0 && merged.results.length > 0) {
+      // Only the fallback synthesized from the pages we are returning.
+      data.answer = searxngResult.data.answer;
+      data.citations = searxngResult.data.citations;
+      data.warning = searxngResult.data.warning;
+    } else if (searxngResult.data.warning && !data.warning) {
       data.warning = searxngResult.data.warning;
     }
 
