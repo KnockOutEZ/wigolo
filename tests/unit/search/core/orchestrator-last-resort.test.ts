@@ -230,6 +230,26 @@ describe('last-resort lane', () => {
     expect(out.ok && out.data.engine_pool?.reasons).toContain('off_query');
   });
 
+  it('counts the code refusal when only the browser remains in the general fallback', async () => {
+    const query = 'java CompletableFuture thenCompose vs thenApply';
+    const direct = engine('stackoverflow', 'fail');
+    const browser = lane();
+    const results = onTopic('bing_browser').map((result, i) => ({
+      ...result, title: `${query} example ${i}`, snippet: query,
+    }));
+    browser.spy.mockResolvedValue(results);
+    roster.code = [direct.entry];
+    roster.general = [engine('bing', 'fail').entry, browser.entry];
+    const out = await new CoreSearchProvider().search({
+      query, category: 'code', search_engines: ['stackoverflow', 'bing_browser'],
+      include_content: false, force_refresh: true,
+    }, {} as SearchContext);
+    expect(direct.spy).toHaveBeenCalled();
+    expect(browser.spy).toHaveBeenCalledTimes(1);
+    expect(out.ok && out.data.results.map(r => r.url).sort()).toEqual(results.map(r => r.url).sort());
+    expect(out.ok && out.data.warning).toBeUndefined();
+  });
+
   it('requires a direct refusal even when the caller selects only the browser', async () => {
     const direct = engine('bing', 'fail');
     const browser = lane();
