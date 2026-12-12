@@ -156,8 +156,8 @@ describe('HybridSearchProvider', () => {
     const answer = 'Vue 2.7 supports the Composition API [1].';
     const warning = 'Answer based on snippets.';
 
-    async function recoveredPayload(format?: SearchInput['format']) {
-      const input = { query: 'vue composition api', format, include_engine_outcomes: true };
+    async function recoveredPayload(format?: SearchInput['format'], citationFormat?: SearchInput['citation_format']) {
+      const input = { query: 'vue composition api', format, citation_format: citationFormat, include_engine_outcomes: true };
       const result = await search(input, {
         results: [guide],
         ...(format ? { answer, citations, warning } : {}),
@@ -168,6 +168,11 @@ describe('HybridSearchProvider', () => {
 
     it('returns the fallback answer and citations so callers can verify its sources', async () => {
       expect(await recoveredPayload('answer')).toMatchObject({ status: 'ok', answer, citations, notice: warning });
+    });
+
+    it('renders the fallback source for callers that consume XML citations', async () => {
+      const payload = await recoveredPayload('answer', 'anthropic_tags');
+      expect(payload.citations_xml).toMatch(/<source id="[a-f0-9]{12}">Vue Composition API FAQ\nhttps:\/\/vuejs\.org\/faq\n<\/source>/);
     });
 
     it('streams the fallback answer so a recovered search delivers text to the caller', async () => {
