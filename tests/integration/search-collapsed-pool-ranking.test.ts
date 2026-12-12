@@ -15,6 +15,7 @@ vi.mock('../../src/search/core/verticals/general.js', () => ({
   _resetGeneralEnginesForTest: () => { verticalState.general = []; },
 }));
 
+let reranker: 'none' | 'onnx' = 'onnx';
 const getRerankProvider = vi.fn(async () => {
   throw new Error('the reranker must not load on a default search');
 });
@@ -22,7 +23,7 @@ vi.mock('../../src/providers/rerank-provider.js', () => ({ getRerankProvider }))
 
 vi.mock('../../src/config.js', async (importOriginal) => {
   const real = await importOriginal<typeof import('../../src/config.js')>();
-  return { ...real, getConfig: () => ({ ...real.getConfig(), reranker: 'onnx' }) };
+  return { ...real, getConfig: () => ({ ...real.getConfig(), reranker }) };
 });
 
 const { CoreSearchProvider } = await import('../../src/search/core/core-provider.js');
@@ -120,6 +121,7 @@ const JAVA_17_21_JUNK: Row[] = [
 ];
 
 beforeEach(() => {
+  reranker = 'onnx';
   getRerankProvider.mockClear();
   _resetBreakersForTest();
 });
@@ -221,5 +223,29 @@ describe('default search on a collapsed pool (one engine answering, no model)', 
     ];
     const data = await search('ERR_MODULE_NOT_FOUND node import package', pages);
     expect(data.results.map((r) => r.url).sort()).toEqual(pages.map(([url]) => url).sort());
+  });
+});
+
+describe.each(['none', 'onnx'] as const)('direct pool with reranker %s unavailable or disabled', (mode) => {
+  const query = 'rust borrow checker lifetimes';
+  const relevant: Row[] = [
+    ['https://docs.example/1', 'Rust borrow checker', 'Lifetimes'],
+    ['https://guide.example/2', 'Rust lifetimes', 'Borrow checker'],
+  ];
+
+  it.each([
+    ['full path alone', 'rust-borrow-checker-lifetimes', false],
+    ['full path alongside relevant pages', 'rust-borrow-checker-lifetimes', true],
+    ['partial path', 'rust-borrow', false],
+    ['neutral path', 'offers', false],
+  ] as const)('a misleading URL cannot rescue unrelated text or change rejection reasons (%s)', async (_, path, mixed) => {
+    reranker = mode;
+    const expected = mixed ? relevant : [];
+    const data = await search(query, [
+      [`https://shop.example/${path}/0`, 'Best Buy deals', 'Save on electronics'],
+      ...expected,
+    ]);
+    expect(data.results.map(r => r.url)).toEqual(expected.map(([url]) => url));
+    expect(data.engine_pool?.reasons).toEqual(mixed ? ['pool_collapsed'] : ['pool_collapsed', 'no_lexical_match']);
   });
 });

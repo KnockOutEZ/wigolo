@@ -2,10 +2,6 @@ import { describe, it, expect } from 'vitest';
 import { lexicalAlignment } from '../../../../src/search/core/lexical-alignment.js';
 
 describe('lexicalAlignment', () => {
-  it('counts a product named only in the hostname', () => {
-    expect(lexicalAlignment('widget', 'Guide', 'Overview', 'https://widget.example/start')).toBe(1);
-  });
-
   it('returns 0 when title and snippet share no query tokens', () => {
     const a = lexicalAlignment('next.js server actions caching', "Women's Clothing", 'Shop dresses');
     expect(a).toBe(0);
@@ -67,35 +63,5 @@ describe('lexicalAlignment', () => {
 
     expect(relevant).toBeGreaterThan(0);
     expect(relevant).toBeGreaterThan(irrelevant);
-  });
-
-  // Why: a page's address often names its topic when the title and snippet do
-  // not (a repository named after the library, a docs path naming the API).
-  // The default ranking has no model to read meaning, so the URL is evidence.
-  describe('with a URL', () => {
-    it('counts query words found in the host and path', () => {
-      expect(lexicalAlignment('sqlite vec extension', 'Overview', '', 'https://github.com/asg017/sqlite-vec')).toBeCloseTo(2 / 3);
-    });
-
-    it('decodes percent-escapes in the path', () => {
-      expect(lexicalAlignment('sqlite vec', 'Overview', '', 'https://x.dev/sqlite%20vec')).toBe(1);
-    });
-
-    it('a malformed percent-escape still counts the words around it', () => {
-      expect(lexicalAlignment('sqlite', 'Overview', '', 'https://x.dev/sqlite%E0%A4%A')).toBe(1);
-    });
-
-    it('MUST-NOT-FIRE: the scheme, www, the top-level domain and the query string add nothing', () => {
-      expect(lexicalAlignment('https www org utm', 'Overview', '', 'https://www.example.org/page?utm=https')).toBe(0);
-    });
-
-    it('MUST-NOT-FIRE: an unparseable URL adds nothing and does not throw', () => {
-      expect(lexicalAlignment('rank fusion', 'Overview', '', 'rank fusion')).toBe(0);
-    });
-
-    it('MUST-NOT-FIRE: omitting the URL scores exactly as before', () => {
-      expect(lexicalAlignment('rank fusion', 'Rank fusion', 'about rank fusion')).toBe(1);
-      expect(lexicalAlignment('rank fusion', 'Overview', 'nothing')).toBe(0);
-    });
   });
 });
