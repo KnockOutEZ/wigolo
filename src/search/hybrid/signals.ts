@@ -1,4 +1,5 @@
 import type { SearchInput, SearchOutput } from '../../types.js';
+import { OFF_QUERY_REASON } from '../core/off-query.js';
 import { COMMON_NOUNS } from './common-nouns.js';
 
 export interface SignalResult {
@@ -79,6 +80,7 @@ export function isAllEnginesFailed(
   output: SearchOutput,
 ): SignalResult {
   if (output.results.length > 0) return { fires: false, reason: '' };
+  if (output.reason === OFF_QUERY_REASON) return { fires: true, reason: 'core refused off-topic results' };
   const outcomes = output.engine_outcomes;
   if (outcomes && outcomes.length > 0 && outcomes.some((o) => o.ok)) {
     return { fires: false, reason: '' };
