@@ -76,11 +76,14 @@ describe('capPerSite', () => {
     ]);
   });
 
-  it('only promotes a partial match past pages with less coverage, using the best caller query', () => {
+  it('only a full match on a caller query can pass partial pages, never another full match', () => {
     const pages = ['one', 'two', 'gamma epsilon zeta', 'delta', 'alpha beta'].map((title, i) => ({
       ...u(`https://${i === 4 ? 'b' : 'a'}.com/${i}`), title,
     }));
-    expect(capPerSite(pages, 2, ['alpha beta delta', 'gamma epsilon zeta'])).toEqual([
+    const queries = ['gamma epsilon zeta', 'alpha beta delta'];
+    expect(capPerSite(pages, 2, queries)).toEqual(pages);
+    pages[4].title = 'alpha beta delta';
+    expect(capPerSite(pages, 2, queries)).toEqual([
       pages[0], pages[1], pages[2], pages[4], pages[3],
     ]);
   });
@@ -125,7 +128,7 @@ describe('core-provider applies the per-site cap before the top-N slice', () => 
       ],
       enginesUsed: ['e1'], outcomes: [], degraded: false,
     });
-    const out = await new CoreSearchProvider().search({ query: 'site cap query', max_results: 4 }, { router: undefined } as never);
+    const out = await new CoreSearchProvider().search({ query: 'query', max_results: 4 }, { router: undefined } as never);
     expect(out.ok).toBe(true);
     if (!out.ok) return;
     expect(out.data.results.map((r) => r.url)).toEqual([

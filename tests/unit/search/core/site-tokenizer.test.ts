@@ -9,7 +9,7 @@ it.each([
   ['HTTPServerGuide', ['httpserverguide', 'http', 'server', 'guide']],
   ['node/import.package', ['node/import.package', 'node', 'import', 'package']],
   ['ERR_MODULE_NOT_FOUND', ['err_module_not_found', 'err', 'module', 'not', 'found']],
-  ['3.12', ['3.12', '3', '12']],
+  ['3.12', ['3.12']],
 ])('keeps both whole and constituent forms of %s so ordinary words remain searchable', (text, forms) => {
   expect(siteDocumentForms(text).all).toEqual(new Set(forms));
 });
@@ -17,6 +17,9 @@ it.each([
 it.each([
   ['E0502', 'other-E0502'],
   ['err_module_not_found', 'err_module_not_found_extra'],
+  ['3', '2.3'],
+  ['3', '3.11'],
+  ['3', 'python-2.3-migration'],
   ['3.12', '3.12.1'],
   ['ERR-MODULE-NOT-FOUND', 'ERR-PACKAGE-NOT-FOUND module'],
 ])('rejects partial code matches for %s so a different identifier cannot tie', (query, miss) => {
