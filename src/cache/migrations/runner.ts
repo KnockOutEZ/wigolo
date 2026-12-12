@@ -288,6 +288,16 @@ export const MIGRATIONS: Migration[] = [
       }
     },
   },
+  {
+    name: '011-search-script-flags',
+    sql: '',
+    postStep: (db) => {
+      const cols = db.pragma('table_info(search_cache)') as Array<{ name: string }>;
+      if (cols.length && !cols.some(c => c.name === 'script_flags')) {
+        db.exec('ALTER TABLE search_cache ADD COLUMN script_flags BLOB');
+      }
+    },
+  },
 ];
 
 function isReadOnlyError(err: unknown): boolean {
@@ -343,6 +353,7 @@ export function applyMigrations(db: Database.Database, opts: { vecLoaded: boolea
   const appliedRows = db.prepare('SELECT name FROM schema_migrations').all() as Array<{ name: string }>;
   const applied = new Set(appliedRows.map(r => r.name));
 
+  const alreadyApplied = db.prepare('SELECT 1 FROM schema_migrations WHERE name = ?');
   const recordStmt = db.prepare('INSERT INTO schema_migrations (name, applied_at) VALUES (?, ?)');
 
   for (const migration of MIGRATIONS) {
@@ -352,14 +363,16 @@ export function applyMigrations(db: Database.Database, opts: { vecLoaded: boolea
       continue;
     }
     try {
-      db.transaction(() => {
+      const changed = db.transaction(() => {
+        if (alreadyApplied.get(migration.name)) return false;
         db.exec(migration.sql);
         if (migration.postStep) {
           migration.postStep(db);
         }
         recordStmt.run(migration.name, Date.now());
-      })();
-      log.info('migration applied', { name: migration.name });
+        return true;
+      }).immediate();
+      if (changed) log.info('migration applied', { name: migration.name });
     } catch (err) {
       if (isReadOnlyError(err)) {
         readOnlyWarned = true;
