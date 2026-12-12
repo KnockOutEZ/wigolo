@@ -67,8 +67,10 @@ import { _resetSearchProviderForTest } from '../../src/providers/search-provider
 import { resetConfig } from '../../src/config.js';
 import { initDatabase, closeDatabase } from '../../src/cache/db.js';
 
+// Every fixture page is on topic ("react"), so these tests exercise filtering
+// and fusion, not the relevance floor dropping zero-overlap pages.
 function makeResult(engineName: string, url: string, relevance = 1): RawSearchResult {
-  return { title: 'T', url, snippet: 'S', relevance_score: relevance, engine: engineName };
+  return { title: 'React guide', url, snippet: 'S', relevance_score: relevance, engine: engineName };
 }
 
 interface SpyEntry {

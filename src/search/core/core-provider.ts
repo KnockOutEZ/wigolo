@@ -20,7 +20,9 @@ import { SEARCH_ENGINE_DEADLINE_MS, type EngineOutcome } from './engine-base.js'
 import { applyContextRank } from './context-rank.js';
 import { dedupAgainstRecentUrls } from './recent-cache-dedup.js';
 import { foldRerankIntoOrdering } from './rerank-fold.js';
-import { applyScoreFloor, DEFAULT_SEARCH_SCORE_FLOOR } from './score-floor.js';
+import { applyLexicalFloor, applyScoreFloor, DEFAULT_SEARCH_SCORE_FLOOR } from './score-floor.js';
+import { sharedQueryWords } from './lexical-alignment.js';
+import { capPerSite, MAX_RESULTS_PER_SITE } from './site-cap.js';
 import { recencyDemotion, hasTemporalIntent } from './recency-boost.js';
 import {
   detectBrandCollision,
@@ -548,17 +550,18 @@ export class CoreSearchProvider implements SearchProvider {
       }
 
       // Cross-encoder rerank-fold: the LAST reorder, after
-      // all cross-query merges + context-rank. Balanced/deep only; images skip
+      // all cross-query merges + context-rank. Deep only: the default ranking
+      // (engine-rank fusion + lexical score) loads no model. Images skip
       // (snippet rerank on image results is noise); gated on the configured
       // reranker backend. The helper is failure-safe.
       if (
-        (depth === 'balanced' || depth === 'deep') &&
+        depth === 'deep' &&
         !isImagesCategory &&
         (getConfig().reranker === 'onnx' || getConfig().reranker === 'remote')
       ) {
         processed = await foldRerankIntoOrdering(processed, {
           queries,
-          deep: depth === 'deep',
+          deep: true,
           maxResults: input.max_results,
         });
       }
@@ -597,6 +600,9 @@ export class CoreSearchProvider implements SearchProvider {
       // sub-query's token would suppress on-topic results from its siblings.
       const errorIntentTokens =
         queries.length === 1 ? extractErrorTokens(queries[0]) : [];
+      // URLs the damp marked as misses: the lexical floor below has no score
+      // to trim them on, so it drops them itself.
+      const errorTokenMisses = new Set<string>();
       if (errorIntentTokens.length > 0) {
         processed = [...processed]
           .map((r) => {
@@ -604,6 +610,7 @@ export class CoreSearchProvider implements SearchProvider {
               { title: r.title, url: r.url, snippet: r.snippet },
               errorIntentTokens,
             );
+            if (!onTarget) errorTokenMisses.add(r.url);
             return {
               r,
               damped: onTarget ? r.relevance_score : r.relevance_score * ERROR_TOKEN_MISS_DAMP,
@@ -640,11 +647,28 @@ export class CoreSearchProvider implements SearchProvider {
       // results entirely (the kept-0 case). Rescue each engine's best result
       // when the query-wide floor would leave it with none — keeps cross-engine
       // keep like-for-like. Per-result on `engine`, one rescue per engine.
-      const floored = applyScoreFloor(processed, floor, {
-        perEngineKeep: 1,
-        degraded: poolIsDegraded,
-        lexicalAlignmentOf,
-      });
+      // A collapsed pool keeps its raw fused scores (the orchestrator does not
+      // stretch a weak collapsed top), and those sit under the score floor
+      // whatever the page says. Only the model rescores them into [0, 1]; when
+      // it did not run (or failed), gate the pool on lexical match instead.
+      const rescored = processed.some(
+        (r) => r.evidence_score?.components.cross_encoder !== undefined,
+      );
+      // As the damp plus score floor do elsewhere, a miss goes only when some
+      // result carries the error token.
+      const lexicalPool = errorTokenMisses.size > 0 && errorTokenMisses.size < processed.length
+        ? processed.filter((r) => !errorTokenMisses.has(r.url))
+        : processed;
+      const sharedWordsOf = (r: RawSearchResult): number =>
+        Math.max(...queries.map((q) => sharedQueryWords(q, r.title, r.snippet, r.url)));
+      const floored =
+        poolIsDegraded && !rescored
+          ? applyLexicalFloor(lexicalPool, lexicalAlignmentOf, sharedWordsOf)
+          : applyScoreFloor(processed, floor, {
+              perEngineKeep: 1,
+              degraded: poolIsDegraded,
+              lexicalAlignmentOf,
+            });
       // A degraded pool that the lexical gate emptied entirely (every survivor
       // was zero-lexical junk) surfaces 'no_lexical_match' so callers see WHY
       // the response is empty rather than a bare zero-result.
@@ -652,6 +676,7 @@ export class CoreSearchProvider implements SearchProvider {
         poolReasons.add('no_lexical_match');
       }
       processed = floored.kept;
+      processed = capPerSite(processed, MAX_RESULTS_PER_SITE);
 
       const maxResults = input.max_results ?? DEFAULT_MAX_RESULTS;
       items = processed.slice(0, maxResults).map((r) => {
