@@ -11,7 +11,11 @@ function siteOf(url: string): string | null {
   }
 }
 
-export function capPerSite<T extends { url: string }>(results: T[], maxPerSite: number): T[] {
+export function capPerSite<T extends { url: string }>(
+  results: T[],
+  maxPerSite: number,
+  exempt?: (result: T) => boolean,
+): T[] {
   const kept: T[] = [];
   const overflow: T[] = [];
   const counts = new Map<string, number>();
@@ -23,7 +27,7 @@ export function capPerSite<T extends { url: string }>(results: T[], maxPerSite: 
     }
     const n = (counts.get(site) ?? 0) + 1;
     counts.set(site, n);
-    (n > maxPerSite ? overflow : kept).push(r);
+    (n > maxPerSite && !exempt?.(r) ? overflow : kept).push(r);
   }
   return [...kept, ...overflow];
 }

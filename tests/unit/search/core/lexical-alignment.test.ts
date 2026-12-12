@@ -2,6 +2,10 @@ import { describe, it, expect } from 'vitest';
 import { lexicalAlignment } from '../../../../src/search/core/lexical-alignment.js';
 
 describe('lexicalAlignment', () => {
+  it('counts a product named only in the hostname', () => {
+    expect(lexicalAlignment('widget', 'Guide', 'Overview', 'https://widget.example/start')).toBe(1);
+  });
+
   it('returns 0 when title and snippet share no query tokens', () => {
     const a = lexicalAlignment('next.js server actions caching', "Women's Clothing", 'Shop dresses');
     expect(a).toBe(0);

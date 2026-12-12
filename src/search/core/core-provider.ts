@@ -15,6 +15,8 @@ import type {
   SearchResultItem,
   StageResult,
 } from '../../types.js';
+import { finishSearch, latinOnly, markDispatch } from '../bing-script.js';
+import { scriptByUrl } from '../dedup.js';
 import { runV1Search, type OrchestratorOutput } from './orchestrator.js';
 import { SEARCH_ENGINE_DEADLINE_MS, type EngineOutcome } from './engine-base.js';
 import { applyContextRank } from './context-rank.js';
@@ -382,7 +384,12 @@ export class CoreSearchProvider implements SearchProvider {
     if (!servedFromCache && !ultraFastMiss) {
       // A caller who passes several queries supplied their own variants.
       const rewrite = category !== 'images' && queries.length === 1 ? chooseRewrite(queries[0]) : null;
-      const dispatchQueries = rewrite ? [...queries, rewrite] : [...queries];
+      const errorIntentTokens = queries.length === 1 ? extractErrorTokens(queries[0]) : [];
+      const exemptFromSiteCap = errorIntentTokens.length
+        ? (r: RawSearchResult) => resultMatchesErrorToken(r, errorIntentTokens)
+        : undefined;
+      const dispatchQueries = rewrite ? [...queries, rewrite] : queries;
+      const callers = rewrite ? [...queries, queries[0]] : queries;
       if (rewrite) log.debug('query rewrite firing', { original: queries[0], rewrite });
 
       // Recall backfill: the orchestrator slices to the
@@ -398,13 +405,15 @@ export class CoreSearchProvider implements SearchProvider {
       // One engine deadline for this search, shared by every dispatch.
       const engineDeadlineAt = Date.now() + SEARCH_ENGINE_DEADLINE_MS;
       // At most one session renewal per engine across this search's dispatches.
-      const offQueryRenewed = new Set<string>();
+      const offQueryRenewed = ctx.offQueryRenewed ?? new Set<string>();
 
       const dispatches = await Promise.all(
-        dispatchQueries.map((q) =>
+        dispatchQueries.map((q, i) =>
           runV1Search({
             query: q,
             defaultRanking,
+            exemptFromSiteCap,
+            originalQuery: callers[i],
             category,
             fromDate: input.from_date,
             toDate: input.to_date,
@@ -419,7 +428,7 @@ export class CoreSearchProvider implements SearchProvider {
             engineFilter: input.search_engines,
             deadlineAt: engineDeadlineAt,
             offQueryRenewed,
-          }),
+          }, { rawResults: true }),
         ),
       );
 
@@ -429,10 +438,17 @@ export class CoreSearchProvider implements SearchProvider {
       queriesExecuted.length = 0;
       queriesExecuted.push(...dispatchQueries.filter((_, i) => reachedAnEngine(dispatches[i])));
 
-      const fused =
-        dispatches.length === 1
-          ? dispatches[0].results
-          : fuseRankedLists(dispatches.map((d) => d.results));
+      const sources = ctx.scriptSources ?? new Map<string, object>();
+      const lists = dispatches.map((dispatch, i) => {
+        const latin = latinOnly(callers[i]);
+        // Outcomes still include contributors below the dispatch cap.
+        for (const outcome of dispatch.outcomes ?? []) {
+          scriptByUrl(outcome.results.map(row => markDispatch(row, latin)), sources);
+        }
+        return dispatch.results.map(row => markDispatch(row, latin));
+      });
+      const fused = lists.length === 1 ? lists[0] : fuseRankedLists(lists);
+      const restoreScript = scriptByUrl(lists.flat(), sources);
 
       const enginesUsedSet = new Set<string>();
       for (const d of dispatches) {
@@ -601,8 +617,6 @@ export class CoreSearchProvider implements SearchProvider {
       // recall variant: an array caller supplies their own phrasings (which may
       // mix error and non-error sub-queries), so damping the merged pool on one
       // sub-query's token would suppress on-topic results from its siblings.
-      const errorIntentTokens =
-        queries.length === 1 ? extractErrorTokens(queries[0]) : [];
       // URLs the damp marked as misses: the lexical floor below has no score
       // to trim them on, so it drops them itself.
       const errorTokenMisses = new Set<string>();
@@ -679,12 +693,14 @@ export class CoreSearchProvider implements SearchProvider {
         poolReasons.add('no_lexical_match');
       }
       processed = floored.kept;
-      if (defaultRanking) processed = capPerSite(processed, MAX_RESULTS_PER_SITE);
+      if (defaultRanking) {
+        processed = capPerSite(processed, MAX_RESULTS_PER_SITE, exemptFromSiteCap);
+      }
 
       const maxResults = input.max_results ?? DEFAULT_MAX_RESULTS;
       items = processed.slice(0, maxResults).map((r) => {
         const freshness = computeFreshnessSignal(r.url, r.published_date);
-        return {
+        return restoreScript({
           title: r.title,
           url: r.url,
           snippet: r.snippet,
@@ -705,7 +721,7 @@ export class CoreSearchProvider implements SearchProvider {
             ? { width: r.width, height: r.height }
             : {}),
           ...(r._score_breakdown ? { _score_breakdown: r._score_breakdown } : {}),
-        };
+        });
       });
 
       searchElapsed = Date.now() - start;
@@ -936,6 +952,7 @@ export class CoreSearchProvider implements SearchProvider {
       }
     }
 
-    return withSearchStatus({ ok: true, data });
+    const result = withSearchStatus({ ok: true, data });
+    return ctx.deferResultFilter ? result : finishSearch(input.query, result);
   }
 }
