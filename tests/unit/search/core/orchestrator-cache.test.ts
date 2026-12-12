@@ -133,6 +133,17 @@ describe('CoreSearchProvider — cache key + post-lookup re-filter (sub-ticket 2
     }
   });
 
+  it('refuses an off-topic ranked set saved before the returned-set check existed', async () => {
+    const query = 'vue 2 vs vue 3 composition api';
+    cacheSearchResults(
+      buildSearchCacheKey(query, { search_depth: 'ultra-fast', reranker: getConfig().reranker }),
+      cachedItems,
+      ['bing'],
+    );
+    expect(await new CoreSearchProvider().search({ query, search_depth: 'ultra-fast' }, mockCtx()))
+      .toMatchObject({ ok: true, data: { status: 'failed', reason: 'off_query', results: [] } });
+  });
+
   it('cache hit re-applies max_results as defence-in-depth when payload is longer', async () => {
     cacheSearchResults(
       buildSearchCacheKey('next.js', { max_results: 2, search_depth: 'balanced', reranker: getConfig().reranker }),

@@ -51,17 +51,17 @@ const SO_ITEM = {
 
 const BING_HTML = `<html><body>
   <li class="b_algo">
-    <h2><a href="https://bing.example.test/a">Result A</a></h2>
+    <h2><a href="https://bing.example.test/a">Cute cats gallery</a></h2>
     <div class="b_caption"><p>snippet A</p></div>
   </li>
   <li class="b_algo">
-    <h2><a href="https://bing.example.test/b">Result B</a></h2>
+    <h2><a href="https://bing.example.test/b">Cats at home</a></h2>
     <div class="b_caption"><p>snippet B</p></div>
   </li>
 </body></html>`;
 
 const DDG_HTML = `<html><body>
-  <a class="result-link" href="https://ddg.example.test/a">DDG A</a>
+  <a class="result-link" href="https://ddg.example.test/a">Photos of cats</a>
   <div class="result-snippet">ddg snippet A</div>
 </body></html>`;
 

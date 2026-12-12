@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import type { RawSearchResult } from '../../../../src/types.js';
+import { isOffQuerySet } from '../../../../src/search/core/off-query.js';
 import type { Config } from '../../../../src/config.js';
 
 const runV1Search = vi.fn();
@@ -31,8 +32,8 @@ vi.mock('../../../../src/config.js', () => ({ getConfig }));
 
 const { CoreSearchProvider } = await import('../../../../src/search/core/core-provider.js');
 
-function res(url: string, score: number): RawSearchResult {
-  return { title: url, url, snippet: 's', relevance_score: score, engine: 'e1' };
+function res(url: string, score: number, title = url): RawSearchResult {
+  return { title, url, snippet: 's', relevance_score: score, engine: 'e1' };
 }
 
 function dispatchOf(results: RawSearchResult[]) {
@@ -54,7 +55,7 @@ describe('core-provider relevance-score floor (final-ordering seam)', () => {
     runV1Search.mockResolvedValue(
       dispatchOf([
         res('https://en.wikipedia.org/wiki/Reciprocal_rank_fusion', 1.0),
-        res('https://safjan.com/rrf-python', 0.71),
+        res('https://safjan.com/rrf-python', 0.71, 'Reciprocal rank fusion in Python'),
         res('https://plg.uwaterloo.ca/cormack-rrf.pdf', 0.63),
         res('https://dictionary.cambridge.org/dictionary/english/reciprocal', 0.0097),
         res('https://dictionary.cambridge.org/dictionary/english/rank', 0.0003),
@@ -78,7 +79,7 @@ describe('core-provider relevance-score floor (final-ordering seam)', () => {
 
   it('keeps all results when none fall below the floor', async () => {
     runV1Search.mockResolvedValue(
-      dispatchOf([res('https://a.com', 1.0), res('https://b.com', 0.4), res('https://c.com', 0.2)]),
+      dispatchOf([res('https://a.com', 1.0, 'Query syntax'), res('https://b.com', 0.4, 'Query examples'), res('https://c.com', 0.2)]),
     );
     const provider = new CoreSearchProvider();
     const out = await provider.search(
@@ -118,7 +119,7 @@ describe('core-provider relevance-score floor (final-ordering seam)', () => {
     runV1Search.mockResolvedValue(
       dispatchOf([
         res('https://en.wikipedia.org/wiki/Reciprocal_rank_fusion', 0.6),
-        res('https://safjan.com/rrf-python', 0.55),
+        res('https://safjan.com/rrf-python', 0.55, 'Reciprocal rank fusion in Python'),
         res('https://plg.uwaterloo.ca/cormack-rrf.pdf', 0.52),
         res('https://dictionary.cambridge.org/dictionary/english/reciprocal', 0.51),
         res('https://dictionary.cambridge.org/dictionary/english/rank', 0.5),
@@ -128,7 +129,7 @@ describe('core-provider relevance-score floor (final-ordering seam)', () => {
     // dictionary results down into the tier-0 near-zero band (0.0097 / 0.0003).
     foldRerankIntoOrdering.mockResolvedValue([
       res('https://en.wikipedia.org/wiki/Reciprocal_rank_fusion', 0.98),
-      res('https://safjan.com/rrf-python', 0.71),
+      res('https://safjan.com/rrf-python', 0.71, 'Reciprocal rank fusion in Python'),
       res('https://plg.uwaterloo.ca/cormack-rrf.pdf', 0.63),
       res('https://dictionary.cambridge.org/dictionary/english/reciprocal', 0.0097),
       res('https://dictionary.cambridge.org/dictionary/english/rank', 0.0003),
@@ -150,5 +151,51 @@ describe('core-provider relevance-score floor (final-ordering seam)', () => {
     expect(urls).not.toContain('https://dictionary.cambridge.org/dictionary/english/rank');
     expect(urls).toContain('https://en.wikipedia.org/wiki/Reciprocal_rank_fusion');
     expect(out.data.results).toHaveLength(3);
+  });
+});
+
+describe('off-topic check on the returned order (#908)', () => {
+  const query = 'vue 2 vs vue 3 composition api';
+  const mdn = (title: string, path: string): RawSearchResult => ({
+    title, url: `https://developer.mozilla.org/en-US/docs/Web/${path}`,
+    snippet: '', relevance_score: 0.8, engine: 'mdn',
+  });
+  const event = mdn('CompositionEvent', 'API/CompositionEvent');
+  const locale = mdn('CompositionEvent: locale property', 'API/CompositionEvent/locale');
+  const monitoring = mdn('Performance Monitoring: RUM vs. synthetic monitoring', 'Performance/Guides/Rum-vs-Synthetic');
+  const timing = mdn('Performance best practices', 'Performance/Guides/Fundamentals');
+  const css = mdn('animation-composition CSS property', 'CSS/Reference/Properties/animation-composition');
+  const engineOrder = [event, locale, monitoring, timing, css];
+
+  function searchWithRanking(ranked: RawSearchResult[]) {
+    getConfig.mockReturnValue(cfg({ reranker: 'onnx' }));
+    runV1Search.mockResolvedValue({
+      ...dispatchOf(engineOrder), enginesUsed: ['mdn'],
+      outcomes: [{ engine: 'mdn', ok: true, results: engineOrder, latencyMs: 1 }],
+    });
+    foldRerankIntoOrdering.mockResolvedValue(ranked);
+    return new CoreSearchProvider().search(
+      { query, max_results: 3, force_refresh: true }, { router: undefined } as never,
+    );
+  }
+
+  it('refuses the Vue search when ranking leaves only one matching MDN page in the top three', async () => {
+    const ranked = [locale, monitoring, timing, event, css];
+    expect(isOffQuerySet(query, engineOrder)).toBe(false);
+    expect(isOffQuerySet(query, ranked.slice(0, 3))).toBe(true);
+    expect(await searchWithRanking(ranked)).toMatchObject({
+      ok: true, data: { results: [], status: 'failed', reason: 'off_query' },
+    });
+  });
+
+  it('keeps the ranked order and scores when two of the returned MDN pages carry the Vue query', async () => {
+    // The original trace's CSS page and locale page both pass the rule from #788.
+    const ranked = [css, locale, monitoring, event, timing];
+    expect(isOffQuerySet(query, ranked.slice(0, 3))).toBe(false);
+    expect(await searchWithRanking(ranked)).toMatchObject({
+      ok: true, data: { status: 'ok', results: [css, locale, monitoring].map(
+        ({ title, url, snippet, relevance_score }) => ({ title, url, snippet, relevance_score }),
+      ) },
+    });
   });
 });

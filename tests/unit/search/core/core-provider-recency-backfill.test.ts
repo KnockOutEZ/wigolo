@@ -137,7 +137,7 @@ describe('core-provider floored-recall backfill', () => {
     });
     const provider = new CoreSearchProvider();
     const out = await provider.search(
-      { query: 'some query', search_depth: 'fast', include_content: false, max_results: 5 },
+      { query: 'good', search_depth: 'fast', include_content: false, max_results: 5 },
       { router: undefined } as never,
     );
     expect(out.ok).toBe(true);

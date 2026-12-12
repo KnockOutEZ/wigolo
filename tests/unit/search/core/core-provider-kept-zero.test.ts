@@ -47,7 +47,7 @@ describe('core-provider kept-0 floor (dominant vertical vs correct general-engin
     );
     const provider = new CoreSearchProvider();
     const out = await provider.search(
-      { query: 'ambiguous docs phrase', search_depth: 'fast', include_content: false },
+      { query: 'ambiguous glossary phrase', search_depth: 'fast', include_content: false },
       { router: undefined } as never,
     );
     expect(out.ok).toBe(true);

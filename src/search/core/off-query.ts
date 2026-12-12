@@ -166,11 +166,13 @@ export function queryTokens(query: string): string[] {
   return [...new Set(queryTerms(query).main.flat())];
 }
 
-function visibleText(r: RawSearchResult): string {
+type ResultText = Pick<RawSearchResult, 'title' | 'snippet' | 'url'>;
+
+function visibleText(r: ResultText): string {
   return normalise(`${r.title ?? ''} ${r.snippet ?? ''}`);
 }
 
-function urlText(r: RawSearchResult): string {
+function urlText(r: ResultText): string {
   let url = r.url ?? '';
   try {
     url = decodeURIComponent(url);
@@ -255,7 +257,7 @@ function tokenPresent(tok: string, text: string, words: Set<string>): boolean {
   return false;
 }
 
-export function isOffQuerySet(query: string, results: RawSearchResult[]): boolean {
+export function isOffQuerySet(query: string, results: ResultText[]): boolean {
   if (results.length < MIN_SET_SIZE) return false;
   // A token in a script the set's titles and snippets never use cannot be
   // judged (cross-language results), so it is not counted against the set.
@@ -281,7 +283,7 @@ export function isOffQuerySet(query: string, results: RawSearchResult[]): boolea
   // Java but not Java 17 or 21.
   const subjectWords = /\p{N}/u.test(query) ? new Set<string>() : subjectTokens(query);
   const subject = terms.filter((g) => g.some((t) => subjectWords.has(t)));
-  const carries = (r: RawSearchResult) => {
+  const carries = (r: ResultText) => {
     // Hyphenated compounds in titles also match their joined form; URLs are
     // left alone (en-US is not a word).
     const title = normalise(r.title ?? '');

@@ -210,7 +210,7 @@ describe('search cache respects whether page text was asked for', () => {
   // served from the cache as well as a fresh one.
   it('a default search served from the cache returns at most five results', async () => {
     const eight: SearchResultItem[] = Array.from({ length: 8 }, (_, i) => ({
-      title: `R${i}`, url: `https://r${i}.example/doc`, snippet: `snippet ${i}`, relevance_score: 1 - i * 0.05,
+      title: `Cached result ${i}`, url: `https://r${i}.example/doc`, snippet: `snippet ${i}`, relevance_score: 1 - i * 0.05,
     }));
     cacheSearchResults(key('cached eight'), eight, ['e1']);
 

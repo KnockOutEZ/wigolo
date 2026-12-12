@@ -15,6 +15,7 @@ import type {
   SearchResultItem,
   StageResult,
 } from '../../types.js';
+import { isOffQuerySet, OFF_QUERY_REASON } from './off-query.js';
 import { runV1Search, type OrchestratorOutput } from './orchestrator.js';
 import { SEARCH_ENGINE_DEADLINE_MS, type EngineOutcome } from './engine-base.js';
 import { applyContextRank } from './context-rank.js';
@@ -375,7 +376,8 @@ export class CoreSearchProvider implements SearchProvider {
     // queries so cache hits and ultra-fast misses still report what was asked.
     const queriesExecuted: string[] = [...queries];
 
-    if (!servedFromCache && !ultraFastMiss) {
+    const liveSearch = !servedFromCache && !ultraFastMiss;
+    if (liveSearch) {
       // A caller who passes several queries supplied their own variants.
       const rewrite = category !== 'images' && queries.length === 1 ? chooseRewrite(queries[0]) : null;
       const dispatchQueries = rewrite ? [...queries, rewrite] : [...queries];
@@ -679,7 +681,16 @@ export class CoreSearchProvider implements SearchProvider {
           ...(r._score_breakdown ? { _score_breakdown: r._score_breakdown } : {}),
         };
       });
+    }
 
+    // The caller may supply alternate phrasings. Keep a ranked set that answers any of them.
+    if (queries.every((query) => isOffQuerySet(query, items))) {
+      items = [];
+      poolReasons.add(OFF_QUERY_REASON);
+      allDegraded = true;
+    }
+
+    if (liveSearch) {
       searchElapsed = Date.now() - start;
 
       if (readPages && ctx.router && items.length > 0) {
@@ -768,11 +779,11 @@ export class CoreSearchProvider implements SearchProvider {
     // Pool health: total = engines dispatched, healthy = engines that returned
     // ≥1 result. Degraded when any didn't contribute OR a dispatch flagged a
     // degrade reason (e.g. starvation re-dispatch). Single "pool degraded to N
-    // engines" surface. Cache hits omit it (no telemetry to source from). An
+    // engines" surface. Cache hits omit it unless their returned set is refused. An
     // engine the search stopped waiting for on agreement is in neither count.
-    const enginePool = engineTelemetry
+    const enginePool = engineTelemetry || poolReasons.size > 0
       ? (() => {
-          const counted = engineTelemetry.filter((t) => t.reason !== 'not_needed');
+          const counted = (engineTelemetry ?? []).filter((t) => t.reason !== 'not_needed');
           const total = counted.length;
           const healthy = counted.filter((t) => t.result_count > 0).length;
           const reasons = [...poolReasons];
