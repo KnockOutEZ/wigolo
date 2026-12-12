@@ -384,9 +384,6 @@ export class CoreSearchProvider implements SearchProvider {
       // A caller who passes several queries supplied their own variants.
       const rewrite = category !== 'images' && queries.length === 1 ? chooseRewrite(queries[0]) : null;
       const errorIntentTokens = queries.length === 1 ? extractErrorTokens(queries[0]) : [];
-      const exemptFromSiteCap = errorIntentTokens.length
-        ? (r: RawSearchResult) => resultMatchesErrorToken(r, errorIntentTokens)
-        : undefined;
       const dispatchQueries = rewrite ? [...queries, rewrite] : queries;
       const callers = rewrite ? [...queries, queries[0]] : queries;
       if (rewrite) log.debug('query rewrite firing', { original: queries[0], rewrite });
@@ -411,7 +408,7 @@ export class CoreSearchProvider implements SearchProvider {
           runV1Search({
             query: q,
             defaultRanking,
-            exemptFromSiteCap,
+            callerQueries: queries,
             originalQuery: callers[i],
             category,
             fromDate: input.from_date,
@@ -693,7 +690,7 @@ export class CoreSearchProvider implements SearchProvider {
       }
       processed = floored.kept;
       if (defaultRanking) {
-        processed = capPerSite(processed, MAX_RESULTS_PER_SITE, exemptFromSiteCap);
+        processed = capPerSite(processed, MAX_RESULTS_PER_SITE, queries);
       }
 
       const maxResults = input.max_results ?? DEFAULT_MAX_RESULTS;
