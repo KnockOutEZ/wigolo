@@ -106,15 +106,20 @@ describe('HybridSearchProvider', () => {
     );
   });
 
-  it('runs searxng and merges when a signal fires (include_domains over-filter)', async () => {
+  it.each([
+    ['standard', 'ml', 'ml'],
+    ['cache', 'standard', 'standard'],
+  ] as const)('a domain filter triggers a merge, so %s plus %s must report %s', async (primary, fallback, expected) => {
     const core = mockProvider('core', () =>
       ok({
+        ranking_path: primary,
         results: [makeResult('only-one', 'https://example.com/a', 0.8)],
         engines_used: ['bing'],
       }),
     );
     const sx = mockProvider('searxng', () =>
       ok({
+        ranking_path: fallback,
         results: [
           makeResult('two', 'https://example.com/b', 0.7),
           makeResult('three', 'https://example.com/c', 0.6),
@@ -125,12 +130,13 @@ describe('HybridSearchProvider', () => {
     const hybrid = new HybridSearchProvider(core, sx);
 
     const out = await hybrid.search(
-      { query: 'q', include_domains: ['example.com'] },
+      { query: 'q', search_depth: 'deep', include_domains: ['example.com'] },
       ctx,
     );
 
     expect(out.ok).toBe(true);
     if (!out.ok) return;
+    expect(out.data.ranking_path).toBe(expected);
     expect(sx.search).toHaveBeenCalledTimes(1);
     expect(out.data.results.length).toBeGreaterThan(1);
     expect(new Set(out.data.engines_used)).toEqual(

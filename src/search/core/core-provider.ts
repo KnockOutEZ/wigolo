@@ -312,6 +312,7 @@ export class CoreSearchProvider implements SearchProvider {
     let fetchElapsed = 0;
     let contentFetched = false;
     let servedFromCache = false;
+    let rescored = false;
     let cachedAt: string | undefined;
     let engineOutcomes: EngineOutcomeSummary[] | undefined;
     let engineTelemetry: EngineTelemetry[] | undefined;
@@ -653,7 +654,7 @@ export class CoreSearchProvider implements SearchProvider {
       // stretch a weak collapsed top), and those sit under the score floor
       // whatever the page says. Only the model rescores them into [0, 1]; when
       // it did not run (or failed), gate the pool on lexical match instead.
-      const rescored = processed.some(
+      rescored = processed.some(
         (r) => r.evidence_score?.components.cross_encoder !== undefined,
       );
       // As the damp plus score floor do elsewhere, a miss goes only when some
@@ -813,6 +814,7 @@ export class CoreSearchProvider implements SearchProvider {
         })()
       : undefined;
     const data: SearchOutput = {
+      ranking_path: servedFromCache || ultraFastMiss ? 'cache' : rescored ? 'ml' : 'standard',
       results: items,
       query: displayQuery,
       engines_used: enginesUsed,

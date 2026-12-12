@@ -12,13 +12,13 @@ const log = createLogger('search');
 export async function rerankResults(
   query: string,
   results: MergedSearchResult[],
-  opts: { skip?: boolean } = {},
+  opts: { skip?: boolean; useReranker?: boolean; onReranked?: () => void } = {},
 ): Promise<MergedSearchResult[]> {
   if (opts.skip) return results;
   const config = getConfig();
   if (results.length === 0) return results;
 
-  if (config.reranker === 'onnx' || config.reranker === 'remote') {
+  if (opts.useReranker !== false && (config.reranker === 'onnx' || config.reranker === 'remote')) {
     try {
       const provider = await getRerankProvider();
       const candidates = results.map((r, i) => ({
@@ -34,11 +34,12 @@ export async function rerankResults(
       const authorityBoosted = applyAuthorityBoost(query, consensusBoosted);
       const boosted = applyRecencyBoost(query, authorityBoosted);
       boosted.sort((a, b) => b.relevance_score - a.relevance_score);
+      opts.onReranked?.();
       return applyThreshold(boosted, config.relevanceThreshold);
     } catch (err) {
       log.warn('Rerank failed, falling back to passthrough', { error: String(err) });
     }
-  } else if (config.reranker !== 'none') {
+  } else if (opts.useReranker !== false && config.reranker !== 'none') {
     log.warn('Unknown reranker configured, passing through', { reranker: config.reranker });
   }
 

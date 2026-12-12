@@ -30,6 +30,9 @@ vi.mock('../../src/config.js', async (importOriginal) => {
   return { ...real, getConfig: () => ({ ...real.getConfig(), reranker: 'onnx' }) };
 });
 
+vi.mock('../../src/search/validator.js', () => ({ validateLinks: async (items: unknown[]) => items }));
+const { runSearxngSearch, legacyCacheKey } = await import('../../src/search/legacy/searxng-orchestrator.js');
+const { applyEvidenceDefault } = await import('../../src/search/evidence.js');
 const { CoreSearchProvider } = await import('../../src/search/core/core-provider.js');
 const { _resetBreakersForTest } = await import('../../src/search/core/engine-base.js');
 
@@ -61,6 +64,7 @@ describe('default search ranks without a model', () => {
     expect(out.ok).toBe(true);
     if (!out.ok) return;
     expect(out.data.results.length).toBeGreaterThan(0);
+    expect(out.data.ranking_path).toBe('standard');
     for (const r of out.data.results) {
       expect(r.evidence_score?.components.cross_encoder).toBeUndefined();
     }
@@ -78,12 +82,48 @@ describe('default search ranks without a model', () => {
     expect(getEmbedProvider).not.toHaveBeenCalled();
   });
 
-  it('deep still reranks with the model (the model path stays reachable until it is made opt-in)', async () => {
+  it('deep applies model scores, so opening the provider alone is insufficient', async () => {
     const out = await new CoreSearchProvider().search(
       { query: 'reciprocal rank fusion nomodelq deep', search_depth: 'deep', include_content: false, force_refresh: true },
       ctx,
     );
     expect(out.ok).toBe(true);
+    if (!out.ok) return;
     expect(getRerankProvider).toHaveBeenCalled();
+    expect(out.data.results[0].evidence_score?.components.cross_encoder).toBeDefined();
+    expect(out.data.ranking_path).toBe('ml');
+  });
+
+  it('reports the actual fallback when deep cannot load the model', async () => {
+    getRerankProvider.mockRejectedValueOnce(new Error('offline'));
+    const out = await new CoreSearchProvider().search(
+      { query: 'rank fusion nomodelq', search_depth: 'deep', read: 0, force_refresh: true }, ctx,
+    );
+    expect(getRerankProvider).toHaveBeenCalled();
+    expect(out.ok && out.data.ranking_path).toBe('standard');
+  });
+
+  it('reading pages must not silently opt into passage reranking', async () => {
+    const query = 'rank fusion nomodelq';
+    const results = [{ ...result('bing', 'https://a.example', query), markdown_content: 'Rank fusion explained. '.repeat(30) }];
+    const output = { results, query, engines_used: ['bing'], total_time_ms: 1 };
+    await applyEvidenceDefault({ query, read: 1, include_full_markdown: true }, output, results, query);
+    expect(getRerankProvider).not.toHaveBeenCalled();
+    await applyEvidenceDefault({ query, read: 1, search_depth: 'deep' }, output, results, query);
+    expect(getRerankProvider).toHaveBeenCalled();
+  });
+
+  it('switching search backends must not opt into the model or reuse a deep ranking', async () => {
+    const query = 'rank fusion nomodelq';
+    const input = { query, read: 0, force_refresh: true } as const;
+    const context = { ...ctx, engines: verticalState.general.map(e => e.engine) };
+    const standard = await runSearxngSearch(input, context);
+    expect(getRerankProvider).not.toHaveBeenCalled();
+    expect(standard.ok && standard.data.ranking_path).toBe('standard');
+    const deep = { ...input, search_depth: 'deep' as const };
+    expect(legacyCacheKey(query, deep, 'default')).not.toBe(legacyCacheKey(query, input, 'default'));
+    const ranked = await runSearxngSearch(deep, context);
+    expect(getRerankProvider).toHaveBeenCalled();
+    expect(ranked.ok && ranked.data.ranking_path).toBe('ml');
   });
 });

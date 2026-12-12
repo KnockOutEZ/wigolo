@@ -204,7 +204,7 @@ export async function applyEvidenceDefault(
 
   let highlightsResult;
   try {
-    highlightsResult = await extractHighlights(query, results, MAX_EVIDENCE_PASSAGES);
+    highlightsResult = await extractHighlights(query, results, MAX_EVIDENCE_PASSAGES, input.search_depth === 'deep');
   } catch (err) {
     log.debug('evidence extraction failed', { error: String(err) });
     const msg = 'evidence extraction failed; results returned without highlights';

@@ -168,6 +168,7 @@ export async function extractHighlights(
   query: string,
   results: SearchResultItem[],
   maxHighlights: number = DEFAULT_MAX_HIGHLIGHTS,
+  useReranker = true,
 ): Promise<HighlightSynthesisResult> {
   const citations: Citation[] = [];
   const candidates: PassageCandidate[] = [];
@@ -206,7 +207,7 @@ export async function extractHighlights(
   }
 
   const cfg = getConfig();
-  if (cfg.reranker === 'onnx' || cfg.reranker === 'remote') {
+  if (useReranker && (cfg.reranker === 'onnx' || cfg.reranker === 'remote')) {
     try {
       const provider = await getRerankProvider();
       const scored = await provider.rerank(
