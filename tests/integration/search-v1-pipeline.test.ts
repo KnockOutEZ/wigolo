@@ -180,7 +180,7 @@ describe('search v1 pipeline — factory + provider integration', () => {
     expect(result).toMatchObject({ ok: true, data: { status: 'ok', results: titles.map(title => ({ title })) } });
   });
 
-  describe.each(['core', 'hybrid'])('%s dispatch isolation', mode => {
+  describe.each(['core', 'hybrid'])('%s ranked relevance', mode => {
     function search(query: string | string[]) {
       const core = new CoreSearchProvider();
       const provider = mode === 'core' ? core : new HybridSearchProvider(core, {
@@ -211,13 +211,13 @@ describe('search v1 pipeline — factory + provider integration', () => {
       });
     });
 
-    it('keeps three pages when no individual dispatch has three ranked survivors', async () => {
+    it('refuses the fused top three because each caller variant explains only one page', async () => {
       const query = ['cougar', 'puma', 'mountain lion'];
       installFetchRoutes(query.map((term, i) => bingRoute(['habitat', 'diet', 'range'].map(topic => ({
         title: `${term} ${topic}`, snippet: 'Wildlife guide',
       })), term, i)));
       expect(await search(query)).toMatchObject({
-        ok: true, data: { status: 'ok', results: query.map(term => ({ title: `${term} habitat` })) },
+        ok: true, data: { status: 'failed', reason: 'off_query', results: [] },
       });
     });
   });
