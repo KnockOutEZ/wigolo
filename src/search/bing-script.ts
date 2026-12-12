@@ -60,7 +60,7 @@ export function filterBingResults(query: string, results: RawSearchResult[]): Ra
   return results.filter((r) => !isBingEngine(r.engine) || mixedEngines.has(r) || !otherScript(r));
 }
 
-export function finalResults(query: string | string[], results: SearchResultItem[]): SearchResultItem[] {
+export function finalResults<T extends SearchResultItem>(query: string | string[], results: T[]): T[] {
   const latin = typeof query === 'string' ? latinOnly(query) : undefined;
   return results.filter(row => !bingOnly.has(row) || !(latin ?? bingOnly.get(row)) || !otherScript(row));
 }

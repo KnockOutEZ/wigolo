@@ -15,7 +15,7 @@ import type {
   SearchResultItem,
   StageResult,
 } from '../../types.js';
-import { finishSearch, latinOnly, markDispatch } from '../bing-script.js';
+import { finalResults, finishSearch, latinOnly, markDispatch } from '../bing-script.js';
 import { scriptByUrl } from '../dedup.js';
 import { runV1Search, type OrchestratorOutput } from './orchestrator.js';
 import { healthyOutcome, SEARCH_ENGINE_DEADLINE_MS, type EngineOutcome } from './engine-base.js';
@@ -684,8 +684,11 @@ export class CoreSearchProvider implements SearchProvider {
         poolReasons.add('no_lexical_match');
       }
       const maxResults = input.max_results ?? DEFAULT_MAX_RESULTS;
-      const candidates = floored.kept;
-      const browserOnly = candidates.length > 0 && candidates.every(r => r.engine === 'bing_browser');
+      const hasBrowser = floored.kept.some(r => r.engine === 'bing_browser');
+      const candidates = hasBrowser
+        ? finalResults(input.query, floored.kept.map(r => restoreScript({ ...r })))
+        : floored.kept;
+      const browserOnly = hasBrowser && candidates.every(r => r.engine === 'bing_browser');
       const unverified = browserOnly && (
         candidates.length < MIN_SET_SIZE || queries.every(q => isOffQuerySet(q, candidates))
       );

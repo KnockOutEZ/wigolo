@@ -293,6 +293,15 @@ describe('BingBrowserEngine', () => {
       return (await search(page, direct, excludedDomains, query)).results.map(r => r.title);
     }
 
+    it('rejects generic Java links when the script filter removes both relevant answers', async () => {
+      const forecast = '明天多云转晴，局部地区有大雨'.repeat(6);
+      const answersWithForecasts = relevantAnswers.map(([title, url]): [string, string, string] =>
+        [title, url, forecast]);
+      const data = await search(bingPage([...answersWithForecasts, ...decoys, docs]), false, [], compound);
+      expect(data.results).toEqual([]);
+      expect(data).toMatchObject({ status: 'failed', reason: 'off_query' });
+    });
+
     it('rejects the 835-byte page before fusion because excluded answers cannot validate generic links', async () => {
       const data = await search(five, false, excluded, compound);
       expect(data.results.map(r => r.title)).toEqual([]);
@@ -527,7 +536,7 @@ describe('BingBrowserEngine', () => {
         close: async () => {},
       });
       await expect(new BingBrowserEngine(h.deps).search('rust ownership')).rejects.toThrow(
-        /^browser lane: lost the connection to the browser$/,
+        /^Browser search lost its connection$/,
       );
     },
   );

@@ -308,7 +308,7 @@ export class BingBrowserEngine implements SearchEngine {
       const message = err instanceof Error ? err.message : String(err);
       if (/WebSocket|\bCDP\b/i.test(message)) {
         log.debug('browser lane connection failed', { error: message });
-        throw new Error('browser lane: lost the connection to the browser', { cause: err });
+        throw new Error('Browser search lost its connection', { cause: err });
       }
       log.warn('browser lane failed', { error: message });
       throw err;
