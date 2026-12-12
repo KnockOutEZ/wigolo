@@ -50,7 +50,7 @@ import {
 import { getConfig } from '../../config.js';
 import { createLogger } from '../../logger.js';
 import type { Citation } from '../../types.js';
-import { isOffQuerySet, MIN_SET_SIZE, OFF_QUERY_REASON } from './off-query.js';
+import { isOffQuerySet, namesSpecies, rankedEvidence, MIN_SET_SIZE, OFF_QUERY_REASON } from './off-query.js';
 import { withSearchStatus } from '../status.js';
 
 const log = createLogger('search');
@@ -236,10 +236,9 @@ function skipReason(o: EngineOutcome): NonNullable<EngineTelemetry['reason']> {
   return o.restReason ?? 'breaker_open';
 }
 
-function isRankedOffQuery(queries: string[], results: RawSearchResult[]): boolean {
-  return isOffQuerySet(queries, results.map(page => ({
-    ...page, title: `${page.title ?? ''} ${page.snippet ?? ''}`,
-  })));
+function isRankedOffQuery(queries: string[], pages: RawSearchResult[], candidates: RawSearchResult[]): boolean {
+  return isOffQuerySet(queries, rankedEvidence(queries, pages)) &&
+    !queries.some(query => namesSpecies(query, pages, candidates));
 }
 
 export class CoreSearchProvider implements SearchProvider {
@@ -703,7 +702,7 @@ export class CoreSearchProvider implements SearchProvider {
       );
       let selected = unverified ? [] : candidates.slice(0, maxResults);
       // Hybrid defers filtering until after fusion and must see the original ranked pages.
-      if (!ctx.deferResultFilter && !input.exact_match && isRankedOffQuery(queries, selected) &&
+      if (!ctx.deferResultFilter && !input.exact_match && isRankedOffQuery(queries, selected, candidates) &&
           (!excludedRecent || isOffQuerySet(queries, fused))) {
         selected = [];
         poolReasons.add(OFF_QUERY_REASON);

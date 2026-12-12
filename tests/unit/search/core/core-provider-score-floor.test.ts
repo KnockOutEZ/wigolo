@@ -213,6 +213,23 @@ describe('core-provider relevance-score floor (final-ordering seam)', () => {
     expect(foldRerankIntoOrdering.mock.calls[0][0]).toEqual(pages.slice(1));
   });
 
+  it.each([
+    { label: 'scientific name', status: 'ok' },
+    { label: 'related topic', status: 'failed' },
+  ])('requires an explicit alias because a $label can appear below the cutoff', async ({ label, status }) => {
+    const titles = [
+      'Puma concolor', 'Puma concolor range', 'Puma concolor diet',
+      `Mountain lion (${label}: Puma concolor)`, 'Mountain lion habitat',
+    ];
+    const pages = titles.map((title, i) => res(`https://wildlife.example/${i}`, 1 - i / 10, title));
+    runV1Search.mockResolvedValue(dispatchOf(pages));
+    const result = await new CoreSearchProvider().search(
+      { query: 'mountain lion', max_results: 3, force_refresh: true }, { router: undefined } as never,
+    );
+    const results = status === 'ok' ? titles.slice(0, 3).map(title => ({ title })) : [];
+    expect(result).toMatchObject({ ok: true, data: { status, results } });
+  });
+
   it('keeps context-ranked aliases because their snippets identify mountain lions', async () => {
     const query = 'mountain lion';
     const titles = ['Mountain lion habitat', 'Mountain lion diet', 'Cougar', 'Puma concolor', 'Florida panther'];
@@ -425,6 +442,20 @@ describe('off-topic check on the returned order (#908)', () => {
       });
     },
   );
+
+  it.each([
+    { snippet: query, status: 'failed' },
+    { snippet: `Search results for “${query}”`, status: 'failed' },
+    { snippet: `Learn how ${query} changes component setup.`, status: 'ok' },
+  ])('requires evidence beyond a search label because snippets can repeat "$snippet"', async ({ snippet, status }) => {
+    const ranked = [locale, monitoring, timing, event, css].map(page => ({ ...page, snippet }));
+    const result = await searchWithRanking(ranked, ranked);
+    expect(result).toMatchObject({ ok: true, data: {
+      status, ...(status === 'failed'
+        ? { reason: 'off_query', results: [] }
+        : { results: ranked.slice(0, 3).map(({ url, snippet }) => ({ url, snippet })) }),
+    } });
+  });
 
   it('returns all five MDN results from Ubuntu run 47307384964 in trace order', async () => {
     // Under #788 the CSS animation-composition and CompositionEvent locale pages
