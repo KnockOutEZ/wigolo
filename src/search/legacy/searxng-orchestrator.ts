@@ -127,15 +127,31 @@ function withoutPageText(results: SearchResultItem[]): SearchResultItem[] {
   return results.map(({ markdown_content, fetch_failed, content_truncated, content_from_snippet, ...rest }) => rest);
 }
 
+function noResults(errors: string[]): StageResult<SearchOutput> {
+  return {
+    ok: false,
+    error: 'no_results',
+    error_reason: errors.length > 0 ? errors.join('; ') : LEGACY_NO_RESULTS_REASON,
+    stage: 'search',
+  };
+}
+
 export async function runSearxngSearch(
   input: SearchInput,
   ctx: SearchContext,
 ): Promise<StageResult<SearchOutput>> {
-  const result = await runLegacyBatch(input, ctx);
-  return ctx.deferResultFilter ? result : finishSearch(input.query, result);
+  const errors: string[] = [];
+  const result = await runLegacyBatch(input, ctx, errors);
+  if (ctx.deferResultFilter) return result;
+  const finished = finishSearch(input.query, result);
+  if (input.format !== 'answer' && input.format !== 'stream_answer' &&
+      result.ok && result.data.results.length && finished.ok && !finished.data.results.length) {
+    return noResults(errors);
+  }
+  return finished;
 }
 
-async function runLegacyBatch(input: SearchInput, ctx: SearchContext): Promise<StageResult<SearchOutput>> {
+async function runLegacyBatch(input: SearchInput, ctx: SearchContext, errors: string[]): Promise<StageResult<SearchOutput>> {
   const { engines, router, backendStatus, samplingServer, onProgress } = ctx;
   const mode = resolveMode(input.mode);
   const start = Date.now();
@@ -315,7 +331,7 @@ async function runLegacyBatch(input: SearchInput, ctx: SearchContext): Promise<S
     const checkSuffixes = autoExpanded && !input.exact_match && !ctx.deferResultFilter &&
       hasGeneratedSuffix(normalizedQueries);
     const directUrls = new Set<string>();
-    const { results: rawResults, enginesUsed, errors, attempted } = await fanOutSearch(
+    const { results: rawResults, enginesUsed, errors: batchErrors, attempted } = await fanOutSearch(
       normalizedQueries,
       mode === 'cache' ? activeEngines.slice(0, 1) : activeEngines,
       {
@@ -335,6 +351,8 @@ async function runLegacyBatch(input: SearchInput, ctx: SearchContext): Promise<S
       },
     );
 
+    errors.push(...batchErrors);
+
     const filterTargetMq = (input.language ?? 'en').slice(0, 2).toLowerCase();
     const filteredMq = filterByLanguageWithFallback(rawResults, {
       target: filterTargetMq,
@@ -344,12 +362,7 @@ async function runLegacyBatch(input: SearchInput, ctx: SearchContext): Promise<S
     const filteredRaw = filteredMq.results;
 
     if (filteredRaw.length === 0 && input.format !== 'answer' && input.format !== 'stream_answer') {
-      return {
-        ok: false,
-        error: 'no_results',
-        error_reason: errors.length > 0 ? errors.join('; ') : LEGACY_NO_RESULTS_REASON,
-        stage: 'search',
-      };
+      return noResults(errors);
     }
 
     await emit(2, 5, `Deduplicating and reranking ${filteredRaw.length} results...`);
@@ -554,7 +567,6 @@ async function runLegacyBatch(input: SearchInput, ctx: SearchContext): Promise<S
 
   const allRaw: RawSearchResult[] = [];
   const enginesUsed = new Set<string>();
-  const errors: string[] = [];
 
   const hasFilterAttrition = !!(input.include_domains?.length || input.exclude_domains?.length);
   const overfetchFactor = hasFilterAttrition ? 3 : 2;
@@ -599,12 +611,7 @@ async function runLegacyBatch(input: SearchInput, ctx: SearchContext): Promise<S
   const filteredAllRaw = filteredSq.results;
 
   if (filteredAllRaw.length === 0 && input.format !== 'answer' && input.format !== 'stream_answer') {
-    return {
-      ok: false,
-      error: 'no_results',
-      error_reason: errors.length > 0 ? errors.join('; ') : LEGACY_NO_RESULTS_REASON,
-      stage: 'search',
-    };
+    return noResults(errors);
   }
 
   await emit(2, 5, `Deduplicating and reranking ${filteredAllRaw.length} results...`);
