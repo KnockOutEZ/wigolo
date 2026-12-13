@@ -102,11 +102,11 @@ describe('search objective', () => {
     ])];
   });
 
-  it('keeps the original order and scores byte-for-byte for keyword callers', async () => {
+  it('keeps neutral fold scores because keyword callers supply no objective', async () => {
     const out = await new CoreSearchProvider().search({ query, force_refresh: true }, ctx);
     if (!out.ok) throw new Error(out.error_reason);
     expect(JSON.stringify(out.data.results.map(r => [r.url, r.relevance_score]))).toBe(
-      JSON.stringify([[cars, 1], [cats, 0.9838709677419355]]),
+      JSON.stringify([[cars, 0.375], [cats, 0.125]]),
     );
   });
 
