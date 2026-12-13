@@ -26,7 +26,7 @@ import { hasRecencyIntent } from '../reranker/recency.js';
 import { buildSearchCacheKey, cacheSearchResults, getCachedSearchResults } from '../../cache/store.js';
 import { normaliseEngineList } from '../../util/engine-list.js';
 import { fetchContentForResults, type FetchContentContext } from '../content-fetch.js';
-import { readObjectiveTargets, recordPageReads, startObjectiveReads, type ObjectiveReadMemo } from '../objective-reads.js';
+import { readObjectiveTargets, recordPageReads, type ObjectiveReadMemo } from '../objective-reads.js';
 import { pageReadPlan } from '../page-read.js';
 import { getConfig } from '../../config.js';
 import { resolveMode } from '../../util/mode.js';
@@ -434,9 +434,7 @@ async function runLegacyBatch(input: SearchInput, ctx: SearchContext, errors: st
     if (includeContent && results.length > 0) {
       await emit(3, 5, `Fetching content from ${results.length} sources...`);
       const fetchStart = Date.now();
-      const keywordReads = readPlan.exact ? results.slice(0, readPlan.limit) : results;
-      startObjectiveReads(input, results, keywordReads, router, objectiveReadOptions(), objectiveReads);
-      await fetchContentForResults(keywordReads, router, {
+      await fetchContentForResults(readPlan.exact ? results.slice(0, readPlan.limit) : results, router, {
         ...readOptions(),
         maxFetches: readPlan.limit,
       });
@@ -690,9 +688,7 @@ async function runLegacyBatch(input: SearchInput, ctx: SearchContext, errors: st
   if (includeContent && results.length > 0) {
     await emit(3, 5, `Fetching content from ${results.length} sources...`);
     const fetchStart = Date.now();
-    const keywordReads = readPlan.exact ? results.slice(0, readPlan.limit) : results;
-    startObjectiveReads(input, results, keywordReads, router, objectiveReadOptions(), objectiveReads);
-    await fetchContentForResults(keywordReads, router, {
+    await fetchContentForResults(readPlan.exact ? results.slice(0, readPlan.limit) : results, router, {
       ...readOptions(),
       maxFetches: readPlan.limit,
     });

@@ -204,27 +204,38 @@ describe('core search: read follows objective ordering', () => {
     expect(fromPages.map((e) => e.url)).toContain(URLS[0]);
   });
 
-  // WHY: the objective read is extra work; run it alongside the keyword read
-  // so a slow promoted page does not add its time on top.
-  it('starts the promoted read while the keyword read is still loading', async () => {
+  // WHY: page loads share a small browser pool. A promoted read that starts
+  // first can starve the keyword-order read, and that read fills the cache row.
+  it('starts the promoted read only after the keyword read has finished', async () => {
     const router = spyRouter();
-    let promotedStarted = false;
-    let sawPromoted = false;
+    let keywordDone = false;
+    let promotedStartedEarly = false;
     router.fetch.mockImplementation(async (url: string) => {
-      if (url === URLS[3]) promotedStarted = true;
+      if (url === URLS[3]) promotedStartedEarly = !keywordDone;
       if (url === URLS[0]) {
-        for (let i = 0; i < 50 && !promotedStarted; i++) await new Promise((res) => setTimeout(res, 10));
-        sawPromoted = promotedStarted;
+        await new Promise((res) => setTimeout(res, 50));
+        keywordDone = true;
       }
       return page(url);
     });
     const r = await new CoreSearchProvider().search(
-      { query: 'objective parallel', read: 1, objective: OBJECTIVE, include_full_markdown: true },
+      { query: 'objective after keyword', read: 1, objective: OBJECTIVE, include_full_markdown: true },
       { router } as never,
     );
     if (!r.ok) throw new Error(r.error_reason);
-    expect(sawPromoted).toBe(true);
+    expect(promotedStartedEarly).toBe(false);
     expect(withText(r.data.results)).toEqual([URLS[3]]);
+  });
+
+  it('omits the text of a target the budget leaves no room for', async () => {
+    const r = await new CoreSearchProvider().search(
+      { query: 'objective zero room', read: 2, objective: OBJECTIVE, include_full_markdown: true, max_total_chars: 100 },
+      { router: spyRouter() } as never,
+    );
+    if (!r.ok) throw new Error(r.error_reason);
+    const second = r.data.results[1];
+    expect(second.content_truncated).toBe(true);
+    expect('markdown_content' in second).toBe(false);
   });
 
   it('caps the reply at N reads even with no page reader', async () => {

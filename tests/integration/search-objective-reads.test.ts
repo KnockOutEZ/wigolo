@@ -254,3 +254,82 @@ describe('legacy search', () => {
     expect(await messages('Find apple orchard cultivation advice.')).toEqual(plain);
   });
 });
+
+// WHY: page loads share a pool of three browser slots, and time spent waiting
+// for a slot counts against each page's timeout. Promoted reads that take
+// slots first can time out a keyword-order read, and that failed read is then
+// written to the cache row and served to later keyword calls.
+describe.each([
+  ['core', () => new CoreSearchProvider()],
+  ['legacy', () => new LegacySearxngProvider()],
+] as const)('%s search under page-load contention', (_, make) => {
+  const env = {
+    SEARCH_STAGE_BUDGET_BALANCED_MS: '400',
+    SEARCH_FETCH_TIMEOUT_BALANCED_MS: '400',
+    SEARCH_FETCH_TIMEOUT_MS: '400',
+    SEARCH_PREWARM_BROWSER: 'false',
+  };
+  const saved: Record<string, string | undefined> = {};
+  beforeEach(async () => {
+    const { resetConfig } = await import('../../src/config.js');
+    for (const [k, v] of Object.entries(env)) { saved[k] = process.env[k]; process.env[k] = v; }
+    resetConfig();
+  });
+  afterEach(async () => {
+    const { resetConfig } = await import('../../src/config.js');
+    for (const k of Object.keys(env)) {
+      if (saved[k] === undefined) delete process.env[k];
+      else process.env[k] = saved[k];
+    }
+    resetConfig();
+  });
+
+  const orchard = 'https://e.example/orchard';
+  const pages = [
+    page(brand, 'Apple phones tablets and computers', 'Apple products', 0.9),
+    page(shared, 'Apple shared page', 'apple notes', 0.85),
+    page(fruit, 'Apple orchard cultivation advice', 'Growing apple trees', 0.8),
+    page(orchard, 'Apple orchard cultivation guide', 'apple orchard advice', 0.75),
+    page(listing, 'Apple list', 'apple list', 0.7),
+  ];
+
+  function slottedRouter() {
+    const spy = router();
+    let busy = 0;
+    const waiting: Array<() => void> = [];
+    const inner = spy.fetch.getMockImplementation()!;
+    spy.fetch.mockImplementation(async (url: string, opts?: { signal?: AbortSignal }) => {
+      if (busy >= 3) await new Promise<void>(res => waiting.push(res));
+      busy++;
+      try {
+        await new Promise((res, rej) => {
+          const timer = setTimeout(res, 250);
+          opts?.signal?.addEventListener('abort', () => { clearTimeout(timer); rej(opts.signal?.reason); });
+        });
+        return await inner(url);
+      } finally {
+        busy--;
+        waiting.shift()?.();
+      }
+    });
+    return spy;
+  }
+
+  it('writes the cache row a keyword call writes', async () => {
+    const rowFor = async (objective?: string) => {
+      initDatabase(':memory:');
+      const spy = slottedRouter();
+      const ctx = { engines: [{ name: 'docs', search: async () => pages }], router: spy as unknown as SearchContext['router'] };
+      await run(make(), {
+        query: 'apple', read: 2, max_results: 5, force_refresh: true, ...(objective && { objective }),
+      }, pages, ctx);
+      const rows = searchRows() as Array<{ results: string }>;
+      closeDatabase();
+      return rows;
+    };
+    const plain = await rowFor();
+    const stored = JSON.parse(plain[0].results) as SearchResultItem[];
+    expect(stored.filter(r => r.fetch_failed)).toEqual([]);
+    expect(await rowFor('Find apple orchard cultivation advice.')).toEqual(plain);
+  });
+});

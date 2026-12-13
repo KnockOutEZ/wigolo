@@ -42,7 +42,7 @@ import { faviconUrlFor } from './favicon.js';
 import { runSynthesis, synthesisContent } from '../answer-synthesis.js';
 import { applyEvidenceDefault, renderCitationsXml } from '../evidence.js';
 import { fetchContentForResults, SHUTDOWN_FLAG, TIMEOUT_FLAGS, type FetchContentContext } from '../content-fetch.js';
-import { readObjectiveTargets, recordPageReads, startObjectiveReads, type ObjectiveReadMemo } from '../objective-reads.js';
+import { readObjectiveTargets, recordPageReads, type ObjectiveReadMemo } from '../objective-reads.js';
 import { MACHINE_FAILURE_CODES } from '../../fetch/machine-failure.js';
 import { noteIncludeContentDeprecated, pageReadPlan, readRefusal } from '../page-read.js';
 import {
@@ -836,9 +836,7 @@ export class CoreSearchProvider implements SearchProvider {
         // yield real content instead of an empty HTTP shell. The narrow bound
         // (candidateCount <= maxCandidates) is enforced inside the fetcher, so
         // even a many-result include_domains search stays on the fast auto path.
-        const keywordReads = readPlan.exact ? items.slice(0, readPlan.limit) : items;
-        startObjectiveReads(input, items, keywordReads, ctx.router, readOptions(), objectiveReads);
-        await fetchContentForResults(keywordReads, ctx.router, {
+        await fetchContentForResults(readPlan.exact ? items.slice(0, readPlan.limit) : items, ctx.router, {
           ...readOptions(),
           maxFetches: readPlan.limit,
           candidateCount,

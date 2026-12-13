@@ -43,23 +43,6 @@ function readOnce(memo: ObjectiveReadMemo, row: SearchResultItem, router: SmartR
   return read;
 }
 
-// Starts reading the objective targets the keyword-order read will not open,
-// so both reads run at once. The search row never sees these reads.
-export function startObjectiveReads(
-  input: SearchInput,
-  items: SearchResultItem[],
-  keywordReads: SearchResultItem[],
-  router: SmartRouter | undefined,
-  fetchCtx: FetchContentContext,
-  memo: ObjectiveReadMemo,
-): void {
-  const targets = objectiveReadTargets(input, items);
-  if (!targets || !router) return;
-  for (const t of targets) {
-    if (!keywordReads.includes(t)) void readOnce(memo, t, router, fetchCtx);
-  }
-}
-
 function applyRead(row: SearchResultItem, read: SearchResultItem, fetchCtx: FetchContentContext): void {
   if (read.fetch_failed !== undefined) {
     row.fetch_failed = read.fetch_failed;
@@ -73,8 +56,9 @@ function applyRead(row: SearchResultItem, read: SearchResultItem, fetchCtx: Fetc
   row.markdown_content = read.markdown_content ?? '';
 }
 
-// Runs after the keyword-order reads and after the search row is written, on
-// copies, so it changes only this response. Read: N returns the top N after
+// Runs after the keyword-order reads have finished and the search row is
+// written, so its page loads never compete with them, and on copies, so it
+// changes only this response. Read: N returns the top N after
 // objective ordering:
 // - a target already read keeps its text and is not read again, even when the
 //   character budget cut it;
@@ -144,7 +128,9 @@ export async function readObjectiveTargets(
     const text = row.markdown_content ?? '';
     const room = Math.max(0, budget - used);
     if (text.length > room) {
-      row.markdown_content = text.slice(0, room);
+      // A page the budget leaves no room for carries no text, as in the keyword-order read.
+      if (room > 0) row.markdown_content = text.slice(0, room);
+      else delete row.markdown_content;
       row.content_truncated = true;
     }
     used += row.markdown_content?.length ?? 0;
