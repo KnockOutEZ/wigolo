@@ -21,7 +21,7 @@ import { runV1Search, type OrchestratorOutput } from './orchestrator.js';
 import { healthyOutcome, SEARCH_ENGINE_DEADLINE_MS, type EngineOutcome } from './engine-base.js';
 import { applyContextRank } from './context-rank.js';
 import { dedupAgainstRecentUrls } from './recent-cache-dedup.js';
-import { foldRerankIntoOrdering, neutralFoldScore } from './rerank-fold.js';
+import { foldRerankIntoOrdering } from './rerank-fold.js';
 import { applyScoreFloor, DEFAULT_SEARCH_SCORE_FLOOR } from './score-floor.js';
 import { capPerSite, MAX_RESULTS_PER_SITE } from './site-cap.js';
 import { recencyDemotion, hasTemporalIntent } from './recency-boost.js';
@@ -241,22 +241,6 @@ function skipReason(o: EngineOutcome): NonNullable<EngineTelemetry['reason']> {
 function isRankedOffQuery(queries: string[], pages: RawSearchResult[], candidates: RawSearchResult[]): boolean {
   return isOffQuerySet(queries, pages.map(withRankedSnippet)) &&
     !queries.some(query => namesSpecies(query, pages, candidates));
-}
-
-// Question answers often mention just the subject. When raw ranks never
-// reach the floor, keep visible matches in the neutral fold's lower band.
-function calibrateCollapsedRanks(rows: RawSearchResult[], query: string): RawSearchResult[] {
-  const question = /[?？؟]$|^(?:who|what|when|where|why|which|how)\b/iu.test(query.trim());
-  if (!question || rows.length < MIN_SET_SIZE) return rows;
-  if (rows.some(r => r.engine === 'bing_browser' || r.relevance_score >= DEFAULT_SEARCH_SCORE_FLOOR)) return rows;
-  const score = neutralFoldScore(rows.map(r => r.relevance_score));
-  return rows.map(r => {
-    const evidence = r.evidence_score;
-    if (!evidence?.components.lexical_alignment ||
-        !matchesCaller(query, { title: r.title, snippet: r.snippet, url: '' })) return r;
-    const final = score(r.relevance_score);
-    return { ...r, relevance_score: final, evidence_score: { ...evidence, final } };
-  }).sort((a, b) => b.relevance_score - a.relevance_score);
 }
 
 export class CoreSearchProvider implements SearchProvider {
@@ -630,13 +614,6 @@ export class CoreSearchProvider implements SearchProvider {
 
       const excludedRecent = processed.length < beforeExclusion;
 
-      const poolIsDegraded = dispatches.some((d) =>
-        d.pool_degraded?.reasons?.includes('pool_collapsed'),
-      );
-      if (defaultRanking && poolIsDegraded && dispatches.length === 1 && !input.exact_match) {
-        processed = calibrateCollapsedRanks(processed, queries[0]);
-      }
-
       // Cross-encoder rerank-fold: the LAST reorder, after
       // all cross-query merges + context-rank. Deep only; images skip
       // (snippet rerank on image results is noise); gated on the configured
@@ -719,6 +696,9 @@ export class CoreSearchProvider implements SearchProvider {
       // top-1 exemption + per-engine rescue from a zero-lexical survivor
       // (per-result on the evidence-components lexical_alignment); a collapsed
       // pool that is entirely zero-lexical empties and surfaces 'no_lexical_match'.
+      const poolIsDegraded = dispatches.some((d) =>
+        d.pool_degraded?.reasons?.includes('pool_collapsed'),
+      );
       const lexicalAlignmentOf = (r: RawSearchResult): number =>
         r.evidence_score?.components.lexical_alignment ?? 0;
       // Per-engine keep guarantee: a dominant vertical whose pages share the
