@@ -51,6 +51,15 @@ vi.mock('../../../src/cli/tui/reporter-auto.js', () => ({
   autoReporter: vi.fn(() => ({ start: vi.fn(), success: vi.fn(), fail: vi.fn(), note: vi.fn() })),
 }));
 
+// Routing must be independent of local services and diagnostic probes.
+vi.mock('../../../src/cli/doctor.js', () => ({ runDoctorColdChecks: () => [] }));
+vi.mock('../../../src/integrations/cloud/llm/run.js', () => ({ isLlmConfigured: () => false }));
+vi.mock('../../../src/cli/ollama-probe.js', () => ({
+  resolveProbeBaseUrl: () => 'http://localhost',
+  probeOllama: async () => ({ reachable: false }),
+  maybeOllamaHint: () => null,
+}));
+
 import { runInit } from '../../../src/cli/init.js';
 
 function capture(): { stdout: string[]; stderr: string[]; restore: () => void } {

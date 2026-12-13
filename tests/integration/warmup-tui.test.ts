@@ -1,5 +1,10 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
+// A successful fake install needs a matching probe without launching a host browser.
+vi.mock('../../src/fetch/browser-probe.js', () => ({
+  probeBrowser: async () => ({ onDisk: true, launchable: true, execPath: 'browser' }),
+}));
+
 vi.mock('../../src/cli/tui/run-command.js', () => ({
   runCommand: vi.fn(),
 }));
@@ -77,6 +82,7 @@ describe('runWarmup TUI integration', () => {
     const reporter = new SpyReporter();
 
     await runWarmup([], reporter);
+    expect(reporter.events.at(-1)).toBe('finish');
 
     expect(reporter.events).toEqual(expect.arrayContaining([
       'note:Summary:',
