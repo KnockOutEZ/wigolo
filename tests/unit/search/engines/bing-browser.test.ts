@@ -9,7 +9,7 @@ import * as code from '../../../../src/search/core/verticals/code.js';
 import * as general from '../../../../src/search/core/verticals/general.js';
 import { CoreSearchProvider } from '../../../../src/search/core/core-provider.js';
 import type { SearchContext } from '../../../../src/providers/search-provider.js';
-import { restRemainingMs } from '../../../../src/search/core/engine-ledger.js';
+import { readEngineRecord, restRemainingMs } from '../../../../src/search/core/engine-ledger.js';
 import { getGeneralEngines, _resetGeneralEnginesForTest } from '../../../../src/search/core/verticals/general.js';
 import { EngineChallengeError } from '../../../../src/search/core/engine-base.js';
 import type { LaunchOptions, LaunchResult } from '../../../../src/fetch/installed-chrome.js';
@@ -903,7 +903,7 @@ describe('the browser lane during a server stop', () => {
         first = false;
         return new Promise((resolve) => {
           opts.signal?.addEventListener('abort', () =>
-            resolve({ ok: false, reason: 'launch-failed', detail: 'aborted during start' }),
+            resolve({ ok: false, reason: 'launch-failed', detail: 'aborted during start', cause: 'aborted' }),
           );
         });
       },
@@ -927,35 +927,41 @@ describe('the browser lane remembers browsers that could not start', () => {
     const deps: BrowserLaneDeps = {
       ...h.deps,
       launch: async (opts, locate) => {
-        const name = (await locate()) === '/opt/microsoft/msedge/msedge' ? 'edge' : 'chrome';
+        const path = await locate();
+        if (!path) return h.deps.launch(opts, locate);
+        const name = path === '/opt/microsoft/msedge/msedge' ? 'edge' : 'chrome';
         launched.push(name);
         return (await fail(name, opts)) ?? h.deps.launch(opts, locate);
       },
     };
     return { deps, launched };
   }
-  const abort = (name: string): LaunchResult => ({
-    ok: false,
-    reason: 'launch-failed',
-    detail: name === 'edge' ? 'Edge exited during start (code null, signal SIGABRT)' : 'timed out after 8000 ms waiting for the debugging port',
+  // As measured on CI: Edge aborts under the sandbox; Chrome's debugging port never opens in the full start time.
+  const abort = (name: string): LaunchResult =>
+    name === 'edge'
+      ? { ok: false, reason: 'launch-failed', detail: 'Edge exited during start (code null, signal SIGABRT)', cause: 'exited' }
+      : { ok: false, reason: 'launch-failed', detail: 'timed out after 8000 ms waiting for the debugging port', cause: 'timeout' };
+  const slow = (opts: LaunchOptions): LaunchResult => ({
+    ok: false, reason: 'launch-failed', detail: `timed out after ${opts.timeoutMs} ms waiting for the debugging port`, cause: 'timeout',
   });
 
-  it('starts nothing on the next search when every installed browser failed, and says so at once', async () => {
+  it('stops launching once Edge has crashed and Chrome has timed out twice, then fails at once', async () => {
     const { deps, launched } = failing(async (name) => abort(name));
     const engine = new BingBrowserEngine(deps);
     await expect(engine.search('rust ownership')).rejects.toThrow(/could not start/);
-    expect(launched).toEqual(['edge', 'chrome']);
+    await expect(engine.search('rust borrowing')).rejects.toThrow(/could not start/);
+    expect(launched).toEqual(['edge', 'chrome', 'chrome']);
 
     const t0 = Date.now();
-    const err = await engine.search('rust borrowing').catch((e: unknown) => e as Error);
+    const err = await engine.search('rust lifetimes').catch((e: unknown) => e as Error);
     expect(Date.now() - t0).toBeLessThan(100);
-    expect(launched).toEqual(['edge', 'chrome']);
+    expect(launched).toEqual(['edge', 'chrome', 'chrome']);
     expect(err.message).toMatch(/installed browser could not start/);
     expect(err.message).toMatch(/SIGABRT/);
     expect(err.message).toMatch(/debugging port/);
   });
 
-  it('goes straight to Chrome after Edge failed to start once', async () => {
+  it('goes straight to Chrome after Edge crashed during start once', async () => {
     const { deps, launched } = failing(async (name) => (name === 'edge' ? abort(name) : null));
     const engine = new BingBrowserEngine(deps);
     await engine.search('rust ownership');
@@ -964,15 +970,53 @@ describe('the browser lane remembers browsers that could not start', () => {
     expect(launched).toEqual(['edge', 'chrome', 'chrome', 'chrome']);
   });
 
+  // Review probe: a cold disk makes one start take the full time, and the next starts are normal. One slow start
+  // must not take the browser away for half an hour: the second search answers, as it does without the ledger.
+  it('answers the next search after a single slow start, as the lane did before it kept a ledger', async () => {
+    const { deps, launched } = failing(async (_name, opts) => (launched.length === 1 ? slow(opts) : null), harness({ chrome: null }));
+    const engine = new BingBrowserEngine(deps);
+    await expect(engine.search('rust ownership')).rejects.toThrow(/could not start/);
+    const second = await engine.search('rust borrowing');
+
+    const baseline = await new BingBrowserEngine(harness({ chrome: null }).deps).search('rust borrowing');
+    expect(second).toEqual(baseline);
+    expect(launched).toEqual(['edge', 'edge']);
+    expect(restRemainingMs('bing_browser-edge')).toBe(0);
+  });
+
+  // The count lives in the ledger, so two slow starts in two processes rest the browser too.
+  it('rests a browser after its second full-length port timeout in a row, across processes', async () => {
+    const edgeOnly = () => failing(async (_name, opts) => slow(opts), harness({ chrome: null }));
+    const first = edgeOnly();
+    await new BingBrowserEngine(first.deps).search('rust ownership').catch(() => {});
+    expect(restRemainingMs('bing_browser-edge')).toBe(0);
+    const second = edgeOnly();
+    await new BingBrowserEngine(second.deps).search('rust borrowing').catch(() => {});
+    expect(restRemainingMs('bing_browser-edge')).toBeGreaterThan(29 * 60_000);
+    const third = edgeOnly();
+    await new BingBrowserEngine(third.deps).search('rust lifetimes').catch(() => {});
+    expect(third.launched).toEqual([]);
+  });
+
+  it('forgets a slow start once the browser starts normally', async () => {
+    const pattern = [true, false, true, false];
+    const { deps, launched } = failing(async (_name, opts) => (pattern[launched.length - 1] ? slow(opts) : null), harness({ chrome: null }));
+    const engine = new BingBrowserEngine(deps);
+    for (const q of ['a1', 'a2', 'a3', 'a4']) await engine.search(`rust ${q}`).catch(() => {});
+    expect(launched).toEqual(['edge', 'edge', 'edge', 'edge']);
+    expect(restRemainingMs('bing_browser-edge')).toBe(0);
+  });
+
   // A start the search's own deadline cut short says nothing about the browser.
   it('tries a browser again after its start was cut by the deadline', async () => {
-    const { deps, launched } = failing((name, opts) =>
+    const { deps, launched } = failing((_name, opts) =>
       launched.length > 1
         ? null
         : new Promise((resolve) => {
-            const done = (detail: string) => resolve({ ok: false, reason: 'launch-failed', detail });
-            setTimeout(() => done(`timed out after ${opts.timeoutMs} ms waiting for the debugging port`), opts.timeoutMs);
-            opts.signal?.addEventListener('abort', () => done('aborted during start'));
+            setTimeout(() => resolve(slow(opts)), opts.timeoutMs);
+            opts.signal?.addEventListener('abort', () =>
+              resolve({ ok: false, reason: 'launch-failed', detail: 'aborted during start', cause: 'aborted' }),
+            );
           }),
     );
     const engine = new BingBrowserEngine(deps);
@@ -981,31 +1025,30 @@ describe('the browser lane remembers browsers that could not start', () => {
     const results = await engine.search('rust borrowing');
     expect(launched).toEqual(['edge', 'edge']);
     expect(results).toHaveLength(2);
-  });
-
-  it('counts a debugging-port timeout given its full start time as a failure', async () => {
-    const { deps, launched } = failing(async (name, opts) =>
-      name === 'edge'
-        ? { ok: false, reason: 'launch-failed', detail: `timed out after ${opts.timeoutMs} ms waiting for the debugging port` }
-        : null,
-    );
-    const engine = new BingBrowserEngine(deps);
-    await engine.search('rust ownership');
-    await engine.search('rust borrowing');
-    expect(launched).toEqual(['edge', 'chrome', 'chrome']);
+    expect(readEngineRecord('bing_browser-edge')).toBeUndefined();
   });
 
   // Each search may run in a fresh process (a CLI call, a new MCP server), so
-  // the failure is kept in the engine health ledger, not only in memory.
-  it('skips a browser that failed to start in an earlier process', async () => {
-    const first = failing(async (name) => abort(name));
+  // the failure and its reason are kept in the engine health ledger.
+  it('skips a browser that crashed during start in an earlier process, and says why', async () => {
+    const first = failing(async (name) => abort(name), harness({ chrome: null }));
     await new BingBrowserEngine(first.deps).search('rust ownership').catch(() => {});
-    const later = failing(async (name) => abort(name));
+    const later = failing(async (name) => abort(name), harness({ chrome: null }));
     const t0 = Date.now();
     const err = await new BingBrowserEngine(later.deps).search('rust borrowing').catch((e: unknown) => e as Error);
     expect(Date.now() - t0).toBeLessThan(100);
     expect(later.launched).toEqual([]);
-    expect(err.message).toMatch(/installed browser could not start/);
+    expect(err.message).toMatch(/installed browser could not start \(Edge: Edge exited during start \(code null, signal SIGABRT\); next try in 30 min/);
+  });
+
+  // The ledger is shared and shown by doctor: a start error naming the browser's location must not carry it.
+  it('keeps a short start error with no local path in the record', async () => {
+    const { deps } = failing(async () => ({
+      ok: false, reason: 'launch-failed', detail: 'Edge could not be started: Error: spawn /opt/microsoft/msedge/msedge EACCES', cause: 'error',
+    }), harness({ chrome: null }));
+    await new BingBrowserEngine(deps).search('rust ownership').catch(() => {});
+    const detail = readEngineRecord('bing_browser-edge')?.detail ?? '';
+    expect(detail).toBe('Edge could not be started: Error: spawn <path> EACCES');
     expect(restRemainingMs('bing_browser-edge')).toBeGreaterThan(29 * 60_000);
   });
 

@@ -35,7 +35,8 @@ import { probeOllama, resolveProbeBaseUrl, maybeOllamaHint, DEFAULT_PROBE_TIMEOU
 import { resolveLocalModelTier, type LocalModelTier } from '../integrations/cloud/llm/local-tier.js';
 import { installBrowser, installEmbeddings, wipeSearxngState } from './warmup.js';
 import { resetBreakers } from '../search/core/engine-base.js';
-import { listEngineRecords, restRemainingMs } from '../search/core/engine-ledger.js';
+import { listEngineRecords, restRemainingMs, type EngineRecord } from '../search/core/engine-ledger.js';
+import { LANE_BROWSER_RECORD_PREFIX } from '../search/engines/bing-browser.js';
 import { searxngConfigured } from '../searxng/enabled.js';
 import { getVersion } from './help.js';
 
@@ -503,12 +504,27 @@ export interface DoctorReport {
   fixes: DoctorFix[];
 }
 
-/** Engines the ledger has resting right now, from any process. */
+const isLaneBrowser = (r: EngineRecord): boolean => r.engine.startsWith(LANE_BROWSER_RECORD_PREFIX);
+
+/** Engines the ledger has resting right now, from any process. Installed browsers the browser search lane could not start are listed apart. */
 function restingEngines(): string[] {
   const now = Date.now();
   return listEngineRecords()
-    .filter((r) => restRemainingMs(r.engine, now) > 0)
+    .filter((r) => !isLaneBrowser(r) && restRemainingMs(r.engine, now) > 0)
     .map((r) => r.engine)
+    .sort();
+}
+
+/** Installed browsers the browser search lane skips for now, with why. */
+function restingLaneBrowsers(): string[] {
+  const now = Date.now();
+  return listEngineRecords()
+    .filter((r) => isLaneBrowser(r) && restRemainingMs(r.engine, now) > 0)
+    .map((r) => {
+      const name = r.engine.slice(LANE_BROWSER_RECORD_PREFIX.length);
+      const min = Math.ceil(restRemainingMs(r.engine, now) / 60_000);
+      return `${name} skipped for ${min} min${r.detail ? ` (${r.detail})` : ''}`;
+    })
     .sort();
 }
 
@@ -582,6 +598,19 @@ export async function runDoctorColdChecks(dataDir: string): Promise<DoctorCheck[
     fixable: true,
     detail: resting.length > 0 ? `${resting.length} resting: ${resting.join(', ')}` : 'none resting',
   });
+
+  // A warning, not a failure: --fix cannot repair an installed browser that
+  // does not start (for example one the system's sandbox rules refuse), and
+  // browser search is only the last-resort search path.
+  const laneBrowsers = restingLaneBrowsers();
+  if (laneBrowsers.length > 0) {
+    checks.push({
+      name: 'browser-search',
+      status: 'warning',
+      fixable: false,
+      detail: `installed browser could not start: ${laneBrowsers.join('; ')}`,
+    });
+  }
 
   // Data-dir writability — non-fixable (a permissions problem doctor can't
   // repair) but a real failure that must surface at diagnosis time.

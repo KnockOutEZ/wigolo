@@ -11,7 +11,7 @@ import {
 } from '../../fetch/installed-chrome.js';
 import { defaultConnectTransport, proxyArgFor, type CdpTransport } from '../../fetch/cdp-direct.js';
 import { EngineChallengeError, wrapWithRetryAndBreaker } from '../core/engine-base.js';
-import { recordEngineFailure, restRemainingMs } from '../core/engine-ledger.js';
+import { readEngineRecord, recordEngineFailure, recordEngineSuccess, restRemainingMs } from '../core/engine-ledger.js';
 import { filterBingResults } from '../bing-script.js';
 import { bingResult, bingSearchUrl, type BingItem } from './bing.js';
 import { isCaptchaHtml } from './challenge-page.js';
@@ -38,10 +38,19 @@ const LAUNCH_TIMEOUT_MS = 8_000;
 /** A browser that failed to start is not tried again for this long, by this
  * or any later process: each attempt costs up to the full start timeout, and
  * the causes measured (the system refusing the browser's sandbox) do not
- * clear between searches. */
+ * clear between searches. A browser that exits during start rests at once; one
+ * whose debugging port does not open in the full start time rests only on the
+ * second time in a row, because a single slow start (a cold disk) is followed
+ * by normal ones. */
 const START_FAILURE_REST_MS = 30 * 60_000;
-/** The browser's own record in the engine health ledger. */
-const browserRecord = (name: string): string => `bing_browser-${name.toLowerCase()}`;
+/** Prefix of each lane browser's own record in the engine health ledger. */
+export const LANE_BROWSER_RECORD_PREFIX = 'bing_browser-';
+const browserRecord = (name: string): string => `${LANE_BROWSER_RECORD_PREFIX}${name.toLowerCase()}`;
+
+/** A start error as kept in the shared ledger: short, and with no local paths. */
+function recordedDetail(detail: string): string {
+  return detail.replace(/(?:[A-Za-z]:[\\/]|\/)[^\s'"(),;]*/g, '<path>').slice(0, 160);
+}
 const POLL_MS = 300;
 /** Give sparse pages time to reach the three results needed by #788. */
 const SETTLE_AFTER_LOAD_MS = 1_500;
@@ -227,8 +236,6 @@ export class BingBrowserEngine implements SearchEngine {
   private readonly deps: BrowserLaneDeps;
   /** One browser at a time: each costs hundreds of MB. */
   private queue: Promise<unknown> = Promise.resolve();
-  /** Why each browser last failed to start in this process, for the reason given. */
-  private readonly startFailures = new Map<string, string>();
 
   constructor(deps: Partial<BrowserLaneDeps> = {}) {
     this.deps = { ...defaultDeps, ...deps };
@@ -258,7 +265,7 @@ export class BingBrowserEngine implements SearchEngine {
     ] as const) {
       const restMs = restRemainingMs(browserRecord(name));
       if (restMs > 0) {
-        const why = this.startFailures.get(name) ?? 'did not start in an earlier search';
+        const why = readEngineRecord(browserRecord(name))?.detail ?? 'did not start in an earlier search';
         failures.push(`${name}: ${why}; next try in ${Math.ceil(restMs / 60_000)} min`);
         continue;
       }
@@ -267,7 +274,6 @@ export class BingBrowserEngine implements SearchEngine {
       // A server stop cancels the start like the deadline does.
       const scope = anySignal([AbortSignal.timeout(left), shutdownSignal()]);
       const timeoutMs = Math.min(LAUNCH_TIMEOUT_MS, left);
-      const startedAt = Date.now();
       const res = await this.deps
         .launch({ args, browserName: name, timeoutMs, signal: scope.signal }, locate)
         .finally(() => scope.cleanup());
@@ -276,15 +282,16 @@ export class BingBrowserEngine implements SearchEngine {
           await res.chrome.close();
           throwIfShuttingDown();
         }
+        this.clearStartFailures(name);
         return res.chrome;
       }
       throwIfShuttingDown();
       if (res.reason === 'launch-failed') {
         log.warn('browser lane: browser did not start', { browser: name, detail: res.detail });
         failures.push(`${name}: ${res.detail}`);
-        // Cut short by the search's deadline: says nothing about the browser.
-        const cut = scope.signal.aborted || (timeoutMs < LAUNCH_TIMEOUT_MS && Date.now() - startedAt >= timeoutMs);
-        if (!cut) this.rememberStartFailure(name, res.detail);
+        if (res.cause === 'exited' || res.cause === 'error') this.rememberStartFailure(name, res.detail, 'crash');
+        // A port timeout counts only when the start had its full time: one cut short by the search's deadline says nothing about the browser.
+        else if (res.cause === 'timeout' && timeoutMs === LAUNCH_TIMEOUT_MS && !scope.signal.aborted) this.rememberStartFailure(name, res.detail, 'timeout');
       }
     }
     if (failures.length > 0) throw new Error(`browser lane: the installed browser could not start (${failures.join('; ')})`);
@@ -292,12 +299,29 @@ export class BingBrowserEngine implements SearchEngine {
     throw new Error(NOT_INSTALLED);
   }
 
-  private rememberStartFailure(name: string, detail: string): void {
-    this.startFailures.set(name, detail);
+  private rememberStartFailure(name: string, detail: string, kind: 'crash' | 'timeout'): void {
+    const key = browserRecord(name);
     try {
-      recordEngineFailure(browserRecord(name), { reason: 'error', retryAfterMs: START_FAILURE_REST_MS });
+      const prev = readEngineRecord(key);
+      const again = prev?.reason === 'timeout' && prev.consecutiveFailures > 0;
+      const rest = kind === 'crash' || again;
+      recordEngineFailure(key, {
+        reason: kind === 'crash' ? 'error' : 'timeout',
+        retryAfterMs: rest ? START_FAILURE_REST_MS : 0,
+        detail: recordedDetail(detail),
+      });
     } catch (err) {
       log.warn('browser lane: start failure not recorded', { browser: name, error: String(err) });
+    }
+  }
+
+  /** A start clears the browser's failure streak, so one later slow start is not its second in a row. */
+  private clearStartFailures(name: string): void {
+    const key = browserRecord(name);
+    try {
+      if ((readEngineRecord(key)?.consecutiveFailures ?? 0) > 0) recordEngineSuccess(key);
+    } catch (err) {
+      log.debug('browser lane: start not recorded', { browser: name, error: String(err) });
     }
   }
 
