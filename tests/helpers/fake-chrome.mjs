@@ -52,19 +52,28 @@ if (stubborn === '1') {
     setTimeout(() => { scribble(); process.exit(0); }, 150);
   });
 }
+if (process.env.FAKE_CHROME_LOG) {
+  const start = JSON.parse(process.env.FAKE_HELPER_START);
+  appendFileSync(process.env.FAKE_CHROME_LOG, JSON.stringify({ ...start, helperPid: process.pid }) + '\\n');
+}
 writeFileSync(join(profile, 'DevToolsActivePort'), '45123\\n/devtools/browser/fake-id\\n');
 setInterval(() => {}, 1 << 30);
 `;
 
-let helperPid = null;
+// The launcher reads the PID as soon as the port appears. The helper must
+// publish both in order even if its parent is descheduled during spawn.
+const start = { pid: process.pid, args, profile, entriesAtStart };
 const stubbornHelper = mode === 'stubborn-helper' || mode === 'orphan-helper';
 const anon = mode === 'anon-helper';
 if ((mode === 'helper' || anon || stubbornHelper) && profile) {
   const helper = spawn(process.execPath, ['-e', HELPER, anon ? '' : profile, stubbornHelper ? '1' : '0'], {
     stdio: 'ignore',
-    env: anon ? { ...process.env, FAKE_HELPER_PROFILE: profile } : process.env,
+    env: {
+      ...process.env,
+      FAKE_HELPER_START: JSON.stringify(start),
+      ...(anon ? { FAKE_HELPER_PROFILE: profile } : {}),
+    },
   });
-  helperPid = helper.pid ?? null;
   if (mode === 'orphan-helper') {
     helper.unref();
     const portFile = join(profile, 'DevToolsActivePort');
@@ -74,12 +83,10 @@ if ((mode === 'helper' || anon || stubbornHelper) && profile) {
       setTimeout(() => process.exit(0), 250);
     }, 10);
   }
-}
-
-if (process.env.FAKE_CHROME_LOG) {
+} else if (process.env.FAKE_CHROME_LOG) {
   appendFileSync(
     process.env.FAKE_CHROME_LOG,
-    JSON.stringify({ pid: process.pid, args, profile, entriesAtStart, helperPid }) + '\n',
+    JSON.stringify({ ...start, helperPid: null }) + '\n',
   );
 }
 
