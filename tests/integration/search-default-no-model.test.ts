@@ -120,7 +120,9 @@ describe('search objective', () => {
       expect(plain.data.results.map(r => r.url)).toEqual([cars, cats]);
       const out = await provider.search({ query, objective: 'Find rainforest habitat and diet.' }, ctx);
       if (!out.ok) throw new Error(out.error_reason);
-      expect(out.data.results[0]?.url).toBe(cats);
+      expect(out.data.results.map(r => [r.url, r.relevance_score])).toEqual([
+        [cats, 0.125], [cars, 0.375],
+      ]);
       expect(vi.mocked(verticalState.general[0].engine.search).mock.calls.map(([q]) => q)).toEqual([query, query]);
       expect(getRerankProvider).not.toHaveBeenCalled();
       expect(getEmbedProvider).not.toHaveBeenCalled();

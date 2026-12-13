@@ -203,7 +203,6 @@ export interface OrchestratorInput {
   defaultRanking?: boolean;
   callerQueries?: readonly string[];
   query: string;
-  objective?: string;
   originalQuery?: string;
   category?: Vertical;
   fromDate?: string;
@@ -767,7 +766,7 @@ async function runBatch(input: OrchestratorInput, opts: RunV1SearchOptions): Pro
       const key = canonKey(r.url);
       const base = r.relevance_score;
       const dq = domainQualityScore(r.url, vertical, query);
-      const la = lexicalAlignment(input.objective ?? query, r.title, r.snippet);
+      const la = lexicalAlignment(query, r.title, r.snippet);
       const primaryCount = urlPrimaryCount.get(key) ?? 0;
       const secondaryCount = urlSecondaryCount.get(key) ?? 0;
       const isSecondaryOnly = primaryCount === 0 && secondaryCount > 0;

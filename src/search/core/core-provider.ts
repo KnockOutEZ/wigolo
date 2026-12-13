@@ -22,6 +22,7 @@ import { healthyOutcome, SEARCH_ENGINE_DEADLINE_MS, type EngineOutcome } from '.
 import { applyContextRank } from './context-rank.js';
 import { dedupAgainstRecentUrls } from './recent-cache-dedup.js';
 import { foldRerankIntoOrdering } from './rerank-fold.js';
+import { lexicalAlignment } from './lexical-alignment.js';
 import { applyScoreFloor, DEFAULT_SEARCH_SCORE_FLOOR } from './score-floor.js';
 import { capPerSite, MAX_RESULTS_PER_SITE } from './site-cap.js';
 import { recencyDemotion, hasTemporalIntent } from './recency-boost.js';
@@ -424,7 +425,6 @@ export class CoreSearchProvider implements SearchProvider {
           const out = await runV1Search({
             query: q,
             defaultRanking,
-            objective,
             callerQueries: queries,
             originalQuery: callers[i],
             category,
@@ -748,6 +748,13 @@ export class CoreSearchProvider implements SearchProvider {
         poolReasons.add(OFF_QUERY_REASON);
         allDegraded = true;
         browserFailures.set(OFF_QUERY_REASON, 'The last-resort browser search found no results it could verify for your query.');
+      }
+      // Keep query scores and eligibility intact. Ties retain the query ranking.
+      if (objective && selected.length > 1) {
+        selected = selected
+          .map(result => ({ result, alignment: lexicalAlignment(objective, result.title, result.snippet) }))
+          .sort((a, b) => b.alignment - a.alignment)
+          .map(({ result }) => result);
       }
       items = selected.map((r) => {
         const freshness = computeFreshnessSignal(r.url, r.published_date);
