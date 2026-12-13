@@ -215,6 +215,20 @@ describe.each(['core', 'hybrid'])('%s CLI search', mode => {
   });
 });
 
+it('keeps a legacy rewrite hit only because the direct query returned the same URL', async () => {
+  const [shared, rewriteOnly] = unrelated.map(page => ({ ...page, title: page.title + ' guide' }));
+  const search = vi.fn(async (term: string) => {
+    if (term === 'rust') return [shared];
+    if (term === 'rust guide') return [shared, rewriteOnly];
+    return [];
+  });
+  const result = await new LegacySearxngProvider().search({ query: 'rust', force_refresh: true }, {
+    ...ctx, engines: [{ name: 'docs', search }],
+  });
+  expect(search.mock.calls.map(([term]) => term)).toEqual(expect.arrayContaining(['rust', 'rust guide']));
+  expect(result).toMatchObject({ ok: true, data: { results: [{ url: shared.url }] } });
+});
+
 it('rejects bread guides because only the generated suffix matches', async () => {
   const pages = unrelated.map(page => ({ ...page, title: page.title + ' guide' }));
   const search = vi.fn(async (term: string) => term === 'rust guide' ? pages : []);
