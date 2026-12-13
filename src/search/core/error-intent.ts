@@ -156,10 +156,3 @@ export function resultMatchesErrorToken(result: ErrorScorable, tokens: string[])
   const hay = `${result.title} ${result.snippet} ${result.url}`.toLowerCase();
   return tokens.some((t) => hay.includes(t.toLowerCase()));
 }
-
-export function visibleTextMatchesErrorToken(
-  result: Pick<ErrorScorable, 'title' | 'snippet'>, tokens: string[],
-): boolean {
-  const text = `${result.title} ${result.snippet}`.toLowerCase();
-  return tokens.some((token) => text.includes(token.toLowerCase()));
-}

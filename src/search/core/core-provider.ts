@@ -36,7 +36,7 @@ import {
 import { computeFreshnessSignal } from './freshness.js';
 import { buildQueryUnderstanding } from './query-understanding.js';
 import { detectRareTerms } from './rare-terms.js';
-import { extractErrorTokens, resultMatchesErrorToken, visibleTextMatchesErrorToken } from './error-intent.js';
+import { extractErrorTokens, resultMatchesErrorToken } from './error-intent.js';
 import { buildEngineWarnings } from './engine-warnings.js';
 import { faviconUrlFor } from './favicon.js';
 import { runSynthesis } from '../answer-synthesis.js';
@@ -655,7 +655,8 @@ export class CoreSearchProvider implements SearchProvider {
       // recall variant: an array caller supplies their own phrasings (which may
       // mix error and non-error sub-queries), so damping the merged pool on one
       // sub-query's token would suppress on-topic results from its siblings.
-      const errorIntentTokens = queries.length === 1 ? extractErrorTokens(queries[0]) : [];
+      const errorIntentTokens =
+        queries.length === 1 ? extractErrorTokens(queries[0]) : [];
       if (errorIntentTokens.length > 0) {
         processed = [...processed]
           .map((r) => {
@@ -707,22 +708,16 @@ export class CoreSearchProvider implements SearchProvider {
       // Browser fallback verifies a set after score filtering. Removing weak
       // pages individually first can leave too few pages to verify the set.
       const browserFallback = processed.some(r => r.engine === 'bing_browser');
-      let useLexicalFloor = defaultRanking && poolIsDegraded && !rescored && !browserFallback
-        && queries.every(hasLexicalTerms);
-      let lexicalPool = processed;
-      if (useLexicalFloor && errorIntentTokens.length > 0) {
-        const hits = processed.filter(r => visibleTextMatchesErrorToken(r, errorIntentTokens));
-        // With no visible error hit, preserve the ordinary score floor.
-        if (hits.length) lexicalPool = hits;
-        else useLexicalFloor = false;
-      }
-      const scored = applyScoreFloor(lexicalPool, floor, {
+      // Error queries already receive a score adjustment across the full pool.
+      const useLexicalFloor = defaultRanking && poolIsDegraded && !rescored && !browserFallback
+        && errorIntentTokens.length === 0 && queries.every(hasLexicalTerms);
+      const scored = applyScoreFloor(processed, floor, {
         perEngineKeep: 1,
         degraded: poolIsDegraded,
         lexicalAlignmentOf,
       });
       const floored = useLexicalFloor
-        ? applyLexicalFloor(lexicalPool, lexicalAlignmentOf, sharedWordsOf, new Set(scored.kept))
+        ? applyLexicalFloor(processed, lexicalAlignmentOf, sharedWordsOf, new Set(scored.kept))
         : scored;
       // A degraded pool that the lexical gate emptied entirely (every survivor
       // was zero-lexical junk) surfaces 'no_lexical_match' so callers see WHY
