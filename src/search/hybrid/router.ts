@@ -1,5 +1,4 @@
-import { readGuidedPages } from '../guided-reads.js';
-import { completeSearch } from '../core/core-provider.js';
+import { completeSearch, readSearchPages } from '../core/core-provider.js';
 import { hasObjectiveRead, orderByObjective } from '../objective.js';
 import { finishSearch } from '../bing-script.js';
 import type {
@@ -58,12 +57,11 @@ export class HybridSearchProvider implements SearchProvider {
     const result = orderByObjective(await this.searchAndFilter(input, guidedReads ? { ...ctx, guidedReads } : ctx), input.objective);
     if (guidedReads && result.ok) {
       const start = Date.now();
-      await readGuidedPages(input, result.data.results, ctx.router, searchStart);
+      await readSearchPages(input, result.data.results, ctx, searchStart);
       const elapsed = Date.now() - start;
       result.data.fetch_time_ms = (result.data.fetch_time_ms ?? 0) + elapsed;
-      result.data.total_time_ms += elapsed;
-      result.data.response_time_ms = result.data.total_time_ms;
       await completeSearch(input, ctx, result.data, true);
+      result.data.total_time_ms = result.data.response_time_ms = Date.now() - searchStart;
     }
     return result;
   }
@@ -105,7 +103,8 @@ export class HybridSearchProvider implements SearchProvider {
       deferResultFilter: true,
       scriptSources: new Map<string, object>(),
     };
-    const coreResult = await this.core.search(input, callContext);
+    const providerInput = ctx.guidedReads ? { ...input, read: 0 } : input;
+    const coreResult = await this.core.search(providerInput, callContext);
     if (!coreResult.ok) {
       log.warn('core search failed; not running fallback', {
         error: coreResult.error,
@@ -151,7 +150,7 @@ export class HybridSearchProvider implements SearchProvider {
 
     let searxngResult: StageResult<SearchOutput>;
     try {
-      searxngResult = await this.searxng.search(input, callContext);
+      searxngResult = await this.searxng.search(providerInput, callContext);
     } catch (err) {
       log.warn('searxng fallback threw; returning core result', {
         error: String(err),

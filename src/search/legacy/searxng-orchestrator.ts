@@ -1,5 +1,4 @@
-import { readGuidedPages } from '../guided-reads.js';
-import { hasObjectiveRead, orderByObjective } from '../objective.js';
+import { hasObjectiveRead, orderByObjective, readTargets } from '../objective.js';
 import { matchesCaller } from '../core/off-query.js';
 import { finalResults, finishSearch, latinOnly, markDispatch } from '../bing-script.js';
 import type {
@@ -144,6 +143,7 @@ export async function runSearxngSearch(
   ctx: SearchContext,
 ): Promise<StageResult<SearchOutput>> {
   const errors: string[] = [];
+  const start = Date.now();
   const result = await runLegacyBatch(input, ctx, errors);
   if (ctx.deferResultFilter) return result;
   const finished = finishSearch(input.query, result);
@@ -151,7 +151,11 @@ export async function runSearxngSearch(
       result.ok && result.data.results.length && finished.ok && !finished.data.results.length) {
     return noResults(errors);
   }
-  return orderByObjective(finished, input.objective);
+  const ordered = orderByObjective(finished, input.objective);
+  if (ordered.ok && hasObjectiveRead(input)) {
+    ordered.data.total_time_ms = ordered.data.response_time_ms = Date.now() - start;
+  }
+  return ordered;
 }
 
 async function runLegacyBatch(input: SearchInput, ctx: SearchContext, errors: string[]): Promise<StageResult<SearchOutput>> {
@@ -270,7 +274,7 @@ async function runLegacyBatch(input: SearchInput, ctx: SearchContext, errors: st
     const cached = input.force_refresh
       ? null
       : getCachedSearchResults(cacheKey, { staleMaxSeconds });
-    if (cached && !includeContent) {
+    if (cached && !includeContent && !ctx.guidedReads) {
       log.info('serving multi-query search results from cache', {
         queries: normalizedQueries,
         stale: cached.stale ?? false,
@@ -415,10 +419,19 @@ async function runLegacyBatch(input: SearchInput, ctx: SearchContext, errors: st
     const searchElapsed = Date.now() - start;
     let fetchElapsed = 0;
 
-    if (includeContent && results.length > 0) {
+    // Explicit arrays share the full ranking, even when suffix matches are hidden.
+    const visible = checkSuffixes ? results.filter(page =>
+      directUrls.has(canonicalResultUrl(page.url).key) || matchesCaller(displayQuery, page),
+    ) : results;
+    const keywordRows = hasObjectiveRead(input) ? results.map(row => ({ ...row })) : undefined;
+    if ((includeContent || ctx.guidedReads) && results.length > 0) {
       await emit(3, 5, `Fetching content from ${results.length} sources...`);
+    }
+    if (includeContent && results.length > 0) {
       const fetchStart = Date.now();
-      await fetchContentForResults(readPlan.exact ? results.slice(0, readPlan.limit) : results, router, {
+      const candidates = keywordRows ? visible : results;
+      await fetchContentForResults(readPlan.exact ? readTargets(input, candidates, readPlan.limit) : candidates, router, {
+        keywordRows,
         contentMaxChars,
         maxContentChars,
         maxTotalChars,
@@ -435,20 +448,15 @@ async function runLegacyBatch(input: SearchInput, ctx: SearchContext, errors: st
     // and drop the failure from the status and warning.
     if (results.length > 0 && errors.length === 0) {
       try {
-        cacheSearchResults(cacheKey, results, enginesUsed);
+        cacheSearchResults(cacheKey, keywordRows ?? results, enginesUsed);
       } catch (err) {
         log.warn('failed to cache multi-query search results', { error: String(err) });
       }
     }
 
-    // Explicit arrays share this cache key and must see the full set.
-    if (checkSuffixes) {
-      results = results.filter(page =>
-        directUrls.has(canonicalResultUrl(page.url).key) || matchesCaller(displayQuery, page),
-      );
-      if (!results.length && input.format !== 'answer' && input.format !== 'stream_answer') {
-        return { ok: false, error: 'no_results', error_reason: LEGACY_NO_RESULTS_REASON, stage: 'search' };
-      }
+    results = visible;
+    if (checkSuffixes && !results.length && input.format !== 'answer' && input.format !== 'stream_answer') {
+      return { ok: false, error: 'no_results', error_reason: LEGACY_NO_RESULTS_REASON, stage: 'search' };
     }
 
     const _elapsedMq2 = Date.now() - start;
@@ -470,7 +478,6 @@ async function runLegacyBatch(input: SearchInput, ctx: SearchContext, errors: st
     ].filter(Boolean).join('; ');
     if (combinedMq) output.warning = combinedMq;
     if (ctx.guidedReads) return withSearchStatus({ ok: true, data: output }, legacyEngineCounts(attempted, errors));
-    if (includeContent && hasObjectiveRead(input)) await readGuidedPages(input, results, router, start);
     if (input.format === 'answer' || input.format === 'stream_answer') {
       const sources = ctx.deferResultFilter ? results : finalResults(input.query, results);
       if (results.length && !sources.length) {
@@ -512,7 +519,7 @@ async function runLegacyBatch(input: SearchInput, ctx: SearchContext, errors: st
   const cached = input.force_refresh
     ? null
     : getCachedSearchResults(legacyCacheKey(queryStr, input, mode), { staleMaxSeconds });
-  if (cached && !includeContent) {
+  if (cached && !includeContent && !ctx.guidedReads) {
     log.info('serving search results from cache', {
       query: queryStr,
       stale: cached.stale ?? false,
@@ -667,10 +674,14 @@ async function runLegacyBatch(input: SearchInput, ctx: SearchContext, errors: st
   const searchElapsed = Date.now() - start;
   let fetchElapsed = 0;
 
-  if (includeContent && results.length > 0) {
+  const keywordRows = hasObjectiveRead(input) ? results.map(row => ({ ...row })) : undefined;
+  if ((includeContent || ctx.guidedReads) && results.length > 0) {
     await emit(3, 5, `Fetching content from ${results.length} sources...`);
+  }
+  if (includeContent && results.length > 0) {
     const fetchStart = Date.now();
-    await fetchContentForResults(readPlan.exact ? results.slice(0, readPlan.limit) : results, router, {
+    await fetchContentForResults(readPlan.exact ? readTargets(input, results, readPlan.limit) : results, router, {
+      keywordRows,
       contentMaxChars,
       maxContentChars,
       maxTotalChars,
@@ -684,7 +695,7 @@ async function runLegacyBatch(input: SearchInput, ctx: SearchContext, errors: st
 
   if (results.length > 0 && errors.length === 0) {
     try {
-      cacheSearchResults(legacyCacheKey(queryStr, input, mode), results, [...enginesUsed]);
+      cacheSearchResults(legacyCacheKey(queryStr, input, mode), keywordRows ?? results, [...enginesUsed]);
     } catch (err) {
       log.warn('failed to cache search results', { error: String(err) });
     }
@@ -708,7 +719,6 @@ async function runLegacyBatch(input: SearchInput, ctx: SearchContext, errors: st
   ].filter(Boolean).join('; ');
   if (combinedSq) output.warning = combinedSq;
   if (ctx.guidedReads) return withSearchStatus({ ok: true, data: output }, legacyEngineCounts(effectiveEngines.length, errors));
-  if (includeContent && hasObjectiveRead(input)) await readGuidedPages(input, results, router, start);
   if (input.format === 'answer' || input.format === 'stream_answer') {
     const sources = ctx.deferResultFilter ? results : finalResults(input.query, results);
     if (results.length && !sources.length) {

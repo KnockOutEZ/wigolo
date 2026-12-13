@@ -3,7 +3,7 @@ import { type SmartRouter, isAntiBotTlsFirstUrl, isStageError } from '../fetch/r
 import { BrowserLaunchError } from '../fetch/machine-failure.js';
 import { getConfig } from '../config.js';
 import { getExtractProvider } from '../providers/extract-provider.js';
-import { cacheContent } from '../cache/store.js';
+import { cacheContent, getCachedContent, isCacheUsable } from '../cache/store.js';
 import { getEmbeddingService } from '../embedding/embed.js';
 import { truncateSmartly } from './truncate.js';
 import { createLogger } from '../logger.js';
@@ -13,6 +13,8 @@ import { isShuttingDown } from '../util/shutdown.js';
 const log = createLogger('search');
 
 export interface FetchContentContext {
+  keywordRows?: SearchResultItem[];
+  reuseCachedPages?: boolean;
   contentMaxChars: number;
   maxContentChars?: number;
   maxTotalChars: number;
@@ -243,6 +245,22 @@ async function fetchOneNow(
   }
 }
 
+function cachedPage(item: SearchResultItem, ctx: FetchContentContext): SingleFetch | undefined {
+  if (!ctx.reuseCachedPages || !item.cached || ctx.forceRefresh) return;
+  if (item.markdown_content !== undefined && !item.content_truncated && !item.fetch_failed) {
+    return { content: item.markdown_content };
+  }
+  try {
+    const hit = getCachedContent(item.url);
+    if (hit?.url === item.url && isCacheUsable(hit).usable) {
+      const text = hit.markdown.slice(0, ctx.contentMaxChars);
+      return { content: ctx.maxContentChars === undefined ? text : truncateSmartly(text, ctx.maxContentChars) };
+    }
+  } catch (err) {
+    log.debug('page cache lookup failed', { error: String(err) });
+  }
+}
+
 // Parallel fetch all URLs; then apply total-char budget in relevance (input)
 // order. Mutates each SearchResultItem in place with markdown_content, or
 // fetch_failed/content_truncated metadata when applicable.
@@ -284,7 +302,7 @@ export async function fetchContentForResults(
 
   try {
     const fetched = await Promise.all(
-      fetchTargets.map((r) => fetchOne(r.url, router, ctx, stageController.signal)),
+      fetchTargets.map((r) => cachedPage(r, ctx) ?? fetchOne(r.url, router, ctx, stageController.signal)),
     );
 
     // Track which backup URL (if any) filled each failed slot. The backup's
@@ -338,10 +356,31 @@ export async function fetchContentForResults(
       }
     }
 
+    // The search cache spends its budget in keyword order on the same exact URL outcomes.
+    if (ctx.keywordRows) {
+      const byUrl = new Map(fetchTargets.map((row, i) => [row.url, fetched[i]]));
+      const leaders = ctx.keywordRows.slice(0, cap);
+      applyBudget(leaders, leaders.map(row => byUrl.get(row.url)));
+    }
+    applyBudget(fetchTargets, fetched);
+  } finally {
+    if (stageTimer !== undefined) clearTimeout(stageTimer);
+    stageController.abort(); // cancel any stragglers
+  }
+
+  function applyBudget(fetchTargets: SearchResultItem[], fetched: (SingleFetch | undefined)[]) {
     let totalCharsUsed = 0;
     for (let i = 0; i < fetchTargets.length; i++) {
       const result = fetchTargets[i];
-      const { content, error } = fetched[i];
+      const outcome = fetched[i];
+      if (!outcome) continue;
+      const { content, error } = outcome;
+      if (ctx.reuseCachedPages && result.cached) {
+        delete result.markdown_content;
+        delete result.fetch_failed;
+        delete result.content_truncated;
+        delete result.content_from_snippet;
+      }
 
       if (error) {
         result.fetch_failed = error;
@@ -373,8 +412,5 @@ export async function fetchContentForResults(
       totalCharsUsed += out.length;
       result.markdown_content = out;
     }
-  } finally {
-    if (stageTimer !== undefined) clearTimeout(stageTimer);
-    stageController.abort(); // cancel any stragglers
   }
 }

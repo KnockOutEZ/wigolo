@@ -339,10 +339,11 @@ it('keeps the brand fallback and fused cutoff because the objective only orders 
   onProgress.mockClear();
   fetch.mockClear();
   const read = await payload(provider, { ...stream, objective }, pages, streamContext);
+  expect(calls.mock.calls.at(-1)?.[0].read).toBe(0);
   expect(onProgress.mock.calls).toEqual(events);
   expect(read.results.map(r => r.url)).toEqual([fruit, brand]);
   expect(onProgress.mock.calls.map(([event]) => event.progress)).toEqual([1, 2, 3]);
-  expect(fetch.mock.calls.map(([url]) => url)).toEqual([brand, fruit]);
+  expect(fetch.mock.calls.map(([url]) => url)).toEqual([fruit]);
 
   const promoted = await payload(provider, { ...input, objective: 'Growing trees', read: 1 }, pages, {
     ...context, router: { fetch } as unknown as SearchContext['router'],
@@ -364,7 +365,14 @@ it.each([
   const context = { ...ctx, router: { fetch } as unknown as SearchContext['router'] };
   const input = { query, read: 1, include_full_markdown: true };
   const guided = { ...input, objective: 'lifecycle' };
+  if (!repeat) {
+    // A keyword-only follow-up can reuse setup text only if setup was actually read.
+    await payload(hybrid, input, pages, context);
+    expect(fetch.mock.calls.map(([url]) => url)).toEqual([pages[0].url]);
+    fetch.mockClear();
+  }
   const first = await payload(hybrid, guided, pages, context);
+  expect(fetch.mock.calls.map(([url]) => url)).toEqual([pages[1].url]);
   expect(first.results[0].markdown_content).toHaveLength(1146);
   expect(first.results[0].url).toBe(pages[1].url);
   fetch.mockClear();
@@ -397,18 +405,23 @@ it.each(['', '?utm_source=docs'])('reads the shared runner-up %s because fusion 
   vi.useFakeTimers({ toFake: ['Date'] });
   const rows = () => getDatabase().prepare('SELECT * FROM search_cache ORDER BY query_hash').all();
   const plain = await payload(hybrid, input, [a, c], context);
+  expect(fetch.mock.calls.map(([url]) => url)).toEqual([a.url, b.url]);
+  closeDatabase();
+  initDatabase(':memory:');
+  fetch.mockClear();
+  // Both providers cache their keyword lists before the fused page is read.
+  await payload(hybrid, { ...input, read: 0 }, [a, c], context);
+  expect(fetch).not.toHaveBeenCalled();
   const expected = rows();
   expect(expected).toHaveLength(2);
   closeDatabase();
   initDatabase(':memory:');
-  expect(fetch.mock.calls.map(([url]) => url)).toEqual([a.url, b.url]);
-  fetch.mockClear();
   const guided = await payload(hybrid, { ...input, objective: 'apple' }, [a, c], context);
   expect(rows()).toEqual(expected);
   expect(guided.results[0].url).toBe(c.url + tracking);
   expect(guided.results[0].markdown_content).toBe(body);
   expect(guided.results.slice(1).every(row => row.markdown_content === undefined)).toBe(true);
-  expect(fetch.mock.calls.map(([url]) => url)).toEqual([a.url, b.url, c.url + tracking]);
+  expect(fetch.mock.calls.map(([url]) => url)).toEqual([c.url + tracking]);
   expect(getCachedContent(c.url + tracking)?.markdown).toBe(body);
   expect(plain.results[0].url).toBe(c.url + tracking);
 });

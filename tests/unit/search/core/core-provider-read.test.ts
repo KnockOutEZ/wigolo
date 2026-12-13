@@ -367,6 +367,45 @@ describe('read on a cached row', () => {
   }
   afterEach(() => { vi.useRealTimers(); });
 
+  it.each(['?utm_source=docs', '?utm_medium=email', '?utm_campaign=promo', '/', '?id=99'])(
+    'reads the exact promoted URL %s because normalized URLs can have different bodies',
+    async suffix => {
+      const batch = dispatch();
+      const base = 'https://jaguar.example/item';
+      const habitat = base + suffix;
+      batch.results[0].url = base;
+      batch.results[1].url = habitat;
+      batch.results[1].snippet = 'Jaguar habitat';
+      runV1Search.mockResolvedValue(batch);
+      const provider = new CoreSearchProvider();
+      const router = spyRouter();
+      router.fetch.mockImplementation(async url => ({
+        ...page(url), html: page(url).html.replaceAll(PAGE_TEXT, url === base ? 'Car manual' : 'Wild cats'),
+      }));
+      const input = { query: 'jaguar', read: 1, include_full_markdown: true };
+      await provider.search(input, { router } as never);
+      expect(fetchedUrls(router)).toEqual([base]);
+      router.fetch.mockClear();
+      const out = await provider.search({ ...input, objective: 'habitat' }, { router } as never);
+      if (!out.ok) throw new Error(out.error_reason);
+      expect(out.data.results[0]).toMatchObject({ url: habitat, markdown_content: expect.stringContaining('Wild cats') });
+      expect(fetchedUrls(router)).toEqual([habitat]);
+    },
+  );
+
+  it.each([{ read: 1 }, { read: 2 }])('reads only $read Jaguar pages because the objective decides who spends the budget', async ({ read }) => {
+    const batch = dispatch();
+    batch.results[1].snippet = 'Jaguar habitat';
+    runV1Search.mockResolvedValue(batch);
+    const router = spyRouter();
+    const out = await new CoreSearchProvider().search({
+      query: 'jaguar', objective: 'habitat', read, max_total_chars: 250, force_refresh: true, include_full_markdown: true,
+    }, { router } as never);
+    if (!out.ok) throw new Error(out.error_reason);
+    expect(fetchedUrls(router)).toEqual([URLS[1], URLS[0]].slice(0, read));
+    expect(out.data.results[0].markdown_content).toHaveLength(250);
+  });
+
   it.each(['utm_source=docs', 'utm_medium=email', 'id=99'])(
     'keeps exact outcomes for %s because the second URL ran out of budget',
     async variant => {
@@ -433,17 +472,17 @@ describe('read on a cached row', () => {
     expect(await sequence(true)).toEqual(expected);
   });
 
-  it('orders deprecated reads like read: 3 because the objective can promote the fourth result', async () => {
+  it.each([{ include_content: true }, { read: 3 }])('orders %o because the objective can promote the fourth result', async options => {
     const batch = dispatch();
     batch.results[3].snippet = 'rainforest habitat';
     runV1Search.mockResolvedValue(batch);
     const router = spyRouter();
     const provider = new CoreSearchProvider();
-    const input = { query: 'result', include_content: true, objective: 'habitat' };
+    const input = { query: 'result', ...options, objective: 'habitat' };
     await provider.search({ ...input, read: 0 }, { router } as never);
     expect(router.fetch).not.toHaveBeenCalled();
     await provider.search(input, { router } as never);
-    expect(fetchedUrls(router)).toEqual(URLS.slice(0, 4));
+    expect(fetchedUrls(router)).toEqual([URLS[3], URLS[0], URLS[1]]);
   });
 
   it('preserves search expiry because a new page read does not refresh the ranking', async () => {
@@ -475,8 +514,9 @@ describe('read on a cached row', () => {
     runV1Search.mockResolvedValue(batch);
     const provider = new CoreSearchProvider();
     const router = spyRouter();
-    const html = '<article><p>' + 'Long page text. '.repeat(2000) + '</p></article>';
-    router.fetch.mockImplementation(async url => ({ ...page(url), html }));
+    router.fetch.mockImplementation(async url => ({
+      ...page(url), html: '<article><p>' + (url + ' Long page text. ').repeat(2000) + '</p></article>',
+    }));
     const input = { query: 'result', max_results: 3, include_full_markdown: true, max_total_chars };
     vi.useFakeTimers({ toFake: ['Date'] });
     await provider.search({ ...input, read }, { router } as never);
@@ -488,6 +528,7 @@ describe('read on a cached row', () => {
     if (!guided.ok) throw new Error(guided.error_reason);
     expect.soft(rows()).toEqual(warm);
     expect(guided.data.results[0].url).toBe(URLS[1]);
+    expect(guided.data.results[0].markdown_content).toContain(URLS[1]);
     expect(guided.data.results[1]).toMatchObject({ url: URLS[0], content_truncated: true });
     expect(guided.data.results[1].markdown_content?.length ?? 0).toBe(remaining);
 
@@ -500,6 +541,7 @@ describe('read on a cached row', () => {
     expect(runV1Search).not.toHaveBeenCalled();
     expect.soft(fetchedUrls(router)).toEqual([]);
     expect(plain.data.results[0].url).toBe(URLS[0]);
+    expect(plain.data.results[0].markdown_content).toContain(URLS[0]);
     expect(plain.data.results[0].markdown_content?.length ?? 0).toBe(expected);
   });
 

@@ -35,6 +35,7 @@ describe('legacy search read: N', () => {
   });
 
   afterEach(() => {
+    vi.useRealTimers();
     closeDatabase();
     rmSync(dir, { recursive: true, force: true });
     if (savedDataDir === undefined) delete process.env.WIGOLO_DATA_DIR;
@@ -53,7 +54,13 @@ describe('legacy search read: N', () => {
   const ctx = (router: ReturnType<typeof routerSpy>) => ({ engines: engines(), router: router as unknown as SmartRouter });
 
   it.each(['default', 'cache'] as const)('reads the objective leader in %s mode so evidence follows display order', async mode => {
+    vi.useFakeTimers({ toFake: ['Date'] });
     const router = routerSpy();
+    const fetchPage = routerSpy().fetch;
+    router.fetch.mockImplementation(async url => {
+      vi.setSystemTime(Date.now() + 123);
+      return fetchPage(url);
+    });
     const pages = hits.map((hit, i) => i === 1 ? { ...hit, snippet: 'Rust ownership lifetimes' } : hit);
     const out = await new LegacySearxngProvider().search(
       { query: 'rust ownership', objective: 'lifetimes', read: 1, mode },
@@ -61,7 +68,8 @@ describe('legacy search read: N', () => {
     );
     if (!out.ok) throw new Error(out.error_reason);
     expect(out.data.results[0].url).toBe(hits[1].url);
-    expect(router.fetch.mock.calls.map(([url]) => url)).toEqual([hits[0].url, hits[1].url]);
+    expect(router.fetch.mock.calls.map(([url]) => url)).toEqual([hits[1].url]);
+    expect(out.data).toMatchObject({ fetch_time_ms: 123, total_time_ms: 123, response_time_ms: 123 });
   });
 
   it('read: 1 asks the router for one page', async () => {

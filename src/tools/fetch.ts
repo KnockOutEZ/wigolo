@@ -173,7 +173,6 @@ function formatCachedResponse(cached: CachedContent, input: FetchInput): FetchOu
 export async function handleFetch(
   input: FetchInput,
   router: SmartRouter,
-  signal?: AbortSignal,
 ): Promise<StageResult<FetchOutput>> {
   const mode = resolveMode(input.mode);
   const _fetchStart = Date.now();
@@ -257,7 +256,6 @@ export async function handleFetch(
     }
 
     const raw = await router.fetch(input.url, {
-      ...(signal && { signal }),
       renderJs: input.render_js ?? 'auto',
       useAuth: input.use_auth ?? false,
       headers: input.headers,
