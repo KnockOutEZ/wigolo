@@ -279,6 +279,18 @@ export function namesSpecies(query: string, pages: RawSearchResult[], candidates
   });
 }
 
+// A single browser page has no independent engine to corroborate a missing subject.
+export function coversBrowserQuery(query: string, pages: PageEvidence[]): boolean {
+  const text = pages.slice(0, MIN_SET_SIZE).map(r =>
+    visibleText(r) + ' ' + urlText({ ...r, url: r.url.split(/[?#]/)[0] }),
+  ).join(' ');
+  const words = new Set(text.split(SPLIT_RE));
+  const identifiers = (s: string) => s.match(/\w+(?:\.\d+)*/g) ?? [];
+  const exact = new Set(identifiers(text));
+  return identifiers(normalise(query)).every(t => !/[\d_]/.test(t) || exact.has(t)) &&
+    queryTokens(query).every(t => tokenPresent(t, text, words));
+}
+
 export function isOffQuerySet(query: string | readonly string[], results: PageEvidence[]): boolean {
   if (results.length < MIN_SET_SIZE) return false;
   // A token in a script the set's titles and snippets never use cannot be

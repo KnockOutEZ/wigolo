@@ -317,6 +317,55 @@ describe('last-resort lane', () => {
     return result.data;
   }
 
+  async function searchPage(query: string, titles: string[], suffix = '', search_depth: 'balanced' | 'deep' = 'balanced') {
+    const browser = lane();
+    browser.spy.mockResolvedValue(titles.map((title, i) => ({
+      title, snippet: title, engine: 'bing_browser', relevance_score: 1,
+      url: `https://guide${i}.example/article${suffix}`,
+    })));
+    return (await browserSearch(browser, { query, search_depth })).results;
+  }
+
+  it.each([
+    ['rust ownership', ['Rust paint', 'Rust removal spray', 'Rust converter primer']],
+    ['java concurrency', ['Java coffee beans', 'Java coffee beans dark roast', 'Java coffee beans whole']],
+    ['rust ownership rules', 'Rust ownership'],
+    ['rust borrow checker lifetimes', 'Rust borrow'],
+    ['rust ownership transfer rules', 'Car ownership transfer rules'],
+    ['mercury planet surface temperature', 'Mars planet surface temperature'],
+    ['python list sort descending', 'Python list sort ascending'],
+    ['java CompletableFuture thenCompose vs thenApply', 'Java CompletableFuture thenCompose vs thenCombine'],
+    ['python 3.12', 'Python 3.11'],
+    ['python 3.12 release date', 'Python 3.11 release date'],
+    ['rust E0502 error fix', 'Rust E0308 error fix'],
+    ['Python 3.12 异步编程', 'Python 3.11异步编程教程'],
+    ['how do rust borrow checker lifetimes prevent errors', 'Rust borrow checker lifetimes'],
+    ['rust ownership transfer rules', 'Car ownership transfer rules', '?q=rust'],
+    ['how to use rust', 'How to use Java'],
+    ['__init__', 'init'],
+    ['__init__', '__init__0'],
+    ['foo__bar', 'foo bar'],
+  ] as const)('distinguishes %s from %s before relaxing the browser floor', async (query, decoy, suffix) => {
+    const titles = typeof decoy === 'string' ? Array(3).fill(decoy) : [...decoy];
+    expect(await searchPage(query, titles, suffix)).toEqual([]);
+    expect(await searchPage(query, titles, suffix, 'deep')).toEqual([]);
+  });
+
+  it.each([
+    ['rust ownership', 3], ['rust ownership', 10], ['java CompletableFuture thenCompose vs thenApply', 10],
+  ] as const)('keeps enough matching answers to verify one %s search with %i links', async (query, count) => {
+    const browser = lane();
+    const rows = Array.from({ length: count }, (_, i) => ({
+      title: `${query} guide ${i}`, snippet: query, engine: 'bing_browser',
+      url: `https://guide${i}.example/article`, relevance_score: 1,
+    }));
+    browser.spy.mockResolvedValue([...rows, { ...offTopic('bing_browser')[0], title: 'Rust paint' }]);
+    const data = await browserSearch(browser, { query, search_depth: 'deep' });
+    expect(browser.spy).toHaveBeenCalledTimes(1);
+    expect(data.results.length).toBeGreaterThanOrEqual(3);
+    expect(data.results.map(r => r.url)).toEqual(rows.slice(0, data.results.length).map(r => r.url));
+  });
+
   it.each([true, false])('keeps a successful browser summary despite a rejected rewrite (original succeeds=%s)', async first => {
     const browser = lane();
     const good = onTopic('bing_browser').map(r => ({ ...r, title: rustError }));

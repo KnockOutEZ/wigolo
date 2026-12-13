@@ -53,7 +53,7 @@ import { getConfig } from '../../config.js';
 import { normaliseEngineList } from '../../util/engine-list.js';
 import { createLogger } from '../../logger.js';
 import type { Citation } from '../../types.js';
-import { isOffQuerySet, matchesCaller, namesSpecies, withRankedSnippet, MIN_SET_SIZE, OFF_QUERY_REASON } from './off-query.js';
+import { coversBrowserQuery, isOffQuerySet, matchesCaller, namesSpecies, withRankedSnippet, MIN_SET_SIZE, OFF_QUERY_REASON } from './off-query.js';
 import { withSearchStatus } from '../status.js';
 
 const log = createLogger('search');
@@ -713,7 +713,17 @@ export class CoreSearchProvider implements SearchProvider {
       rescored = processed.some(
         (r) => r.evidence_score?.components.cross_encoder !== undefined,
       );
-      const floored = applyScoreFloor(processed, floor, {
+      const singleBrowser = queries.length === 1 && !isImagesCategory && !rescored &&
+        processed.length >= MIN_SET_SIZE &&
+        processed.every(r => r.engine === 'bing_browser');
+      // Without a ranking fold, even strong single-engine scores cluster below the default floor.
+      const best = singleBrowser && depth === 'deep' && !rewrite
+        ? Math.max(...processed.map(r => r.relevance_score))
+        : 0;
+      const cutoff = best > 0 && processed.some(r => r.relevance_score === best && lexicalAlignmentOf(r) === 1)
+        ? Math.max(configuredThreshold, Math.min(floor, 0.9 * best))
+        : floor;
+      const floored = applyScoreFloor(processed, cutoff, {
         perEngineKeep: 1,
         degraded: poolIsDegraded,
         lexicalAlignmentOf,
@@ -736,7 +746,8 @@ export class CoreSearchProvider implements SearchProvider {
       scriptFilterStats.dropped += floored.kept.length - candidates.length;
       const unverifiedBrowserSet = (pages: RawSearchResult[]) =>
         hasBrowser && pages.every(r => r.engine === 'bing_browser') &&
-        (pages.length < MIN_SET_SIZE || queries.every(q => isOffQuerySet(q, pages)));
+        (pages.length < MIN_SET_SIZE || queries.every(q => isOffQuerySet(q, pages)) ||
+          (singleBrowser && !coversBrowserQuery(queries[0], pages)));
       const unverified = unverifiedBrowserSet(candidates);
       insufficientBrowserResults = unverified && candidates.length > 0 && candidates.length < MIN_SET_SIZE;
       const ranked = defaultRanking ? capPerSite(candidates, MAX_RESULTS_PER_SITE, queries) : candidates;
