@@ -288,9 +288,12 @@ describe('core-provider relevance-score floor (final-ordering seam)', () => {
   });
 
   it('names both context fields so callers know even default searches can load the model', () => {
-    expect(TOOL_DESCRIPTIONS.search.split('\n')).toContain(
-      '- agent_context.text or agent_context.intent loads the embedding model for fresh balanced and deep results.',
+    const contextLines = TOOL_DESCRIPTIONS.search.split('\n').filter(line =>
+      /agent_context|agent context|context ranking|embedding/i.test(line),
     );
+    expect(contextLines).toEqual([
+      '- agent_context.text or agent_context.intent loads the embedding model for fresh balanced and deep results.',
+    ]);
   });
 
   it('keeps context-ranked aliases because their snippets identify mountain lions', async () => {
