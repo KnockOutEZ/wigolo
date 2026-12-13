@@ -1,7 +1,11 @@
 import { readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { METRICS, OFF_TOPIC_FALLBACK, offTopicOS, toleranceFor } from './gates.js';
-import type { Report } from './types.js';
+import { offTopicScorer } from './offtopic-score.js';
+import type { Report, Scorer } from './types.js';
+
+/** Sets whose summary can be recounted from per-task outcomes alone, so reports with different task lists compare on the shared tasks. */
+const RECOUNTABLE: Record<string, Scorer> = { 'off-topic': offTopicScorer };
 
 export interface Row {
   metric: string;
@@ -37,11 +41,43 @@ function numbers(report: Report): Record<string, number> {
   return out;
 }
 
-export function compareReports(a: Report, b: Report): Comparison {
+/** The report's summary counted over `ids` only: pass counts from each task, scorer counts from its outcome. */
+function recount(report: Report, ids: Set<string>, scorer: Scorer): Report {
+  const tasks = report.tasks.filter((t) => ids.has(t.taskId));
+  const passed = tasks.filter((t) => t.ok).length;
+  return {
+    ...report,
+    tasks,
+    summary: {
+      total: tasks.length,
+      passed,
+      failed: tasks.length - passed,
+      durationMs: tasks.reduce((sum, t) => sum + t.durationMs, 0),
+      ...scorer.summarize(tasks.map((t) => ({ outcome: t.outcome ?? '', durationMs: t.durationMs }))),
+    },
+  };
+}
+
+/** When one set ran different task lists (it grew), keep both reports to the tasks they share. */
+function commonTasks(a: Report, b: Report, warnings: string[]): [Report, Report] {
+  const scorer = a.set === b.set ? RECOUNTABLE[a.set] : undefined;
+  if (!scorer || !Array.isArray(a.tasks) || !Array.isArray(b.tasks)) return [a, b];
+  const ia = new Set(a.tasks.map((t) => t.taskId));
+  const ib = new Set(b.tasks.map((t) => t.taskId));
+  const shared = new Set([...ia].filter((id) => ib.has(id)));
+  if (shared.size === ia.size && shared.size === ib.size) return [a, b];
+  const only = (ids: Set<string>) => [...ids].filter((id) => !shared.has(id));
+  warnings.push(`warning: the reports ran different tasks; comparing the ${shared.size} they share`
+    + ` (only in A: ${only(ia).join(', ') || 'none'}; only in B: ${only(ib).join(', ') || 'none'})`);
+  return [recount(a, shared, scorer), recount(b, shared, scorer)];
+}
+
+export function compareReports(left: Report, right: Report): Comparison {
+  const warnings: string[] = [];
+  const [a, b] = commonTasks(left, right, warnings);
   const na = numbers(a);
   const nb = numbers(b);
   const names = [...new Set([...Object.keys(METRICS), ...Object.keys(na), ...Object.keys(nb)])];
-  const warnings: string[] = [];
   if (a.set !== b.set) warnings.push(`warning: reports are from different sets ("${a.set}" vs "${b.set}")`);
 
   const offTopic = [a, b].filter((r) => r.set === 'off-topic');
