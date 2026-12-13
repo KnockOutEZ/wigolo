@@ -87,13 +87,17 @@ export async function synthesizeAnswer(
   }
 }
 
+export function synthesisContent(result: SearchResultItem): string {
+  return result.markdown_content || result.snippet || '';
+}
+
 export function buildSourcesText(results: SearchResultItem[]): string {
   try {
     const blocks: string[] = [];
     let sourceIndex = 1;
 
     for (const result of results) {
-      const content = result.markdown_content || result.snippet || '';
+      const content = synthesisContent(result);
       if (!content.trim()) continue;
 
       const truncated = content.length > MAX_CHARS_PER_SOURCE

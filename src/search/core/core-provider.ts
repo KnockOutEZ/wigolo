@@ -38,7 +38,7 @@ import { detectRareTerms } from './rare-terms.js';
 import { extractErrorTokens, resultMatchesErrorToken } from './error-intent.js';
 import { buildEngineWarnings } from './engine-warnings.js';
 import { faviconUrlFor } from './favicon.js';
-import { runSynthesis } from '../answer-synthesis.js';
+import { runSynthesis, synthesisContent } from '../answer-synthesis.js';
 import { applyEvidenceDefault, renderCitationsXml } from '../evidence.js';
 import { fetchContentForResults, SHUTDOWN_FLAG, TIMEOUT_FLAGS } from '../content-fetch.js';
 import { MACHINE_FAILURE_CODES } from '../../fetch/machine-failure.js';
@@ -313,6 +313,7 @@ export class CoreSearchProvider implements SearchProvider {
       }),
     });
 
+    const scriptFilterStats = ctx.scriptFilterStats ?? { dropped: 0 };
     let items: SearchResultItem[] = [];
     let enginesUsed: string[] = [];
     let allDegraded = false;
@@ -723,6 +724,7 @@ export class CoreSearchProvider implements SearchProvider {
       const candidates = hasBrowser
         ? finalResults(input.query, floored.kept.map(r => restoreScript({ ...r })))
         : floored.kept;
+      scriptFilterStats.dropped += floored.kept.length - candidates.length;
       const unverifiedBrowserSet = (pages: RawSearchResult[]) =>
         hasBrowser && pages.every(r => r.engine === 'bing_browser') &&
         (pages.length < MIN_SET_SIZE || queries.every(q => isOffQuerySet(q, pages)));
@@ -957,15 +959,25 @@ export class CoreSearchProvider implements SearchProvider {
     }
     noteIncludeContentDeprecated(input, data);
 
-    if (input.format === 'answer' || input.format === 'stream_answer') {
+    const answerMode = input.format === 'answer' || input.format === 'stream_answer';
+    const sources = answerMode && !ctx.deferResultFilter ? finalResults(input.query, items) : items;
+    // Preserve synthesis diagnostics for an originally empty search.
+    if (answerMode && (sources.length > 0 || items.length === 0)) {
       const synthResult = await runSynthesis({
         query: displayQuery,
-        results: items,
+        results: sources,
         samplingServer: ctx.samplingServer,
         maxTotalChars: input.max_total_chars ?? DEFAULT_MAX_TOTAL_CHARS,
       });
 
       if (synthResult.ok) {
+        if (scriptFilterStats.sourceUrls) {
+          for (const row of sources) {
+            if (synthResult.data.fallback_level !== 1 || synthesisContent(row).trim()) {
+              scriptFilterStats.sourceUrls.push(row.url);
+            }
+          }
+        }
         data.answer = synthResult.data.answer;
         if (synthResult.data.citations.length > 0) {
           data.citations = synthResult.data.citations;
@@ -988,25 +1000,19 @@ export class CoreSearchProvider implements SearchProvider {
       if (input.format === 'stream_answer') {
         data.streaming = true;
       }
-
-      // slim payload. The synthesized answer + citations are the contract
-      // when format=answer; per-result markdown_content is pure overhead
-      // (~3× cost in the bench). Drop bodies unless the caller explicitly
-      // asked for include_full_markdown.
-      if (!input.include_full_markdown) {
-        for (const r of items) {
-          if (r.markdown_content !== undefined) r.markdown_content = undefined;
-        }
-      }
-    } else if (items.length > 0 && contentFetched) {
-      // Evidence + citations defaults require fetched content to be useful;
-      // skip when content fetch was disabled or no router was available.
+    } else if (!answerMode && items.length > 0 && contentFetched) {
       await applyEvidenceDefault(input, data, items, displayQuery);
+    }
+
+    if (answerMode && !input.include_full_markdown) {
+      for (const r of items) {
+        if (r.markdown_content !== undefined) r.markdown_content = undefined;
+      }
     }
 
     if (input.citation_format) {
       if (!data.citations || data.citations.length === 0) {
-        const built: Citation[] = items.map((r, i) => ({
+        const built: Citation[] = sources.map((r, i) => ({
           index: i + 1,
           url: r.url,
           title: r.title,
@@ -1020,9 +1026,11 @@ export class CoreSearchProvider implements SearchProvider {
     }
 
     if (!ctx.deferResultFilter && !items.length && poolReasons.has(OFF_QUERY_REASON)) {
-      return finishSearch(input.query, { ok: true, data: { status: 'failed', reason: 'off_query', ...data } });
+      return finishSearch(input.query, {
+        ok: true, data: { status: 'failed', reason: 'off_query', ...data },
+      }, scriptFilterStats.dropped);
     }
     const result = withSearchStatus({ ok: true, data });
-    return ctx.deferResultFilter ? result : finishSearch(input.query, result);
+    return ctx.deferResultFilter ? result : finishSearch(input.query, result, scriptFilterStats.dropped);
   }
 }
