@@ -41,12 +41,11 @@ import { buildEngineWarnings } from './engine-warnings.js';
 import { faviconUrlFor } from './favicon.js';
 import { runSynthesis, synthesisContent } from '../answer-synthesis.js';
 import { applyEvidenceDefault, renderCitationsXml } from '../evidence.js';
-import { fetchContentForResults, SHUTDOWN_FLAG, TIMEOUT_FLAGS } from '../content-fetch.js';
-import { MACHINE_FAILURE_CODES } from '../../fetch/machine-failure.js';
+import { GuidedReads, pageReadSettled, readOptions, saveReadRow, takeGuidedFlag, type ReadRow } from '../guided-reads.js';
+import { fetchContentForResults } from '../content-fetch.js';
 import { noteIncludeContentDeprecated, pageReadPlan, readRefusal } from '../page-read.js';
 import {
   buildSearchCacheKey,
-  cacheSearchResults,
   getCachedSearchResults,
 } from '../../cache/store.js';
 import { getConfig } from '../../config.js';
@@ -58,7 +57,6 @@ import { withSearchStatus } from '../status.js';
 
 const log = createLogger('search');
 
-const DEFAULT_CONTENT_MAX_CHARS = 30000;
 const DEFAULT_MAX_TOTAL_CHARS = 50000;
 // Results returned when the caller sets no max_results. Bounds a default reply.
 const DEFAULT_MAX_RESULTS = 5;
@@ -92,40 +90,6 @@ function matchesAnyDomain(url: string, domains: string[]): boolean {
 
 function hasPageText(item: SearchResultItem): boolean {
   return typeof item.markdown_content === 'string' && item.markdown_content.length > 0;
-}
-
-// Whether a cached row records a finished read of this page: its text (empty
-// when the page loaded and the extractor found none), a body dropped by the
-// char budget, or a failure of the page itself. A page the fetch router reports
-// as blocked carries that error in fetch_failed, never empty text. A timeout
-// belongs to the call that hit it, and a missing browser engine to this
-// machine, not the page, and a read cut short by a server stop to neither, so
-// in these cases the page counts as unread.
-function pageReadSettled(item: SearchResultItem): boolean {
-  if (item.fetch_failed) {
-    return (
-      !TIMEOUT_FLAGS.has(item.fetch_failed) &&
-      !MACHINE_FAILURE_CODES.has(item.fetch_failed) &&
-      item.fetch_failed !== SHUTDOWN_FLAG
-    );
-  }
-  return typeof item.markdown_content === 'string' || item.content_truncated === true;
-}
-
-// Resolves when `work` settles or the deadline passes, whichever is first.
-async function raceDeadline(work: Promise<unknown>, deadline: number): Promise<void> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const expiry = new Promise<void>((resolve) => {
-    timer = setTimeout(resolve, Math.max(0, deadline - Date.now()));
-  });
-  try {
-    await Promise.race([
-      work.catch((err) => log.debug('browser prewarm failed', { error: String(err) })),
-      expiry,
-    ]);
-  } finally {
-    clearTimeout(timer);
-  }
 }
 
 function withoutPageText(item: SearchResultItem): SearchResultItem {
@@ -326,7 +290,8 @@ export class CoreSearchProvider implements SearchProvider {
     let contentFetched = false;
     let servedFromCache = false;
     let rescored = false;
-    let cachedAt: string | undefined;
+    let guided = readPages && hasObjectiveRead(input);
+    let row: ReadRow | undefined;
     let engineOutcomes: EngineOutcomeSummary[] | undefined;
     let engineTelemetry: EngineTelemetry[] | undefined;
     // Reasons any dispatch reported its engine pool degraded (e.g. a thin
@@ -337,21 +302,16 @@ export class CoreSearchProvider implements SearchProvider {
     if (!input.force_refresh) {
       try {
         const cached = getCachedSearchResults(cacheKey);
-        // The cache key ignores the read count, so a row answers a call that
-        // reads pages only when each page that call would read is settled in
-        // the row: the top N for read: N, the top max_fetches (or every
-        // result) for an implied read. Backup bodies sit past that cap.
-        // ultra-fast is cache-only and cannot read pages, so it serves the row
-        // and says the text is missing.
         const rows = cached?.results ?? [];
-        const targets = readPages && readPlan.exact && hasObjectiveRead(input)
+        const fromGuidedRead = takeGuidedFlag(rows);
+        guided ||= fromGuidedRead && readPages && readPlan.exact;
+        const targets = guided && depth === 'ultra-fast' && readPlan.exact
           ? readTargets(input, rows, readPlan.limit)
-          : undefined;
-        // A previous order may have spent the character budget on different pages.
-        const textMissing = readPages && (targets ?? rows.slice(0, readPlan.limit))
-          .some(r => !pageReadSettled(r) || (targets && r.content_truncated));
-        if (cached && !cached.stale && (!textMissing || depth === 'ultra-fast')) {
-          if (textMissing) pageTextNotCached = true;
+          : rows.slice(0, readPlan.limit);
+        const textMissing = readPages && targets.some(r => !pageReadSettled(r));
+        if (cached && !cached.stale && (guided || !textMissing || depth === 'ultra-fast')) {
+          if (textMissing && depth === 'ultra-fast') pageTextNotCached = true;
+          if (guided) row = { key: cacheKey, items: rows, engines: cached.engines_used, cached: true };
           // Defence-in-depth (sub-ticket 2.3): re-apply caller filters on
           // top of the cached payload before returning, so even if the
           // cache key omits a future filter, that filter still applies.
@@ -370,11 +330,11 @@ export class CoreSearchProvider implements SearchProvider {
           const textLimit = readPages ? (readPlan.exact ? readPlan.limit : filtered.length) : 0;
           items = filtered.map((r, i) => {
             const item = { ...r, cached: true, cached_at: cached.searched_at };
-            return (targets ? targets.includes(r) : i < textLimit) ? item : withoutPageText(item);
+            const keep = guided ? depth !== 'ultra-fast' || targets.includes(r) : i < textLimit;
+            return keep ? item : withoutPageText(item);
           });
           enginesUsed = cached.engines_used;
           servedFromCache = true;
-          cachedAt = cached.searched_at;
           // A row whose read pages are all settled stands in for the read, even
           // when every one of them had empty text.
           contentFetched = items.some(hasPageText) || (readPages && !textMissing);
@@ -801,71 +761,31 @@ export class CoreSearchProvider implements SearchProvider {
         }
       }
 
-      const pages = hasObjectiveRead(input) ? items : cacheItems;
-      if (readPages && ctx.router && pages.length > 0) {
-        const config = getConfig();
-        const fetchStart = Date.now();
-        const isDeep = depth === 'deep';
-        // Pre-launch the browser engine before enrichment so the first
-        // hydration fetch doesn't pay the cold-start inline. Best-effort +
-        // idempotent; latency-only. Awaited so the launch overlaps setup rather
-        // than the per-fetch critical path.
-        // Bounded by the search deadline: a slow browser start must not hold
-        // the search; pages it could not reach in time are marked not read.
-        const totalDeadline = start + config.searchTotalTimeoutMs;
-        if (
-          config.searchPrewarmBrowser &&
-          typeof ctx.router.prewarmBrowser === 'function' &&
-          Date.now() < totalDeadline
-        ) {
-          await raceDeadline(ctx.router.prewarmBrowser(), totalDeadline);
+      if (selected.some(r => r.engine !== 'bing_browser')) {
+        row = { key: cacheKey, items: cacheItems, engines: enginesUsed };
+      }
+      if (!guided) {
+        if (readPages && ctx.router && cacheItems.length) {
+          const fetchStart = Date.now();
+          const options = await readOptions(input, ctx.router, start, cacheItems);
+          await fetchContentForResults(readPlan.exact ? cacheItems.slice(0, readPlan.limit) : cacheItems, ctx.router, options);
+          fetchElapsed = Date.now() - fetchStart;
+          contentFetched = true;
         }
-        // Candidate set the fetcher will hydrate: min(maxFetches, items). A
-        // NARROW set grants each URL a proportionally larger per-URL budget.
-        const candidateCount =
-          readPlan.limit !== undefined
-            ? Math.min(readPlan.limit, pages.length)
-            : pages.length;
-        // A domain-narrowed search (include_domains) whose candidate set is
-        // small forces the browser-render path so JS-heavy documentation SPAs
-        // yield real content instead of an empty HTTP shell. The narrow bound
-        // (candidateCount <= maxCandidates) is enforced inside the fetcher, so
-        // even a many-result include_domains search stays on the fast auto path.
-        const renderNarrowSet =
-          input.include_domains?.length && config.searchNarrowRenderMaxCandidates > 0
-            ? { maxCandidates: config.searchNarrowRenderMaxCandidates }
-            : undefined;
-        await fetchContentForResults(readPlan.exact ? readTargets(input, pages, readPlan.limit) : pages, ctx.router, {
-          contentMaxChars: input.content_max_chars ?? DEFAULT_CONTENT_MAX_CHARS,
-          maxContentChars: input.max_content_chars,
-          maxTotalChars: input.max_total_chars ?? DEFAULT_MAX_TOTAL_CHARS,
-          fetchTimeoutMs: isDeep ? config.searchFetchTimeoutDeepMs : config.searchFetchTimeoutBalancedMs,
-          stageBudgetMs: isDeep ? config.searchStageBudgetDeepMs : config.searchStageBudgetBalancedMs,
-          totalDeadline,
-          forceRefresh: input.force_refresh ?? false,
-          maxFetches: readPlan.limit,
-          candidateCount,
-          narrowSetBudgetMs: config.searchNarrowSetBudgetMs || undefined,
-          snippetFallback: true,
-          ...(renderNarrowSet && { renderNarrowSet }),
-        });
+        if (row) saveReadRow(row);
+      }
+    }
+
+    if (guided && depth !== 'ultra-fast') {
+      const batch = ctx.guidedReads ?? new GuidedReads(start);
+      if (row) batch.rows.push(row);
+      if (!ctx.guidedReads) {
+        const fetchStart = Date.now();
+        await batch.read(input, items, ctx.router);
         fetchElapsed = Date.now() - fetchStart;
         contentFetched = true;
       }
-
-      if (selected.some(r => r.engine !== 'bing_browser')) {
-        try {
-          // A different read order can leave a partial body even on the keyword leader.
-          const rows = hasObjectiveRead(input)
-            ? cacheItems.map(item => item.content_truncated ? withoutPageText(item) : item)
-            : cacheItems;
-          cacheSearchResults(cacheKey, rows, enginesUsed);
-        } catch (err) {
-          log.debug('search cache write failed', { error: String(err) });
-        }
-      }
     }
-    void cachedAt;
 
     // category 'images' is rejected above, so by this point `category` is
     // either undefined or a vertical the orchestrator accepts.
@@ -981,71 +901,7 @@ export class CoreSearchProvider implements SearchProvider {
     }
     noteIncludeContentDeprecated(input, data);
 
-    const answerMode = input.format === 'answer' || input.format === 'stream_answer';
-    const sources = answerMode && !ctx.deferResultFilter ? finalResults(input.query, items) : items;
-    // Preserve synthesis diagnostics for an originally empty search.
-    if (answerMode && (sources.length > 0 || items.length === 0)) {
-      const synthResult = await runSynthesis({
-        query: displayQuery,
-        results: sources,
-        samplingServer: ctx.samplingServer,
-        maxTotalChars: input.max_total_chars ?? DEFAULT_MAX_TOTAL_CHARS,
-      });
-
-      if (synthResult.ok) {
-        if (scriptFilterStats.sourceUrls) {
-          for (const row of sources) {
-            if (synthResult.data.fallback_level !== 1 || synthesisContent(row).trim()) {
-              scriptFilterStats.sourceUrls.push(row.url);
-            }
-          }
-        }
-        data.answer = synthResult.data.answer;
-        if (synthResult.data.citations.length > 0) {
-          data.citations = synthResult.data.citations;
-        }
-        if (synthResult.data.synthesis_status) {
-          data.synthesis_status = synthResult.data.synthesis_status;
-          data.synthesis_provider = synthResult.data.synthesis_provider;
-          data.synthesis_model = synthResult.data.synthesis_model;
-          data.synthesis_advice = synthResult.data.synthesis_advice;
-        }
-      }
-      const synthesisWarning = synthResult.ok
-        ? synthResult.data.warning
-        : `Synthesis failed: ${synthResult.error_reason}`;
-      if (synthesisWarning) {
-        const prefix = data.warning?.replace(/[.]?$/, '. ');
-        data.warning = (prefix ?? '') + synthesisWarning;
-      }
-
-      if (input.format === 'stream_answer') {
-        data.streaming = true;
-      }
-    } else if (!answerMode && items.length > 0 && contentFetched) {
-      await applyEvidenceDefault(input, data, items, displayQuery);
-    }
-
-    if (answerMode && !input.include_full_markdown) {
-      for (const r of items) {
-        if (r.markdown_content !== undefined) r.markdown_content = undefined;
-      }
-    }
-
-    if (input.citation_format) {
-      if (!data.citations || data.citations.length === 0) {
-        const built: Citation[] = sources.map((r, i) => ({
-          index: i + 1,
-          url: r.url,
-          title: r.title,
-          snippet: r.snippet,
-        }));
-        if (built.length > 0) data.citations = built;
-      }
-      if (input.citation_format === 'anthropic_tags' && data.citations && data.citations.length > 0 && !data.citations_xml) {
-        data.citations_xml = renderCitationsXml(data.citations);
-      }
-    }
+    if (!ctx.guidedReads) await completeSearch(input, ctx, data, contentFetched);
 
     if (!ctx.deferResultFilter && !items.length && poolReasons.has(OFF_QUERY_REASON)) {
       return finishSearch(input.query, {
@@ -1055,5 +911,74 @@ export class CoreSearchProvider implements SearchProvider {
     const result = withSearchStatus({ ok: true, data });
     if (ctx.deferResultFilter) return result;
     return orderByObjective(finishSearch(input.query, result, scriptFilterStats.dropped), input.objective);
+  }
+}
+
+export async function completeSearch(input: SearchInput, ctx: SearchContext, data: SearchOutput, contentFetched: boolean) {
+  const { results: items, query: displayQuery } = data;
+  const answerMode = input.format === 'answer' || input.format === 'stream_answer';
+  const sources = answerMode && !ctx.deferResultFilter ? finalResults(input.query, items) : items;
+  // Preserve synthesis diagnostics for an originally empty search.
+  if (answerMode && (sources.length > 0 || items.length === 0)) {
+    const synthResult = await runSynthesis({
+      query: displayQuery,
+      results: sources,
+      samplingServer: ctx.samplingServer,
+      maxTotalChars: input.max_total_chars ?? DEFAULT_MAX_TOTAL_CHARS,
+    });
+
+    if (synthResult.ok) {
+      if (ctx.scriptFilterStats?.sourceUrls) {
+        for (const row of sources) {
+          if (synthResult.data.fallback_level !== 1 || synthesisContent(row).trim()) {
+            ctx.scriptFilterStats.sourceUrls.push(row.url);
+          }
+        }
+      }
+      data.answer = synthResult.data.answer;
+      if (synthResult.data.citations.length > 0) {
+        data.citations = synthResult.data.citations;
+      }
+      if (synthResult.data.synthesis_status) {
+        data.synthesis_status = synthResult.data.synthesis_status;
+        data.synthesis_provider = synthResult.data.synthesis_provider;
+        data.synthesis_model = synthResult.data.synthesis_model;
+        data.synthesis_advice = synthResult.data.synthesis_advice;
+      }
+    }
+    const synthesisWarning = synthResult.ok
+      ? synthResult.data.warning
+      : `Synthesis failed: ${synthResult.error_reason}`;
+    if (synthesisWarning) {
+      const prefix = data.warning?.replace(/[.]?$/, '. ');
+      data.warning = (prefix ?? '') + synthesisWarning;
+    }
+
+    if (input.format === 'stream_answer') {
+      data.streaming = true;
+    }
+  } else if (!answerMode && items.length > 0 && contentFetched) {
+    await applyEvidenceDefault(input, data, items, displayQuery);
+  }
+
+  if (answerMode && !input.include_full_markdown) {
+    for (const r of items) {
+      if (r.markdown_content !== undefined) r.markdown_content = undefined;
+    }
+  }
+
+  if (input.citation_format) {
+    if (!data.citations || data.citations.length === 0) {
+      const built: Citation[] = sources.map((r, i) => ({
+        index: i + 1,
+        url: r.url,
+        title: r.title,
+        snippet: r.snippet,
+      }));
+      if (built.length > 0) data.citations = built;
+    }
+    if (input.citation_format === 'anthropic_tags' && data.citations && data.citations.length > 0 && !data.citations_xml) {
+      data.citations_xml = renderCitationsXml(data.citations);
+    }
   }
 }

@@ -380,10 +380,39 @@ describe('read on a cached row', () => {
     expect(guided.data.results[1]).toMatchObject({ url: URLS[0], content_truncated: true });
     expect(guided.data.results[1].markdown_content?.length ?? 0).toBe(remaining);
 
+    runV1Search.mockClear().mockResolvedValue({ ...batch, results: [] });
+    router.fetch.mockClear();
     const plain = await provider.search({ ...input, read: 1 }, { router } as never);
     if (!plain.ok) throw new Error(plain.error_reason);
+    expect(plain.data.results).toHaveLength(3);
+    expect(runV1Search).not.toHaveBeenCalled();
+    expect(fetchedUrls(router)).toEqual([URLS[0]]);
     expect(plain.data.results[0].url).toBe(URLS[0]);
     expect(plain.data.results[0].markdown_content?.length).toBe(expected);
+  });
+
+  it.each([250, 50_000])('keeps truncated text offline because a failed read cannot improve the %i character budget', async max_total_chars => {
+    const batch = dispatch();
+    batch.results[1].snippet = 'rainforest habitat';
+    runV1Search.mockResolvedValue(batch);
+    const provider = new CoreSearchProvider();
+    const router = spyRouter();
+    const html = '<article><p>' + 'Long page text. '.repeat(2000) + '</p></article>';
+    router.fetch.mockImplementation(async url => ({ ...page(url), html }));
+    const input = { query: 'result', include_full_markdown: true, max_total_chars };
+    const guided = { ...input, read: 2, objective: 'habitat' };
+    const first = await provider.search(guided, { router } as never);
+    if (!first.ok) throw new Error(first.error_reason);
+    router.fetch.mockClear().mockRejectedValue(new Error('offline'));
+    runV1Search.mockClear();
+    const repeat = await provider.search(max_total_chars === 250 ? guided : { ...input, read: 1 }, { router } as never);
+    if (!repeat.ok) throw new Error(repeat.error_reason);
+    const leader = repeat.data.results[0];
+    expect(leader.markdown_content).toHaveLength(max_total_chars === 250 ? 250 : 20_000);
+    expect(leader.content_truncated).toBe(true);
+    expect(leader.fetch_failed).toBeUndefined();
+    expect(runV1Search).not.toHaveBeenCalled();
+    expect(fetchedUrls(router)).toEqual(max_total_chars === 250 ? [] : [URLS[0]]);
   });
 
   it('refetches a promoted page because the previous leader consumed its text budget', async () => {
@@ -413,10 +442,10 @@ describe('read on a cached row', () => {
     if (!plain.ok) throw new Error(plain.error_reason);
     expect(plain.data.results.map(r => r.url)).toEqual([URLS[0], URLS[1]]);
     expect(withText(plain.data.results)).toEqual([URLS[0]]);
-    for (const path of ['standard', 'cache']) {
+    for (let attempt = 0; attempt < 2; attempt++) {
       const out = await provider.search(guided, { router } as never);
       if (!out.ok) throw new Error(out.error_reason);
-      expect(out.data.ranking_path).toBe(path);
+      expect(out.data.ranking_path).toBe('cache');
       expect(out.data.results.map(r => r.url)).toEqual([URLS[1], URLS[0]]);
       expect(withText(out.data.results)).toEqual([URLS[1]]);
     }

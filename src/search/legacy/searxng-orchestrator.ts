@@ -425,7 +425,7 @@ async function runLegacyBatch(input: SearchInput, ctx: SearchContext, errors: st
     if (includeContent && pages.length > 0) {
       await emit(3, 5, `Fetching content from ${pages.length} sources...`);
       const fetchStart = Date.now();
-      await fetchContentForResults(readPlan.exact ? readTargets(input, pages, readPlan.limit) : pages, router, {
+      if (!ctx.guidedReads) await fetchContentForResults(readPlan.exact ? readTargets(input, pages, readPlan.limit) : pages, router, {
         contentMaxChars,
         maxContentChars,
         maxTotalChars,
@@ -442,7 +442,8 @@ async function runLegacyBatch(input: SearchInput, ctx: SearchContext, errors: st
     // and drop the failure from the status and warning.
     if (cacheItems.length > 0 && errors.length === 0) {
       try {
-        cacheSearchResults(cacheKey, cacheItems, enginesUsed);
+        if (ctx.guidedReads) ctx.guidedReads.rows.push({ fallback: true, key: cacheKey, items: cacheItems, engines: enginesUsed });
+        else cacheSearchResults(cacheKey, cacheItems, enginesUsed);
       } catch (err) {
         log.warn('failed to cache multi-query search results', { error: String(err) });
       }
@@ -472,6 +473,7 @@ async function runLegacyBatch(input: SearchInput, ctx: SearchContext, errors: st
       backendStatus?.consumeWarning(),
     ].filter(Boolean).join('; ');
     if (combinedMq) output.warning = combinedMq;
+    if (ctx.guidedReads) return withSearchStatus({ ok: true, data: output }, legacyEngineCounts(attempted, errors));
     if (input.format === 'answer' || input.format === 'stream_answer') {
       const sources = ctx.deferResultFilter ? results : finalResults(input.query, results);
       if (results.length && !sources.length) {
@@ -671,7 +673,7 @@ async function runLegacyBatch(input: SearchInput, ctx: SearchContext, errors: st
   if (includeContent && results.length > 0) {
     await emit(3, 5, `Fetching content from ${results.length} sources...`);
     const fetchStart = Date.now();
-    await fetchContentForResults(readPlan.exact ? readTargets(input, results, readPlan.limit) : results, router, {
+    if (!ctx.guidedReads) await fetchContentForResults(readPlan.exact ? readTargets(input, results, readPlan.limit) : results, router, {
       contentMaxChars,
       maxContentChars,
       maxTotalChars,
@@ -685,7 +687,8 @@ async function runLegacyBatch(input: SearchInput, ctx: SearchContext, errors: st
 
   if (results.length > 0 && errors.length === 0) {
     try {
-      cacheSearchResults(legacyCacheKey(queryStr, input, mode), results, [...enginesUsed]);
+      if (ctx.guidedReads) ctx.guidedReads.rows.push({ fallback: true, key: legacyCacheKey(queryStr, input, mode), items: results, engines: [...enginesUsed] });
+      else cacheSearchResults(legacyCacheKey(queryStr, input, mode), results, [...enginesUsed]);
     } catch (err) {
       log.warn('failed to cache search results', { error: String(err) });
     }
@@ -708,6 +711,7 @@ async function runLegacyBatch(input: SearchInput, ctx: SearchContext, errors: st
     backendStatus?.consumeWarning(),
   ].filter(Boolean).join('; ');
   if (combinedSq) output.warning = combinedSq;
+  if (ctx.guidedReads) return withSearchStatus({ ok: true, data: output }, legacyEngineCounts(effectiveEngines.length, errors));
   if (input.format === 'answer' || input.format === 'stream_answer') {
     const sources = ctx.deferResultFilter ? results : finalResults(input.query, results);
     if (results.length && !sources.length) {

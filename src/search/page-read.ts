@@ -1,4 +1,3 @@
-import { readTargets } from './objective.js';
 import { copyScript } from './bing-script.js';
 import type { SearchInput, SearchOutput, SearchResultItem } from '../types.js';
 
@@ -56,7 +55,7 @@ function hasReadOutcome(r: SearchResultItem): boolean {
 }
 
 // A reply merged from two backends that each read their own top N pages keeps
-// the first N available outcomes in display order: read: N
+// the read outcomes of the first N merged results that carry one: read: N
 // returns N reads. The merge can rank a page neither backend read (a URL both
 // return, below N in each list) into the top N; it stays unread and unmarked,
 // and the outcomes below it are kept rather than dropped.
@@ -64,9 +63,13 @@ function hasReadOutcome(r: SearchResultItem): boolean {
 export function capMergedPageReads(input: SearchInput, results: SearchResultItem[]): SearchResultItem[] {
   const plan = pageReadPlan(input);
   if (!plan.exact) return results;
-  const kept = readTargets(input, results.filter(hasReadOutcome), plan.limit);
+  let kept = 0;
   return results.map((r) => {
-    if (!hasReadOutcome(r) || kept.includes(r)) return r;
+    if (!hasReadOutcome(r)) return r;
+    if (kept < plan.limit) {
+      kept++;
+      return r;
+    }
     const { markdown_content, fetch_failed, content_truncated, content_from_snippet, ...rest } = r;
     return copyScript(rest, r);
   });

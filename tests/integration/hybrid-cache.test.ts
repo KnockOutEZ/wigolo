@@ -337,9 +337,8 @@ it('keeps the brand fallback and fused cutoff because the objective only orders 
   });
   expect(read.results.map(r => r.url)).toEqual([fruit, brand]);
   expect(onProgress.mock.calls.map(([event]) => event.progress)).toEqual([1, 2, 3]);
-  expect(fetch.mock.calls.map(([url]) => url)).toEqual([pages[1].url, fruit]);
+  expect(fetch.mock.calls.map(([url]) => url)).toEqual([fruit]);
 
-  // Both providers read a page. The merged cap must keep the displayed leader’s outcome.
   const promoted = await payload(provider, { ...input, objective: 'Growing trees', read: 1 }, pages, {
     ...context, router: { fetch } as unknown as SearchContext['router'],
   });
@@ -348,9 +347,9 @@ it('keeps the brand fallback and fused cutoff because the objective only orders 
 });
 
 it.each([
-  { followUp: 'guided', available: true },
-  { followUp: 'keyword-only with empty engines', available: false },
-])('reuses hybrid text for a $followUp search because fetching can go offline', async ({ available }) => {
+  { followUp: 'guided with fetching offline', repeat: true },
+  { followUp: 'keyword-only with empty engines', repeat: false },
+])('keeps the cached ranking for $followUp because a new leader needs only a page read', async ({ repeat }) => {
   const pages = guides.map((page, i) => ({ ...page, url: `https://guide${i}.example/item` }));
   const body = 'Vue composition API documentation. '.repeat(34).slice(0, 1146).trimEnd();
   const fetch = vi.fn(async (url: string) => ({
@@ -359,14 +358,44 @@ it.each([
   }));
   const context = { ...ctx, router: { fetch } as unknown as SearchContext['router'] };
   const input = { query, read: 1, include_full_markdown: true };
-  const guided = { ...input, objective: 'setup' };
+  const guided = { ...input, objective: 'lifecycle' };
   const first = await payload(hybrid, guided, pages, context);
   expect(first.results[0].markdown_content).toHaveLength(1146);
-  fetch.mockClear().mockRejectedValue(new Error('offline'));
-  const hit = available
+  expect(first.results[0].url).toBe(pages[1].url);
+  fetch.mockClear();
+  runV1Search.mockClear();
+  if (repeat) fetch.mockRejectedValue(new Error('offline'));
+  const hit = repeat
     ? await payload(hybrid, guided, pages, context)
     : await payload(hybrid, input, [], { ...context, engines: [] });
   expect(hit.results).toHaveLength(3);
   expect(hit.results[0]).toMatchObject({ cached: true, markdown_content: body });
-  expect(fetch).not.toHaveBeenCalled();
+  expect(hit.results[0].url).toBe(pages[repeat ? 1 : 0].url);
+  expect(fetch.mock.calls.map(([url]) => url)).toEqual(repeat ? [] : [pages[0].url]);
+  expect(runV1Search).not.toHaveBeenCalled();
+});
+
+it('reads the shared runner-up because fusion promotes it above both keyword leaders', async () => {
+  const [a, b, c] = ['apple.com', 'b.example', 'c.example'].map(host => ({
+    ...guides[0], url: `https://${host}/item`, title: 'Apple phones tablets and computers', snippet: 'Apple products',
+  }));
+  const body = 'Apple product guide for phones, tablets and computers. '.repeat(20).trim();
+  const fetch = vi.fn(async (url: string) => ({
+    url, finalUrl: url, html: `<article><p>${body}</p></article>`,
+    contentType: 'text/html', statusCode: 200, method: 'http', headers: {},
+  }));
+  const context = {
+    engines: [{ name: 'docs', search: async () => [b, c] }],
+    router: { fetch } as unknown as SearchContext['router'],
+  };
+  const input = { query: 'apple', read: 1, include_full_markdown: true, force_refresh: true };
+  const plain = await payload(hybrid, input, [a, c], context);
+  expect(fetch.mock.calls.map(([url]) => url)).toEqual([a.url, b.url]);
+  fetch.mockClear();
+  const guided = await payload(hybrid, { ...input, objective: 'apple' }, [a, c], context);
+  expect(guided.results[0].url).toBe(c.url);
+  expect(guided.results[0].markdown_content).toBe(body);
+  expect(guided.results.slice(1).every(row => row.markdown_content === undefined)).toBe(true);
+  expect(fetch.mock.calls.map(([url]) => url)).toEqual([c.url]);
+  expect(plain.results[0].url).toBe(c.url);
 });

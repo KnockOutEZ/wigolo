@@ -1,4 +1,6 @@
-import { orderByObjective } from '../objective.js';
+import { GuidedReads } from '../guided-reads.js';
+import { completeSearch } from '../core/core-provider.js';
+import { hasObjectiveRead, orderByObjective } from '../objective.js';
 import { finishSearch } from '../bing-script.js';
 import type {
   SearchProvider,
@@ -50,7 +52,19 @@ export class HybridSearchProvider implements SearchProvider {
     input: SearchInput,
     ctx: SearchContext,
   ): Promise<StageResult<SearchOutput>> {
-    return orderByObjective(await this.searchAndFilter(input, ctx), input.objective);
+    const guidedReads = hasObjectiveRead(input) && input.category !== 'images' &&
+      input.search_depth !== 'fast' && input.search_depth !== 'ultra-fast' ? new GuidedReads(Date.now()) : undefined;
+    const result = orderByObjective(await this.searchAndFilter(input, { ...ctx, guidedReads }), input.objective);
+    if (guidedReads && result.ok) {
+      const start = Date.now();
+      await guidedReads.read(input, result.data.results, ctx.router);
+      const elapsed = Date.now() - start;
+      result.data.fetch_time_ms = elapsed;
+      result.data.total_time_ms += elapsed;
+      result.data.response_time_ms = result.data.total_time_ms;
+      await completeSearch(input, ctx, result.data, true);
+    }
+    return result;
   }
 
   private async searchAndFilter(input: SearchInput, ctx: SearchContext): Promise<StageResult<SearchOutput>> {
@@ -171,7 +185,7 @@ export class HybridSearchProvider implements SearchProvider {
     const data: SearchOutput = {
       ...coreResult.data,
       ranking_path: paths.includes('ml') ? 'ml' : 'standard',
-      results: capMergedPageReads(input, merged.results),
+      results: ctx.guidedReads ? merged.results : capMergedPageReads(input, merged.results),
       engines_used: merged.engines_used,
       total_time_ms: totalTime,
       fallback_signal: signalLabel,
