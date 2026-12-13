@@ -8,7 +8,7 @@ export interface Tolerance {
 
 /** A tolerance that depends on the set, for counts whose noise grows with the set. A set not listed gets 0. */
 export interface SetTolerance {
-  bySet: Record<string, Tolerance | { amount: 'report-only'; source: string }>;
+  bySet: Record<string, (Tolerance & { byOS?: Record<string, number> }) | { amount: 'report-only'; source: string }>;
 }
 
 /** A gated metric worse by more than its tolerance makes `referee:compare` exit 1. */
@@ -17,16 +17,35 @@ export type MetricRule =
   | { direction: Direction; gate: false };
 
 /** The allowed worsening for a comparison of set `a` against set `b`: the smaller of the two when the sets differ. */
-export function toleranceFor(t: Tolerance | SetTolerance, a: string, b: string): number | 'report-only' {
+export function toleranceFor(t: Tolerance | SetTolerance, a: string, b: string, os?: string): number | 'report-only' {
   if (!('bySet' in t)) return t.amount;
-  const left = t.bySet[a]?.amount ?? 0;
-  const right = t.bySet[b]?.amount ?? 0;
+  const amount = (set: string) => {
+    const entry = t.bySet[set];
+    if (os && entry?.amount !== 'report-only' && entry?.byOS) return entry.byOS[os] ?? entry.amount;
+    return entry?.amount ?? 0;
+  };
+  const left = amount(a);
+  const right = amount(b);
   if (left === 'report-only') return right;
   if (right === 'report-only') return left;
   return Math.min(left, right);
 }
 
-// Manual Referee on main 777b687a, 2026-12-13. Compare uses the largest within-OS spread.
+const OFF_TOPIC = {
+  amount: 16,
+  byOS: { darwin: 4, linux: 16, win32: 13 },
+  source: 'Pass ranges on macOS 17–21, Ubuntu 14–30 and Windows 17–30. The largest spread is the fallback.',
+};
+
+export function offTopicOS(os: unknown): string | undefined {
+  if (typeof os !== 'string') return undefined;
+  const platform = os.trim().toLowerCase().split(/\s+/)[0];
+  return Object.hasOwn(OFF_TOPIC.byOS, platform) ? platform : undefined;
+}
+
+export const OFF_TOPIC_FALLBACK = OFF_TOPIC.amount;
+
+// Manual Referee on main 777b687a, 2026-12-13.
 // search-qa: 49051167997, 49051827451, 49052833066, 49053585662, 49054670806.
 // off-topic: 49051178047, 49051837066, 49052842561, 49053595538, 49054680725.
 // Other sets retain the developer Mac measurements from 0.3.5 on 2026-12-02.
@@ -36,10 +55,7 @@ const TASKS: SetTolerance = {
       amount: 'report-only',
       source: 'macOS runs 49051827451 and 49052833066 differed by 19 passes and 16 found answers',
     },
-    'off-topic': {
-      amount: 16,
-      source: 'Ubuntu passed 14 in 49053595538 and 30 in 49054680725. Windows spread was 13 and macOS 4',
-    },
+    'off-topic': OFF_TOPIC,
     'fetch-docs-news': { amount: 1, source: 'developer Mac passed 23 and 22' },
     'fetch-apps-shops': { amount: 1, source: 'developer Mac passed 19 and 20' },
     runtime: { amount: 0, source: 'developer Mac passed 4 and 4' },

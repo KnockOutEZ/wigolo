@@ -155,6 +155,42 @@ describe('compare tolerances', () => {
     }
   });
 
+  it.each([
+    ['darwin 25.6.0', 4],
+    ['linux 7.0.0-1020-azure', 16],
+    ['win32 10.0.26100', 13],
+    ['freebsd 14', 16],
+  ] as const)('allows only the measured task spread or fallback on %s', (os, spread) => {
+    const before = report({ total: 30, passed: 30 }, 'off-topic');
+    before.machine.os = os;
+    for (const loss of [spread, spread + 1]) {
+      const after = report({ total: 30, passed: 30 - loss, failed: loss }, 'off-topic');
+      after.machine.os = os;
+      const result = compareReports(before, after);
+      for (const metric of Object.keys(TASKS)) {
+        expect(result.rows.find((r) => r.metric === metric)).toMatchObject({
+          gated: true, mark: loss === spread ? 'within tolerance' : 'regression',
+        });
+      }
+      expect(result.failed).toBe(loss > spread);
+      expect(result.warnings).toHaveLength(os.startsWith('freebsd') ? 1 : 0);
+    }
+    const extra = withMetric('summary.offtopic.offTopic', 1, 'off-topic');
+    const zero = withMetric('summary.offtopic.offTopic', 0, 'off-topic');
+    zero.machine.os = extra.machine.os = os;
+    expect(compareReports(zero, extra).failed).toBe(true);
+  });
+
+  it('warns when no single OS spread applies so a wider allowance is visible', () => {
+    const a = report({ passed: 30, total: 30 }, 'off-topic');
+    const b = report({ passed: 14, failed: 16, total: 30 }, 'off-topic');
+    a.machine.os = 'darwin 25';
+    b.machine.os = 'win32 10';
+    expect(compareReports(a, b)).toMatchObject({ failed: false, warnings: [expect.stringMatching(/different OS.*16/)] });
+    b.machine.os = 'darwin 24';
+    expect(compareReports(a, b)).toMatchObject({ failed: true, warnings: [] });
+  });
+
   it('shows losses without failing because the same macOS build lost 19 passes and 16 found answers', () => {
     const c = compareReports(
       report({ total: 100, passed: 41, failed: 59, 'searchqa.found': 30 }, 'search-qa'),
@@ -218,14 +254,21 @@ describe('compare tolerances', () => {
     for (const line of rows) {
       const [, gate, set, tol] = line.split('|').map((c) => c.trim());
       const setName = set.match(/`([^`]+)`/)?.[1] ?? set;
+      const platform = set.match(/^`off-topic` \((\w+)\)$/)?.[1];
+      const key = platform && platform !== 'fallback' ? `${setName} ${platform}` : setName;
       const amount = tol === 'report-only' ? tol : Number(tol.replace(/[^0-9]/g, ''));
-      for (const m of gate.matchAll(/`([^`]+)`/g)) documented[`summary.${m[1]} @ ${setName}`] = amount;
+      for (const m of gate.matchAll(/`([^`]+)`/g)) documented[`summary.${m[1]} @ ${key}`] = amount;
     }
     const expected: Record<string, number | 'report-only'> = {};
     for (const [metric, rule] of gated) {
       if (!rule.gate) continue;
       if ('bySet' in rule.tolerance) {
-        for (const [set, t] of Object.entries(rule.tolerance.bySet)) expected[`${metric} @ ${set}`] = t.amount;
+        for (const [set, t] of Object.entries(rule.tolerance.bySet)) {
+          expected[`${metric} @ ${set}`] = t.amount;
+          if ('byOS' in t) {
+            for (const [os, amount] of Object.entries(t.byOS ?? {})) expected[`${metric} @ ${set} ${os}`] = amount;
+          }
+        }
         expected[`${metric} @ every other set`] = toleranceFor(rule.tolerance, 'unmeasured', 'unmeasured');
       } else {
         expected[`${metric} @ all sets`] = rule.tolerance.amount;
@@ -262,6 +305,15 @@ describe('compare tolerances', () => {
 });
 
 describe('referee:compare CLI', () => {
+  it('discloses the shared tolerance when older reports lack machine data', () => {
+    const legacy = { set: 'off-topic', summary: { passed: 30, failed: 0 } };
+    const current = report({ passed: 14, failed: 16, total: 30 }, 'off-topic');
+    current.machine.os = 'darwin 25';
+    const r = run(write('legacy', legacy), write('current', current));
+    expect(r.stderr).toMatch(/unknown.*OS.*shared.*16/);
+    expect(r.status).toBe(0);
+  }, 30000);
+
   it('prints both values and the delta, exits 1 on a gated regression', () => {
     const r = run(write('a1', report()), write('b1', report({ passed: 3, failed: 1 })));
     expect(r.stdout).toMatch(/summary\.passed\s+4\s+3\s+-1\s+REGRESSION \(gate\)/);
