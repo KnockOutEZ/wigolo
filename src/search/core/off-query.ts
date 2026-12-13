@@ -279,18 +279,42 @@ export function namesSpecies(query: string, pages: RawSearchResult[], candidates
   });
 }
 
-// Below the normal floor, each answer must carry the subject in its own visible text.
+function strictTokens(text: string): string[] {
+  return text.normalize('NFKC').match(/[\p{L}\p{N}\p{M}_]+(?:\.\d+)*(?:\+\+|#)?/gu) ?? [];
+}
+
+function conflictsWithIdentifier(query: string[], index: number, visible: string[]): boolean {
+  const id = query[index];
+  const shape = (token: string) => token.replace(/[a-z]/g, 'a').replace(/\d/g, '0');
+  const code = /[a-z]/.test(id) || /^\d{3}$/.test(id);
+  const version = /^v?\d+(?:\.\d+)*$/;
+  const neighbours = [query[index - 1], query[index + 1]].filter(Boolean);
+  return visible.some((token, i) => {
+    if (!/\d/.test(token) || query.includes(token)) return false;
+    if (code && shape(token) === shape(id)) return true;
+    return version.test(id) && version.test(token) &&
+      (neighbours.includes(visible[i - 1]) || neighbours.includes(visible[i + 1]));
+  });
+}
+
+// Below the normal floor, the title must bind each identifier to its query context.
 export function coversBrowserQuery(query: string, result: PageEvidence): boolean {
   const text = visibleText(result);
+  if (/\b(?:not|never|no|without|except|neither|nor|cannot|none)\b|n['’]t\b/.test(text)) return false;
   const words = new Set(text.split(SPLIT_RE));
-  const identifiers = (s: string) => s.match(/\w+(?:\.\d+)*(?:\+\+|#)?/g) ?? [];
-  const exact = new Set(identifiers(text));
-  return identifiers(query).every(id => {
-    const t = normalise(id);
-    if (/[\d_]/.test(t) || /[a-z][A-Z]/.test(id) || (t.length <= 2 && !STOPWORDS.has(t))) {
-      return exact.has(t) || (NUMERONYM_RE.test(t) && tokenPresent(t, text, words));
-    }
-    return true;
+  const raw = strictTokens(query);
+  const terms = raw.map(normalise);
+  const title = strictTokens(normalise(result.title ?? ''));
+  const visible = strictTokens(text);
+  return terms.every((term, i) => {
+    if (!/[\d_+#]|^\p{L}{1,2}$/u.test(term) && !/[a-z][A-Z]/.test(raw[i])) return true;
+    if (/\d/.test(term) && conflictsWithIdentifier(terms, i, visible)) return false;
+    const context = terms.slice(Math.max(0, i - 1), i + 2);
+    return title.some((_, start) => context.every((expected, offset) => {
+      const actual = title[start + offset];
+      return actual === expected || (actual !== undefined && NUMERONYM_RE.test(expected) &&
+        tokenPresent(expected, actual, new Set([actual])));
+    }));
   }) && queryTokens(query).every(t => tokenPresent(t, text, words));
 }
 

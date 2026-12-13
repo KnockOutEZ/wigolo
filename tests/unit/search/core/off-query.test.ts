@@ -27,7 +27,34 @@ it.each([
   const query = `${subject} tutorial`;
   const url = `https://example.org/${subject}`;
   expect(coversBrowserQuery(query, r('Tutorial', other, url))).toBe(false);
-  expect(coversBrowserQuery(query, r('Tutorial', subject, url))).toBe(true);
+  expect(coversBrowserQuery(query, r('Tutorial', query, url))).toBe(false);
+  expect(coversBrowserQuery(query, r(query, '', url))).toBe(true);
+});
+
+it.each([
+  ['python 3 tutorial', 'Python lesson 3 tutorial'],
+  ['python 3 tutorial', 'Python 3 beginner tutorial'],
+  ['python 3 tutorial', 'Python 3 tutorials'],
+  ['Go programming', 'Programming in Go'],
+  ['AI in medicine', 'AI in modern medicine'],
+  ['HTTP 404 error fix', 'HTTP error fix 404'],
+])('requires the exact title context of %s even when the snippet matches', (query, title) => {
+  expect(coversBrowserQuery(query, r(title, query, ''))).toBe(false);
+});
+
+it.each([
+  ['python 3 tutorial', 'Python 2'],
+  ['python 3 tutorial', '2 Python'],
+  ['python 3.12 tutorial', 'Python 3.11'],
+  ['Rust E0502 error fix', 'See E0308'],
+  ['Rust E0502 error fix', 'See F0308'],
+  ['HTTP 404 error fix', 'Status 403'],
+  ['HTTP 404 error fix', 'Not 404'],
+  ['C programming tutorial', 'Not C'],
+])('refuses %s when either field contradicts it with %s', (query, conflict) => {
+  expect(coversBrowserQuery(query, r(query, conflict, ''))).toBe(false);
+  expect(coversBrowserQuery(query, r(`${query} — ${conflict}`, '', ''))).toBe(false);
+  expect(coversBrowserQuery(query, r(query, query, ''))).toBe(true);
 });
 
 const JUNK = [

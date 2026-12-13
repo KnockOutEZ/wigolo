@@ -342,11 +342,24 @@ describe('last-resort lane', () => {
     expect(await searchPage(query, titles, '', 'deep')).toEqual([]);
   });
 
-  it('recovers three Python 3 answers without carrying a Python 2 answer with them', async () => {
-    const titles = ['Python 3 tutorial', 'Python 3 tutorial guide', 'Python 3 tutorial examples'];
-    const results = await searchPage('python 3 tutorial', [...titles, 'Python 2 tutorial'], '', 'deep');
-    expect(results.map(r => r.title)).toEqual(titles);
+  it.each([
+    ['python 3 tutorial', ['lesson', 'part', 'chapter'].map(word => `Python 2 tutorial ${word} 3`)],
+    ['python 3 tutorial', Array(3).fill('Python 2 tutorial: 3 tips')],
+    ['Rust E0502 error fix', Array(3).fill('Rust E0308 error fix (not E0502)')],
+    ['HTTP 404 error fix', Array(3).fill('HTTP 403 error fix - not 404')],
+    ['C programming tutorial', ['Java', 'Python', 'Rust'].map(lang => `${lang} programming tutorial appendix C`)],
+    ['R programming tutorial', Array(3).fill('Java programming tutorial appendix R')],
+  ] as const)('refuses incidental mentions of %s in %j during recovery', async (query, titles) => {
+    expect(await searchPage(query, titles, '', 'deep')).toEqual([]);
   });
+
+  it.each(['Python 2 tutorial', 'Python 2 tutorial part 3'])(
+    'recovers three Python 3 answers without carrying %s with them', async decoy => {
+      const titles = ['Python 3 tutorial', 'Python 3 tutorial guide', 'Python 3 tutorial examples'];
+      const results = await searchPage('python 3 tutorial', [...titles, decoy], '', 'deep');
+      expect(results.map(r => r.title)).toEqual(titles);
+    },
+  );
 
   it('accepts a numeronym expansion without confusing it with a different product', async () => {
     const query = 'k8s deployment';
