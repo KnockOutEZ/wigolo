@@ -166,6 +166,54 @@ describe('hybrid merged reply', () => {
     expect(spy.fetch.mock.calls.filter(c => c[0] === fruit)).toHaveLength(1);
   });
 
+
+  // Both backends return the promoted page below their keyword leader.
+  const orchard = 'Find apple orchard cultivation advice.';
+  const coreWithFruit = [...corePages, page(fruit, 'Apple orchard cultivation advice', 'Growing apple trees', 0.7)];
+  const legacyWithFruit = [page(listing, 'Apple list', 'apple list', 0.9), page(fruit, 'Apple orchard cultivation advice', 'Growing apple trees', 0.8)];
+
+  it('reads the promoted page once for both backends and the merge', async () => {
+    const { ctx, spy } = context(legacyWithFruit);
+    const hybrid = new HybridSearchProvider(core, new LegacySearxngProvider());
+    const out = await run(hybrid, { query: 'apple', read: 1, max_results: 3, objective: orchard, include_full_markdown: true, force_refresh: true }, coreWithFruit, ctx);
+    expect(out.results[0].url).toBe(fruit);
+    expect(out.results[0].markdown_content).toContain(textFor(fruit));
+    expect(spy.fetch.mock.calls.filter(c => c[0] === fruit)).toHaveLength(1);
+  });
+
+  it('does not read a page again when the character budget still cuts it', async () => {
+    const counts = async (objective?: string) => {
+      initDatabase(':memory:');
+      const { ctx, spy } = context(legacyWithFruit);
+      const hybrid = new HybridSearchProvider(core, new LegacySearxngProvider());
+      const out = await run(hybrid, {
+        query: 'apple', read: 2, max_results: 3, max_total_chars: 300, include_full_markdown: true, force_refresh: true,
+        ...(objective && { objective }),
+      }, coreWithFruit, ctx);
+      closeDatabase();
+      const total = out.results.reduce((n, r) => n + (r.markdown_content?.length ?? 0), 0);
+      return { fetches: spy.fetch.mock.calls.map(c => c[0] as string), total };
+    };
+    const plain = await counts();
+    const guided = await counts(orchard);
+    // At most one extra load per promoted page, never a second load of a page.
+    const extra = guided.fetches.length - plain.fetches.length;
+    expect(extra).toBeLessThanOrEqual(1);
+    for (const url of new Set(guided.fetches)) {
+      expect(guided.fetches.filter(u => u === url).length).toBeLessThanOrEqual(plain.fetches.filter(u => u === url).length + 1);
+    }
+    expect(guided.total).toBeLessThanOrEqual(300 * 2);
+  });
+
+  it('reads nothing for an answer whose page text the reply drops', async () => {
+    const { ctx, spy } = context(legacyPages);
+    const hybrid = new HybridSearchProvider(core, new LegacySearxngProvider());
+    await run(hybrid, {
+      query: 'apple', read: 1, max_results: 3, objective: 'Find zebra migration.', format: 'answer', force_refresh: true,
+    }, corePages, ctx);
+    expect(spy.fetch.mock.calls.map(c => c[0])).not.toContain(shared);
+  });
+
   it('still refuses a read count out of range', async () => {
     const hybrid = new HybridSearchProvider(core, new LegacySearxngProvider());
     const result = await hybrid.search({ query: 'apple', read: 9, objective: 'Find apple notes.' }, context(legacyPages).ctx);

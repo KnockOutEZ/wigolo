@@ -26,7 +26,7 @@ import { hasRecencyIntent } from '../reranker/recency.js';
 import { buildSearchCacheKey, cacheSearchResults, getCachedSearchResults } from '../../cache/store.js';
 import { normaliseEngineList } from '../../util/engine-list.js';
 import { fetchContentForResults, type FetchContentContext } from '../content-fetch.js';
-import { readObjectiveTargets, recordPageReads } from '../objective-reads.js';
+import { readObjectiveTargets, recordPageReads, startObjectiveReads, type ObjectiveReadMemo } from '../objective-reads.js';
 import { pageReadPlan } from '../page-read.js';
 import { getConfig } from '../../config.js';
 import { resolveMode } from '../../util/mode.js';
@@ -201,6 +201,13 @@ async function runLegacyBatch(input: SearchInput, ctx: SearchContext, errors: st
     totalDeadline: start + totalTimeoutMs,
     forceRefresh: input.force_refresh ?? false,
   });
+  // Objective reads are extra page loads: they get the stage budget core
+  // search gives its reads, not the legacy per-page timeout alone.
+  const objectiveReadOptions = (): FetchContentContext => ({
+    ...readOptions(),
+    stageBudgetMs: input.search_depth === 'deep' ? config.searchStageBudgetDeepMs : config.searchStageBudgetBalancedMs,
+  });
+  const objectiveReads: ObjectiveReadMemo = ctx.objectiveReads ?? new Map();
 
   // when the query has temporal intent ("latest", "recent", "this week", current year),
   // bypass cache and constrain engines to recent results. Existing recency-boost in rerank
@@ -427,7 +434,9 @@ async function runLegacyBatch(input: SearchInput, ctx: SearchContext, errors: st
     if (includeContent && results.length > 0) {
       await emit(3, 5, `Fetching content from ${results.length} sources...`);
       const fetchStart = Date.now();
-      await fetchContentForResults(readPlan.exact ? results.slice(0, readPlan.limit) : results, router, {
+      const keywordReads = readPlan.exact ? results.slice(0, readPlan.limit) : results;
+      startObjectiveReads(input, results, keywordReads, router, objectiveReadOptions(), objectiveReads);
+      await fetchContentForResults(keywordReads, router, {
         ...readOptions(),
         maxFetches: readPlan.limit,
       });
@@ -458,7 +467,7 @@ async function runLegacyBatch(input: SearchInput, ctx: SearchContext, errors: st
     // Objective reads change this response only: the row above keeps the keyword-order reads.
     if (includeContent && results.length > 0) {
       const guidedStart = Date.now();
-      const guided = await readObjectiveTargets(input, results, router, readOptions());
+      const guided = await readObjectiveTargets(input, results, router, objectiveReadOptions(), objectiveReads);
       results = guided.items;
       if (guided.read > 0) fetchElapsed += Date.now() - guidedStart;
       recordPageReads(ctx.pageReads, results);
@@ -681,7 +690,9 @@ async function runLegacyBatch(input: SearchInput, ctx: SearchContext, errors: st
   if (includeContent && results.length > 0) {
     await emit(3, 5, `Fetching content from ${results.length} sources...`);
     const fetchStart = Date.now();
-    await fetchContentForResults(readPlan.exact ? results.slice(0, readPlan.limit) : results, router, {
+    const keywordReads = readPlan.exact ? results.slice(0, readPlan.limit) : results;
+    startObjectiveReads(input, results, keywordReads, router, objectiveReadOptions(), objectiveReads);
+    await fetchContentForResults(keywordReads, router, {
       ...readOptions(),
       maxFetches: readPlan.limit,
     });
@@ -698,7 +709,7 @@ async function runLegacyBatch(input: SearchInput, ctx: SearchContext, errors: st
 
   if (includeContent && results.length > 0) {
     const guidedStart = Date.now();
-    const guided = await readObjectiveTargets(input, results, router, readOptions());
+    const guided = await readObjectiveTargets(input, results, router, objectiveReadOptions(), objectiveReads);
     results = guided.items;
     if (guided.read > 0) fetchElapsed += Date.now() - guidedStart;
     recordPageReads(ctx.pageReads, results);

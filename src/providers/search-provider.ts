@@ -2,6 +2,7 @@ import type { SearchInput, SearchOutput, SearchResultItem, StageResult, Progress
 import type { SmartRouter } from '../fetch/router.js';
 import type { BackendStatus } from '../server/backend-status.js';
 import type { SamplingCapableServer } from '../search/sampling.js';
+import type { ObjectiveReadMemo } from '../search/objective-reads.js';
 import { createLogger } from '../logger.js';
 import { getConfig } from '../config.js';
 import { searxngBackendAvailable } from '../searxng/enabled.js';
@@ -24,6 +25,8 @@ export interface SearchContext {
   /** Page reads each hybrid provider returned, by canonical URL, kept before
    * evidence drops page text so the merged reply can reuse them. */
   pageReads?: Map<string, SearchResultItem>;
+  /** Objective reads of this call, shared so each page is read once across backends. */
+  objectiveReads?: ObjectiveReadMemo;
   engines: SearchEngine[];
   router: SmartRouter;
   backendStatus?: BackendStatus;

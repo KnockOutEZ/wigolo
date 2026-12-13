@@ -42,7 +42,7 @@ import { faviconUrlFor } from './favicon.js';
 import { runSynthesis, synthesisContent } from '../answer-synthesis.js';
 import { applyEvidenceDefault, renderCitationsXml } from '../evidence.js';
 import { fetchContentForResults, SHUTDOWN_FLAG, TIMEOUT_FLAGS, type FetchContentContext } from '../content-fetch.js';
-import { readObjectiveTargets, recordPageReads } from '../objective-reads.js';
+import { readObjectiveTargets, recordPageReads, startObjectiveReads, type ObjectiveReadMemo } from '../objective-reads.js';
 import { MACHINE_FAILURE_CODES } from '../../fetch/machine-failure.js';
 import { noteIncludeContentDeprecated, pageReadPlan, readRefusal } from '../page-read.js';
 import {
@@ -404,6 +404,7 @@ export class CoreSearchProvider implements SearchProvider {
     }
 
     const readOptions = () => searchReadOptions(input, start);
+    const objectiveReads: ObjectiveReadMemo = ctx.objectiveReads ?? new Map();
 
     let ultraFastMiss = false;
     if (!servedFromCache && depth === 'ultra-fast') {
@@ -835,7 +836,9 @@ export class CoreSearchProvider implements SearchProvider {
         // yield real content instead of an empty HTTP shell. The narrow bound
         // (candidateCount <= maxCandidates) is enforced inside the fetcher, so
         // even a many-result include_domains search stays on the fast auto path.
-        await fetchContentForResults(readPlan.exact ? items.slice(0, readPlan.limit) : items, ctx.router, {
+        const keywordReads = readPlan.exact ? items.slice(0, readPlan.limit) : items;
+        startObjectiveReads(input, items, keywordReads, ctx.router, readOptions(), objectiveReads);
+        await fetchContentForResults(keywordReads, ctx.router, {
           ...readOptions(),
           maxFetches: readPlan.limit,
           candidateCount,
@@ -872,7 +875,7 @@ export class CoreSearchProvider implements SearchProvider {
     // the keyword-order reads.
     if (readPages && depth !== 'ultra-fast' && items.length > 0) {
       const guidedStart = Date.now();
-      const guided = await readObjectiveTargets(input, items, ctx.router, readOptions());
+      const guided = await readObjectiveTargets(input, items, ctx.router, readOptions(), objectiveReads);
       if (guided.read > 0) {
         items = guided.items;
         fetchElapsed += Date.now() - guidedStart;

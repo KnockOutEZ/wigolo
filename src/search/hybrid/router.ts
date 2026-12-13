@@ -86,13 +86,14 @@ export class HybridSearchProvider implements SearchProvider {
   }
 
   private async searchBatch(input: SearchInput, ctx: SearchContext): Promise<StageResult<SearchOutput>> {
+    const start = Date.now();
     const callContext = {
       ...ctx,
       ...(this.searxngAvailable && { skipLastResort: true }),
       offQueryRenewed: new Set<string>(),
       deferResultFilter: true,
       scriptSources: new Map<string, object>(),
-      ...(readsFollowObjective(input) && { pageReads: new Map() }),
+      ...(readsFollowObjective(input) && { pageReads: new Map(), objectiveReads: new Map() }),
     };
     const coreResult = await this.core.search(input, callContext);
     if (!coreResult.ok) {
@@ -161,7 +162,6 @@ export class HybridSearchProvider implements SearchProvider {
       return withFallback({ ...coreResult.data, fallback_signal: signalLabel }, !answeredEmpty);
     }
 
-    const mergeStart = Date.now();
     const merged = mergeResults(coreResult.data, searxngResult.data, {
       maxResults: input.max_results,
       scriptSources: callContext.scriptSources,
@@ -184,11 +184,14 @@ export class HybridSearchProvider implements SearchProvider {
 
     // Each backend read its own objective top N; the merge can rank a page
     // neither read into the top N, so the merged reply reads its own.
-    if (callContext.pageReads) {
+    if (callContext.pageReads && callContext.objectiveReads) {
       const restored = restorePageReads(callContext.pageReads, merged.results);
-      const guided = await readObjectiveTargets(input, restored, ctx.router, searchReadOptions(input, mergeStart));
+      const answerMode = input.format === 'answer' || input.format === 'stream_answer';
+      // An answer was already written and its page text is not returned: read nothing.
+      const router = answerMode && !input.include_full_markdown ? undefined : ctx.router;
+      const guided = await readObjectiveTargets(input, restored, router, searchReadOptions(input, start), callContext.objectiveReads);
       data.results = guided.items;
-      if (input.format === 'answer' || input.format === 'stream_answer') {
+      if (answerMode) {
         if (!input.include_full_markdown) {
           for (const r of data.results) r.markdown_content = undefined;
         }

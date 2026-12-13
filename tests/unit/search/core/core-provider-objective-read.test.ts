@@ -11,6 +11,7 @@ const runV1Search = vi.fn();
 vi.mock('../../../../src/search/core/orchestrator.js', () => ({ runV1Search }));
 
 const { CoreSearchProvider } = await import('../../../../src/search/core/core-provider.js');
+const { readObjectiveTargets } = await import('../../../../src/search/objective-reads.js');
 
 // WHY: with an objective the response lists results in objective order. A
 // caller asking for read: N expects the pages it sees first to be the pages
@@ -184,6 +185,58 @@ describe('core search: read follows objective ordering', () => {
     if (!r.ok) throw new Error(r.error_reason);
     expect(r.data.results[0].url).toBe(URLS[0]);
     expect(fetched(router)).toEqual([URLS[0]]);
+  });
+
+
+  // WHY: main returns evidence from the keyword page it read. A promoted page
+  // that fails must not leave the reply with less page text than main gives.
+  it('keeps the keyword-read text when the promoted read fails', async () => {
+    const router = spyRouter();
+    router.fetch.mockImplementation((url: string) =>
+      url === URLS[3] ? Promise.reject(new Error('boom 500')) : Promise.resolve(page(url)));
+    const r = await new CoreSearchProvider().search(
+      { query: 'objective read fails', read: 1, objective: OBJECTIVE },
+      { router } as never,
+    );
+    if (!r.ok) throw new Error(r.error_reason);
+    expect(r.data.results[0]).toMatchObject({ url: URLS[3], fetch_failed: expect.any(String) });
+    const fromPages = (r.data.evidence ?? []).filter((e) => e.excerpt.includes('only a page read'));
+    expect(fromPages.map((e) => e.url)).toContain(URLS[0]);
+  });
+
+  // WHY: the objective read is extra work; run it alongside the keyword read
+  // so a slow promoted page does not add its time on top.
+  it('starts the promoted read while the keyword read is still loading', async () => {
+    const router = spyRouter();
+    let promotedStarted = false;
+    let sawPromoted = false;
+    router.fetch.mockImplementation(async (url: string) => {
+      if (url === URLS[3]) promotedStarted = true;
+      if (url === URLS[0]) {
+        for (let i = 0; i < 50 && !promotedStarted; i++) await new Promise((res) => setTimeout(res, 10));
+        sawPromoted = promotedStarted;
+      }
+      return page(url);
+    });
+    const r = await new CoreSearchProvider().search(
+      { query: 'objective parallel', read: 1, objective: OBJECTIVE, include_full_markdown: true },
+      { router } as never,
+    );
+    if (!r.ok) throw new Error(r.error_reason);
+    expect(sawPromoted).toBe(true);
+    expect(withText(r.data.results)).toEqual([URLS[3]]);
+  });
+
+  it('caps the reply at N reads even with no page reader', async () => {
+    const rows: SearchResultItem[] = URLS.map((url, i) => ({
+      title: `Result ${i}`, url, snippet: SNIPPETS[i], relevance_score: 1, markdown_content: i < 3 ? textFor(url) : undefined,
+    }));
+    const { items } = await readObjectiveTargets(
+      { query: 'q', read: 1, objective: OBJECTIVE }, rows, undefined,
+      { contentMaxChars: 1000, maxTotalChars: 1000, fetchTimeoutMs: 10, totalDeadline: Date.now() + 1000, forceRefresh: false },
+      new Map(),
+    );
+    expect(items.filter((r) => r.markdown_content !== undefined)).toHaveLength(1);
   });
 
   // Documented in the search description: max_results keeps keyword order.
