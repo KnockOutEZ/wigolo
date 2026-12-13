@@ -1,3 +1,4 @@
+import { ownBrowserProcesses } from '../browser-process.js';
 import { vi, describe, it, expect, beforeEach, afterEach } from 'vitest';
 import * as http from 'node:http';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -6,6 +7,8 @@ import { join } from 'node:path';
 import type { AddressInfo } from 'node:net';
 import { resetConfig } from '../../../src/config.js';
 import { BrowserPool } from '../../../src/fetch/browser-pool.js';
+
+ownBrowserProcesses();
 
 function startServer(handler: http.RequestListener): Promise<http.Server> {
   return new Promise((resolve) => {

@@ -9,6 +9,7 @@
  *  - The lightpanda_routing DB table must NOT exist after schema init.
  *  - BrowserType must not include 'lightpanda'.
  */
+import { ownBrowserProcesses } from '../browser-process.js';
 import { describe, it, expect, afterEach, beforeEach } from 'vitest';
 import * as http from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -16,6 +17,8 @@ import { initDatabase, closeDatabase } from '../../../src/cache/db.js';
 import { resetConfig } from '../../../src/config.js';
 import { BrowserPool } from '../../../src/fetch/browser-pool.js';
 import type { BrowserType } from '../../../src/types.js';
+
+ownBrowserProcesses();
 
 function startServer(handler: http.RequestListener): Promise<http.Server> {
   return new Promise((resolve) => {

@@ -1,3 +1,4 @@
+import { ownBrowserProcesses } from './browser-process.js';
 import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach } from 'vitest';
 import * as http from 'node:http';
 import * as fs from 'node:fs';
@@ -9,6 +10,8 @@ import { SmartRouter, type HttpClient } from '../../src/fetch/router.js';
 import { handleFetch } from '../../src/tools/fetch.js';
 import { initDatabase, closeDatabase } from '../../src/cache/db.js';
 import type { FetchInput } from '../../src/types.js';
+
+ownBrowserProcesses();
 
 const FIXTURES_DIR = join(import.meta.dirname, '..', 'fixtures');
 

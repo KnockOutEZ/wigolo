@@ -1,3 +1,4 @@
+import { ownBrowserProcesses } from '../browser-process.js';
 import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach } from 'vitest';
 import { BrowserPool } from '../../../src/fetch/browser-pool.js';
 import { SmartRouter, type BrowserPoolInterface, type HttpClient } from '../../../src/fetch/router.js';
@@ -7,6 +8,8 @@ import { initDatabase, closeDatabase } from '../../../src/cache/db.js';
 import { resetConfig } from '../../../src/config.js';
 import { startCorpusServer, type CorpusServer } from './spa-settle-corpus/server.js';
 import { ARTICLE_MARKER, NAV_MARKER } from './spa-settle-corpus/fixtures.js';
+
+ownBrowserProcesses();
 
 let srv: CorpusServer;
 let pool: BrowserPool;

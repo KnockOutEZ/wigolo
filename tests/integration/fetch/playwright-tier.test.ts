@@ -1,3 +1,4 @@
+import { ownBrowserProcesses } from '../browser-process.js';
 import { chromium } from 'playwright';
 import { createServer, type Server } from 'node:http';
 import { describe, it, expect, vi, beforeAll, afterAll } from 'vitest';
@@ -7,6 +8,8 @@ import {
   fetchWithPlaywright,
   closeDaemonBrowser,
 } from '../../../src/fetch/playwright-tier.js';
+
+ownBrowserProcesses('suite');
 
 describe('shouldEscalate', () => {
   it('escalates when body is shorter than 500 chars', () => {
@@ -239,7 +242,7 @@ describe('getDaemonBrowser race safety', () => {
   it('coalesces concurrent calls into a single launch', async () => {
     const { getDaemonBrowser, closeDaemonBrowser } = await import('../../../src/fetch/playwright-tier.js');
     await closeDaemonBrowser();
-    const launch = vi.spyOn(chromium, 'launch');
+    const launch = vi.mocked(chromium.launch).mockClear();
     try {
       const [a, b] = await Promise.all([getDaemonBrowser(), getDaemonBrowser()]);
       expect(launch).toHaveBeenCalledTimes(1);
@@ -247,7 +250,6 @@ describe('getDaemonBrowser race safety', () => {
       expect(a.context).toBe(b.context);
       expect(a.browser.isConnected()).toBe(true);
     } finally {
-      launch.mockRestore();
       await closeDaemonBrowser();
     }
   });
