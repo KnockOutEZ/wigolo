@@ -188,6 +188,15 @@ describe('last-resort lane', () => {
     expect(out.enginesUsed).toContain('bing_browser');
   });
 
+  // A slow encyclopedia is no more an answer for the web than an empty one.
+  it('runs when web engines refused and the encyclopedia missed the soft deadline', async () => {
+    const l = lane();
+    roster.general = [engine('bing', 'fail').entry, engine('duckduckgo', 'fail').entry, encyclopedia('slow'), l.entry];
+    const out = await runV1Search({ query: QUERY, category: 'general' });
+    expect(out.outcomes.find((o) => o.engine === 'wikipedia')?.timedOut).toBe(true);
+    expect(l.spy).toHaveBeenCalledTimes(1);
+  }, 15_000);
+
   // A web engine that answers with nothing is how a soft block looks: on a
   // developer Mac, Bing answered "sqlalchemy scalars" with an empty page while
   // DuckDuckGo refused (#795). The browser lane can still recover the search,

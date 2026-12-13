@@ -677,6 +677,7 @@ export async function runEnginesParallel(
             // flight and may still be running.
             latencyMs: Date.now() - start,
             timedOut: true,
+            ...(entry.partialIndex ? { partialIndex: true } : {}),
             ...(dispatch.transport === 'degraded' ? { transport: 'degraded' as const } : {}),
           }
         : (r as EngineOutcome);
