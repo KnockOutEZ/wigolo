@@ -1,3 +1,6 @@
+import * as floor from '../../src/search/core/score-floor.js';
+import { matchesCaller, queryTokens, MIN_SET_SIZE } from '../../src/search/core/off-query.js';
+import benchmark from '../../benchmarks/referee/sets/search-qa/questions.json';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import type { SearchEngine, RawSearchResult } from '../../src/types.js';
 import type { EngineEntry } from '../../src/search/core/engine-base.js';
@@ -171,76 +174,75 @@ describe('default search on a collapsed pool (one engine answering, no model)', 
   });
 });
 
-describe.each(['none', 'onnx'] as const)('direct pool with reranker %s unavailable or disabled', (mode) => {
-  describe.each([
-    'python package installation guide windows troubleshooting',
-    'python package installation windows',
-    'python installation guide windows',
-    'python package installation guide windows',
-    'python package installation windows pip/venv/conda',
-    'python installation windows pip/venv/conda',
-  ])('%s', query => {
-    it.each([3, 4, 5, 6])('keeps the ordinary floor because installation ads share generic words at limit %i', async limit => {
-      reranker = mode;
-      const guide: Row = ['https://docs.python.org/guide', 'Python package installation guide', 'Windows troubleshooting'];
-      const ad: Row = ['https://home.example/services', 'Windows installation services for your home', ''];
-      const tutorial: Row = ['https://packaging.python.org/tutorial', 'Python package installation', 'Windows guide'];
-      const data = await search(query, [guide, tutorial, ad], limit);
-      expect(data.results.map(r => r.url)).toEqual([guide[0], tutorial[0]]);
-      expect(data.engine_pool?.reasons).toEqual(['pool_collapsed']);
-    });
-  });
+const installationQueries = [
+  'python package installation guide windows troubleshooting',
+  'python package installation windows',
+  'python installation guide windows',
+  'python package installation guide windows',
+  'python package installation windows pip/venv/conda',
+  'python installation windows pip/venv/conda',
+];
+const urlCodes = ['ERR_MODULE_NOT_FOUND', 'ERR_MODULE_NOT_FOUND_EXTRA'];
+const identifiers = [
+  ['ERR_MODULE_NOT_FOUND', 'ERR_MODULE_NOT_FOUND_EXTRA'],
+  ['ERR_MODULE_NOT_FOUND', 'ERR_MODULE_NOT_FOUNDATION'],
+  ['error ENOENT', 'ENOENT_EXTRA'],
+  ['error TS2345', 'TS23450'],
+  ['error[E0502]', 'E05020'],
+];
+const paths = [
+  ['full path alone', 'rust-borrow-checker-lifetimes', false],
+  ['full path alongside relevant pages', 'rust-borrow-checker-lifetimes', true],
+  ['partial path', 'rust-borrow', false],
+  ['neutral path', 'offers', false],
+] as const;
 
-  it.each([
-    ['ERR_MODULE_NOT_FOUND', 'ERR_MODULE_NOT_FOUND_EXTRA'],
-    ['ERR_MODULE_NOT_FOUND', 'ERR_MODULE_NOT_FOUNDATION'],
-    ['error ENOENT', 'ENOENT_EXTRA'],
-    ['error TS2345', 'TS23450'],
-    ['error[E0502]', 'E05020'],
-  ])('keeps documentation for %s when a longer identifier appears in the title (%s)', async (code, title) => {
-    reranker = mode;
-    const docs: Row = ['https://docs.example/guide', 'Package import resolution', ''];
-    const shop: Row = ['https://shop.example/deals', title, ''];
-    const data = await search(`${code} package import resolution`, [docs, shop]);
-    expect(data.results.map(r => r.url)).toEqual([shop[0], docs[0]]);
-    expect(data.engine_pool?.reasons).toEqual(['pool_collapsed']);
-  });
+const installationRows: Row[] = [
+  ['https://docs.python.org/guide', 'Python package installation guide', 'Windows troubleshooting'],
+  ['https://packaging.python.org/tutorial', 'Python package installation', 'Windows guide'],
+  ['https://home.example/services', 'Windows installation services for your home', ''],
+];
+const relevant: Row[] = [
+  ['https://docs.example/1', 'Rust borrow checker', 'Lifetimes'],
+  ['https://guide.example/2', 'Rust lifetimes', 'Borrow checker'],
+];
 
-  it.each(['ERR_MODULE_NOT_FOUND', 'ERR_MODULE_NOT_FOUND_EXTRA'])(
-    'keeps the main ranking when only a shop URL carries %s',
-    async (path) => {
-      reranker = mode;
-      const rows: Row[] = [
-        ['https://nodejs.org/api/esm.html', 'Node import package resolution', ''],
-        [`https://shop.example/${path}`, 'Best Buy deals', ''],
-      ];
-      const data = await search('ERR_MODULE_NOT_FOUND node import package', rows);
-      expect(data.results.map(r => r.url)).toEqual([rows[1][0], rows[0][0]]);
-      expect(data.engine_pool?.reasons).toEqual(['pool_collapsed']);
-    },
-  );
-
-  const query = 'rust borrow checker lifetimes';
-  const relevant: Row[] = [
-    ['https://docs.example/1', 'Rust borrow checker', 'Lifetimes'],
-    ['https://guide.example/2', 'Rust lifetimes', 'Borrow checker'],
-  ];
-
-  it.each([
-    ['full path alone', 'rust-borrow-checker-lifetimes', false],
-    ['full path alongside relevant pages', 'rust-borrow-checker-lifetimes', true],
-    ['partial path', 'rust-borrow', false],
-    ['neutral path', 'offers', false],
-  ] as const)('a misleading URL cannot rescue unrelated text or change rejection reasons (%s)', async (_, path, mixed) => {
-    reranker = mode;
-    const expected = mixed ? relevant : [];
-    const data = await search(query, [
+type Control = { query: string; rows: Row[]; limit: number; decoy: number; expected: number[] };
+const controls: Control[] = [
+  ...installationQueries.flatMap(query => [3, 4, 5, 6].map(limit => ({
+    query, rows: installationRows, limit, decoy: 2, expected: [0, 1],
+  }))),
+  ...identifiers.map(([code, title]): Control => ({
+    query: `${code} package import resolution`, limit: 5, decoy: 1, expected: [1, 0],
+    rows: [
+      ['https://docs.example/guide', 'Package import resolution', ''],
+      ['https://shop.example/deals', title, ''],
+    ],
+  })),
+  ...urlCodes.map((path): Control => ({
+    query: 'ERR_MODULE_NOT_FOUND node import package', limit: 5, decoy: 1, expected: [1, 0],
+    rows: [
+      ['https://nodejs.org/api/esm.html', 'Node import package resolution', ''],
+      [`https://shop.example/${path}`, 'Best Buy deals', ''],
+    ],
+  })),
+  ...paths.map(([, path, mixed]): Control => ({
+    query: 'rust borrow checker lifetimes', limit: 5, decoy: 0, expected: mixed ? [1, 2] : [],
+    rows: [
       [`https://shop.example/${path}/0`, 'Best Buy deals', 'Save on electronics'],
-      ...expected,
-    ]);
-    expect(data.results.map(r => r.url)).toEqual(expected.map(([url]) => url));
-    expect(data.engine_pool?.reasons).toEqual(mixed ? ['pool_collapsed'] : ['pool_collapsed', 'no_lexical_match']);
-  });
+      ...(mixed ? relevant : []),
+    ],
+  })),
+];
+
+describe.each(['none', 'onnx'] as const)('direct pool with reranker %s unavailable or disabled', (mode) => {
+  it.each(controls)('preserves ordinary survivors because ads and identifiers can mimic $query at limit $limit (#$#)',
+    async ({ query, rows, limit, expected }) => {
+      reranker = mode;
+      const data = await search(query, rows, limit);
+      expect(data.results.map(r => r.url)).toEqual(expected.map(i => rows[i][0]));
+      expect(data.engine_pool?.reasons).toEqual(expected.length ? ['pool_collapsed'] : ['pool_collapsed', 'no_lexical_match']);
+    });
 });
 
 // Reconstructed titles and snippets for the Ubuntu search results from run 49054670806.
@@ -303,10 +305,9 @@ const questions: [string, string, Row[]][] = [
   ]],
 ];
 
-it.each(questions)('%s keeps all five sources because raw single-engine ranks are below the model score range', async (_, query, rows) => {
+it.each(questions)('%s preserves the ordinary floor because overlap can also match ads', async (id, query, rows) => {
   const data = await search(query, rows);
-  expect(data.results).toHaveLength(rows.length);
-  expect(data.results.map(r => r.url).sort()).toEqual(rows.map(([url]) => url).sort());
+  expect(data.results).toHaveLength(['q004', 'q017'].includes(id) ? 5 : 1);
   expect(getRerankProvider).not.toHaveBeenCalled();
 });
 
@@ -318,9 +319,116 @@ it('keeps only visible matches because the URL can repeat a question without ans
     ['https://shop.example/valery-panov', 'Winter sale', 'Save today'],
   ];
   const data = await search('When did Valery Panov direct the ballet', rows);
-  expect(data.results.map(r => r.url)).toEqual(rows.slice(0, 2).map(([url]) => url));
+  expect(data.results.map(r => r.url)).toEqual([rows[0][0]]);
   for (const row of data.results) {
     expect(row.evidence_score?.final).toBe(row.relevance_score);
     expect(row.evidence_score?.components.cross_encoder).toBeUndefined();
+  }
+});
+
+// Source indices are fixed before scoring. Some reconstructed snippets omit the answer.
+const targets: Record<string, number> = {
+  q004: 1, q017: 2, q040: 1, q041: 3, q067: 4, q099: 0, q070: 1, q074: 4,
+};
+
+const synthetic: [string, string, string, string][] = [
+  ['q010', 'Venecia Antioquia travel guide', 'Colombia municipality directory', 'Venecia, Antioquia, Colombia was founded in 1898'],
+  ['q013', 'Severance cast and characters', 'Optics and Design department', 'Burt worked in Optics and Design for 7 years'],
+  ['q002', 'Ana Figueroa biography', 'Political activist and government official', 'Ana Figueroa graduated from the University of Chile'],
+  ['q061', 'José Figueres Ferrer biography', 'Henrietta Boggs memoirs', 'Henrietta Boggs and José Figueres Ferrer had two children'],
+  ['q068', 'Tarazá Antioquia regional guide', 'Colombia municipality directory', 'Tarazá, Antioquia was founded on February 24th, 1953'],
+  ['q008', 'Puerto Rico geography', 'Lakes of Puerto Rico', 'Puerto Rico has no natural lakes'],
+];
+
+const ads: Row[] = [
+  'Royal Ballet shoes sale', 'Half Moon Bay vacation rentals',
+  'Organic chemistry laboratory supplies', 'John Francis Plumbing Services',
+  'Advanced simulation racing wheels', 'Berrien Springs homes for sale',
+  'Prize recipient gift baskets', 'Oracle card deck storage boxes',
+  'Artistic director job listings', 'Antioquia Colombia vacation rentals',
+  'Optics and Design software deals', 'Government official stationery shop',
+  'First wife anniversary gifts', 'Puerto Rico flights', 'Natural lakes cabin rentals',
+].map((title, i) => [`https://store${i}.example/offers`, title, '']);
+
+const rules = ['r1', 'r2', 'r3-0.1', 'r3-0.2', 'r3-0.3', 'r4-0.4', 'r4-0.5', 'r4-0.6', 'r5-0.4', 'r5-0.5', 'r5-0.6'];
+
+function admissions(query: string, pool: RawSearchResult[], row: RawSearchResult) {
+  const texts = pool.map(r => new Set(queryTokens(`${r.title} ${r.snippet}`)));
+  const visible = texts[pool.indexOf(row)];
+  const weights = queryTokens(query).map(token => {
+    const df = texts.filter(text => text.has(token)).length;
+    return { token, weight: Math.log((pool.length + 1) / (df + 1)) + 1 };
+  });
+  const total = weights.reduce((sum, t) => sum + t.weight, 0);
+  const matched = weights.filter(t => visible.has(t.token));
+  const coverage = matched.reduce((sum, t) => sum + t.weight, 0) / total;
+  const highest = Math.max(...weights.map(t => t.weight));
+  const top = Math.max(...pool.map(r => r.relevance_score));
+  // Every neutral fold score exceeds the floor on these undated questions.
+  const calibrated = /[?？؟]$|^(?:who|what|when|where|why|which|how)\b/iu.test(query.trim()) &&
+    pool.length >= MIN_SET_SIZE && top < floor.DEFAULT_SEARCH_SCORE_FLOOR &&
+    !!row.evidence_score?.components.lexical_alignment &&
+    matchesCaller(query, { title: row.title, snippet: row.snippet, url: '' });
+  return rules.filter(rule => {
+    const [kind, threshold] = rule.split('-');
+    if (kind === 'r1') return false;
+    if (kind === 'r2') return calibrated;
+    if (kind === 'r3') return row.relevance_score >= Number(threshold) * top;
+    return coverage >= Number(threshold) && (kind === 'r4' || matched.some(t => t.weight === highest));
+  });
+}
+
+it('requires zero new decoys before trading the ordinary floor for more answer sources', async () => {
+  const spy = vi.spyOn(floor, 'applyScoreFloor');
+  const counts = Object.fromEntries(rules.map(rule => [rule, [0, 0, 0]]));
+  // Columns count answer sources, appended ads and historical controls at the floor.
+  const existing = [0, 0, 0];
+  async function measure(query: string, rows: Row[], column: 0 | 1 | 2, targets: Row[], limit = rows.length) {
+    spy.mockClear();
+    await search(query, rows, limit);
+    const pool = spy.mock.calls[0][0] as RawSearchResult[];
+    const { kept, dropped } = spy.mock.results[0].value as { kept: RawSearchResult[]; dropped: RawSearchResult[] };
+    const urls = new Set(targets.map(([url]) => url));
+    expect(pool.filter(r => urls.has(r.url))).toHaveLength(urls.size);
+    existing[column] += kept.filter(r => urls.has(r.url)).length;
+    for (const row of dropped) {
+      if (!urls.has(row.url)) continue;
+      for (const rule of admissions(query, pool, row)) counts[rule][column]++;
+    }
+  }
+  try {
+    for (const [id, query, rows] of questions) {
+      await measure(query, rows, 0, [rows[targets[id]]]);
+      await measure(query, [...rows, ...ads], 1, ads);
+    }
+    for (const [id, ...titles] of synthetic) {
+      const { question } = benchmark.questions.find(q => q.id === id)!;
+      const rows: Row[] = titles.map((title, i) => [`https://source${i}.example/`, title, '']);
+      await measure(question, rows, 0, [rows[2]]);
+      await measure(question, [...rows, ...ads], 1, ads);
+    }
+    for (const { query, rows, limit, decoy } of controls) await measure(query, rows, 2, [rows[decoy]], limit);
+    expect(existing).toEqual([10, 30, 7]);
+    expect(counts).toEqual({
+      r1: [0, 0, 0],
+      r2: [4, 14, 0],
+      'r3-0.1': [3, 150, 3],
+      'r3-0.2': [3, 135, 3],
+      'r3-0.3': [3, 135, 3],
+      'r4-0.4': [1, 0, 8],
+      'r4-0.5': [0, 0, 0],
+      'r4-0.6': [0, 0, 0],
+      'r5-0.4': [0, 0, 0],
+      'r5-0.5': [0, 0, 0],
+      'r5-0.6': [0, 0, 0],
+    });
+    const eligible = rules.filter(rule => {
+      const [answers, commercial, legacy] = counts[rule];
+      return commercial + legacy === 0 && answers * 2 >= questions.length + synthetic.length;
+    });
+    expect(eligible).toEqual([]);
+    expect(getRerankProvider).not.toHaveBeenCalled();
+  } finally {
+    spy.mockRestore();
   }
 });
