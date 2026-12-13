@@ -6,6 +6,8 @@ import { join } from 'node:path';
 import type { AddressInfo } from 'node:net';
 import { resetConfig } from '../../src/config.js';
 import { BrowserPool } from '../../src/fetch/browser-pool.js';
+import { BrowserAcquirer } from '../../src/fetch/browser-acquire.js';
+import { detectPlaywrightInstall } from '../../src/fetch/playwright-tier.js';
 import { SmartRouter, type HttpClient } from '../../src/fetch/router.js';
 import { handleFetch } from '../../src/tools/fetch.js';
 import { initDatabase, closeDatabase } from '../../src/cache/db.js';
@@ -22,7 +24,7 @@ function readFixture(name: string): string {
 const fixtureMap: Record<string, string> = {};
 
 function startFixtureServer(): Promise<http.Server> {
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
     const server = http.createServer((req, res) => {
       const path = req.url ?? '/';
       const fixtureName = path.slice(1);
@@ -35,6 +37,7 @@ function startFixtureServer(): Promise<http.Server> {
         res.end('Not Found');
       }
     });
+    server.once('error', reject);
     server.listen(0, '127.0.0.1', () => resolve(server));
   });
 }
@@ -50,6 +53,7 @@ function getPort(server: http.Server): number {
 }
 
 describe('Browser Actions Integration', () => {
+  let skipReason: string | undefined;
   let server: http.Server;
   let port: number;
   let pool: BrowserPool;
@@ -66,6 +70,11 @@ describe('Browser Actions Integration', () => {
   }
 
   beforeAll(async () => {
+    if (!(await detectPlaywrightInstall()).installed) {
+      skipReason = 'Browser engine is not installed';
+      return;
+    }
+
     fixtureMap['cookie-banner.html'] = readFixture('cookie-banner.html');
     fixtureMap['form-page.html'] = readFixture('form-page.html');
     fixtureMap['load-more.html'] = readFixture('load-more.html');
@@ -78,25 +87,44 @@ describe('Browser Actions Integration', () => {
         });
       </script>`;
 
-    server = await startFixtureServer();
+    try {
+      server = await startFixtureServer();
+    } catch (error) {
+      const { code } = error as NodeJS.ErrnoException;
+      if (code !== 'EPERM' && code !== 'EACCES') throw error;
+      skipReason = `Cannot bind the local fixture server (${code})`;
+      return;
+    }
     port = getPort(server);
   });
 
-  afterAll(async () => {
-    await closeServer(server);
+  afterAll(async ({}, suite) => {
+    if (process.env.GITHUB_ACTIONS) {
+      const passed = suite.tasks.filter(test => test.result?.state === 'pass').length;
+      const skipped = suite.tasks.filter(test => test.result?.state === 'skip').length;
+      const detail = skipReason ? ` — ${skipReason}` : '';
+      process.stderr.write(`::notice::Browser action tests: ${passed} passed, ${skipped} skipped${detail}\n`);
+    } else if (skipReason) {
+      process.stderr.write(`Browser action tests skipped: ${skipReason}\n`);
+    }
+    if (server?.listening) await closeServer(server);
   });
 
-  beforeEach(() => {
+  beforeEach(ctx => {
+    if (skipReason) ctx.skip(skipReason);
     resetConfig();
     initDatabase(':memory:');
     pool = new BrowserPool();
     const httpClient: HttpClient = {
       fetch: async () => { throw new Error('should not use HTTP client'); },
     };
-    router = new SmartRouter(httpClient, pool);
+    // Reuse the suite probe so routing cannot start a browser installation.
+    const browserAcquirer = new BrowserAcquirer({ isInstalled: () => true });
+    router = new SmartRouter({ httpClient, browserPool: pool, browserAcquirer });
   });
 
   afterEach(async () => {
+    if (skipReason) return;
     closeDatabase();
     await pool.shutdown();
   });
