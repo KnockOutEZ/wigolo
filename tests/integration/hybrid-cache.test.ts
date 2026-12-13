@@ -184,7 +184,7 @@ describe.each(['core', 'hybrid'])('%s CLI search', mode => {
   it.each([
     { why: 'two caller matches cannot vouch for fishing', titles: ['useState examples', 'useState reference'], refused: false },
     { why: 'dropping fishing cannot exempt bread from ranked refusal', titles: ['Sourdough', 'Brioche'], refused: true },
-  ])('protects the standalone cache because $why', async ({ titles, refused }) => {
+  ])('checks the fresh response before a shared cache hit because $why', async ({ titles, refused }) => {
     const direct = titles.map((title, i) => ({ ...unrelated[i], title }));
     const fishing = { ...unrelated[2], title: 'Fishing hook guide', snippet: 'Fishing tackle and bait' };
     const dispatch = (results: RawSearchResult[]) => ({ results, enginesUsed: ['docs'], degraded: false });
@@ -205,24 +205,14 @@ describe.each(['core', 'hybrid'])('%s CLI search', mode => {
     const fresh = { ...unrelated[0], title: 'New useState tutorial' };
     runV1Search.mockClear().mockResolvedValue(dispatch([fresh]));
     const standalone = await search();
-    if (mode === 'core' && !refused) {
-      expect(standalone.results).toMatchObject(titles.map(title => ({ title, cached: true })));
+    if (mode === 'hybrid' || !refused) {
+      expect(runV1Search).not.toHaveBeenCalled();
+      expect(standalone.results).toMatchObject([titles[0], fishing.title, titles[1]].map(title => ({ title, cached: true })));
     } else {
       expect(runV1Search).toHaveBeenCalled();
       expect(standalone.results.map(page => page.title)).toEqual([fresh.title]);
     }
   });
-});
-
-it('keeps hybrid fusion live but avoids caching a rewrite the standalone caller would reject', async () => {
-  const input = { query: 'useState' };
-  const direct = unrelated.slice(0, 2).map(page => ({ ...page, title: 'useState examples' }));
-  const fishing = { ...unrelated[2], title: 'Fishing hook guide' };
-  runV1Search.mockResolvedValueOnce({ results: direct, enginesUsed: ['docs'], degraded: false });
-  const live = await payload(core, { ...input, force_refresh: true }, [fishing], { ...ctx, deferResultFilter: true });
-  expect(live.results.map(page => page.title)).toEqual([direct[0].title, fishing.title, direct[1].title]);
-  const standalone = await payload(core, input, direct);
-  expect(standalone.results.map(page => page.url)).toEqual(direct.map(page => page.url));
 });
 
 it('rejects bread guides because only the generated suffix matches', async () => {
@@ -250,6 +240,13 @@ it('serves the checked order from storage because a repeat search should need no
   expect(hit.results).toMatchObject(fresh.results.map(page => ({ ...page, cached: true })));
 });
 
+it('keeps exact substring hits because the ranked check requires api as a whole word', async () => {
+  const pages = unrelated.map(page => ({ ...page, snippet: 'Rising capital costs' }));
+  expect(offQuery.isOffQuerySet('api', pages.map(offQuery.withRankedSnippet))).toBe(true);
+  const result = await payload(core, { query: 'api', exact_match: true, force_refresh: true }, pages);
+  expect(result).toMatchObject({ status: 'ok', results: pages.map(({ url }) => ({ url })) });
+});
+
 it.each(['core', 'hybrid'])('%s preserves exact matches because the phrase filter already verified them', async mode => {
   const pages = unrelated.map(page => ({ ...page, snippet: 'Generating tidal energy from ocean currents' }));
   const result = await payload(mode === 'core' ? core : hybrid,
@@ -261,7 +258,7 @@ it.each(['core', 'hybrid'])('%s preserves exact matches because the phrase filte
 it.each([
   { query: 'rust', titles: ['Sourdough', 'Rust ownership', 'Brioche'] },
   { query: 'python', titles: ['Bread guide', 'Python guide', 'Pizza guide'] },
-])('checks $query rewrite pages because hybrid may cache them without the suffix', async ({ query, titles }) => {
+])('shares all $query pages because hybrid and standalone use the same cache key', async ({ query, titles }) => {
   const pages = titles.map((title, i) => ({ ...unrelated[i], title }));
   const search = vi.fn(async (q: string) => q === query + ' guide' ? pages : []);
   const context = { ...ctx, engines: [{ name: 'docs', search }] };
@@ -269,6 +266,22 @@ it.each([
   expect(fallback.results.map(page => page.title)).toEqual(titles);
   search.mockClear();
   const standalone = await payload(new LegacySearxngProvider(), { query }, [], context);
-  expect(search).toHaveBeenCalled();
-  expect(standalone.results.map(page => page.title)).toEqual([titles[1]]);
+  expect(search).not.toHaveBeenCalled();
+  expect(standalone.results).toMatchObject(titles.map(title => ({ title, cached: true })));
+});
+
+it.each(['auto', 'explicit'])('preserves all cached rows after a fresh %s query because both forms share a key', async first => {
+  const explicit = expandIfSingle('rust');
+  const titles = ['Sourdough', 'Rust ownership', 'Brioche'];
+  const pages = titles.map((title, i) => ({ ...unrelated[i], title }));
+  const search = vi.fn(async (term: string) => term === 'rust guide' ? pages : []);
+  const context = { ...ctx, engines: [{ name: 'docs', search }] };
+  const provider = new LegacySearxngProvider();
+  const [write, read] = first === 'auto' ? ['rust', explicit] : [explicit, 'rust'];
+  const fresh = await payload(provider, { query: write, force_refresh: true }, [], context);
+  search.mockClear();
+  const hit = await payload(provider, { query: read }, [], context);
+  expect(search).not.toHaveBeenCalled();
+  expect(hit.results).toMatchObject(pages.map(({ title, url }) => ({ title, url, cached: true })));
+  expect(fresh.results.map(page => page.title)).toEqual(first === 'auto' ? [titles[1]] : titles);
 });

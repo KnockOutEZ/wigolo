@@ -100,11 +100,6 @@ function legacyEngineCounts(attempted: number, errors: string[]): EngineCounts {
   return { total: Math.max(attempted, failed), failed };
 }
 
-function checksGeneratedPages(query: string | string[], input: SearchInput, mode: Mode): boolean {
-  return mode !== 'cache' && typeof input.query === 'string' && !input.exact_match &&
-    Array.isArray(query) && hasGeneratedSuffix(query);
-}
-
 // Stored sets are filtered and capped, so the key carries every option that
 // shapes the set; a narrower request's set never answers a broader one, and a
 // hit needs no re-filtering. The mode is always set, so a legacy key never
@@ -317,18 +312,15 @@ async function runLegacyBatch(input: SearchInput, ctx: SearchContext): Promise<S
 
     await emit(1, 5, `Running ${normalizedQueries.length} search queries across engines...`);
 
-    const checkSuffixes = checksGeneratedPages(normalizedQueries, input, mode);
+    const checkSuffixes = autoExpanded && !input.exact_match && !ctx.deferResultFilter &&
+      hasGeneratedSuffix(normalizedQueries);
     const directUrls = new Set<string>();
     const { results: rawResults, enginesUsed, errors, attempted } = await fanOutSearch(
       normalizedQueries,
       mode === 'cache' ? activeEngines.slice(0, 1) : activeEngines,
       {
-        acceptResult: checkSuffixes ? (query, page) => {
-          if (query === normalizedQueries[0]) {
-            directUrls.add(canonicalResultUrl(page.url).key);
-            return true;
-          }
-          return ctx.deferResultFilter || matchesCaller(displayQuery, page);
+        onResult: checkSuffixes ? (query, page) => {
+          if (query === normalizedQueries[0]) directUrls.add(canonicalResultUrl(page.url).key);
         } : undefined,
         originalQuery: autoExpanded ? displayQuery : undefined,
         offQueryRenewed: ctx.offQueryRenewed,
@@ -390,7 +382,7 @@ async function runLegacyBatch(input: SearchInput, ctx: SearchContext): Promise<S
     if (mode !== 'cache') merged = await validateLinks(merged);
     merged = merged.slice(0, maxResults);
 
-    const results: SearchResultItem[] = merged.map(m => restoreScript({
+    let results: SearchResultItem[] = merged.map(m => restoreScript({
       title: m.title,
       url: m.url,
       snippet: m.snippet,
@@ -419,15 +411,21 @@ async function runLegacyBatch(input: SearchInput, ctx: SearchContext): Promise<S
     // A zero-result run must not be served back later as "empty", and a set
     // built while an engine failed is incomplete: a hit would skip the retry
     // and drop the failure from the status and warning.
-    // Hybrid may serve a rewrite live, but a shared hit bypasses standalone filtering.
-    const cacheable = !checkSuffixes || !ctx.deferResultFilter || results.every(page =>
-      directUrls.has(canonicalResultUrl(page.url).key) || matchesCaller(displayQuery, page),
-    );
-    if (cacheable && results.length > 0 && errors.length === 0) {
+    if (results.length > 0 && errors.length === 0) {
       try {
         cacheSearchResults(cacheKey, results, enginesUsed);
       } catch (err) {
         log.warn('failed to cache multi-query search results', { error: String(err) });
+      }
+    }
+
+    // Explicit arrays share this cache key and must see the full set.
+    if (checkSuffixes) {
+      results = results.filter(page =>
+        directUrls.has(canonicalResultUrl(page.url).key) || matchesCaller(displayQuery, page),
+      );
+      if (!results.length && input.format !== 'answer' && input.format !== 'stream_answer') {
+        return { ok: false, error: 'no_results', error_reason: LEGACY_NO_RESULTS_REASON, stage: 'search' };
       }
     }
 

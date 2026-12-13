@@ -250,10 +250,11 @@ describe('core-provider relevance-score floor (final-ordering seam)', () => {
 
   it.each([
     { label: 'scientific name', status: 'ok' },
+    { label: 'scientific  name', status: 'ok' },
     { label: 'related topic', status: 'failed' },
   ])('requires an explicit alias because a $label can appear below the cutoff', async ({ label, status }) => {
     const titles = [
-      'Puma concolor', 'Puma concolor range', 'Puma concolor diet',
+      'Puma concolor', 'Puma  concolor range', 'Puma concolor diet',
       `Mountain lion (${label}: Puma concolor)`, 'Mountain lion habitat',
     ];
     const pages = titles.map((title, i) => res(`https://wildlife.example/${i}`, 1 - i / 10, title));

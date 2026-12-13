@@ -40,7 +40,7 @@ export function normalizeQueries(queries: string[]): string[] {
 
 export interface FanOutOptions {
   originalQuery?: string;
-  acceptResult?: (query: string, page: RawSearchResult) => boolean;
+  onResult?: (query: string, page: RawSearchResult) => void;
   offQueryRenewed?: Set<string>;
   maxResults: number;
   timeRange?: string;
@@ -116,7 +116,7 @@ export async function fanOutSearch(
         try {
           const results = await engine.search(query, engineOptions);
           for (const r of results) {
-            if (options.acceptResult && !options.acceptResult(query, r)) continue;
+            options.onResult?.(query, r);
             allResults.push(markDispatch(r, latinOnly(query)));
             enginesUsed.add(engine.name);
           }

@@ -269,12 +269,13 @@ export function matchesCaller(query: string, page: PageEvidence): boolean {
 // A lower-ranked title can explicitly pair a common name with a binomial.
 // Require the full pair of words in every leading title, never just the genus.
 export function namesSpecies(query: string, pages: RawSearchResult[], candidates: RawSearchResult[]): boolean {
-  const subject = normalise(query);
+  const compact = (text: string) => text.trim().replace(/\s+/g, ' ');
+  const subject = normalise(compact(query));
   return candidates.some(page => {
-    const pair = /^([^()]+) \(scientific name: ([A-Z][a-z]+ [a-z]+)\)$/i.exec(page.title);
+    const pair = /^([^()]+) \(scientific name: ([A-Z][a-z]+ [a-z]+)\)$/i.exec(compact(page.title));
     if (!pair || normalise(pair[1]) !== subject) return false;
     const name = new RegExp('\\b' + pair[2] + '\\b', 'i');
-    return pages.slice(0, 3).every(result => name.test(result.title));
+    return pages.slice(0, 3).every(result => name.test(compact(result.title)));
   });
 }
 

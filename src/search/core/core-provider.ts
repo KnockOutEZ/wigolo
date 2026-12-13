@@ -160,27 +160,29 @@ function normalizeArrayQueries(queries: string[]): string[] {
   return out;
 }
 
-function fuseRankedLists(lists: RawSearchResult[][], queries: string[]) {
-  const entries = new Map<string, { page: RawSearchResult; score: number; dispatches: Set<number> }>();
-  for (const [index, list] of lists.entries()) {
-    for (const [rank, page] of list.entries()) {
-      const entry = entries.get(page.url) ?? { page, score: 0, dispatches: new Set<number>() };
-      entry.score += 1 / (RRF_K + rank + 1);
-      entry.dispatches.add(index);
-      entries.set(page.url, entry);
+function fuseRankedLists(lists: RawSearchResult[][]): RawSearchResult[] {
+  const scores = new Map<string, number>();
+  const firstSeen = new Map<string, RawSearchResult>();
+  for (const list of lists) {
+    for (let rank = 0; rank < list.length; rank++) {
+      const r = list[rank];
+      const prev = scores.get(r.url) ?? 0;
+      scores.set(r.url, prev + 1 / (RRF_K + rank + 1));
+      if (!firstSeen.has(r.url)) firstSeen.set(r.url, r);
     }
   }
-  const ranked = [...entries.values()].sort((a, b) => b.score - a.score);
-  const maxScore = ranked[0]?.score ?? 0;
-  const rejected = new Set<string>();
-  const results = ranked.map(({ page, score, dispatches }) => {
-    // Caller dispatches precede automatic rewrites. Keep provenance out of public rows.
-    if (!queries.some((_, i) => dispatches.has(i)) && !queries.some(q => matchesCaller(q, page))) {
-      rejected.add(page.url);
-    }
-    return { ...page, relevance_score: maxScore > 0 ? score / maxScore : 0 };
-  });
-  return { results, rejected };
+  const maxScore = Math.max(0, ...scores.values());
+  return [...scores.entries()]
+    .sort((a, b) => b[1] - a[1])
+    .map(([url, score]) => {
+      const base = firstSeen.get(url);
+      if (!base) return undefined;
+      return {
+        ...base,
+        relevance_score: maxScore > 0 ? score / maxScore : 0,
+      };
+    })
+    .filter((r): r is RawSearchResult => r !== undefined);
 }
 
 // Build at most ONE quoted-phrase variant for a COMPOUND-term query. Quoting
@@ -462,9 +464,7 @@ export class CoreSearchProvider implements SearchProvider {
         }
         return dispatch.results.map(row => markDispatch(row, latin));
       });
-      const { results: fused, rejected } = lists.length === 1
-        ? { results: lists[0], rejected: new Set<string>() }
-        : fuseRankedLists(lists, queries);
+      const fused = lists.length === 1 ? lists[0] : fuseRankedLists(lists);
       const restoreScript = scriptByUrl(lists.flat(), sources);
 
       const enginesUsedSet = new Set<string>();
@@ -719,28 +719,13 @@ export class CoreSearchProvider implements SearchProvider {
       const candidates = hasBrowser
         ? finalResults(input.query, floored.kept.map(r => restoreScript({ ...r })))
         : floored.kept;
-      const checkRanked = (pages: RawSearchResult[], pool: RawSearchResult[]) => {
-        const browserOnly = hasBrowser && pages.every(r => r.engine === 'bing_browser');
-        const unverified = browserOnly && (
-          pages.length < MIN_SET_SIZE || queries.every(q => isOffQuerySet(q, pages))
-        );
-        const selected = unverified ? [] : pages.slice(0, maxResults);
-        const offQuery = !ctx.deferResultFilter && !input.exact_match && isRankedOffQuery(queries, selected, pages) &&
-          (!excludedRecent || isOffQuerySet(queries, pool));
-        return { selected, unverified, offQuery };
-      };
-
-      // Removing a rewrite first could put a refused set below the ranked check's minimum.
-      let { selected, unverified, offQuery } = checkRanked(candidates, fused);
-      if (!ctx.deferResultFilter && !unverified && !offQuery && rejected.size) {
-        const keep = (page: RawSearchResult) => !rejected.has(page.url);
-        const remaining = candidates.filter(keep);
-        if (remaining.length < candidates.length) {
-          ({ selected, unverified, offQuery } = checkRanked(remaining, fused.filter(keep)));
-          if (!remaining.length) offQuery = true;
-        }
-      }
-      if (offQuery) {
+      const unverifiedBrowserSet = (pages: RawSearchResult[]) =>
+        hasBrowser && pages.every(r => r.engine === 'bing_browser') &&
+        (pages.length < MIN_SET_SIZE || queries.every(q => isOffQuerySet(q, pages)));
+      const unverified = unverifiedBrowserSet(candidates);
+      let selected = unverified ? [] : candidates.slice(0, maxResults);
+      if (!ctx.deferResultFilter && !input.exact_match && isRankedOffQuery(queries, selected, candidates) &&
+          (!excludedRecent || isOffQuerySet(queries, fused))) {
         selected = [];
         poolReasons.add(OFF_QUERY_REASON);
         allDegraded = true;
@@ -830,11 +815,25 @@ export class CoreSearchProvider implements SearchProvider {
         contentFetched = true;
       }
 
-      if (selected.some(r => r.engine !== 'bing_browser') && !selected.some(r => rejected.has(r.url))) {
+      if (selected.some(r => r.engine !== 'bing_browser')) {
         try {
           cacheSearchResults(cacheKey, items, enginesUsed);
         } catch (err) {
           log.debug('search cache write failed', { error: String(err) });
+        }
+      }
+
+      // Dispatch provenance belongs to this response only. Cache the full ranked set above.
+      if (rewrite && !ctx.deferResultFilter && !input.exact_match && selected.length) {
+        const direct = new Set(lists[0].map(page => page.url));
+        const remaining = selected.filter(page => direct.has(page.url) || matchesCaller(queries[0], page));
+        if (!remaining.length || (remaining.length < selected.length && unverifiedBrowserSet(remaining))) {
+          items = [];
+          poolReasons.add(OFF_QUERY_REASON);
+          allDegraded = true;
+        } else if (remaining.length < selected.length) {
+          const kept = new Set(remaining.map(page => page.url));
+          items = items.filter(page => kept.has(page.url));
         }
       }
     }
