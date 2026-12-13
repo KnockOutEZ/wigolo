@@ -418,6 +418,9 @@ describe('a Bing session that served an off-topic set is renewed', () => {
     });
 
     it.each([
+      ['_', hidden + '_'],
+      ['_(book)', hidden + '_(book)'],
+      ['_(book)', '[guide](' + hidden + '_(book)).'],
       ['/amp', hidden + '/amp'],
       ['.amp', hidden + '.amp'],
       ['/amp', hidden],
@@ -427,6 +430,22 @@ describe('a Bing session that served an off-topic set is renewed', () => {
         { second: hidden + suffix });
       expect(server.createMessage).toHaveBeenCalledTimes(1);
       expect(data.answer).toContain('[1] ' + guides[0] + ' — ' + page + '/different');
+    });
+
+    it.each(['_', '~', '!', 's'])('keeps /page%s because the visible path wins over removed /page', async suffix => {
+      const visible = page + suffix;
+      const server = sampler(1, visible);
+      const data = await readGuides(hiddenGuides, 'hybrid', 'different', format, undefined, server, cap, false,
+        { fallback: visible });
+      expect(data.results.map(row => row.url)).toEqual([visible]);
+      expect(data.answer).toBe('Sample 1 ' + visible);
+    });
+
+    it('keeps balanced parentheses because they belong to the path', async () => {
+      const link = hidden + '_(book)';
+      const data = await readGuides(hiddenGuides, 'hybrid', 'different', format, undefined, sampler(1, link), cap, false,
+        { second: hidden + '_(book' });
+      expect(data.answer).toBe('Sample 1 ' + link);
     });
 
     it.each(['mysite0.example/page', 'site0.example/pages', 'site0.example/page/extra', 'never.example/page'])(

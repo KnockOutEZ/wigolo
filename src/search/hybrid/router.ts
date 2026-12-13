@@ -31,17 +31,31 @@ const SIDECAR_UNAVAILABLE_WARNING =
   'A stronger fallback search was wanted but the search engine sidecar is not available. ' +
   'To enable it, set WIGOLO_SEARXNG_URL to an external instance, or run `wigolo warmup --searxng` to install it.';
 
+function lastBalancedClose(path: string): number {
+  let depth = 0;
+  let last = -1;
+  for (let i = 0; i < path.length; i++) {
+    if (path[i] === '(') depth++;
+    if (path[i] === ')' && depth > 0) {
+      depth--;
+      last = i;
+    }
+  }
+  return last;
+}
+
 function linksRemovedSource(answer: string, sourceUrls: string[], visible: SearchOutput['results']): boolean {
   const kept = new Set(visible.map(row => canonicalizeUrl(row.url)));
+  const visibleKeys = new Set<string>();
   const removed = new Set<string>();
   for (const original of sourceUrls) {
     const canonical = canonicalizeUrl(original);
-    if (kept.has(canonical)) continue;
+    const keys = kept.has(canonical) ? visibleKeys : removed;
     for (const url of [original, canonical]) {
       const parsed = URL.parse(url);
       if (!parsed?.host) continue;
       const host = parsed.host.replace(/^www\./i, '');
-      removed.add((host + parsed.pathname.replace(/\/+$/, '')).toLowerCase());
+      keys.add((host + parsed.pathname.replace(/\/+$/, '')).toLowerCase());
     }
   }
 
@@ -50,9 +64,13 @@ function linksRemovedSource(answer: string, sourceUrls: string[], visible: Searc
       .replace(/^(?:https?:\/\/|\/\/)/, '')
       .replace(/^www\./, '')
       .split(/[?#]/, 1)[0];
-    let end = candidate.length;
-    while (end && /[.,;:!?)\]}*_~'"/]/.test(candidate[end - 1])) end--;
-    if (removed.has(candidate.slice(0, end))) return true;
+    const lastClose = lastBalancedClose(candidate);
+    for (let end = candidate.length; end > 0; end--) {
+      const key = candidate.slice(0, end);
+      if (visibleKeys.has(key)) break;
+      if (removed.has(key)) return true;
+      if (end - 1 === lastClose || !/[.,;:!?)\]}*_~'"/]/.test(candidate[end - 1])) break;
+    }
   }
   return false;
 }
