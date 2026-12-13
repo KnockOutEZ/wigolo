@@ -268,6 +268,8 @@ function normalizeEcho(text: string): string {
 const SEARCH_LABELS = new Set([
   'search', 'results', 'result', 'for', 'showing', 'about', 'related', 'searches',
   'query', 'top', 'page', 'images', 'videos', 'news',
+  'pages', 'of', 'next', 'previous', 'prev', 'more', 'all', 'web', 'everything',
+  'sorted', 'by', 'relevance', 'date', 'approximately',
 ]);
 
 function isPureEcho(snippet: string, echoes: string[]): boolean {
@@ -283,7 +285,7 @@ function isPureEcho(snippet: string, echoes: string[]): boolean {
   if (rest === normalized) return false;
   return rest.replace(/ +/g, ' ')
     .replace(/\b(?:you searched for|showing matches for|see more results)\b/g, ' ')
-    .split(' ').every(word => !word || SEARCH_LABELS.has(word));
+    .split(' ').every(word => !word || SEARCH_LABELS.has(word) || /^\d+$/.test(word));
 }
 
 export function rankedEvidence(queries: string[], pages: PageEvidence[]): PageEvidence[] {

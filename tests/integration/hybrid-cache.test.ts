@@ -184,6 +184,8 @@ describe.each(['core', 'hybrid'])('%s CLI search', mode => {
   it.each([
     { why: 'a generated query echo cannot vouch for fishing', titles: ['useState examples', 'useState reference'],
       snippet: 'Search results for usestate React hook', refused: false },
+    { why: 'pagination cannot make a generated echo evidence for fishing', titles: ['useState examples', 'useState reference'],
+      snippet: 'Search results for usestate React hook | Page 1', refused: false },
     { why: 'dropping fishing cannot exempt bread from ranked refusal', titles: ['Sourdough', 'Brioche'],
       snippet: '', refused: true },
   ])('protects the standalone cache because $why', async ({ titles, snippet, refused }) => {
@@ -227,7 +229,9 @@ it('keeps hybrid fusion live but avoids caching a rewrite the standalone caller 
   expect(standalone.results.map(page => page.url)).toEqual(direct.map(page => page.url));
 });
 
-it.each(['', 'Search results for rust guide'])('rejects bread guides because generated text is no evidence (%s)', async snippet => {
+it.each([
+  '', 'Search results for rust guide', 'Search results for rust guide | Page 1',
+])('rejects bread guides because generated text is no evidence (%s)', async snippet => {
   const pages = unrelated.map(page => ({ ...page, title: page.title + ' guide', snippet }));
   const search = vi.fn(async (term: string) => term === 'rust guide' ? pages : []);
   const result = await new LegacySearxngProvider().search({ query: 'rust', force_refresh: true }, {

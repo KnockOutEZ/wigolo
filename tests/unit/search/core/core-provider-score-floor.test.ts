@@ -149,13 +149,15 @@ describe('core-provider relevance-score floor (final-ordering seam)', () => {
 
   it.each([
     { why: 'the two caller matches cannot vouch for fishing', title: 'Fishing hook guide', shared: false, keep: false },
+    { why: 'pagination adds no evidence for fishing', title: 'Fishing hook guide', shared: false, keep: false,
+      snippet: 'Search results for usestate React hook | Page 1' },
     { why: 'the rewrite found independent caller evidence', title: 'Using useState', shared: false, keep: true },
     { why: 'the caller also returned the fishing URL', title: 'Fishing hook guide', shared: true, keep: true },
-  ])('checks rewrite provenance because $why', async ({ title, shared, keep }) => {
+  ])('checks rewrite provenance because $why', async ({ title, shared, keep, snippet = '' }) => {
     const direct = ['useState examples', 'useState reference'].map((name, i) =>
       res(`https://example.test/${i}`, 1, name),
     );
-    const page = res('https://example.test/extra', 1, title);
+    const page = { ...res('https://example.test/extra', 1, title), snippet };
     runV1Search.mockResolvedValueOnce(dispatchOf(shared ? [...direct, page] : direct))
       .mockResolvedValueOnce(dispatchOf([{ ...page }]));
     const out = await new CoreSearchProvider().search(
@@ -519,6 +521,14 @@ describe('off-topic check on the returned order (#908)', () => {
     { snippet: `Related: ${query} / ${query}`, status: 'failed' },
     { snippet: 'Ｖｕｅ 2 vs. Vue 3 — composition API!', status: 'failed' },
     { snippet: `${query} | see more results`, status: 'failed' },
+    { snippet: `Search results for ${query} | Page 1`, status: 'failed' },
+    { snippet: `${query} - Page 2 of 10`, status: 'failed' },
+    { snippet: `${query} Page 3`, status: 'failed' },
+    { snippet: `${query} about 1,230 results`, status: 'failed' },
+    { snippet: `${query} Results 1-10 of 200`, status: 'failed' },
+    { snippet: `${query} | Approximately 20 web results sorted by relevance`, status: 'failed' },
+    { snippet: `${query} | Previous 1 2 3 Next`, status: 'failed' },
+    { snippet: `${query} | Page 2 covers the composition api setup function`, status: 'ok' },
     { snippet: `Learn how ${query} changes component setup in Vue 3.`, status: 'ok' },
     { snippet: `Vue Composition API examples for “${query}”`, status: 'ok' },
   ])('requires evidence beyond a search label because snippets can repeat "$snippet"', async ({ snippet, status }) => {
