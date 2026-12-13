@@ -119,6 +119,7 @@ export function legacyCacheKey(query: string | string[], input: SearchInput, mod
     exact_match: input.exact_match,
     search_engines: input.search_engines,
     mode,
+    search_depth: input.search_depth === 'deep' ? 'deep' : undefined,
   });
 }
 
@@ -280,6 +281,7 @@ async function runLegacyBatch(input: SearchInput, ctx: SearchContext, errors: st
       }));
       const _elapsedMq1 = Date.now() - start;
       const output: SearchOutput = {
+        ranking_path: 'cache',
         results: stamped,
         query: displayQuery,
         engines_used: cached.engines_used,
@@ -365,7 +367,7 @@ async function runLegacyBatch(input: SearchInput, ctx: SearchContext, errors: st
       return noResults(errors);
     }
 
-    await emit(2, 5, `Deduplicating and reranking ${filteredRaw.length} results...`);
+    await emit(2, 5, `Deduplicating and ranking ${filteredRaw.length} results...`);
 
     // snapshot the URLs that matched the phrase pre-dedup so we can
     // rescue results whose post-dedup variant lacks the phrase.
@@ -391,7 +393,12 @@ async function runLegacyBatch(input: SearchInput, ctx: SearchContext, errors: st
     }
 
     const intentString = synthesizeIntent(normalizedQueries);
-    merged = await rerankResults(intentString, merged, { skip: mode === 'cache' });
+    let rescored = false;
+    merged = await rerankResults(intentString, merged, {
+      skip: mode === 'cache',
+      useReranker: input.search_depth === 'deep',
+      onReranked: () => { rescored = true; },
+    });
     if (mode !== 'cache') merged = await validateLinks(merged);
     merged = merged.slice(0, maxResults);
 
@@ -444,6 +451,7 @@ async function runLegacyBatch(input: SearchInput, ctx: SearchContext, errors: st
 
     const _elapsedMq2 = Date.now() - start;
     const output: SearchOutput = {
+      ranking_path: rescored ? 'ml' : 'standard',
       results,
       query: displayQuery,
       engines_used: enginesUsed,
@@ -513,6 +521,7 @@ async function runLegacyBatch(input: SearchInput, ctx: SearchContext, errors: st
     }));
     const _elapsedSq1 = Date.now() - start;
     const output: SearchOutput = {
+      ranking_path: 'cache',
       results: stamped,
       query: queryStr,
       engines_used: cached.engines_used,
@@ -614,7 +623,7 @@ async function runLegacyBatch(input: SearchInput, ctx: SearchContext, errors: st
     return noResults(errors);
   }
 
-  await emit(2, 5, `Deduplicating and reranking ${filteredAllRaw.length} results...`);
+  await emit(2, 5, `Deduplicating and ranking ${filteredAllRaw.length} results...`);
 
   // snapshot exact-phrase hits pre-dedup, then union with post-dedup
   // matches when filtering (same rationale as the multi-query path above).
@@ -639,7 +648,6 @@ async function runLegacyBatch(input: SearchInput, ctx: SearchContext, errors: st
     });
   }
 
-  merged = await rerankResults(queryStr, merged, { skip: mode === 'cache' });
   if (mode !== 'cache') merged = await validateLinks(merged);
 
   merged = merged.slice(0, maxResults);
@@ -680,6 +688,7 @@ async function runLegacyBatch(input: SearchInput, ctx: SearchContext, errors: st
 
   const _elapsedSq2 = Date.now() - start;
   const output: SearchOutput = {
+    ranking_path: 'standard',
     results,
     query: queryStr,
     engines_used: [...enginesUsed],

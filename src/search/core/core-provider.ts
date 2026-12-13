@@ -324,6 +324,7 @@ export class CoreSearchProvider implements SearchProvider {
     let fetchElapsed = 0;
     let contentFetched = false;
     let servedFromCache = false;
+    let rescored = false;
     let cachedAt: string | undefined;
     let engineOutcomes: EngineOutcomeSummary[] | undefined;
     let engineTelemetry: EngineTelemetry[] | undefined;
@@ -708,6 +709,9 @@ export class CoreSearchProvider implements SearchProvider {
       // results entirely (the kept-0 case). Rescue each engine's best result
       // when the query-wide floor would leave it with none — keeps cross-engine
       // keep like-for-like. Per-result on `engine`, one rescue per engine.
+      rescored = processed.some(
+        (r) => r.evidence_score?.components.cross_encoder !== undefined,
+      );
       const floored = applyScoreFloor(processed, floor, {
         perEngineKeep: 1,
         degraded: poolIsDegraded,
@@ -894,6 +898,7 @@ export class CoreSearchProvider implements SearchProvider {
         })()
       : undefined;
     const data: SearchOutput = {
+      ranking_path: servedFromCache || ultraFastMiss ? 'cache' : rescored ? 'ml' : 'standard',
       results: items,
       query: displayQuery,
       engines_used: enginesUsed,

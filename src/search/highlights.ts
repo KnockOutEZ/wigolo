@@ -1,5 +1,5 @@
+import { isUsefulEvidenceExcerpt } from './evidence-quality.js';
 import type { SearchResultItem, Citation, Highlight } from '../types.js';
-import { getRerankProvider } from '../providers/rerank-provider.js';
 import { getConfig } from '../config.js';
 import { createLogger } from '../logger.js';
 import { parseHeadings, lineStartCharOffsets } from '../extraction/markdown.js';
@@ -161,16 +161,19 @@ function keepLexicalTop<T extends Passage>(query: string, passages: T[], max: nu
 }
 
 // Score passages across all results and return the top N using the
-// cross-encoder rerank provider, with a graceful first-paragraph fallback
+// cross-encoder rerank provider, with a lexical fallback
 // when reranking is disabled or fails. Each Highlight carries a
 // source_index suitable for citing.
 export async function extractHighlights(
   query: string,
   results: SearchResultItem[],
   maxHighlights: number = DEFAULT_MAX_HIGHLIGHTS,
+  useReranker = true,
 ): Promise<HighlightSynthesisResult> {
   const citations: Citation[] = [];
   const candidates: PassageCandidate[] = [];
+  const cfg = getConfig();
+  const scoreWithModel = useReranker && (cfg.reranker === 'onnx' || cfg.reranker === 'remote');
 
   for (let i = 0; i < results.length; i++) {
     const r = results[i];
@@ -181,6 +184,7 @@ export async function extractHighlights(
       snippet: r.snippet,
     });
 
+    if (!scoreWithModel) continue;
     const source = r.markdown_content ?? r.snippet ?? '';
     const passages = splitIntoPassages(source);
     const annotated = mapPassageHeadings(source, passages);
@@ -197,17 +201,9 @@ export async function extractHighlights(
     }
   }
 
-  if (candidates.length === 0) {
-    return {
-      highlights: fallbackHighlights(results, maxHighlights),
-      citations,
-      reranker_used: false,
-    };
-  }
-
-  const cfg = getConfig();
-  if (cfg.reranker === 'onnx' || cfg.reranker === 'remote') {
+  if (candidates.length > 0) {
     try {
+      const { getRerankProvider } = await import('../providers/rerank-provider.js');
       const provider = await getRerankProvider();
       const scored = await provider.rerank(
         query,
@@ -234,24 +230,24 @@ export async function extractHighlights(
     }
   }
 
-  return { highlights: fallbackHighlights(results, maxHighlights), citations, reranker_used: false };
+  return { highlights: fallbackHighlights(results, maxHighlights, query), citations, reranker_used: false };
 }
 
-// Fallback when the cross-encoder reranker is unavailable: take the first substantive paragraph
-// from each source (ordered by engine relevance). Preserves citation indices
-// so host LLMs can still cite [N] correctly.
+// Preserve source order and citation indices while choosing the best passage per page.
 export function fallbackHighlights(
   results: SearchResultItem[],
   maxHighlights: number,
+  query = '',
 ): Highlight[] {
   const out: Highlight[] = [];
   for (let i = 0; i < results.length && out.length < maxHighlights; i++) {
     const r = results[i];
     const source = r.markdown_content ?? '';
-    const passages = source ? splitIntoPassages(source) : [];
-    if (passages.length > 0) {
-      const annotated = mapPassageHeadings(source, [passages[0]])[0];
-      const text = annotated.text.slice(0, MAX_PASSAGE_LENGTH);
+    const passages = splitIntoPassages(source).filter(p => isUsefulEvidenceExcerpt(p.text));
+    const [best] = keepLexicalTop(query, passages, 1);
+    if (best) {
+      const [annotated] = mapPassageHeadings(source, [best]);
+      const text = annotated.text;
       out.push({
         text,
         source_index: i + 1,
@@ -259,7 +255,7 @@ export function fallbackHighlights(
         source_url: r.url,
         source_title: r.title,
         section_heading: annotated.sectionHeading,
-        source_span: { start: annotated.charStart, end: annotated.charStart + text.length },
+        source_span: { start: annotated.charStart, end: annotated.charEnd },
       });
       continue;
     }

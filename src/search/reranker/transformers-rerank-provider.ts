@@ -1,4 +1,4 @@
-import { join } from 'node:path';
+import { rerankCacheDir } from '../../providers/rerank-cache.js';
 import {
   AutoTokenizer,
   AutoModelForSequenceClassification,
@@ -80,7 +80,7 @@ export class TransformersRerankProvider implements RerankProvider {
     if (this.loadPromise) return this.loadPromise;
 
     log.info('Loading rerank model', { modelId: this.modelId });
-    const cacheDir = join(getConfig().dataDir, 'transformers');
+    const cacheDir = rerankCacheDir(getConfig().dataDir);
     // Direct the library at a writable cache under the wigolo data dir so
     // models don't end up in a user home cache the daemon can't manage.
     env.cacheDir = cacheDir;
