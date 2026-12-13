@@ -329,4 +329,12 @@ it('keeps the brand fallback and fused cutoff because the objective only orders 
   expect(calls).toHaveBeenCalledTimes(1);
   expect(new Set(guided.results.map(r => r.url))).toEqual(new Set(plain.results.map(r => r.url)));
   expect(guided.results.map(r => r.url)).toEqual([fruit, brand]);
+
+  // Only the merged leader should spend the read budget.
+  const fetch = vi.fn(async (url: string) => { throw new Error(url); });
+  const read = await payload(provider, { ...input, objective, read: 1 }, pages, {
+    ...context, router: { fetch } as unknown as SearchContext['router'],
+  });
+  expect(read.results.map(r => r.url)).toEqual([fruit, brand]);
+  expect(fetch.mock.calls.map(([url]) => url)).toEqual([fruit]);
 });

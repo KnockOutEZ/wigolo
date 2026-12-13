@@ -22,7 +22,7 @@ import { healthyOutcome, SEARCH_ENGINE_DEADLINE_MS, type EngineOutcome } from '.
 import { applyContextRank } from './context-rank.js';
 import { dedupAgainstRecentUrls } from './recent-cache-dedup.js';
 import { foldRerankIntoOrdering } from './rerank-fold.js';
-import { orderByObjective } from '../objective.js';
+import { hasObjectiveRead, orderByObjective, readTargets } from '../objective.js';
 import { applyScoreFloor, DEFAULT_SEARCH_SCORE_FLOOR } from './score-floor.js';
 import { capPerSite, MAX_RESULTS_PER_SITE } from './site-cap.js';
 import { recencyDemotion, hasTemporalIntent } from './recency-boost.js';
@@ -343,8 +343,11 @@ export class CoreSearchProvider implements SearchProvider {
         // result) for an implied read. Backup bodies sit past that cap.
         // ultra-fast is cache-only and cannot read pages, so it serves the row
         // and says the text is missing.
-        const textMissing =
-          readPages && (cached?.results ?? []).slice(0, readPlan.limit).some((r) => !pageReadSettled(r));
+        const rows = cached?.results ?? [];
+        const targets = readPages && readPlan.exact && hasObjectiveRead(input)
+          ? readTargets(input, rows, readPlan.limit)
+          : undefined;
+        const textMissing = readPages && (targets ?? rows.slice(0, readPlan.limit)).some(r => !pageReadSettled(r));
         if (cached && !cached.stale && (!textMissing || depth === 'ultra-fast')) {
           if (textMissing) pageTextNotCached = true;
           // Defence-in-depth (sub-ticket 2.3): re-apply caller filters on
@@ -362,10 +365,10 @@ export class CoreSearchProvider implements SearchProvider {
             filtered = filtered.slice(0, maxResults);
           }
           // A row can hold text for more pages than a read: N call reads.
-          const textLimit = readPages ? (readPlan.exact ? (readPlan.limit ?? 0) : filtered.length) : 0;
+          const textLimit = readPages ? (readPlan.exact ? readPlan.limit : filtered.length) : 0;
           items = filtered.map((r, i) => {
             const item = { ...r, cached: true, cached_at: cached.searched_at };
-            return i < textLimit ? item : withoutPageText(item);
+            return (targets ? targets.includes(r) : i < textLimit) ? item : withoutPageText(item);
           });
           enginesUsed = cached.engines_used;
           servedFromCache = true;
@@ -781,66 +784,8 @@ export class CoreSearchProvider implements SearchProvider {
 
       searchElapsed = Date.now() - start;
 
-      if (readPages && ctx.router && items.length > 0) {
-        const config = getConfig();
-        const fetchStart = Date.now();
-        const isDeep = depth === 'deep';
-        // Pre-launch the browser engine before enrichment so the first
-        // hydration fetch doesn't pay the cold-start inline. Best-effort +
-        // idempotent; latency-only. Awaited so the launch overlaps setup rather
-        // than the per-fetch critical path.
-        // Bounded by the search deadline: a slow browser start must not hold
-        // the search; pages it could not reach in time are marked not read.
-        const totalDeadline = start + config.searchTotalTimeoutMs;
-        if (
-          config.searchPrewarmBrowser &&
-          typeof ctx.router.prewarmBrowser === 'function' &&
-          Date.now() < totalDeadline
-        ) {
-          await raceDeadline(ctx.router.prewarmBrowser(), totalDeadline);
-        }
-        // Candidate set the fetcher will hydrate: min(maxFetches, items). A
-        // NARROW set grants each URL a proportionally larger per-URL budget.
-        const candidateCount =
-          readPlan.limit !== undefined
-            ? Math.min(readPlan.limit, items.length)
-            : items.length;
-        // A domain-narrowed search (include_domains) whose candidate set is
-        // small forces the browser-render path so JS-heavy documentation SPAs
-        // yield real content instead of an empty HTTP shell. The narrow bound
-        // (candidateCount <= maxCandidates) is enforced inside the fetcher, so
-        // even a many-result include_domains search stays on the fast auto path.
-        const renderNarrowSet =
-          input.include_domains?.length && config.searchNarrowRenderMaxCandidates > 0
-            ? { maxCandidates: config.searchNarrowRenderMaxCandidates }
-            : undefined;
-        await fetchContentForResults(readPlan.exact ? items.slice(0, readPlan.limit) : items, ctx.router, {
-          contentMaxChars: input.content_max_chars ?? DEFAULT_CONTENT_MAX_CHARS,
-          maxContentChars: input.max_content_chars,
-          maxTotalChars: input.max_total_chars ?? DEFAULT_MAX_TOTAL_CHARS,
-          fetchTimeoutMs: isDeep ? config.searchFetchTimeoutDeepMs : config.searchFetchTimeoutBalancedMs,
-          stageBudgetMs: isDeep ? config.searchStageBudgetDeepMs : config.searchStageBudgetBalancedMs,
-          totalDeadline,
-          forceRefresh: input.force_refresh ?? false,
-          maxFetches: readPlan.limit,
-          candidateCount,
-          narrowSetBudgetMs: config.searchNarrowSetBudgetMs || undefined,
-          snippetFallback: true,
-          ...(renderNarrowSet && { renderNarrowSet }),
-        });
-        fetchElapsed = Date.now() - fetchStart;
-        contentFetched = true;
-      }
-
-      if (selected.some(r => r.engine !== 'bing_browser')) {
-        try {
-          cacheSearchResults(cacheKey, items, enginesUsed);
-        } catch (err) {
-          log.debug('search cache write failed', { error: String(err) });
-        }
-      }
-
-      // Dispatch provenance belongs to this response only. Cache the full ranked set above.
+      const cacheItems = items;
+      // Dispatch provenance belongs to this response only. Keep the full ranked set for cache.
       if (rewrite && !ctx.deferResultFilter && !input.exact_match && selected.length) {
         const direct = new Set(lists[0].map(page => page.url));
         const remaining = selected.filter(page => direct.has(page.url) || matchesCaller(queries[0], page));
@@ -851,6 +796,20 @@ export class CoreSearchProvider implements SearchProvider {
         } else if (remaining.length < selected.length) {
           const kept = new Set(remaining.map(page => page.url));
           items = items.filter(page => kept.has(page.url));
+        }
+      }
+
+      const pages = hasObjectiveRead(input) ? items : cacheItems;
+      if (readPages && ctx.router && pages.length > 0) {
+        fetchElapsed = await CoreSearchProvider.readPages(input, ctx, pages, start);
+        contentFetched = true;
+      }
+
+      if (selected.some(r => r.engine !== 'bing_browser')) {
+        try {
+          cacheSearchResults(cacheKey, cacheItems, enginesUsed);
+        } catch (err) {
+          log.debug('search cache write failed', { error: String(err) });
         }
       }
     }
@@ -970,6 +929,71 @@ export class CoreSearchProvider implements SearchProvider {
     }
     noteIncludeContentDeprecated(input, data);
 
+    await CoreSearchProvider.enrichSearch(input, ctx, data, contentFetched);
+
+    if (!ctx.deferResultFilter && !items.length && poolReasons.has(OFF_QUERY_REASON)) {
+      return finishSearch(input.query, {
+        ok: true, data: { status: 'failed', reason: 'off_query', ...data },
+      }, scriptFilterStats.dropped);
+    }
+    const result = withSearchStatus({ ok: true, data });
+    if (ctx.deferResultFilter) return result;
+    return orderByObjective(finishSearch(input.query, result, scriptFilterStats.dropped), input.objective);
+  }
+
+  static async readPages(input: SearchInput, ctx: SearchContext, items: SearchResultItem[], start: number) {
+    const readPlan = pageReadPlan(input);
+    const config = getConfig();
+    const fetchStart = Date.now();
+    const isDeep = input.search_depth === 'deep';
+    // Pre-launch the browser engine before enrichment so the first
+    // hydration fetch doesn't pay the cold-start inline. Best-effort +
+    // idempotent; latency-only. Awaited so the launch overlaps setup rather
+    // than the per-fetch critical path.
+    // Bounded by the search deadline: a slow browser start must not hold
+    // the search; pages it could not reach in time are marked not read.
+    const totalDeadline = start + config.searchTotalTimeoutMs;
+    if (
+      config.searchPrewarmBrowser &&
+      typeof ctx.router.prewarmBrowser === 'function' &&
+      Date.now() < totalDeadline
+    ) {
+      await raceDeadline(ctx.router.prewarmBrowser(), totalDeadline);
+    }
+    // Candidate set the fetcher will hydrate: min(maxFetches, items). A
+    // NARROW set grants each URL a proportionally larger per-URL budget.
+    const candidateCount =
+      readPlan.limit !== undefined
+        ? Math.min(readPlan.limit, items.length)
+        : items.length;
+    // A domain-narrowed search (include_domains) whose candidate set is
+    // small forces the browser-render path so JS-heavy documentation SPAs
+    // yield real content instead of an empty HTTP shell. The narrow bound
+    // (candidateCount <= maxCandidates) is enforced inside the fetcher, so
+    // even a many-result include_domains search stays on the fast auto path.
+    const renderNarrowSet =
+      input.include_domains?.length && config.searchNarrowRenderMaxCandidates > 0
+        ? { maxCandidates: config.searchNarrowRenderMaxCandidates }
+        : undefined;
+    await fetchContentForResults(readPlan.exact ? readTargets(input, items, readPlan.limit) : items, ctx.router, {
+      contentMaxChars: input.content_max_chars ?? DEFAULT_CONTENT_MAX_CHARS,
+      maxContentChars: input.max_content_chars,
+      maxTotalChars: input.max_total_chars ?? DEFAULT_MAX_TOTAL_CHARS,
+      fetchTimeoutMs: isDeep ? config.searchFetchTimeoutDeepMs : config.searchFetchTimeoutBalancedMs,
+      stageBudgetMs: isDeep ? config.searchStageBudgetDeepMs : config.searchStageBudgetBalancedMs,
+      totalDeadline,
+      forceRefresh: input.force_refresh ?? false,
+      maxFetches: readPlan.limit,
+      candidateCount,
+      narrowSetBudgetMs: config.searchNarrowSetBudgetMs || undefined,
+      snippetFallback: true,
+      ...(renderNarrowSet && { renderNarrowSet }),
+    });
+    return Date.now() - fetchStart;
+  }
+
+  static async enrichSearch(input: SearchInput, ctx: SearchContext, data: SearchOutput, contentFetched: boolean) {
+    const { results: items, query: displayQuery } = data;
     const answerMode = input.format === 'answer' || input.format === 'stream_answer';
     const sources = answerMode && !ctx.deferResultFilter ? finalResults(input.query, items) : items;
     // Preserve synthesis diagnostics for an originally empty search.
@@ -982,10 +1006,10 @@ export class CoreSearchProvider implements SearchProvider {
       });
 
       if (synthResult.ok) {
-        if (scriptFilterStats.sourceUrls) {
+        if (ctx.scriptFilterStats?.sourceUrls) {
           for (const row of sources) {
             if (synthResult.data.fallback_level !== 1 || synthesisContent(row).trim()) {
-              scriptFilterStats.sourceUrls.push(row.url);
+              ctx.scriptFilterStats.sourceUrls.push(row.url);
             }
           }
         }
@@ -1035,14 +1059,5 @@ export class CoreSearchProvider implements SearchProvider {
         data.citations_xml = renderCitationsXml(data.citations);
       }
     }
-
-    if (!ctx.deferResultFilter && !items.length && poolReasons.has(OFF_QUERY_REASON)) {
-      return finishSearch(input.query, {
-        ok: true, data: { status: 'failed', reason: 'off_query', ...data },
-      }, scriptFilterStats.dropped);
-    }
-    const result = withSearchStatus({ ok: true, data });
-    if (ctx.deferResultFilter) return result;
-    return orderByObjective(finishSearch(input.query, result, scriptFilterStats.dropped), input.objective);
   }
 }

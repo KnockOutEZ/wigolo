@@ -360,6 +360,27 @@ describe('read on a cached row', () => {
     closeDatabase();
   });
 
+  it('reads the first displayed page because the objective reorders only the keyword selection', async () => {
+    const batch = dispatch();
+    batch.results[1].snippet = 'rainforest habitat';
+    batch.results[2].snippet = 'rainforest habitat and diet';
+    runV1Search.mockResolvedValue(batch);
+    const provider = new CoreSearchProvider();
+    const router = spyRouter();
+    const input = { query: 'result', max_results: 2, read: 1, include_full_markdown: true };
+    const guided = { ...input, objective: 'rainforest habitat and diet' };
+
+    await provider.search(input, { router } as never);
+    for (const path of ['standard', 'cache']) {
+      const out = await provider.search(guided, { router } as never);
+      if (!out.ok) throw new Error(out.error_reason);
+      expect(out.data.ranking_path).toBe(path);
+      expect(out.data.results.map(r => r.url)).toEqual([URLS[1], URLS[0]]);
+      expect(withText(out.data.results)).toEqual([URLS[1]]);
+    }
+    expect(fetchedUrls(router)).toEqual([URLS[0], URLS[1]]);
+  });
+
   // WHY: a row written by a read: 2 call holds text for two pages. A read: 3
   // call served from it would silently return two pages and leave the third
   // neither read nor marked.

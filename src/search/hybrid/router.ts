@@ -1,4 +1,4 @@
-import { orderByObjective } from '../objective.js';
+import { hasObjectiveRead, orderByObjective } from '../objective.js';
 import { finishSearch } from '../bing-script.js';
 import type {
   SearchProvider,
@@ -15,7 +15,7 @@ import { buildStructuredFallback } from '../answer-synthesis.js';
 import { renderCitationsXml } from '../citations.js';
 import { canonicalResultUrl } from '../dedup.js';
 import { mergeResults } from './merge.js';
-import { capMergedPageReads } from '../page-read.js';
+import { capMergedPageReads, readRefusal } from '../page-read.js';
 import { withSearchStatus, engineCountsFromTelemetry } from '../status.js';
 import { LEGACY_NO_RESULTS_REASON } from '../legacy/searxng-orchestrator.js';
 
@@ -50,6 +50,22 @@ export class HybridSearchProvider implements SearchProvider {
     input: SearchInput,
     ctx: SearchContext,
   ): Promise<StageResult<SearchOutput>> {
+    // Only the fused list can tell us which pages the objective puts first.
+    if (hasObjectiveRead(input) && !readRefusal(input) &&
+        input.category !== 'images' && input.search_depth !== 'fast' && input.search_depth !== 'ultra-fast') {
+      const start = Date.now();
+      const batch = await this.searchAndFilter({ ...input, read: 0, format: undefined, citation_format: undefined }, ctx);
+      const result = orderByObjective(batch, input.objective);
+      if (!result.ok) return result;
+      const { CoreSearchProvider } = await import('../core/core-provider.js');
+      const { data } = result;
+      if (data.results.length && ctx.router) {
+        data.fetch_time_ms = await CoreSearchProvider.readPages(input, ctx, data.results, start);
+        data.total_time_ms = data.response_time_ms = Date.now() - start;
+      }
+      await CoreSearchProvider.enrichSearch(input, ctx, data, true);
+      return result;
+    }
     return orderByObjective(await this.searchAndFilter(input, ctx), input.objective);
   }
 

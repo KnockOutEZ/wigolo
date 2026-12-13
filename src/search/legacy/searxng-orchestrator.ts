@@ -1,4 +1,4 @@
-import { orderByObjective } from '../objective.js';
+import { hasObjectiveRead, orderByObjective, readTargets } from '../objective.js';
 import { matchesCaller } from '../core/off-query.js';
 import { finalResults, finishSearch, latinOnly, markDispatch } from '../bing-script.js';
 import type {
@@ -414,10 +414,18 @@ async function runLegacyBatch(input: SearchInput, ctx: SearchContext, errors: st
     const searchElapsed = Date.now() - start;
     let fetchElapsed = 0;
 
-    if (includeContent && results.length > 0) {
-      await emit(3, 5, `Fetching content from ${results.length} sources...`);
+    // Explicit arrays share this cache key and must see the full set.
+    const cacheItems = results;
+    if (checkSuffixes) {
+      results = results.filter(page =>
+        directUrls.has(canonicalResultUrl(page.url).key) || matchesCaller(displayQuery, page),
+      );
+    }
+    const pages = hasObjectiveRead(input) ? results : cacheItems;
+    if (includeContent && pages.length > 0) {
+      await emit(3, 5, `Fetching content from ${pages.length} sources...`);
       const fetchStart = Date.now();
-      await fetchContentForResults(readPlan.exact ? results.slice(0, readPlan.limit) : results, router, {
+      await fetchContentForResults(readPlan.exact ? readTargets(input, pages, readPlan.limit) : pages, router, {
         contentMaxChars,
         maxContentChars,
         maxTotalChars,
@@ -432,19 +440,15 @@ async function runLegacyBatch(input: SearchInput, ctx: SearchContext, errors: st
     // A zero-result run must not be served back later as "empty", and a set
     // built while an engine failed is incomplete: a hit would skip the retry
     // and drop the failure from the status and warning.
-    if (results.length > 0 && errors.length === 0) {
+    if (cacheItems.length > 0 && errors.length === 0) {
       try {
-        cacheSearchResults(cacheKey, results, enginesUsed);
+        cacheSearchResults(cacheKey, cacheItems, enginesUsed);
       } catch (err) {
         log.warn('failed to cache multi-query search results', { error: String(err) });
       }
     }
 
-    // Explicit arrays share this cache key and must see the full set.
     if (checkSuffixes) {
-      results = results.filter(page =>
-        directUrls.has(canonicalResultUrl(page.url).key) || matchesCaller(displayQuery, page),
-      );
       if (!results.length && input.format !== 'answer' && input.format !== 'stream_answer') {
         return { ok: false, error: 'no_results', error_reason: LEGACY_NO_RESULTS_REASON, stage: 'search' };
       }
@@ -667,7 +671,7 @@ async function runLegacyBatch(input: SearchInput, ctx: SearchContext, errors: st
   if (includeContent && results.length > 0) {
     await emit(3, 5, `Fetching content from ${results.length} sources...`);
     const fetchStart = Date.now();
-    await fetchContentForResults(readPlan.exact ? results.slice(0, readPlan.limit) : results, router, {
+    await fetchContentForResults(readPlan.exact ? readTargets(input, results, readPlan.limit) : results, router, {
       contentMaxChars,
       maxContentChars,
       maxTotalChars,

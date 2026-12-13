@@ -52,6 +52,18 @@ describe('legacy search read: N', () => {
   });
   const ctx = (router: ReturnType<typeof routerSpy>) => ({ engines: engines(), router: router as unknown as SmartRouter });
 
+  it.each(['default', 'cache'] as const)('reads the objective leader in %s mode so evidence follows display order', async mode => {
+    const router = routerSpy();
+    const pages = hits.map((hit, i) => i === 1 ? { ...hit, snippet: 'Rust ownership lifetimes' } : hit);
+    const out = await new LegacySearxngProvider().search(
+      { query: 'rust ownership', objective: 'lifetimes', read: 1, mode },
+      { ...ctx(router), engines: [{ name: 'bing', search: async () => pages }] },
+    );
+    if (!out.ok) throw new Error(out.error_reason);
+    expect(out.data.results[0].url).toBe(hits[1].url);
+    expect(router.fetch.mock.calls.map(([url]) => url)).toEqual([hits[1].url]);
+  });
+
   it('read: 1 asks the router for one page', async () => {
     const router = routerSpy();
     const r = await new LegacySearxngProvider().search({ query: 'rust ownership read one', read: 1 }, ctx(router));
