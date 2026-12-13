@@ -47,15 +47,20 @@ export function lexicalAlignment(query: string, title: string, snippet: string):
   return overlap / qTokens.size;
 }
 
+const NAME_PARTICLES = new Set([
+  'van', 'von', 'da', 'de', 'di', 'du', 'del', 'der', 'la', 'le', 'bin', 'ibn', 'al',
+]);
+
 // A single name span, including connectors. A second plausible name is ambiguous.
-export function namedSubject(query: string): string[] {
-  if (query.length > 4096 || query.includes('/')) return [];
+export function namedSubject(query: string) {
+  if (query.length > 4096 || query.includes('/')) return undefined;
   const words = wholeTokens(query);
   let start = -1;
   let span: [number, number] | undefined;
   for (const [i, word] of words.entries()) {
     const lower = word.toLowerCase();
     if (/^(of|the|and)$/.test(word)) continue;
+    if (start >= 0 && NAME_PARTICLES.has(word) && /^\p{Lu}/u.test(words[i + 1] ?? '')) continue;
     const identifier = /^\p{L}+[_0-9]\w+$/u.test(word);
     const opener = i === 0 && (STOPWORDS.has(lower) || lower === 'which');
     if (opener || (!identifier && !/^\p{Lu}/u.test(word))) {
@@ -63,20 +68,26 @@ export function namedSubject(query: string): string[] {
     } else if (start < 0) {
       start = i;
     } else {
-      if (span && span[0] !== start) return [];
+      if (span && span[0] !== start) return undefined;
       span = [start, i + 1];
     }
   }
-  if (!span) return [];
+  if (!span) return undefined;
   // Outside a question, a capitalized prefix can just be part of a task.
   const question = /^(?:in )?(?:who|what|where|when|which|how|why)\b/i.test(query);
-  if (!question && (span[0] !== 0 || span[1] !== words.length)) return [];
-  return words.slice(...span).map(word => word.toLowerCase());
+  if (!question && (span[0] !== 0 || span[1] !== words.length)) return undefined;
+  const normalized = words.map(word => word.toLowerCase());
+  const remaining = [...normalized.slice(0, span[0]), ...normalized.slice(span[1])];
+  const context = remaining.filter(word => word !== 'which' && !STOPWORDS.has(word));
+  return { phrase: normalized.slice(...span), context };
 }
 
-export function carriesSubject(subject: string[], page: { title: string; snippet: string }): boolean {
-  return [page.title, page.snippet].some(text => {
-    const words = wholeTokens(text, { preserveSlashes: true }).map(word => word.toLowerCase());
-    return words.some((_, i) => subject.every((word, j) => word === words[i + j]));
-  });
+export function carriesSubject(subject: string[], page: { title: string; snippet: string }, context: string[] = []): boolean {
+  const fields = [page.title, page.snippet].map(text =>
+    wholeTokens(text, { preserveSlashes: true }).map(word => word.toLowerCase()));
+  const matches = fields.some(words =>
+    words.some((_, i) => subject.every((word, j) => word === words[i + j])));
+  if (!matches || !context.length) return matches;
+  const visible = new Set(fields.flat());
+  return context.filter(word => visible.has(word)).length >= Math.ceil(context.length / 2);
 }

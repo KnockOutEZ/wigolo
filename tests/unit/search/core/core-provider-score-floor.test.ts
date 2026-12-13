@@ -620,12 +620,12 @@ describe('single-engine named subjects', () => {
     for (const [query, title, snippet] of decoys) {
       expect(await search(query, title, snippet), query + ' / ' + title).toEqual(['Overview']);
     }
-    expect(await search(yasir, 'Yasir Naqvi - Reference.org', 'Born and raised in Karachi, Pakistan'))
+    expect(await search(yasir, 'Yasir Naqvi - Reference.org', 'Canadian politician born in Karachi, Pakistan'))
       .toEqual(['Overview', 'Yasir Naqvi - Reference.org']);
   });
 
   it('keeps the entire place name in one snippet because the title alone omits the location', async () => {
-    expect(await search(town, 'History', 'ＭＯＴＡＶＩＴＡ,  Boyacá, Colombia: founded in 1816.'))
+    expect(await search(town, 'History', 'ＭＯＴＡＶＩＴＡ,  Boyacá, Colombia: municipality founded in the year 1816.'))
       .toEqual(['Overview', 'History']);
   });
 
@@ -641,11 +641,41 @@ describe('single-engine named subjects', () => {
       ({ title, url, snippet, relevance_score })));
   });
 
+  it.each([
+    ['How does Windows Installation work for python packages today?', 'Python packages guide', ad],
+    ['How does Battery Repair work for solar charge controllers today?', 'Solar charge controllers guide', 'Car battery repair'],
+    ['How does Cloud Storage work for encrypted backups today?', 'Encrypted backups guide', 'Cloud storage deals'],
+    ['How does Home Loan interest affect income tax today?', 'Income tax guide', 'Home loan offers'],
+  ])('leaves spare slots empty because a stale ad matches only the task in %s', async (query, guide, title) => {
+    const real = await vi.importActual<RerankModule>('../../../../src/search/core/rerank-fold.js');
+    foldRerankIntoOrdering.mockImplementationOnce(real.foldRerankIntoOrdering);
+    runV1Search.mockResolvedValue(dispatchOf([
+      res('https://guide.example/', 0.8, guide),
+      { ...res('https://ad.example/', 0.1, title), published_date: '2018-01-01' },
+    ]));
+    const out = await new CoreSearchProvider().search({ query, force_refresh: true }, { router: undefined } as never);
+    if (!out.ok) throw new Error(out.error);
+    expect(out.data.results).toEqual([{ title: guide, url: 'https://guide.example/', snippet: 's', relevance_score: 0.375 }]);
+  });
+
+  it('requires the surname after a particle because the first two names can match someone else', async () => {
+    expect(await search('Where was Jean Claude van Damme born?', 'Jean Claude', 'Born in Paris')).toEqual(['Overview']);
+  });
+
+  it('rounds half up because one of three remaining words is too little evidence', async () => {
+    const query = 'Where was Ada Lovelace born and raised originally?';
+    expect(await search(query, 'Ada Lovelace', 'Born in London')).toEqual(['Overview']);
+    expect(await search(query, 'Ada Lovelace born', 'Raised in London')).toEqual(['Overview', 'Ada Lovelace born']);
+  });
+
   it.each(['?', '!', '.'])('rejects a task prefix because trailing %s adds no name evidence', async suffix => {
     expect(await search('Windows Installation guide for python packages' + suffix, ad)).toEqual(['Overview']);
   });
 
   it.each([
+    ['Ludwig van Beethoven', 'Beethoven', 'Ludwig van Beethoven'],
+    ['Leonardo da Vinci', 'Vinci', 'Leonardo da Vinci'],
+    ['Jean Claude van Damme', 'Damme', 'Jean Claude van Damme'],
     ['Will Smith', 'Smith', 'Will Smith'],
     ['May Sarton', 'Sarton', 'May Sarton'],
     ['Ada Lovelace', 'Lovelace', 'Ada Lovelace'],
@@ -656,14 +686,14 @@ describe('single-engine named subjects', () => {
     const partial = `Where was ${surname} born?`;
     const pages = [
       res('https://first.example/', 0.8, partial),
-      res('https://second.example/', 0.01, title),
+      { ...res('https://second.example/', 0.01, title), snippet: 'Born here' },
     ];
     expect((await ranked(`Where was ${name} born?`, pages, 2)).map(r => r.title)).toEqual([partial, title]);
   });
 
   it.each(['Ada/Lovelace', 'Ada / Lovelace', 'Ada/ Lovelace', 'Ada /Lovelace'])(
     'refuses %s because a slash breaks the name even beside whitespace', async title => {
-      expect(await search('Where was Ada Lovelace born?', title)).toEqual(['Overview']);
+      expect(await search('Where was Ada Lovelace born?', title, 'Born here')).toEqual(['Overview']);
     },
   );
 
@@ -671,8 +701,8 @@ describe('single-engine named subjects', () => {
     const pages = [
       res('https://first.example/', 0.8, 'Ada biography'),
       res('https://second.example/', 0.5, 'Lovelace history'),
-      res('https://third.example/', 0.02, 'Ada Lovelace'),
-      res('https://fourth.example/', 0.01, 'Ada Lovelace biography'),
+      { ...res('https://third.example/', 0.02, 'Ada Lovelace'), snippet: 'Born in London' },
+      res('https://fourth.example/', 0.01, 'Ada Lovelace biography: born in London'),
     ];
     const results = await ranked('Where was Ada Lovelace born?', pages, 4);
     expect(results.map(r => [r.title, r.relevance_score])).toEqual([
@@ -683,14 +713,14 @@ describe('single-engine named subjects', () => {
   it('leaves spare capacity unused because an accepted page already carries the name', async () => {
     const pages = [
       res('https://first.example/', 0.8, 'Ada Lovelace'),
-      res('https://second.example/', 0.01, 'Ada Lovelace biography'),
+      res('https://second.example/', 0.01, 'Ada Lovelace biography: born in London'),
     ];
     expect((await ranked('Where was Ada Lovelace born?', pages, 3)).map(r => r.title)).toEqual(['Ada Lovelace']);
   });
 
   it('requires a spare slot and one responding engine because accepted pages take priority', async () => {
-    expect(await search(yasir, 'Yasir Naqvi', '', 0.01, ['e1', 'e2'])).toEqual(['Overview']);
-    expect(await search(yasir, 'Yasir Naqvi', '', 0.2, ['e1'], 1)).toEqual(['Overview']);
-    expect(await search(yasir, 'Yasir Naqvi', '', 0.01, ['e1'], 1)).toEqual(['Overview']);
+    expect(await search(yasir, 'Yasir Naqvi', 'Canadian politician born in Karachi', 0.01, ['e1', 'e2'])).toEqual(['Overview']);
+    expect(await search(yasir, 'Yasir Naqvi', 'Canadian politician born in Karachi', 0.2, ['e1'], 1)).toEqual(['Overview']);
+    expect(await search(yasir, 'Yasir Naqvi', 'Canadian politician born in Karachi', 0.01, ['e1'], 1)).toEqual(['Overview']);
   });
 });

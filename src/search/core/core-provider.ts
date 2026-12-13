@@ -755,8 +755,8 @@ export class CoreSearchProvider implements SearchProvider {
           engineTelemetry.filter(t => t.result_count > 0).length <= 1 &&
           fused.every(r => r.engine === enginesUsed[0] && r.engine !== 'bing_browser')) {
         const subject = namedSubject(queries[0]);
-        if (subject.length && !selected.some(r => carriesSubject(subject, r))) {
-          const answer = floored.dropped.find(r => carriesSubject(subject, r));
+        if (subject && !selected.some(r => carriesSubject(subject.phrase, r))) {
+          const answer = floored.dropped.find(r => carriesSubject(subject.phrase, r, subject.context));
           if (answer) selected.push(answer);
         }
       }
