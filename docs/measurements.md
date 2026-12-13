@@ -332,21 +332,34 @@ Each argument is a `report.json` file or a run folder. It takes a second and dow
 
 Some numbers are gates: if one of them gets worse by more than its tolerance, or is missing from one side, the command exits 1. A gated number that got worse by no more than its tolerance is marked `within tolerance` and does not change the exit code. Every other number is shown and marked but does not change the exit code. Timings are not gated.
 
-On 2026-12-12 the manual Referee workflow ran twice per set on Ubuntu, macOS and Windows at the same main commit, `3de7b763`. Both rounds used the stricter off-topic check after ranking. The table uses the largest absolute change between rounds on the same OS.
+The manual Referee workflow ran each set five times on main `777b687a` on 2026-12-13, 01:27–02:10 UTC. Each column below lists counts in run order. Empty searches come directly from `noResults`. Task failures equal the set size minus passes, so both counts have the same spread.
 
-| Set | Round A | Round B | Ubuntu A → B | macOS A → B | Windows A → B |
-| --- | --- | --- | --- | --- | --- |
-| `search-qa` passed / found | 49032692084 | 49033736283 | 12 → 29 / 6 → 18 | 15 → 14 / 8 → 7 | 30 → 12 / 18 → 7 |
-| `off-topic` passed | 49032704107 | 49033747526 | 21 → 20 | 20 → 17 | 20 → 21 |
+**`search-qa` runs** in order are 49051167997, 49051827451, 49052833066, 49053585662, 49054670806.
 
-**Search-qa is report-only.** On Windows, 18 fewer questions passed out of 100 as empty searches rose from 70 to 88. On Ubuntu, empty searches fell from 88 to 71 and `searchqa.found` tripled from 6 to 18. A gate that allowed those swings could hide a large loss. Compare still marks changes in `passed`, `failed` and `searchqa.found`. Check `noResults` and the engine warnings in the traces before attributing a change to the build. The counts alone cannot show whether only one engine answered and the check refused its results.
+| OS | Passed | Found answers | Empty searches | Spreads in column order |
+| --- | --- | --- | --- | --- |
+| Ubuntu | 93, 90, 91, 84, 94 | 63, 51, 61, 56, 60 | 7, 10, 9, 16, 6 | 10 / 12 / 10 |
+| macOS | 33, 22, 41, 39, 31 | 24, 14, 30, 26, 24 | 67, 78, 59, 61, 69 | 19 / 16 / 19 |
+| Windows | 91, 93, 90, 92, 92 | 49, 61, 60, 61, 58 | 9, 7, 10, 8, 8 | 3 / 12 / 3 |
+
+**`off-topic` runs** in order are 49051178047, 49051837066, 49052842561, 49053595538, 49054680725.
+
+| OS | Passed | Off-topic results | Empty searches | Spreads in column order |
+| --- | --- | --- | --- | --- |
+| Ubuntu | 19, 29, 20, 14, 30 | 0, 0, 0, 0, 0 | 11, 1, 10, 16, 0 | 16 / 0 / 16 |
+| macOS | 18, 20, 21, 17, 17 | 0, 0, 0, 0, 0 | 12, 10, 9, 13, 13 | 4 / 0 / 4 |
+| Windows | 30, 30, 30, 30, 17 | 0, 0, 0, 0, 0 | 0, 0, 0, 0, 13 | 13 / 0 / 13 |
+
+Compare uses one rule per set across all machines. For each metric we take the largest within-OS spread (maximum minus minimum). This covers the observed variation on each system without counting differences between systems as noise.
+
+**Search QA stays report-only.** On macOS, runs 49051827451 and 49052833066 differed by 19 passes, 19 failures and 16 found answers. Allowing those losses would hide nearly a fifth of the tasks or more than half the answers found in the stronger run. Compare still flags losses in `passed`, `failed` and `searchqa.found`. Check `noResults` and engine warnings before attributing a change to the build.
 
 Other sets retain their 2026-12-02 tolerances from two runs of 0.3.5 on the developer Mac. Install size also includes the committed 0.3.5 report. [The rules](../benchmarks/referee/gates.ts) apply on every machine. For different sets, the smaller applicable task tolerance wins. An unmeasured set such as `surface` gets 0.
 
 | Gate | Set | Tolerance | Source |
 | --- | --- | --- | --- |
-| `passed`, `failed` | `search-qa` (100 tasks) | report-only | Windows moved by 18 tasks on the same build. |
-| `passed`, `failed` | `off-topic` (30 tasks) | 3 | macOS passed 20 then 17. Ubuntu and Windows moved by one each. |
+| `passed`, `failed` | `search-qa` (100 tasks) | report-only | macOS ranged from 22 to 41 passes. |
+| `passed`, `failed` | `off-topic` (30 tasks) | 16 | Ubuntu passed 14 in 49053595538 and 30 in 49054680725. |
 | `passed`, `failed` | `fetch-docs-news` (25 tasks) | 1 | Developer Mac passed 23 and 22. |
 | `passed`, `failed` | `fetch-apps-shops` (25 tasks) | 1 | Developer Mac passed 19 and 20. |
 | `passed`, `failed` | `runtime` (4 tasks) | 0 | Developer Mac passed 4 and 4. |
@@ -355,10 +368,10 @@ Other sets retain their 2026-12-02 tolerances from two runs of 0.3.5 on the deve
 | `fetch.correct` | all sets | 1 | Developer Mac: `fetch-docs-news` 15 and 14, `fetch-apps-shops` 14 and 15. |
 | `size.installBytes` | all sets | 2,972 bytes | Developer Mac: the committed 0.3.5 report 754,806,244 bytes, both 2026-12-02 installs 754,809,216 bytes. Two installs of 0.3.4 differed by 1,157 bytes. |
 | `fetch.wrongAsSuccess` | all sets | 0 | Kept exact: a wrong page returned as a success is never noise. It did not move between runs. |
-| `offtopic.offTopic` | all sets | 0 | Both rounds returned zero off-topic sets on all three systems. One extra off-topic set fails compare. |
+| `offtopic.offTopic` | all sets | 0 | All five rounds returned zero off-topic sets on all three systems. One extra off-topic set fails compare. |
 | `runtime.leftoverProcesses` | all sets | 0 | Kept exact: a process left running is a defect. It was 0 in every run. |
 
-**Limits.** Two rounds per OS give one comparison each. A change outside the measured spread can still be noise, and a real regression can fall inside it. Compare does not check that the reports came from the same machine. Use the same runner type and inspect the deltas even when compare exits 0.
+**Limits.** The off-topic task tolerance covers more than half the set. Review smaller losses too. A change outside the measured spread can still be noise, and a real regression can fall inside it. Compare does not check that the reports came from the same machine. Use the same runner type and inspect the deltas even when compare exits 0.
 
 ## Search time limits
 
