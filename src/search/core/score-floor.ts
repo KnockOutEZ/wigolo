@@ -1,5 +1,3 @@
-import { anchorMatcher } from './lexical-alignment.js';
-
 // Relevance-score floor — drops near-zero/negative-scored junk from an
 // already-ranked result set.
 //
@@ -84,33 +82,6 @@ const RESCUE_MIN_FLOOR_FRACTION = 0.5;
 // NIST query) so lex is low-but-nonzero (~0.17 observed). Treat anything below
 // this as junk for the top-1 exemption, not only lex === 0.
 const DEGRADED_LOW_LEXICAL = 0.4;
-
-/**
- * Floor for a collapsed pool that no model rescored. Its raw fused scores
- * (~0.02-0.04, never stretched to [0, 1]) all sit under the score floor, so
- * preserve the ordinary floor's survivors with nonzero overlap. Also keep
- * strong lexical matches and pages matching their subject in input order.
- */
-export function applyLexicalFloor<T extends { title: string; snippet: string }>(
-  results: T[],
-  lexicalAlignmentOf: (r: T) => number,
-  queries: readonly string[],
-  scoreSurvivors: ReadonlySet<T> = new Set(),
-): ScoreFloorResult<T> {
-  const anchors = results.filter((r) => lexicalAlignmentOf(r) >= DEGRADED_LOW_LEXICAL);
-  const matches = queries.map(query => anchorMatcher(query, anchors, DEGRADED_LOW_LEXICAL));
-  const kept: T[] = [];
-  const dropped: T[] = [];
-  for (const r of results) {
-    const alignment = lexicalAlignmentOf(r);
-    const keep = alignment > 0 && (
-      scoreSurvivors.has(r) || alignment >= DEGRADED_LOW_LEXICAL
-      || matches.some(match => match(r))
-    );
-    (keep ? kept : dropped).push(r);
-  }
-  return { kept, dropped };
-}
 
 /**
  * Partition a ranked result set by a relevance-score floor.
