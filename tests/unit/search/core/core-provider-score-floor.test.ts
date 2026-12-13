@@ -1,11 +1,13 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { TOOL_DESCRIPTIONS } from '../../../../src/instructions.js';
 import type { RawSearchResult } from '../../../../src/types.js';
 import { guardOffQuery, isOffQuerySet } from '../../../../src/search/core/off-query.js';
 import ubuntuResults from '../../../fixtures/search/vue-mdn-47307384964.json';
 import type { Config } from '../../../../src/config.js';
 
 const embed = vi.fn();
-vi.mock('../../../../src/providers/embed-provider.js', () => ({ getEmbedProvider: async () => ({ embed }) }));
+const getEmbedProvider = vi.fn(async () => ({ embed }));
+vi.mock('../../../../src/providers/embed-provider.js', () => ({ getEmbedProvider }));
 
 const runV1Search = vi.fn();
 vi.mock('../../../../src/search/core/orchestrator.js', () => ({ runV1Search }));
@@ -296,6 +298,22 @@ describe('core-provider relevance-score floor (final-ordering seam)', () => {
     );
     const results = status === 'ok' ? titles.slice(0, 3).map(title => ({ title })) : [];
     expect(result).toMatchObject({ ok: true, data: { status, results } });
+  });
+
+  it('requests embeddings only for agent context because default ranking needs no model', async () => {
+    getEmbedProvider.mockClear();
+    runV1Search.mockResolvedValue(dispatchOf([res('https://example.test/puma', 1, 'Puma habitat')]));
+    const provider = new CoreSearchProvider();
+    const input = { query: 'puma', max_results: 1, force_refresh: true };
+    const ctx = { router: undefined } as never;
+
+    expect(await provider.search(input, ctx)).toMatchObject({ ok: true, data: { status: 'ok' } });
+    expect(getEmbedProvider).not.toHaveBeenCalled();
+
+    embed.mockResolvedValueOnce([Float32Array.of(1), Float32Array.of(1)]);
+    await provider.search({ ...input, agent_context: { text: 'Big cats' } }, ctx);
+    expect(getEmbedProvider).toHaveBeenCalledOnce();
+    expect(TOOL_DESCRIPTIONS.search).toMatch(/agent_context\.text.*embedding model/);
   });
 
   it('keeps context-ranked aliases because their snippets identify mountain lions', async () => {
