@@ -115,8 +115,8 @@ function retailUrl(url: URL): boolean {
 const SHOP_HOST_LABELS: ReadonlySet<string> = new Set([
   'shop', 'store', 'stores', 'deals', 'offers', 'outlet', 'coupons', 'mall', 'buy',
   // Listing and booking hosts. Queries that ask for these skip the check (listingIntent).
-  'hotels', 'hotel', 'tours', 'tour', 'jobs', 'job', 'careers', 'rentals', 'rental', 'homes', 'realty', 'realestate',
-  'tickets', 'booking', 'flights', 'travel',
+  'hotels', 'hotel', 'tours', 'tour', 'jobs', 'job', 'rentals', 'rental', 'homes', 'realty', 'realestate',
+  'tickets', 'booking', 'flights',
 ]);
 const SHOP_SEGMENTS: ReadonlySet<string> = new Set(['offers', 'deals', 'sale', 'coupons', 'promo', 'shop', 'store']);
 // Selling calls to action. A price alone, or a bare "buy" or "sale", is not
@@ -126,6 +126,7 @@ const SELLING_TEXT = /\b(?:add to cart|buy now|shop now|free shipping|in stock|o
 const DISCUSSION_SEGMENTS: ReadonlySet<string> = new Set([
   'comments', 'threads', 'thread', 'topic', 'forum', 'forums', 'community', 'discussions', 'questions', 'answers',
   'issues', 'pull', 'blog', 'news', 'article', 'articles', 'review', 'reviews', 'wiki', 'docs',
+  'go', 'careers-advice', 'advice', 'things-to-do', 'guide', 'guides', 'travel-guide', 'stories', 'magazine',
 ]);
 const DISCUSSION_HOST_LABELS: ReadonlySet<string> = new Set([
   'forum', 'forums', 'community', 'support', 'help', 'docs', 'news', 'blog',
@@ -145,7 +146,7 @@ function hostLabels(url: URL): string[] {
 
 function discussionPage(url: URL): boolean {
   if (hostLabels(url).some((label) => DISCUSSION_HOST_LABELS.has(label))) return true;
-  const segments = url.pathname.toLowerCase().split('/').filter(Boolean);
+  const segments = url.pathname.toLowerCase().replace(/_/gu, '-').split('/').filter(Boolean);
   if (url.hostname.toLowerCase().endsWith('reddit.com') && segments[0] === 'r') return true;
   return segments.some((seg, i) => DISCUSSION_SEGMENTS.has(seg) || (seg === 't' && segments[i + 1] !== undefined));
 }

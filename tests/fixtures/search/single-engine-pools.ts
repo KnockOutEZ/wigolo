@@ -353,4 +353,21 @@ export const reviewProbes: Array<{ id: string; query: string; rows: Row[]; remov
     ['https://www.rentguide.example/brooklyn-2-bedroom-apartment', 'Brooklyn 2 bedroom apartment guide', 'What a 2 bedroom apartment in Brooklyn costs by neighborhood.'],
     ['https://www.zillow.com/brooklyn-new-york-ny/rentals/2-_beds/', 'Brooklyn NY Rentals', '$3,400/mo · 2 bds'],
   ] },
+  // Fourth review round: editorial pages on travel, hotel and jobs hosts.
+  { id: 'kyoto-travel-guide', query: 'what to see in kyoto in two days', rows: [
+    ['https://www.itinerary.example/kyoto-in-two-days', 'Kyoto in two days: what to see', 'Day one: Fushimi Inari and Gion. Day two: Arashiyama and Kinkaku-ji.'],
+    ['https://www.japan-guide.example/kyoto-2-day-itinerary', 'What to see in Kyoto in 2 days', 'A two-day Kyoto itinerary covering the main temples and shrines.'],
+    ['https://travel.usnews.com/Kyoto_Japan/Things_To_Do/', '30 Best Things to Do in Kyoto | U.S. News Travel', 'Fushimi Inari, Kinkaku-ji and Arashiyama top the list.'],
+    ['https://www.kyoto.example/sights', 'Kyoto sights', 'Temples, gardens and markets.'],
+  ] },
+  { id: 'hotel-chelsea-story', query: 'chelsea hotel bohemian history new york', rows: [
+    ['https://www.history.example/hotel-chelsea', 'The bohemian history of the Chelsea Hotel, New York', 'Artists, writers and musicians lived at the Chelsea Hotel from the 1880s on.'],
+    ['https://www.nyc.example/chelsea-hotel-history', 'Chelsea Hotel history', 'How a New York hotel became a bohemian landmark.'],
+    ['https://www.hotels.com/go/usa/hotel-chelsea-story', "Inside New York's bohemian landmark", 'The story of the Hotel Chelsea.'],
+  ] },
+  { id: 'academic-cover-letter-advice', query: 'how to write an academic cover letter', rows: [
+    ['https://www.university.example/academic-cover-letter', 'How to write an academic cover letter', 'Open with the post and your research, then match your teaching and research to the department.'],
+    ['https://www.writing.example/academic-cover-letters', 'Writing an academic cover letter', 'Structure, length and examples for academic job applications.'],
+    ['https://www.jobs.ac.uk/careers-advice/applications/1234/how-to-write-an-academic-cover-letter', 'How to write a cover letter for an academic job', 'Careers advice from jobs.ac.uk.'],
+  ] },
 ];

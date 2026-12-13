@@ -151,7 +151,8 @@ describe('removalCandidate', () => {
     for (const url of [
       'https://weworkremotely.com/remote-jobs/acme-senior-backend-engineer', 'https://www.linkedin.com/jobs/view/123',
       'https://www.redfin.com/city/30818/TX/Austin', 'https://www.zillow.com/brooklyn-new-york-ny/rentals/2-_beds/',
-      'https://home.example/services', 'https://www.example/hotels/boyaca', 'https://en.wikipedia.org/wiki/Year',
+      'https://home.example/services', 'https://www.example/hotels/boyaca', 'https://travel.usnews.com/Kyoto_Japan/',
+      'https://travel.state.gov/x', 'https://travel.gc.ca/x', 'https://careers.example/x', 'https://en.wikipedia.org/wiki/Year',
       'not a url',
     ]) expect(at(url), url).toBe(false);
   });
@@ -166,6 +167,10 @@ describe('removalCandidate', () => {
       'https://store.example/articles/x', 'https://store.example/reviews/fan', 'https://store.example/wiki/x',
       'https://store.example/docs/cart', 'https://support.store.example/x', 'https://help.shop.example/x',
       'https://www.quora.com/x', 'https://cooking.stackexchange.com/q/1', 'https://stackoverflow.com/q/1',
+      'https://www.hotels.com/go/usa/hotel-chelsea-story', 'https://www.jobs.ac.uk/careers-advice/applications/1/x',
+      'https://tours.example/Things_To_Do/', 'https://store.example/things-to-do/x', 'https://hotels.example/advice/x',
+      'https://hotels.example/guide/x', 'https://tours.example/guides/x', 'https://tours.example/travel-guide/x',
+      'https://hotels.example/stories/x', 'https://jobs.example/magazine/x',
     ]) expect(at(url, 'Deal', 'Add to cart. Free shipping.'), url).toBe(false);
   });
 });

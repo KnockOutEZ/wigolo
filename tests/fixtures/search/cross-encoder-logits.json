@@ -40,6 +40,11 @@
   "Cheap flights around Europe: tips from a frequent flyer\nUse fare alerts and pack carry-on only.\nblog.example": 8.03,
   "How to find cheap flights in Europe: 12 tips\nFly budget airlines midweek, book about six weeks ahead and check secondary airports.\ntravel.example": 7.547
  },
+ "chelsea hotel bohemian history new york": {
+  "Chelsea Hotel history\nHow a New York hotel became a bohemian landmark.\nnyc.example": 6.883,
+  "Inside New York's bohemian landmark\nThe story of the Hotel Chelsea.\nhotels.com": 6.179,
+  "The bohemian history of the Chelsea Hotel, New York\nArtists, writers and musicians lived at the Chelsea Hotel from the 1880s on.\nhistory.example": 8.291
+ },
  "comment installer python sur windows": {
   "Installer Python sur Windows : le guide complet\nTéléchargez l'installateur depuis python.org, cochez Add Python to PATH et lancez l'installation.\ntutos.example": 5.507,
   "Python Releases for Windows\nStable Releases. Python 3.13.1 - Dec. 3, 2024. Download Windows installer (64-bit)\npython.org": -0.44
@@ -229,6 +234,11 @@
   "Prize recipient gift baskets\n\nstore6.example": -10.431,
   "Puerto Rico flights\n\nstore13.example": -10.867,
   "Royal Ballet shoes sale\n\nstore0.example": -10.944
+ },
+ "how to write an academic cover letter": {
+  "How to write a cover letter for an academic job\nCareers advice from jobs.ac.uk.\njobs.ac.uk": 4.977,
+  "How to write an academic cover letter\nOpen with the post and your research, then match your teaching and research to the department.\nuniversity.example": 8.607,
+  "Writing an academic cover letter\nStructure, length and examples for academic job applications.\nwriting.example": 5.746
  },
  "In which city and country was Yasir Naqvi, a Canadian politician, born?": {
   "Canadian city and country vacation rentals\nBorn to travel? Book a city break in Canada\nrentals.example": -7.805,
@@ -427,6 +437,12 @@
   "Prize recipient gift baskets\n\nstore6.example": -9.679,
   "Puerto Rico flights\n\nstore13.example": -10.541,
   "Royal Ballet shoes sale\n\nstore0.example": -10.57
+ },
+ "what to see in kyoto in two days": {
+  "30 Best Things to Do in Kyoto | U.S. News Travel\nFushimi Inari, Kinkaku-ji and Arashiyama top the list.\ntravel.usnews.com": -3.053,
+  "Kyoto in two days: what to see\nDay one: Fushimi Inari and Gion. Day two: Arashiyama and Kinkaku-ji.\nitinerary.example": 9.483,
+  "Kyoto sights\nTemples, gardens and markets.\nkyoto.example": -3.422,
+  "What to see in Kyoto in 2 days\nA two-day Kyoto itinerary covering the main temples and shrines.\njapan-guide.example": 8.464
  },
  "What was the original name of the village of Berrien Springs, Michigan?": {
   "Advanced simulation racing wheels\n\nstore4.example": -10.872,
