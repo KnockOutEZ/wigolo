@@ -8,6 +8,11 @@
 // slots from the page that names the question's subject. Word-level rules
 // could not tell those apart (capitalized task phrases, partial names), so
 // this asks the local cross-encoder instead, and only for these pools.
+//
+// The model alone is not enough: forum threads, issues and community pages
+// that paraphrase a question ("Is it just me?" for a loud fan after an update)
+// score as low as shopping pages. So a page is removed only when it is also
+// shaped like a store, listing or ad page; every other page stays.
 import { existsSync } from 'node:fs';
 import type { RawSearchResult } from '../../types.js';
 import { getConfig } from '../../config.js';
@@ -82,6 +87,44 @@ function hostCarries(url: string, tokens: Set<string>): boolean {
   return labels.some((label) => tokens.has(label) || label.split('-').some((part) => tokens.has(part)));
 }
 
+const COMMERCIAL_SEGMENTS: ReadonlySet<string> = new Set([
+  'dp', 'itm', 'product', 'products', 'shop', 'store', 'buy', 'cart', 'checkout', 'sch', 'listing',
+  'listings', 'marketplace', 'offers', 'deals', 'sale', 'jobs', 'rentals',
+]);
+const COMMERCIAL_HOST_LABELS: ReadonlySet<string> = new Set([
+  'shop', 'store', 'deals', 'offers', 'outlet', 'rentals', 'homes', 'hotels', 'flights', 'tours', 'jobs', 'tickets', 'booking',
+]);
+const COMMERCIAL_TEXT = new RegExp([
+  String.raw`[$€£¥₹]\s?\d`,
+  String.raw`\d+(?:[.,]\d+)?\s?(?:usd|eur|gbp)\b`,
+  String.raw`\d+\s?%\s?off\b`,
+  String.raw`\b(?:buy|shop|shopping|sale|deals?|discounts?|coupons?|cheap|free shipping|add to cart|in stock|for sale|rentals?|book now|order now|apply now)\b`,
+].join('|'), 'iu');
+
+/**
+ * Whether a page is shaped like a store, listing or ad page: a product, cart,
+ * search or listing URL, a shop-named host, or a price or sales wording in its
+ * title or snippet. Forums, issue trackers, docs and articles carry none of these.
+ */
+export function commercialSignal(page: Pick<RawSearchResult, 'url' | 'title' | 'snippet'>): boolean {
+  if (COMMERCIAL_TEXT.test(`${page.title}\n${page.snippet}`)) return true;
+  let url: URL;
+  try {
+    url = new URL(page.url);
+  } catch {
+    return false;
+  }
+  const labels = url.hostname.toLowerCase().split('.').slice(0, -1);
+  if (labels.some((label) => label.split('-').some((part) => COMMERCIAL_HOST_LABELS.has(part)))) return true;
+  const segments = url.pathname.toLowerCase().split('/').filter(Boolean);
+  if (segments[0] === 's' && url.searchParams.has('k')) return true;
+  return segments.some((seg, i) =>
+    COMMERCIAL_SEGMENTS.has(seg) ||
+    seg.includes('for-sale') ||
+    (seg === 'gp' && segments[i + 1] === 'product') ||
+    (seg === 'p' && /^\d+$/u.test(segments[i + 1] ?? '')));
+}
+
 /**
  * True when the local reranker can run without a download: it is the configured
  * reranker, every file its loader reads is on disk, and no earlier load in this
@@ -110,9 +153,10 @@ function providerRerank(): RerankFn {
 }
 
 /**
- * Drops pages the cross-encoder scores below {@link REJECT_LOGIT}, provided it
- * scores some page in the same window as clearly relevant. A page whose host
- * carries a query word is never dropped. Order and scores of the kept pages are
+ * Drops store and listing pages ({@link commercialSignal}) the cross-encoder
+ * scores below {@link REJECT_LOGIT}, provided it scores some page in the same
+ * window as clearly relevant. A page without a commercial signal, or whose host
+ * carries a query word, is never dropped. Order and scores of the kept pages are
  * unchanged; pages past the ranking window are left to the score floor. A model
  * failure returns the pool as it came in and turns the check off for the process.
  */
@@ -139,6 +183,6 @@ export async function dropRejectedPages(
   return results.filter((r, i) => {
     if (i >= size) return true;
     const s = logits[i];
-    return typeof s !== 'number' || s >= REJECT_LOGIT || hostCarries(r.url, tokens);
+    return typeof s !== 'number' || s >= REJECT_LOGIT || !commercialSignal(r) || hostCarries(r.url, tokens);
   });
 }

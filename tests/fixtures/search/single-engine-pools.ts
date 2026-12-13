@@ -239,9 +239,10 @@ export const decoyPairs: Array<{ query: string; answer: Row; decoy: Row; kind: '
 /**
  * Review probes on #1015: a canonical docs, download or forum page beside one
  * strong answer. Model-free ranking keeps every page here, and so must the
- * single-engine check. Rows rebuilt from the review's description.
+ * single-engine check, except the pages listed in `removed`, which are store or
+ * search pages. The second-round rows are the review's exact titles and snippets.
  */
-export const reviewProbes: Array<{ id: string; query: string; rows: Row[] }> = [
+export const reviewProbes: Array<{ id: string; query: string; rows: Row[]; removed?: string[] }> = [
   { id: 'requests-timeout', query: 'python requests timeout', rows: [
     ['https://stackoverflow.com/questions/21965484/timeout-for-python-requests-get-entire-response', 'python - Timeout for python requests.get entire response - Stack Overflow', 'Set the timeout parameter: requests.get(url, timeout=5) raises a Timeout exception after 5 seconds without a response.'],
     ['https://requests.readthedocs.io/en/latest/user/advanced/#timeouts', 'Advanced Usage — Requests 2.32.3 documentation', 'This document covers some of Requests more advanced features.'],
@@ -271,5 +272,22 @@ export const reviewProbes: Array<{ id: string; query: string; rows: Row[] }> = [
   { id: 'strudel-recipe', query: 'apfelstrudel rezept', rows: [
     ['https://www.chefkoch.de/rezepte/123/Apfelstrudel.html', 'Apfelstrudel - Rezept', 'Klassischer Wiener Apfelstrudel mit selbstgemachtem Strudelteig, Äpfeln, Rosinen und Zimt.'],
     ['https://www.recipes.example/apfelstrudel', 'Apfelstrudel recipe (Austrian apple strudel)', 'An authentic Austrian apple strudel with a paper-thin stretched dough, apples, raisins and cinnamon.'],
+  ] },
+  { id: 'fan-after-update-threads', query: 'laptop fan loud after windows update', rows: [
+    ['https://superuser.com/questions/1700000/laptop-fan-loud-after-windows-update', 'Laptop fan loud after Windows update - Super User', 'After the latest Windows update my laptop fan runs loud all the time. Check Task Manager for Windows Update or Antimalware Service Executable using the CPU.'],
+    ['https://forums.tomshardware.com/threads/fan.123/', 'Laptop fan constantly running', 'Solved'],
+    ['https://www.reddit.com/r/Windows11/comments/x/', 'Is it just me?', 'Since the last patch my fans spin up constantly while doing nothing.'],
+    ['https://www.dell.com/community/XPS/XPS-15-fan-noise/td-p/1', 'XPS 15 fan noise', 'My XPS 15 is very noisy since Tuesday, the fans never stop. Any ideas?'],
+    ['https://h30434.www3.hp.com/t5/Notebook/Fan-noise/td-p/2', 'Fan noise', 'HP Support Community'],
+    ['https://www.dell.com/community/fan', 'XPS 15 fan noise', 'Dell Community'],
+  ] },
+  { id: 'keyboard-subreddit', query: 'best mechanical keyboard 2024', removed: ['https://www.amazon.com/s?k=mechanical+keyboard'], rows: [
+    ['https://www.rtings.com/keyboard/reviews/best/mechanical', 'The 6 Best Mechanical Keyboards of 2024 - RTINGS.com', 'We have tested over 200 keyboards. These are the best mechanical keyboards for typing, gaming and programming in 2024.'],
+    ['https://www.reddit.com/r/MechanicalKeyboards/', 'r/MechanicalKeyboards', 'Community'],
+    ['https://www.amazon.com/s?k=mechanical+keyboard', 'Amazon.com: mechanical keyboard', 'Results. Check each product page for other buying options.'],
+  ] },
+  { id: 'ingress-issue', query: 'kubernetes ingress nginx annotations', rows: [
+    ['https://kubernetes.github.io/ingress-nginx/user-guide/nginx-configuration/annotations/', 'Annotations - Ingress-Nginx Controller', 'You can add these Kubernetes annotations to specific Ingress objects to customize their behavior.'],
+    ['https://github.com/kubernetes/ingress-nginx/issues/9999', 'rewrite-target annotation', 'Open'],
   ] },
 ];

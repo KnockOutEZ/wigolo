@@ -43,7 +43,7 @@ const floor = await import('../../src/search/core/score-floor.js');
 const { CoreSearchProvider } = await import('../../src/search/core/core-provider.js');
 const { _resetBreakersForTest } = await import('../../src/search/core/engine-base.js');
 const { rerankModelFiles } = await import('../../src/providers/rerank-cache.js');
-const { _resetSingleEngineJudgeForTest, REJECT_LOGIT } = await import('../../src/search/core/single-engine-judge.js');
+const { _resetSingleEngineJudgeForTest, REJECT_LOGIT, commercialSignal } = await import('../../src/search/core/single-engine-judge.js');
 const { rerankInputText } = await import('../../src/search/core/rerank-fold.js');
 const { getConfig } = await import('../../src/config.js');
 
@@ -56,6 +56,7 @@ const installModel = (files = modelFiles) => {
 };
 const removeModel = () => { for (const file of modelFiles) rmSync(file, { force: true }); };
 const logitOf = (query: string, [url, title, snippet]: Row) => recorded[query][rerankInputText(title, snippet, url)];
+const commercial = ([url, title, snippet]: Row) => commercialSignal({ url, title, snippet });
 
 function engine(name: string, rows: Row[]): SearchEngine {
   return {
@@ -106,7 +107,7 @@ afterEach(removeModel);
 
 describe('named subjects in single-engine pools (#962)', () => {
   it.each(namedSubjectPools)('keeps the page that carries the whole name and drops the shopping pages for $id', async ({ query, rows, answer }) => {
-    const rejected = rows.filter(row => logitOf(query, row) < REJECT_LOGIT).map(([url]) => url);
+    const rejected = rows.filter(row => commercial(row) && logitOf(query, row) < REJECT_LOGIT).map(([url]) => url);
     const before = urls(await main(query, rows, 3));
     const after = urls(await search(query, rows, 3));
     // Model-free ranking gives slots to pages that share only generic words.
@@ -121,11 +122,22 @@ describe('named subjects in single-engine pools (#962)', () => {
     expect(urls(await search(query, rows, 3))).toContain(rows[answer][0]);
   });
 
-  it.each(decoyPairs.filter(d => d.kind === 'generic'))(
-    'keeps the answer and drops a page sharing only generic words: $decoy.1 for $query', async ({ query, answer, decoy }) => {
+  it.each(decoyPairs.filter(d => d.kind === 'generic' && commercial(d.decoy)))(
+    'keeps the answer and drops a shopping page sharing only generic words: $decoy.1 for $query', async ({ query, answer, decoy }) => {
       for (const rows of [[decoy, answer], [answer, decoy]]) {
         expect(urls(await main(query, rows, 2))).toContain(decoy[0]);
         expect(urls(await search(query, rows, 2))).toEqual([answer[0]]);
+      }
+    });
+
+  // A page with no store or listing shape stays where model-free ranking puts it,
+  // however low the model scores it: forum threads score just as low.
+  it.each(decoyPairs.filter(d => d.kind === 'generic' && !commercial(d.decoy)))(
+    'leaves a non-commercial generic page to model-free ranking: $decoy.1 for $query', async ({ query, answer, decoy }) => {
+      for (const rows of [[decoy, answer], [answer, decoy]]) {
+        for (const limit of [1, 2]) expect(urls(await search(query, rows, limit))).toEqual(urls(await main(query, rows, limit)));
+        // #962 does not need these removed: the named answer already leads.
+        expect(urls(await search(query, rows, 1))).toEqual([answer[0]]);
       }
     });
 
@@ -175,8 +187,10 @@ describe('commercial pages in single-engine pools (#966)', () => {
     expect(counts.answers).toEqual([14, 14]);
     // The one left, "Berrien Springs homes for sale" (logit -1.44), names the question's subject.
     expect(counts.ads).toEqual([210, 1]);
-    // The seven left are the error-code controls, which stay with the error-token damp.
-    expect(counts.decoys).toEqual([32, 7]);
+    // Left: the seven error-code controls, which stay with the error-token damp, and
+    // the 24 "Windows installation services for your home" controls (home.example/services,
+    // no snippet), which carry no store or listing shape. Removed: the four shop pages.
+    expect(counts.decoys).toEqual([32, 31]);
   });
 
   it('drops shopping pages that repeat generic words even when the engine ranks them first', async () => {
@@ -191,10 +205,28 @@ describe('commercial pages in single-engine pools (#966)', () => {
 });
 
 describe('review probes: canonical docs, downloads and forums stay as model-free ranking returns them', () => {
-  it.each(reviewProbes)('$id', async ({ query, rows }) => {
-    const before = urls(await main(query, rows));
-    expect(before).toHaveLength(rows.length);
-    expect(urls(await search(query, rows))).toEqual(before);
+  it.each(reviewProbes)('$id', async ({ query, rows, removed = [] }) => {
+    for (const limit of [rows.length, 5, undefined]) {
+      const before = urls(await main(query, rows, limit));
+      if (limit) expect(before).toHaveLength(Math.min(rows.length, limit));
+      expect(urls(await search(query, rows, limit))).toEqual(before.filter(url => !removed.includes(url)));
+    }
+  });
+
+  it('keeps forum, community and issue pages the model scores below the cut, because they carry no store or listing shape', async () => {
+    for (const id of ['fan-after-update-threads', 'keyboard-subreddit', 'ingress-issue']) {
+      const { query, rows, removed = [] } = reviewProbes.find(p => p.id === id)!;
+      const low = rows.filter(row => logitOf(query, row) < REJECT_LOGIT && !removed.includes(row[0]));
+      expect(low.length, id).toBeGreaterThan(0);
+      const kept = urls(await search(query, rows, rows.length));
+      for (const [url] of low) expect(kept, url).toContain(url);
+    }
+  });
+
+  it('removes the store search page the model rejects beside the community it keeps', async () => {
+    const { query, rows, removed } = reviewProbes.find(p => p.id === 'keyboard-subreddit')!;
+    expect(urls(await main(query, rows))).toContain(removed![0]);
+    expect(urls(await search(query, rows))).not.toContain(removed![0]);
   });
 
   it('keeps the docs page although the model scores it as low as a shopping page, because its host names the subject', async () => {

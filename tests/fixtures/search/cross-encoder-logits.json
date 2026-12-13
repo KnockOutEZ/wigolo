@@ -3,6 +3,11 @@
   "Apfelstrudel - Rezept\nKlassischer Wiener Apfelstrudel mit selbstgemachtem Strudelteig, Äpfeln, Rosinen und Zimt.\nchefkoch.de": 7.765,
   "Apfelstrudel recipe (Austrian apple strudel)\nAn authentic Austrian apple strudel with a paper-thin stretched dough, apples, raisins and cinnamon.\nrecipes.example": 1.743
  },
+ "best mechanical keyboard 2024": {
+  "Amazon.com: mechanical keyboard\nResults. Check each product page for other buying options.\namazon.com": -3.279,
+  "r/MechanicalKeyboards\nCommunity\nreddit.com": -6.62,
+  "The 6 Best Mechanical Keyboards of 2024 - RTINGS.com\nWe have tested over 200 keyboards. These are the best mechanical keyboards for typing, gaming and programming in 2024.\nrtings.com": 9.188
+ },
  "Between which years was Valery Matveevich Panov the artistic director of the Royal Ballet of Flanders?": {
   "Advanced simulation racing wheels\n\nstore4.example": -11.101,
   "Antioquia Colombia vacation rentals\n\nstore9.example": -11.22,
@@ -224,6 +229,18 @@
   "Motavita\nModern Motavita was founded in 1816\nhistory.example": 6.411,
   "Municipality jobs in Colombia\nApply this year for public sector jobs in Boyacá\njobs.example": -2.736,
   "Year - Wikipedia\nA year is the time a planet takes to orbit its star.\ngeneric2.example": -11.057
+ },
+ "kubernetes ingress nginx annotations": {
+  "Annotations - Ingress-Nginx Controller\nYou can add these Kubernetes annotations to specific Ingress objects to customize their behavior.\nkubernetes.github.io": 8.293,
+  "rewrite-target annotation\nOpen\ngithub.com": -9.945
+ },
+ "laptop fan loud after windows update": {
+  "Fan noise\nHP Support Community\nh30434.www3.hp.com": -5.004,
+  "Is it just me?\nSince the last patch my fans spin up constantly while doing nothing.\nreddit.com": -10.63,
+  "Laptop fan constantly running\nSolved\nforums.tomshardware.com": -2.525,
+  "Laptop fan loud after Windows update - Super User\nAfter the latest Windows update my laptop fan runs loud all the time. Check Task Manager for Windows Update or Antimalware Service Executable using the CPU.\nsuperuser.com": 9.795,
+  "XPS 15 fan noise\nDell Community\ndell.com": -4.082,
+  "XPS 15 fan noise\nMy XPS 15 is very noisy since Tuesday, the fans never stop. Any ideas?\ndell.com": -2.796
  },
  "laptop fan noise fix": {
   "How to Fix a Noisy Laptop Fan: 8 Ways\nClean the vents with compressed air, update the BIOS, and check which processes keep the CPU busy to quiet a loud laptop fan.\nhowto.example": 7.501,

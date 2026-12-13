@@ -12,12 +12,13 @@ vi.mock('../../../../src/config.js', async (importOriginal) => {
 });
 
 const {
-  dropRejectedPages, rerankerReady, judgeableQuery, looksEnglish, REJECT_LOGIT, _resetSingleEngineJudgeForTest,
+  dropRejectedPages, rerankerReady, judgeableQuery, looksEnglish, commercialSignal, REJECT_LOGIT, _resetSingleEngineJudgeForTest,
 } = await import('../../../../src/search/core/single-engine-judge.js');
 const { rerankModelFiles } = await import('../../../../src/providers/rerank-cache.js');
 
-const page = (title: string, i = 0, host = `site${i}.example`): RawSearchResult =>
-  ({ title, url: `https://${host}/page`, snippet: '', relevance_score: 0.3, engine: 'bing' });
+// Pages are product pages unless a test says otherwise: only those can be removed.
+const page = (title: string, i = 0, host = `site${i}.example`, path = '/products/1'): RawSearchResult =>
+  ({ title, url: `https://${host}${path}`, snippet: '', relevance_score: 0.3, engine: 'bing' });
 
 // A fake model that scores each page by its title, so a test states the verdict it relies on.
 const judge = (logits: Record<string, number>) => vi.fn(async (_q: string, cands: { id: string; text: string }[]) =>
@@ -64,6 +65,19 @@ describe('dropRejectedPages', () => {
     expect((await dropRejectedPages(pages, 'how does the go scheduler work', { rerank })).map(r => r.title)).toEqual(['Answer']);
   });
 
+  it('never removes a forum, issue or community page, however low the model scores it, because those paraphrase questions', async () => {
+    const pages = [
+      page('Answer', 0),
+      page('Is it just me?', 1, 'www.reddit.com', '/r/Windows11/comments/x/'),
+      page('rewrite-target annotation', 2, 'github.com', '/kubernetes/ingress-nginx/issues/9999'),
+      page('XPS 15 fan noise', 3, 'www.dell.com', '/community/fan'),
+      page('Deals', 4),
+    ];
+    const rerank = judge({ Answer: 9, 'Is it just me?': -10.6, 'rewrite-target annotation': -9.9, 'XPS 15 fan noise': -4, Deals: -9 });
+    const kept = await dropRejectedPages(pages, 'laptop fan loud after windows update', { rerank });
+    expect(kept.map(r => r.title)).toEqual(['Answer', 'Is it just me?', 'rewrite-target annotation', 'XPS 15 fan noise']);
+  });
+
   it('keeps the input order and scores of the pages it keeps', async () => {
     const pages = [page('B', 0), page('Ad', 1), page('A', 2)];
     const rerank = judge({ A: 9, B: 1, Ad: -5 });
@@ -102,6 +116,40 @@ describe('dropRejectedPages', () => {
     const pages = [page('Only', 0)];
     expect(await dropRejectedPages(pages, 'q', { rerank })).toEqual(pages);
     expect(rerank).not.toHaveBeenCalled();
+  });
+});
+
+describe('commercialSignal', () => {
+  const at = (url: string, title = 'Page', snippet = '') => commercialSignal({ url, title, snippet });
+
+  it('recognises product, cart, search and listing URLs', () => {
+    for (const url of [
+      'https://www.amazon.com/dp/B0ABC', 'https://www.amazon.com/gp/product/B0ABC', 'https://www.amazon.com/s?k=mechanical+keyboard',
+      'https://www.ebay.com/itm/123', 'https://www.ebay.com/sch/i.html?_nkw=fan', 'https://brand.example/products/fan',
+      'https://brand.example/p/12345', 'https://brand.example/shop/fans', 'https://brand.example/cart',
+      'https://www.etsy.com/listing/1/mug', 'https://www.facebook.com/marketplace/item/1', 'https://store3.example/offers',
+      'https://www.zillow.com/homes-for-sale/berrien-springs-mi/', 'https://board.example/jobs/42', 'https://shop.example/x',
+    ]) expect(at(url), url).toBe(true);
+  });
+
+  it('recognises prices and sales wording in the title or snippet', () => {
+    expect(at('https://a.example/x', 'Fan replacement kit', 'Only $19.99')).toBe(true);
+    expect(at('https://a.example/x', 'Cloud storage', 'Save 50% off 2TB plans')).toBe(true);
+    expect(at('https://a.example/x', 'Laptop fans on sale', '')).toBe(true);
+    expect(at('https://a.example/x', 'Cooling pad', 'Free shipping. In stock.')).toBe(true);
+  });
+
+  it('does not flag forums, issue trackers, docs, encyclopedias or news', () => {
+    for (const [url, title, snippet] of [
+      ['https://www.reddit.com/r/Windows11/comments/x/', 'Is it just me?', 'Since the last patch my fans spin up constantly while doing nothing.'],
+      ['https://www.dell.com/community/XPS/XPS-15-fan-noise/td-p/1', 'XPS 15 fan noise', 'My XPS 15 is very noisy since Tuesday, the fans never stop. Any ideas?'],
+      ['https://forums.tomshardware.com/threads/fan.123/', 'Laptop fan constantly running', 'Solved'],
+      ['https://github.com/kubernetes/ingress-nginx/issues/9999', 'rewrite-target annotation', 'Open'],
+      ['https://stackoverflow.com/questions/1/x', 'Workshop scheduling in Photoshop', 'Wholesale import of layers'],
+      ['https://en.wikipedia.org/wiki/Year', 'Year - Wikipedia', 'A year is the time a planet takes to orbit its star.'],
+      ['https://substack.example/p/why-fans-get-loud', 'Why laptop fans get loud', ''],
+      ['https://news.example/2024/05/products-recall', 'Product recall announced', ''],
+    ]) expect(at(url, title, snippet), url).toBe(false);
   });
 });
 
