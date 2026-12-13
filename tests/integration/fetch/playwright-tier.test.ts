@@ -3,6 +3,7 @@ import { chromium } from 'playwright';
 import { createServer, type Server } from 'node:http';
 import { describe, it, expect, vi, beforeAll, afterAll } from 'vitest';
 import {
+  getDaemonBrowser,
   detectPlaywrightInstall,
   shouldEscalate,
   fetchWithPlaywright,
@@ -168,7 +169,6 @@ describe('fetchWithPlaywright blocks capture until deferred SPA body mounts (dat
     const status = await detectPlaywrightInstall();
     if (!status.installed) return;
     try {
-      const { getDaemonBrowser } = await import('../../../src/fetch/playwright-tier.js');
       await getDaemonBrowser();
       canLaunch = true;
     } catch {
@@ -239,8 +239,21 @@ describe('fetchWithPlaywright blocks capture until deferred SPA body mounts (dat
 });
 
 describe('getDaemonBrowser race safety', () => {
-  it('coalesces concurrent calls into a single launch', async () => {
-    const { getDaemonBrowser, closeDaemonBrowser } = await import('../../../src/fetch/playwright-tier.js');
+  it('rejects every concurrent caller consistently when the browser is missing', async () => {
+    await closeDaemonBrowser();
+    const path = vi.spyOn(chromium, 'executablePath').mockReturnValue('');
+    try {
+      const results = await Promise.allSettled([getDaemonBrowser(), getDaemonBrowser()]);
+      const missing = { status: 'rejected', reason: { message: 'playwright_not_installed' } };
+      expect(results).toMatchObject([missing, missing]);
+    } finally {
+      path.mockRestore();
+      await closeDaemonBrowser();
+    }
+  });
+
+  it('coalesces concurrent calls into a single launch when installed', async () => {
+    if (!(await detectPlaywrightInstall()).installed) return;
     await closeDaemonBrowser();
     const launch = vi.mocked(chromium.launch).mockClear();
     try {
