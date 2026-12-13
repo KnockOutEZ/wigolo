@@ -356,12 +356,16 @@ describe('last-resort lane', () => {
       expectWarning(data, /browser.*domain/i);
     });
 
-    it('explains why URL matches alone cannot establish lexical relevance', async () => {
+    it('explains why URL matches alone cannot rescue below-floor scores without a fold', async () => {
       const browser = lane();
       browser.spy.mockResolvedValue(offTopic('bing_browser').map((r, i) => ({
         ...r, url: `https://guide.example/rust-borrow-checker-lifetimes/${i}`,
       })));
-      const data = await browserSearch(browser, { format });
+      const balanced = await browserSearch(browser, { format });
+      expect(balanced.results).toHaveLength(4);
+      expect(balanced.engine_pool?.reasons).not.toContain('no_lexical_match');
+
+      const data = await browserSearch(browser, { format, search_depth: 'deep' });
       expect(data.engine_pool?.reasons).toContain('no_lexical_match');
       expectWarning(data, /browser.*titles.*snippets.*query/i);
     });
@@ -449,9 +453,9 @@ describe('last-resort lane', () => {
       query, category: 'general', include_content: false, force_refresh: true,
     }, {} as SearchContext);
     const urls = control.ok && control.data.results.map(r => r.url);
-    expect(urls).toEqual([results[0].url]);
-    expect(out.ok && out.data.results).toEqual([]);
-    expect(out.ok && out.data.reason).toBe('off_query');
+    expect(urls).toEqual(results.map(r => r.url));
+    expect(out.ok && out.data.results.map(r => r.url)).toEqual(urls);
+    expect(out.ok && out.data.reason).toBe('some_engines_failed');
   });
 
   it('requires a direct refusal even when the caller selects only the browser', async () => {

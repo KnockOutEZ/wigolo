@@ -23,6 +23,7 @@ import { applyContextRank } from './context-rank.js';
 import { dedupAgainstRecentUrls } from './recent-cache-dedup.js';
 import { foldRerankIntoOrdering } from './rerank-fold.js';
 import { applyScoreFloor, DEFAULT_SEARCH_SCORE_FLOOR } from './score-floor.js';
+import { capPerSite, MAX_RESULTS_PER_SITE } from './site-cap.js';
 import { recencyDemotion, hasTemporalIntent } from './recency-boost.js';
 import {
   detectBrandCollision,
@@ -277,6 +278,7 @@ export class CoreSearchProvider implements SearchProvider {
     // waste budget. We short-circuit include_content so the orchestrator
     // never spins up the router pool for an images call.
     const isImagesCategory = category === 'images';
+    const defaultRanking = depth === 'balanced' && !isImagesCategory;
     // Result pages are read only on request (see pageReadPlan). A default
     // search returns title, URL and snippet without starting a browser.
     const readPlan = pageReadPlan(input);
@@ -419,6 +421,8 @@ export class CoreSearchProvider implements SearchProvider {
           const report = reportHealth[i];
           const out = await runV1Search({
             query: q,
+            defaultRanking,
+            callerQueries: queries,
             originalQuery: callers[i],
             category,
             fromDate: input.from_date,
@@ -607,18 +611,21 @@ export class CoreSearchProvider implements SearchProvider {
 
       const excludedRecent = processed.length < beforeExclusion;
 
-      // Cross-encoder rerank-fold: the LAST reorder, after
-      // all cross-query merges + context-rank. Balanced/deep only; images skip
-      // (snippet rerank on image results is noise); gated on the configured
-      // reranker backend. The helper is failure-safe.
-      if (
-        (depth === 'balanced' || depth === 'deep') &&
+      // Keep balanced scores on the same scale at the floor without loading a model.
+      if (defaultRanking) {
+        processed = await foldRerankIntoOrdering(processed, {
+          queries,
+          maxResults: input.max_results,
+          rerank: null,
+        });
+      } else if (
+        depth === 'deep' &&
         !isImagesCategory &&
         (getConfig().reranker === 'onnx' || getConfig().reranker === 'remote')
       ) {
         processed = await foldRerankIntoOrdering(processed, {
           queries,
-          deep: depth === 'deep',
+          deep: true,
           maxResults: input.max_results,
         });
       }
@@ -725,7 +732,8 @@ export class CoreSearchProvider implements SearchProvider {
         hasBrowser && pages.every(r => r.engine === 'bing_browser') &&
         (pages.length < MIN_SET_SIZE || queries.every(q => isOffQuerySet(q, pages)));
       const unverified = unverifiedBrowserSet(candidates);
-      let selected = unverified ? [] : candidates.slice(0, maxResults);
+      const ranked = defaultRanking ? capPerSite(candidates, MAX_RESULTS_PER_SITE, queries) : candidates;
+      let selected = unverified ? [] : ranked.slice(0, maxResults);
       if (!ctx.deferResultFilter && !input.exact_match && isRankedOffQuery(queries, selected, candidates) &&
           (!excludedRecent || isOffQuerySet(queries, fused))) {
         selected = [];

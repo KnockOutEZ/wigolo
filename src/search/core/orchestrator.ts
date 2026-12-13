@@ -29,7 +29,7 @@ import { detectRareTerms, rareTermFactor, isRareTermMiss } from './rare-terms.js
 import { resolveTimeRange, isDatedOutOfWindow, type TimeRange } from './time-range.js';
 import { getConfig } from '../../config.js';
 import { guardOffQuery, OFF_QUERY_REASON } from './off-query.js';
-import { independentAgreement } from './engine-families.js';
+import { engineFamily, independentAgreement } from './engine-families.js';
 
 // Hosts matching this regex are demoted when the query is ≤2 tokens — short
 // brand-name queries like "next" tend to surface retail collisions
@@ -80,6 +80,7 @@ import { getCodeEngines, _resetCodeEnginesForTest } from './verticals/code.js';
 import { getDocsEngines, _resetDocsEnginesForTest } from './verticals/docs.js';
 import { getPapersEngines, _resetPapersEnginesForTest } from './verticals/papers.js';
 import { getImageEngines, _resetImageEnginesForTest } from './verticals/images.js';
+import { capPerSite, MAX_RESULTS_PER_SITE } from './site-cap.js';
 
 const log = createLogger('search');
 
@@ -199,6 +200,8 @@ function applyFreshnessWindow(
 }
 
 export interface OrchestratorInput {
+  defaultRanking?: boolean;
+  callerQueries?: readonly string[];
   query: string;
   originalQuery?: string;
   category?: Vertical;
@@ -444,6 +447,7 @@ async function runBatch(input: OrchestratorInput, opts: RunV1SearchOptions): Pro
     hasDateBound: callerHasDateBound,
   });
   const vertical = classification.vertical;
+  const defaultRanking = input.defaultRanking ?? vertical !== 'images';
   // time_range > from/to_date > inferred-from-query hint.
   const dateHint = timeRangeHint ?? classification.dateHint;
 
@@ -676,6 +680,7 @@ async function runBatch(input: OrchestratorInput, opts: RunV1SearchOptions): Pro
   function scoreOutcomes(
     outcomeList: EngineOutcome[],
     entryList: EngineEntry[],
+    useDefaultRanking: boolean,
   ): RawSearchResult[] {
     const fused = new Map<string, number>();
     const urlToResult = new Map<string, RawSearchResult>();
@@ -688,6 +693,9 @@ async function runBatch(input: OrchestratorInput, opts: RunV1SearchOptions): Pro
     // rank occurrence wins) so its RRF contribution + consensus are not
     // double-summed.
     const countedByEngine = new Set<string>();
+    // Engines sharing an upstream index (engine-families.ts) cast one vote per
+    // URL: the family's best contribution, not the sum of its members.
+    const bestByFamily = new Map<string, number>();
 
     for (let i = 0; i < outcomeList.length; i++) {
       const outcome = outcomeList[i];
@@ -716,7 +724,12 @@ async function runBatch(input: OrchestratorInput, opts: RunV1SearchOptions): Pro
           continue;
         }
         countedByEngine.add(engineUrlKey);
-        fused.set(key, (fused.get(key) ?? 0) + base * recMul);
+        const contribution = base * recMul;
+        const familyUrlKey = useDefaultRanking ? `${engineFamily(engineName)} ${key}` : engineUrlKey;
+        const prevBest = bestByFamily.get(familyUrlKey) ?? 0;
+        const gain = Math.max(0, contribution - prevBest);
+        if (gain > 0) bestByFamily.set(familyUrlKey, contribution);
+        fused.set(key, (fused.get(key) ?? 0) + gain);
         if (!urlToResult.has(key)) urlToResult.set(key, r);
         if (isSecondary) {
           urlSecondaryCount.set(key, (urlSecondaryCount.get(key) ?? 0) + 1);
@@ -799,7 +812,7 @@ async function runBatch(input: OrchestratorInput, opts: RunV1SearchOptions): Pro
   }
 
   const allOutcomes = outcomes;
-  let merged = scoreOutcomes(allOutcomes, dispatchedEntries);
+  let merged = scoreOutcomes(allOutcomes, dispatchedEntries, defaultRanking);
 
   merged = applyDomainFilters(merged, input.includeDomains, input.excludeDomains);
 
@@ -875,7 +888,8 @@ async function runBatch(input: OrchestratorInput, opts: RunV1SearchOptions): Pro
       && lane.every(o => o.ok && !o.results.length);
     allOutcomes.push(...(input.originalQuery ? guardOffQuery(input.originalQuery, lane) : lane));
     dispatchedEntries.push(...lastResortEntries);
-    merged = scoreOutcomes(allOutcomes, dispatchedEntries);
+    // Browser verification requires evidence in the title or snippet.
+    merged = scoreOutcomes(allOutcomes, dispatchedEntries, false);
     merged = applyDomainFilters(merged, input.includeDomains, input.excludeDomains);
     merged = applyFreshnessWindow(merged, effectiveFromDate, effectiveToDate);
     if (exactPhrase) {
@@ -888,7 +902,8 @@ async function runBatch(input: OrchestratorInput, opts: RunV1SearchOptions): Pro
     }
   }
 
-  let results = usedLastResort && input.deferBrowserLimit ? merged : merged.slice(0, requestedMax);
+  const deferLimit = usedLastResort && input.deferBrowserLimit;
+  let results = defaultRanking || deferLimit ? merged : merged.slice(0, requestedMax);
 
   // Pool COLLAPSE signal (distinct from a benign start of the general pool):
   // the primary wave left fewer than half the dispatched engines healthy — the
@@ -963,6 +978,12 @@ async function runBatch(input: OrchestratorInput, opts: RunV1SearchOptions): Pro
   const threshold = getConfig().relevanceThreshold;
   if (threshold > 0) {
     results = results.filter((r) => r.relevance_score >= threshold);
+  }
+  // Cap per site after the threshold and before the cut, so other sites'
+  // results are still in the list and dropped results take no slot.
+  if (defaultRanking && !deferLimit) {
+    const callerQueries = input.callerQueries ?? [input.originalQuery ?? query];
+    results = capPerSite(results, MAX_RESULTS_PER_SITE, callerQueries).slice(0, requestedMax);
   }
 
   if (breakdowns) {
