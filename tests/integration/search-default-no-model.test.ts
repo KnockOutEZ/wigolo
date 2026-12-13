@@ -203,6 +203,58 @@ describe('default search ranks without a model', () => {
   });
 });
 
+describe('search objective', () => {
+  const cars = 'https://a.example/item';
+  const cats = 'https://b.example/item';
+  const query = 'jaguar';
+
+  beforeEach(() => {
+    verticalState.general = [entry('bing', [
+      { ...result('bing', cars, 'Jaguar guide'), snippet: 'Luxury cars and motors' },
+      { ...result('bing', cats, 'Jaguar guide'), snippet: 'Rainforest habitat and diet' },
+    ])];
+  });
+
+  it('keeps neutral fold scores because keyword callers supply no objective', async () => {
+    const out = await new CoreSearchProvider().search({ query, force_refresh: true }, ctx);
+    if (!out.ok) throw new Error(out.error_reason);
+    expect(JSON.stringify(out.data.results.map(r => [r.url, r.relevance_score]))).toBe(
+      JSON.stringify([[cars, 0.375], [cats, 0.125]]),
+    );
+  });
+
+  const keywords = { query };
+  const guided = { query, objective: 'Find rainforest habitat and diet.' };
+  const keywordOrder = [[cars, 0.375], [cats, 0.125]];
+  const guidedOrder = [...keywordOrder].reverse();
+
+  it.each([
+    { first: keywords, second: guided, fresh: keywordOrder, cached: guidedOrder, order: 'keywords first' },
+    { first: guided, second: keywords, fresh: guidedOrder, cached: keywordOrder, order: 'objective first' },
+  ])('shares keyword results because only response order depends on the objective ($order)', async ({ first, second, fresh, cached }) => {
+    const { initDatabase, closeDatabase } = await import('../../src/cache/db.js');
+    initDatabase(':memory:');
+    try {
+      const provider = new CoreSearchProvider();
+      const search = vi.mocked(verticalState.general[0].engine.search);
+      const initial = await provider.search(first, ctx);
+      if (!initial.ok) throw new Error(initial.error_reason);
+      expect(initial.data.results.map(r => [r.url, r.relevance_score])).toEqual(fresh);
+
+      search.mockResolvedValue([]);
+      const hit = await provider.search(second, ctx);
+      if (!hit.ok) throw new Error(hit.error_reason);
+      expect(hit.data.results.map(r => [r.url, r.relevance_score])).toEqual(cached);
+      expect(hit.data.ranking_path).toBe('cache');
+      expect(search.mock.calls.map(([q]) => q)).toEqual([query]);
+      expect(getRerankProvider).not.toHaveBeenCalled();
+      expect(getEmbedProvider).not.toHaveBeenCalled();
+    } finally {
+      closeDatabase();
+    }
+  });
+});
+
 const moduleQuery = 'ERR_MODULE_NOT_FOUND node import package';
 
 function matchingDocs(query: string, alternative: string, path = '', prefix = '') {

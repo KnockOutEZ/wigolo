@@ -1,3 +1,4 @@
+import { orderByObjective } from '../objective.js';
 import { matchesCaller } from '../core/off-query.js';
 import { finalResults, finishSearch, latinOnly, markDispatch } from '../bing-script.js';
 import type {
@@ -149,7 +150,7 @@ export async function runSearxngSearch(
       result.ok && result.data.results.length && finished.ok && !finished.data.results.length) {
     return noResults(errors);
   }
-  return finished;
+  return orderByObjective(finished, input.objective);
 }
 
 async function runLegacyBatch(input: SearchInput, ctx: SearchContext, errors: string[]): Promise<StageResult<SearchOutput>> {

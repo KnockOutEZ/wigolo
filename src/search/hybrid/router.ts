@@ -1,3 +1,4 @@
+import { orderByObjective } from '../objective.js';
 import { finishSearch } from '../bing-script.js';
 import type {
   SearchProvider,
@@ -49,6 +50,10 @@ export class HybridSearchProvider implements SearchProvider {
     input: SearchInput,
     ctx: SearchContext,
   ): Promise<StageResult<SearchOutput>> {
+    return orderByObjective(await this.searchAndFilter(input, ctx), input.objective);
+  }
+
+  private async searchAndFilter(input: SearchInput, ctx: SearchContext): Promise<StageResult<SearchOutput>> {
     const sourceUrls: string[] = [];
     const answerMode = input.format === 'answer' || input.format === 'stream_answer';
     const scriptFilterStats = { dropped: 0, ...(answerMode && { sourceUrls }) };
