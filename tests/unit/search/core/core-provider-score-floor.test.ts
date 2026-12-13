@@ -74,6 +74,8 @@ describe('core-provider relevance-score floor (final-ordering seam)', () => {
   });
 
   it.each([
+    { why: 'the version identifies the Python release', query: 'python', snippet: 'Python 3.12' },
+    { why: 'the version identifies the Rust release', query: 'rust', snippet: 'Rust 1.80' },
     { why: 'plant is one deletion from planet', query: 'planet', titles: ['Gardening', 'Sowing', 'Seedlings'],
       snippet: 'Plant the seeds in damp soil' },
     { why: 'vitamin is the only judgeable term', query: 'vitamin D', titles: ['Oranges', 'Lemons', 'Limes'],
@@ -114,6 +116,39 @@ describe('core-provider relevance-score floor (final-ordering seam)', () => {
       { query: ['The Who discography', 'The Who'], force_refresh: true }, { router: undefined } as never,
     );
     expect(out).toMatchObject({ ok: true, data: { status: 'ok', results: titles.map(title => ({ title })) } });
+  });
+
+  it.each([
+    { why: 'the two caller matches cannot vouch for fishing', title: 'Fishing hook guide', shared: false, keep: false },
+    { why: 'the rewrite found independent caller evidence', title: 'Using useState', shared: false, keep: true },
+    { why: 'the caller also returned the fishing URL', title: 'Fishing hook guide', shared: true, keep: true },
+  ])('checks rewrite provenance because $why', async ({ title, shared, keep }) => {
+    const direct = ['useState examples', 'useState reference'].map((name, i) =>
+      res(`https://example.test/${i}`, 1, name),
+    );
+    const page = { ...res('https://example.test/extra', 1, title), snippet: 'Fishing tackle and bait' };
+    runV1Search.mockResolvedValueOnce(dispatchOf(shared ? [...direct, page] : direct))
+      .mockResolvedValueOnce(dispatchOf([{ ...page }]));
+    const out = await new CoreSearchProvider().search(
+      { query: 'useState', force_refresh: true }, { router: undefined } as never,
+    );
+    expect(runV1Search.mock.calls.map(([input]) => input.query)).toEqual(['useState', 'usestate React hook']);
+    expect(out).toMatchObject({ ok: true, data: { status: 'ok' } });
+    if (!out.ok) throw new Error(out.error_reason);
+    const expected = keep ? [...direct, page] : direct;
+    expect(out.data.results.map(r => r.url).sort()).toEqual(expected.map(r => r.url).sort());
+  });
+
+  it('rechecks the browser minimum because removing fishing leaves only two browser pages', async () => {
+    const direct = ['useState examples', 'useState reference'].map((title, i) => ({
+      ...res(`https://example.test/${i}`, 1, title), engine: 'bing_browser',
+    }));
+    runV1Search.mockResolvedValueOnce(dispatchOf(direct))
+      .mockResolvedValueOnce(dispatchOf([res('https://example.test/extra', 1, 'Fishing hook guide')]));
+    const out = await new CoreSearchProvider().search(
+      { query: 'useState', force_refresh: true }, { router: undefined } as never,
+    );
+    expect(out).toMatchObject({ ok: true, data: { status: 'failed', reason: 'off_query', results: [] } });
   });
 
   it('refuses fishing pages supplied by the hook rewrite because only the caller can accept them', async () => {
@@ -211,6 +246,24 @@ describe('core-provider relevance-score floor (final-ordering seam)', () => {
       { title: 'Puma range', relevance_score: 0.25 },
     ] } });
     expect(foldRerankIntoOrdering.mock.calls[0][0]).toEqual(pages.slice(1));
+  });
+
+  it.each([
+    { label: 'scientific name', status: 'ok' },
+    { label: 'scientific  name', status: 'ok' },
+    { label: 'related topic', status: 'failed' },
+  ])('requires an explicit alias because a $label can appear below the cutoff', async ({ label, status }) => {
+    const titles = [
+      'Puma concolor', 'Puma  concolor range', 'Puma concolor diet',
+      `Mountain lion (${label}: Puma concolor)`, 'Mountain lion habitat',
+    ];
+    const pages = titles.map((title, i) => res(`https://wildlife.example/${i}`, 1 - i / 10, title));
+    runV1Search.mockResolvedValue(dispatchOf(pages));
+    const result = await new CoreSearchProvider().search(
+      { query: 'mountain lion', max_results: 3, force_refresh: true }, { router: undefined } as never,
+    );
+    const results = status === 'ok' ? titles.slice(0, 3).map(title => ({ title })) : [];
+    expect(result).toMatchObject({ ok: true, data: { status, results } });
   });
 
   it('keeps context-ranked aliases because their snippets identify mountain lions', async () => {

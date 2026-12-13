@@ -51,7 +51,7 @@ import { getConfig } from '../../config.js';
 import { normaliseEngineList } from '../../util/engine-list.js';
 import { createLogger } from '../../logger.js';
 import type { Citation } from '../../types.js';
-import { isOffQuerySet, MIN_SET_SIZE, OFF_QUERY_REASON } from './off-query.js';
+import { isOffQuerySet, matchesCaller, namesSpecies, withRankedSnippet, MIN_SET_SIZE, OFF_QUERY_REASON } from './off-query.js';
 import { withSearchStatus } from '../status.js';
 
 const log = createLogger('search');
@@ -237,10 +237,9 @@ function skipReason(o: EngineOutcome): NonNullable<EngineTelemetry['reason']> {
   return o.restReason ?? 'breaker_open';
 }
 
-function isRankedOffQuery(queries: string[], results: RawSearchResult[]): boolean {
-  return isOffQuerySet(queries, results.map(page => ({
-    ...page, title: `${page.title ?? ''} ${page.snippet ?? ''}`,
-  })));
+function isRankedOffQuery(queries: string[], pages: RawSearchResult[], candidates: RawSearchResult[]): boolean {
+  return isOffQuerySet(queries, pages.map(withRankedSnippet)) &&
+    !queries.some(query => namesSpecies(query, pages, candidates));
 }
 
 export class CoreSearchProvider implements SearchProvider {
@@ -722,13 +721,12 @@ export class CoreSearchProvider implements SearchProvider {
         ? finalResults(input.query, floored.kept.map(r => restoreScript({ ...r })))
         : floored.kept;
       scriptFilterStats.dropped += floored.kept.length - candidates.length;
-      const browserOnly = hasBrowser && candidates.every(r => r.engine === 'bing_browser');
-      const unverified = browserOnly && (
-        candidates.length < MIN_SET_SIZE || queries.every(q => isOffQuerySet(q, candidates))
-      );
+      const unverifiedBrowserSet = (pages: RawSearchResult[]) =>
+        hasBrowser && pages.every(r => r.engine === 'bing_browser') &&
+        (pages.length < MIN_SET_SIZE || queries.every(q => isOffQuerySet(q, pages)));
+      const unverified = unverifiedBrowserSet(candidates);
       let selected = unverified ? [] : candidates.slice(0, maxResults);
-      // Hybrid defers filtering until after fusion and must see the original ranked pages.
-      if (!ctx.deferResultFilter && !input.exact_match && isRankedOffQuery(queries, selected) &&
+      if (!ctx.deferResultFilter && !input.exact_match && isRankedOffQuery(queries, selected, candidates) &&
           (!excludedRecent || isOffQuerySet(queries, fused))) {
         selected = [];
         poolReasons.add(OFF_QUERY_REASON);
@@ -824,6 +822,20 @@ export class CoreSearchProvider implements SearchProvider {
           cacheSearchResults(cacheKey, items, enginesUsed);
         } catch (err) {
           log.debug('search cache write failed', { error: String(err) });
+        }
+      }
+
+      // Dispatch provenance belongs to this response only. Cache the full ranked set above.
+      if (rewrite && !ctx.deferResultFilter && !input.exact_match && selected.length) {
+        const direct = new Set(lists[0].map(page => page.url));
+        const remaining = selected.filter(page => direct.has(page.url) || matchesCaller(queries[0], page));
+        if (!remaining.length || (remaining.length < selected.length && unverifiedBrowserSet(remaining))) {
+          items = [];
+          poolReasons.add(OFF_QUERY_REASON);
+          allDegraded = true;
+        } else if (remaining.length < selected.length) {
+          const kept = new Set(remaining.map(page => page.url));
+          items = items.filter(page => kept.has(page.url));
         }
       }
     }

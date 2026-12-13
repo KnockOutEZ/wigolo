@@ -40,6 +40,7 @@ export function normalizeQueries(queries: string[]): string[] {
 
 export interface FanOutOptions {
   originalQuery?: string;
+  onResult?: (query: string, page: RawSearchResult) => void;
   offQueryRenewed?: Set<string>;
   maxResults: number;
   timeRange?: string;
@@ -115,6 +116,7 @@ export async function fanOutSearch(
         try {
           const results = await engine.search(query, engineOptions);
           for (const r of results) {
+            options.onResult?.(query, r);
             allResults.push(markDispatch(r, latinOnly(query)));
             enginesUsed.add(engine.name);
           }
@@ -299,6 +301,10 @@ export function expandQueryHeuristic(query: string): string[] {
     if (!variants.includes(candidate)) variants.push(candidate);
   }
   return variants;
+}
+
+export function hasGeneratedSuffix(queries: string[]): boolean {
+  return queries.length > 1 && queries.slice(1).every((query, i) => query === queries[0] + ' ' + DEEP_SUFFIXES[i]);
 }
 
 export function expandIfSingle(query: string | string[]): string[] {
