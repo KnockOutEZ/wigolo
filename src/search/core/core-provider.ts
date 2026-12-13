@@ -347,7 +347,9 @@ export class CoreSearchProvider implements SearchProvider {
         const targets = readPages && readPlan.exact && hasObjectiveRead(input)
           ? readTargets(input, rows, readPlan.limit)
           : undefined;
-        const textMissing = readPages && (targets ?? rows.slice(0, readPlan.limit)).some(r => !pageReadSettled(r));
+        // A previous order may have spent the character budget on different pages.
+        const textMissing = readPages && (targets ?? rows.slice(0, readPlan.limit))
+          .some(r => !pageReadSettled(r) || (targets && r.content_truncated));
         if (cached && !cached.stale && (!textMissing || depth === 'ultra-fast')) {
           if (textMissing) pageTextNotCached = true;
           // Defence-in-depth (sub-ticket 2.3): re-apply caller filters on
@@ -929,7 +931,7 @@ export class CoreSearchProvider implements SearchProvider {
     }
     noteIncludeContentDeprecated(input, data);
 
-    await CoreSearchProvider.enrichSearch(input, ctx, data, contentFetched);
+    if (!ctx.deferEnrichment) await CoreSearchProvider.enrichSearch(input, ctx, data, contentFetched);
 
     if (!ctx.deferResultFilter && !items.length && poolReasons.has(OFF_QUERY_REASON)) {
       return finishSearch(input.query, {

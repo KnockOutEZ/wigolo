@@ -54,7 +54,7 @@ export class HybridSearchProvider implements SearchProvider {
     if (hasObjectiveRead(input) && !readRefusal(input) &&
         input.category !== 'images' && input.search_depth !== 'fast' && input.search_depth !== 'ultra-fast') {
       const start = Date.now();
-      const batch = await this.searchAndFilter({ ...input, read: 0, format: undefined, citation_format: undefined }, ctx);
+      const batch = await this.searchAndFilter({ ...input, read: 0 }, { ...ctx, deferEnrichment: true });
       const result = orderByObjective(batch, input.objective);
       if (!result.ok) return result;
       const { CoreSearchProvider } = await import('../core/core-provider.js');

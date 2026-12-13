@@ -360,6 +360,19 @@ describe('read on a cached row', () => {
     closeDatabase();
   });
 
+  it('refetches a promoted page because the previous leader consumed its text budget', async () => {
+    const batch = dispatch();
+    batch.results[1].snippet = 'rainforest habitat';
+    runV1Search.mockResolvedValue(batch);
+    const provider = new CoreSearchProvider();
+    const router = spyRouter();
+    const input = { query: 'result', include_full_markdown: true, max_total_chars: 250 };
+    await provider.search({ ...input, read: 2 }, { router } as never);
+    const out = await provider.search({ ...input, read: 1, objective: 'habitat' }, { router } as never);
+    if (!out.ok) throw new Error(out.error_reason);
+    expect(withText(out.data.results)).toEqual([URLS[1]]);
+  });
+
   it('reads the first displayed page because the objective reorders only the keyword selection', async () => {
     const batch = dispatch();
     batch.results[1].snippet = 'rainforest habitat';
