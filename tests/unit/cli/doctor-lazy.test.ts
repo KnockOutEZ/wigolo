@@ -191,20 +191,23 @@ describe('doctor — fresh-install lazy contract', () => {
 });
 
 describe('doctor --json — status names the warning state', () => {
-  it('reports ok_with_warnings, not a bare ok, on a fresh install that exits 0', async () => {
+  it('reports ok_with_warnings and exits 0', async () => {
     mockFreshInstall();
     const code = await runDoctor('/tmp/.wigolo-fresh', { json: true });
     const parsed = JSON.parse(stdoutBuffer);
     // The D5 lazy contract still holds: a missing browser is not an error.
     expect(code).toBe(0);
     expect(parsed.exitCode).toBe(0);
-    // But the report must not claim `ok` beside a failed check.
+    // But the report must not claim `ok` beside warning checks.
     expect(parsed.status).toBe('ok_with_warnings');
-    const failed = (parsed.checks as { name: string; status: string }[])
-      .filter((c) => c.status === 'failed')
+    const checks = parsed.checks as { name: string; status: string }[];
+    const warnings = checks
+      .filter((c) => c.status === 'warning')
       .map((c) => c.name);
-    expect(failed).toContain('browser');
-    expect(failed).toContain('embeddings');
+    expect(warnings).toContain('browser');
+    expect(warnings).toContain('embeddings');
+    // No check is failed, so warnings alone stay exit 0.
+    expect(checks.some((c) => c.status === 'failed')).toBe(false);
     // The human line names every warning contributor too.
     expect(outBuffer).toMatch(/Overall: OK \(warnings: .*browser/);
     expect(outBuffer).toMatch(/Overall: OK \(warnings: .*embeddings/);
