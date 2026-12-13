@@ -603,13 +603,17 @@ describe('single-engine named subjects', () => {
   async function search(query: string, title: string, snippet = '', score = 0.01, enginesUsed = ['e1'], limit = 2) {
     const first = res('https://first.example/', 0.8, 'Overview');
     const page = { ...res('https://second.example/Yasir/Naqvi', score, title), snippet };
-    foldRerankIntoOrdering.mockResolvedValueOnce([first, page]);
-    runV1Search.mockResolvedValue({ ...dispatchOf([first, page]), enginesUsed });
+    return (await ranked(query, [first, page], limit, enginesUsed)).map(r => r.title);
+  }
+
+  async function ranked(query: string, pages: RawSearchResult[], limit: number, enginesUsed = ['e1']) {
+    foldRerankIntoOrdering.mockResolvedValueOnce(pages);
+    runV1Search.mockResolvedValue({ ...dispatchOf(pages), enginesUsed });
     const out = await new CoreSearchProvider().search(
       { query, max_results: limit, force_refresh: true }, { router: undefined } as never,
     );
     if (!out.ok) throw new Error(out.error);
-    return out.data.results.map(r => r.title);
+    return out.data.results;
   }
 
   it('requires the complete name because generic overlap, partial identifiers and URLs also match ads', async () => {
@@ -625,8 +629,68 @@ describe('single-engine named subjects', () => {
       .toEqual(['Overview', 'History']);
   });
 
-  it('reserves the last slot only when a single engine answered because independent ranks already provide consensus', async () => {
-    expect(await search(yasir, 'Yasir Naqvi', '', 0.2, ['e1', 'e2'], 1)).toEqual(['Overview']);
-    expect(await search(yasir, 'Yasir Naqvi', '', 0.2, ['e1'], 1)).toEqual(['Yasir Naqvi']);
+  it.each([
+    ['Windows Installation guide for python packages?', 'Python packages guide', ad, 1],
+    ['How does Windows Installation work for python packages?', 'Python packages guide', ad, 5],
+    ['How does Battery Repair work for solar charge controllers?', 'Solar charge controllers guide', 'Car battery repair', 5],
+  ] as const)('preserves every accepted guide because a task phrase can match an ad for %s', async (query, guide, title, limit) => {
+    const guides = Array.from({ length: limit }, (_, i) =>
+      res(`https://guide${i}.example/`, 0.375, `${guide} ${i}`));
+    const pages = [...guides, res('https://ad.example/', 0.125, title)];
+    expect(await ranked(query, pages, limit)).toEqual(guides.map(({ title, url, snippet, relevance_score }) =>
+      ({ title, url, snippet, relevance_score })));
+  });
+
+  it.each(['?', '!', '.'])('rejects a task prefix because trailing %s adds no name evidence', async suffix => {
+    expect(await search('Windows Installation guide for python packages' + suffix, ad)).toEqual(['Overview']);
+  });
+
+  it.each([
+    ['Will Smith', 'Smith', 'Will Smith'],
+    ['May Sarton', 'Sarton', 'May Sarton'],
+    ['Ada Lovelace', 'Lovelace', 'Ada Lovelace'],
+    ['Ada Lovelace', 'Lovelace', '𝐀𝐝𝐚 𝐋𝐨𝐯𝐞𝐥𝐚𝐜𝐞'],
+    ['𝐀𝐝𝐚 𝐋𝐨𝐯𝐞𝐥𝐚𝐜𝐞', 'Lovelace', 'Ada Lovelace'],
+    ['The Who', 'Who', 'The Who'],
+  ])('adds %s after accepted results because %s alone is incomplete (%s)', async (name, surname, title) => {
+    const partial = `Where was ${surname} born?`;
+    const pages = [
+      res('https://first.example/', 0.8, partial),
+      res('https://second.example/', 0.01, title),
+    ];
+    expect((await ranked(`Where was ${name} born?`, pages, 2)).map(r => r.title)).toEqual([partial, title]);
+  });
+
+  it.each(['Ada/Lovelace', 'Ada / Lovelace', 'Ada/ Lovelace', 'Ada /Lovelace'])(
+    'refuses %s because a slash breaks the name even beside whitespace', async title => {
+      expect(await search('Where was Ada Lovelace born?', title)).toEqual(['Overview']);
+    },
+  );
+
+  it('appends only the first complete match because accepted ranks and scores must stay intact', async () => {
+    const pages = [
+      res('https://first.example/', 0.8, 'Ada biography'),
+      res('https://second.example/', 0.5, 'Lovelace history'),
+      res('https://third.example/', 0.02, 'Ada Lovelace'),
+      res('https://fourth.example/', 0.01, 'Ada Lovelace biography'),
+    ];
+    const results = await ranked('Where was Ada Lovelace born?', pages, 4);
+    expect(results.map(r => [r.title, r.relevance_score])).toEqual([
+      ['Ada biography', 0.8], ['Lovelace history', 0.5], ['Ada Lovelace', 0.02],
+    ]);
+  });
+
+  it('leaves spare capacity unused because an accepted page already carries the name', async () => {
+    const pages = [
+      res('https://first.example/', 0.8, 'Ada Lovelace'),
+      res('https://second.example/', 0.01, 'Ada Lovelace biography'),
+    ];
+    expect((await ranked('Where was Ada Lovelace born?', pages, 3)).map(r => r.title)).toEqual(['Ada Lovelace']);
+  });
+
+  it('requires a spare slot and one responding engine because accepted pages take priority', async () => {
+    expect(await search(yasir, 'Yasir Naqvi', '', 0.01, ['e1', 'e2'])).toEqual(['Overview']);
+    expect(await search(yasir, 'Yasir Naqvi', '', 0.2, ['e1'], 1)).toEqual(['Overview']);
+    expect(await search(yasir, 'Yasir Naqvi', '', 0.01, ['e1'], 1)).toEqual(['Overview']);
   });
 });

@@ -55,9 +55,10 @@ export function namedSubject(query: string): string[] {
   let span: [number, number] | undefined;
   for (const [i, word] of words.entries()) {
     const lower = word.toLowerCase();
-    if (/^(of|the|and)$/.test(lower)) continue;
+    if (/^(of|the|and)$/.test(word)) continue;
     const identifier = /^\p{L}+[_0-9]\w+$/u.test(word);
-    if (STOPWORDS.has(lower) || lower === 'which' || (!identifier && !/^\p{Lu}/u.test(word))) {
+    const opener = i === 0 && (STOPWORDS.has(lower) || lower === 'which');
+    if (opener || (!identifier && !/^\p{Lu}/u.test(word))) {
       start = -1;
     } else if (start < 0) {
       start = i;
@@ -68,14 +69,14 @@ export function namedSubject(query: string): string[] {
   }
   if (!span) return [];
   // Outside a question, a capitalized prefix can just be part of a task.
-  const question = /\?$|^(?:in )?(?:who|what|where|when|which|how|why)\b/i.test(query);
+  const question = /^(?:in )?(?:who|what|where|when|which|how|why)\b/i.test(query);
   if (!question && (span[0] !== 0 || span[1] !== words.length)) return [];
-  return wholeTokens(query.toLowerCase()).slice(...span);
+  return words.slice(...span).map(word => word.toLowerCase());
 }
 
 export function carriesSubject(subject: string[], page: { title: string; snippet: string }): boolean {
   return [page.title, page.snippet].some(text => {
-    const words = wholeTokens(text.toLowerCase());
+    const words = wholeTokens(text, { preserveSlashes: true }).map(word => word.toLowerCase());
     return words.some((_, i) => subject.every((word, j) => word === words[i + j]));
   });
 }

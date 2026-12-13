@@ -719,19 +719,10 @@ export class CoreSearchProvider implements SearchProvider {
         degraded: poolIsDegraded,
         lexicalAlignmentOf,
       });
-      // Preserve one complete name across both cuts without changing its score.
-      const singleEngine = enginesUsed.length === 1 &&
-        engineTelemetry.filter(t => t.result_count > 0).length <= 1 &&
-        fused.every(r => r.engine === enginesUsed[0] && r.engine !== 'bing_browser');
-      const subject = defaultRanking && singleEngine && queries.length === 1 &&
-        !errorIntentTokens.length && floor === DEFAULT_SEARCH_SCORE_FLOOR
-        ? namedSubject(queries[0]) : [];
-      const answer = subject.length ? processed.find(r => carriesSubject(subject, r)) : undefined;
-      const kept = answer && floored.dropped.includes(answer) ? [...floored.kept, answer] : floored.kept;
       // A degraded pool that the lexical gate emptied entirely (every survivor
       // was zero-lexical junk) surfaces 'no_lexical_match' so callers see WHY
       // the response is empty rather than a bare zero-result.
-      if (poolIsDegraded && kept.length === 0 && processed.length > 0) {
+      if (poolIsDegraded && floored.kept.length === 0 && processed.length > 0) {
         poolReasons.add('no_lexical_match');
         if (processed.every(r => r.engine === 'bing_browser')) {
           allDegraded = true;
@@ -739,11 +730,11 @@ export class CoreSearchProvider implements SearchProvider {
         }
       }
       const maxResults = input.max_results ?? DEFAULT_MAX_RESULTS;
-      const hasBrowser = kept.some(r => r.engine === 'bing_browser');
+      const hasBrowser = floored.kept.some(r => r.engine === 'bing_browser');
       const candidates = hasBrowser
-        ? finalResults(input.query, kept.map(r => restoreScript({ ...r })))
-        : kept;
-      scriptFilterStats.dropped += kept.length - candidates.length;
+        ? finalResults(input.query, floored.kept.map(r => restoreScript({ ...r })))
+        : floored.kept;
+      scriptFilterStats.dropped += floored.kept.length - candidates.length;
       const unverifiedBrowserSet = (pages: RawSearchResult[]) =>
         hasBrowser && pages.every(r => r.engine === 'bing_browser') &&
         (pages.length < MIN_SET_SIZE || queries.every(q => isOffQuerySet(q, pages)));
@@ -751,14 +742,23 @@ export class CoreSearchProvider implements SearchProvider {
       insufficientBrowserResults = unverified && candidates.length > 0 && candidates.length < MIN_SET_SIZE;
       const ranked = defaultRanking ? capPerSite(candidates, MAX_RESULTS_PER_SITE, queries) : candidates;
       let selected = unverified ? [] : ranked.slice(0, maxResults);
-      if (answer && selected.length && !selected.some(r => carriesSubject(subject, r))) {
-        selected[selected.length - 1] = answer;
-      }
       if (!ctx.deferResultFilter && !input.exact_match && isRankedOffQuery(queries, selected, candidates) &&
           (!excludedRecent || isOffQuerySet(queries, fused))) {
         selected = [];
         poolReasons.add(OFF_QUERY_REASON);
         allDegraded = true;
+      }
+      // Only fill spare capacity after the ordinary ranking and rejection gates.
+      if (selected.length > 0 && selected.length < maxResults && floored.dropped.length &&
+          defaultRanking && queries.length === 1 && !errorIntentTokens.length &&
+          floor === DEFAULT_SEARCH_SCORE_FLOOR && enginesUsed.length === 1 &&
+          engineTelemetry.filter(t => t.result_count > 0).length <= 1 &&
+          fused.every(r => r.engine === enginesUsed[0] && r.engine !== 'bing_browser')) {
+        const subject = namedSubject(queries[0]);
+        if (subject.length && !selected.some(r => carriesSubject(subject, r))) {
+          const answer = floored.dropped.find(r => carriesSubject(subject, r));
+          if (answer) selected.push(answer);
+        }
       }
       const laneRejected = dispatches.some(d => d.outcomes?.some(o => o.engine === 'bing_browser' && o.offQuery));
       if (unverified || (candidates.length === 0 && laneRejected)) {

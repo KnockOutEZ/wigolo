@@ -40,8 +40,8 @@ export function tokenizeRankingText(text: string): string[] {
   return tokens;
 }
 
-export function wholeTokens(text: string): string[] {
+export function wholeTokens(text: string, { preserveSlashes = false } = {}): string[] {
   return text.normalize('NFKC').split(/\s+/u)
-    .map(word => word.replace(/^\p{P}+|(?<!\p{P})\p{P}+$/gu, ''))
+    .map(word => preserveSlashes && word.includes('/') ? word : word.replace(/^\p{P}+|(?<!\p{P})\p{P}+$/gu, ''))
     .filter(Boolean);
 }
