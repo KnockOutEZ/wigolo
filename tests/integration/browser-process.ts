@@ -18,7 +18,9 @@ export function ownBrowserProcesses(lifetime: 'test' | 'suite' = 'test') {
 
   async function reap() {
     await Promise.all([...servers].map(async server => {
-      await server.kill();
+      // On Windows the process-tree kill can outlast the cleanup hook under load.
+      if (process.platform === 'win32') await server.close();
+      else await server.kill();
       servers.delete(server);
     }));
   }
