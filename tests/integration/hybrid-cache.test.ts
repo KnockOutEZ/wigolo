@@ -239,6 +239,23 @@ it('rejects bread guides because only the generated suffix matches', async () =>
   expect(result).toMatchObject({ ok: false, error: 'no_results' });
 });
 
+it.each([
+  ['vue composition api', 'Search results for vue composition api →'],
+  ['useState', 'Search results for usestate React hook'],
+  ['useState', 'Search results for usestate React hook | Page 1'],
+  ['rust', 'Search results for rust guide | Page 1'],
+])('refuses "%s" fresh and cached because "%s" cannot establish relevance', async (query, snippet) => {
+  const pages = unrelated.map(page => ({ ...page, snippet }));
+  const refusal = { status: 'failed', reason: 'off_query', results: [] };
+  expect(await payload(core, { query, force_refresh: true }, pages)).toMatchObject(refusal);
+  runV1Search.mockClear();
+  expect(await payload(core, { query }, [])).toMatchObject(refusal);
+  expect(await payload(hybrid, { query }, [])).toMatchObject({
+    results: pages.map(({ url }) => ({ url, snippet, cached: true })),
+  });
+  expect(runV1Search).not.toHaveBeenCalled();
+});
+
 it('serves the checked order from storage because a repeat search should need no dispatch', async () => {
   const input = { query: 'vue composition api cache', max_results: 3 };
   const check = vi.spyOn(offQuery, 'isOffQuerySet');

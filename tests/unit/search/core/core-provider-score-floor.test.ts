@@ -74,6 +74,26 @@ describe('core-provider relevance-score floor (final-ordering seam)', () => {
   });
 
   it.each([
+    ['C# features', 'Use C# for managed applications'],
+    ['C# features', '“C# features”… Use C# with .NET.'],
+    ['microservices', 'A guide to deploying micro-services.'],
+    ['rust', 'How mutable references work in Rust.'],
+    ['mountain lion', 'The mountain lion is a large wild cat native to the Americas'],
+  ])('distinguishes a bare %s echo from an informative mention because "%s" identifies the subject', async (query, text) => {
+    const titles = ['Cougar', 'Puma concolor', 'Florida panther'];
+    const search = (snippet: string) => {
+      runV1Search.mockResolvedValue(dispatchOf(titles.map((title, i) => ({
+        ...res(`https://example.test/${i}`, 1, title), snippet,
+      }))));
+      return new CoreSearchProvider().search({ query, force_refresh: true }, { router: undefined } as never);
+    };
+    expect(await search(query)).toMatchObject({ data: { status: 'failed', reason: 'off_query' } });
+    expect(await search(text)).toMatchObject({
+      data: { status: 'ok', results: titles.map(title => ({ title, snippet: text })) },
+    });
+  });
+
+  it.each([
     { why: 'the version identifies the Python release', query: 'python', snippet: 'Python 3.12' },
     { why: 'the version identifies the Rust release', query: 'rust', snippet: 'Rust 1.80' },
     { why: 'plant is one deletion from planet', query: 'planet', titles: ['Gardening', 'Sowing', 'Seedlings'],
@@ -99,14 +119,26 @@ describe('core-provider relevance-score floor (final-ordering seam)', () => {
     { snippet: 'panther', status: 'failed' },
     { snippet: 'panther habitat', status: 'ok' },
   ])('counts each caller separately because four terms require two matches in "$snippet"', async ({ snippet, status }) => {
-    const pages = ['cougar', snippet, 'wildlife'].map((text, i) => ({
-      ...res(`https://example.test/${i}`, 1, 'Field guide'), snippet: text,
+    const pages = ['', snippet, 'wildlife'].map((text, i) => ({
+      ...res(`https://example.test/${i}`, 1, i === 0 ? 'Cougar' : 'Field guide'), snippet: text,
     }));
     runV1Search.mockResolvedValue(dispatchOf(pages));
     const out = await new CoreSearchProvider().search({
       query: ['cougar', 'panther habitat range diet'], max_results: 3, force_refresh: true,
     }, { router: undefined } as never);
     expect(out).toMatchObject({ ok: true, data: { status } });
+  });
+
+  it.each(['', ' Examples'])('rejects repeated caller variants because punctuation adds no evidence (%s)', async suffix => {
+    const snippet = 'Rust! Vue 3, vue 3… RUST.' + suffix;
+    const pages = ['Bread', 'Pizza', 'Bagels'].map((title, i) => ({
+      ...res(`https://example.test/${i}`, 1, title), snippet,
+    }));
+    runV1Search.mockResolvedValue(dispatchOf(pages));
+    const out = await new CoreSearchProvider().search({
+      query: ['rust', 'Ｖｕｅ   3?'], force_refresh: true,
+    }, { router: undefined } as never);
+    expect(out).toMatchObject({ ok: true, data: { status: 'failed', reason: 'off_query', results: [] } });
   });
 
   it('keeps pages when a caller variant has no judgeable terms', async () => {
@@ -502,6 +534,36 @@ describe('off-topic check on the returned order (#908)', () => {
       });
     },
   );
+
+  it.each([
+    query, `Search results for “${query}”`, `Search  results for ${query}`,
+    `Search results for ${query} …`, `Results: "${query}"?!`, `You searched for «${query}».`,
+    `Showing matches for ${query.toUpperCase()}...`, `‘${query.replaceAll(' ', '  ')}’`,
+    `Related: ${query} / ${query}`, 'Ｖｕｅ 2 vs. Vue 3 — composition API!',
+    `${query} | see more results`, `Search results for ${query} | Page 1`,
+    `${query} - Page 2 of 10`, `${query} Page 3`, `${query} about 1,230 results`,
+    `${query} Results 1-10 of 200`, `${query} | Approximately 20 web results sorted by relevance`,
+    `${query} | Previous 1 2 3 Next`, `← ${query} →`, `Search results for ${query} → Next`,
+    `Search results for ${query}. Bake until the crust is golden brown.`,
+  ])('refuses MDN because "%s" adds no independent Vue evidence', async snippet => {
+    const ranked = [locale, monitoring, timing, event, css].map(page => ({ ...page, snippet }));
+    expect(await searchWithRanking(ranked, ranked)).toMatchObject({
+      ok: true, data: { results: [], status: 'failed', reason: 'off_query' },
+    });
+  });
+
+  it.each([
+    `${query} | Page 2 covers the composition api setup function`,
+    `Learn how ${query} changes component setup in Vue 3.`,
+    `Vue Composition API examples for “${query}”`,
+  ])('keeps the original snippet because it explains Vue beyond the echo (%s)', async snippet => {
+    const ranked = [locale, monitoring, timing, event, css].map(page => ({ ...page, snippet }));
+    const echo = ranked.map(page => ({ ...page, snippet: query }));
+    expect(await searchWithRanking(echo, echo)).toMatchObject({ data: { reason: 'off_query' } });
+    expect(await searchWithRanking(ranked, ranked)).toMatchObject({
+      ok: true, data: { status: 'ok', results: ranked.slice(0, 3).map(({ url }) => ({ url, snippet })) },
+    });
+  });
 
   it('returns all five MDN results from Ubuntu run 47307384964 in trace order', async () => {
     // Under #788 the CSS animation-composition and CompositionEvent locale pages

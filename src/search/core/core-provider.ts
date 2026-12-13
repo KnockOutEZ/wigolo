@@ -53,7 +53,7 @@ import { getConfig } from '../../config.js';
 import { normaliseEngineList } from '../../util/engine-list.js';
 import { createLogger } from '../../logger.js';
 import type { Citation } from '../../types.js';
-import { isOffQuerySet, matchesCaller, namesSpecies, withRankedSnippet, MIN_SET_SIZE, OFF_QUERY_REASON } from './off-query.js';
+import { isOffQuerySet, matchesCaller, namesSpecies, reliesOnEcho, withRankedSnippet, MIN_SET_SIZE, OFF_QUERY_REASON } from './off-query.js';
 import { withSearchStatus } from '../status.js';
 
 const log = createLogger('search');
@@ -334,6 +334,10 @@ export class CoreSearchProvider implements SearchProvider {
     const poolReasons = new Set<string>();
     let pageTextNotCached = false;
 
+    // A caller who passes several queries supplied their own variants.
+    const rewrite = category !== 'images' && queries.length === 1 ? chooseRewrite(queries[0]) : null;
+    const dispatchQueries = rewrite ? [...queries, rewrite] : queries;
+    const checkRanked = !ctx.deferResultFilter && !input.exact_match;
     if (!input.force_refresh) {
       try {
         const cached = getCachedSearchResults(cacheKey);
@@ -392,10 +396,8 @@ export class CoreSearchProvider implements SearchProvider {
     // queries so cache hits and ultra-fast misses still report what was asked.
     const queriesExecuted: string[] = [...queries];
 
+    let rankedItems = items;
     if (!servedFromCache && !ultraFastMiss) {
-      // A caller who passes several queries supplied their own variants.
-      const rewrite = category !== 'images' && queries.length === 1 ? chooseRewrite(queries[0]) : null;
-      const dispatchQueries = rewrite ? [...queries, rewrite] : queries;
       const callers = rewrite ? [...queries, queries[0]] : queries;
       if (rewrite) log.debug('query rewrite firing', { original: queries[0], rewrite });
 
@@ -741,7 +743,7 @@ export class CoreSearchProvider implements SearchProvider {
       insufficientBrowserResults = unverified && candidates.length > 0 && candidates.length < MIN_SET_SIZE;
       const ranked = defaultRanking ? capPerSite(candidates, MAX_RESULTS_PER_SITE, queries) : candidates;
       let selected = unverified ? [] : ranked.slice(0, maxResults);
-      if (!ctx.deferResultFilter && !input.exact_match && isRankedOffQuery(queries, selected, candidates) &&
+      if (checkRanked && isRankedOffQuery(queries, selected, candidates) &&
           (!excludedRecent || isOffQuerySet(queries, fused))) {
         selected = [];
         poolReasons.add(OFF_QUERY_REASON);
@@ -841,7 +843,8 @@ export class CoreSearchProvider implements SearchProvider {
       }
 
       // Dispatch provenance belongs to this response only. Cache the full ranked set above.
-      if (rewrite && !ctx.deferResultFilter && !input.exact_match && selected.length) {
+      rankedItems = items;
+      if (rewrite && checkRanked && selected.length) {
         const direct = new Set(lists[0].map(page => page.url));
         const remaining = selected.filter(page => direct.has(page.url) || matchesCaller(queries[0], page));
         if (!remaining.length || (remaining.length < selected.length && unverifiedBrowserSet(remaining))) {
@@ -853,6 +856,12 @@ export class CoreSearchProvider implements SearchProvider {
           items = items.filter(page => kept.has(page.url));
         }
       }
+    }
+    // Judge the same unfiltered row on fresh and cached reads.
+    if (checkRanked && reliesOnEcho(queries, dispatchQueries, rankedItems)) {
+      items = [];
+      poolReasons.add(OFF_QUERY_REASON);
+      allDegraded = true;
     }
     void cachedAt;
 

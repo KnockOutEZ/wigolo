@@ -11,6 +11,7 @@
 // (migrate, migration); tokens in a script the set never shows cannot be
 // judged and are left out.
 
+import { strictWords } from './site-cap.js';
 import type { EngineOutcome } from './engine-base.js';
 import type { RawSearchResult } from '../../types.js';
 
@@ -259,6 +260,27 @@ function tokenPresent(tok: string, text: string, words: Set<string>): boolean {
 
 export function withRankedSnippet(page: PageEvidence): PageEvidence {
   return { ...page, title: `${page.title ?? ''} ${page.snippet ?? ''}` };
+}
+
+export function reliesOnEcho(queries: string[], dispatched: string[], pages: PageEvidence[]): boolean {
+  if (pages.length < MIN_SET_SIZE) return false;
+  const phrases = dispatched.map(strictWords).filter(q => q.length);
+  let changed = false;
+  const evidence = pages.map(page => {
+    const words = strictWords(page.snippet ?? '');
+    for (const phrase of phrases) {
+      for (let i = 0; i <= words.length - phrase.length; i++) {
+        if (!phrase.every(({ token }, j) => token === words[i + j].token)) continue;
+        const end = i + phrase.length;
+        // Keep grammatical mentions and release names when the phrase is their only subject.
+        if (['in', 'to', 'the'].includes(words[i - 1]?.token) || /^v?\d+\.\d+/.test(words[end]?.token)) continue;
+        for (let j = i; j < end; j++) words[j].raw = '';
+        changed = true;
+      }
+    }
+    return withRankedSnippet({ ...page, snippet: words.map(word => word.raw).join(' ') });
+  });
+  return changed && isOffQuerySet(queries, evidence) && !isOffQuerySet(queries, pages.map(withRankedSnippet));
 }
 
 export function matchesCaller(query: string, page: PageEvidence): boolean {
