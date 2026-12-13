@@ -153,6 +153,7 @@ describe('HybridSearchProvider', () => {
   it.each([
     ['standard', 'ml', 'ml'],
     ['cache', 'standard', 'standard'],
+    ['cache', 'cache', 'standard'],
   ] as const)('a domain filter triggers a merge, so %s plus %s must report %s', async (primary, fallback, expected) => {
     const core = mockProvider('core', () =>
       ok({

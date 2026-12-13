@@ -165,7 +165,7 @@ export class HybridSearchProvider implements SearchProvider {
     const paths = [coreResult.data.ranking_path, searxngResult.data.ranking_path];
     const data: SearchOutput = {
       ...coreResult.data,
-      ranking_path: paths.includes('ml') ? 'ml' : paths.includes('standard') ? 'standard' : 'cache',
+      ranking_path: paths.includes('ml') ? 'ml' : 'standard',
       results: capMergedPageReads(input, merged.results),
       engines_used: merged.engines_used,
       total_time_ms: totalTime,
