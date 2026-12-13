@@ -50,6 +50,21 @@ vi.mock('../../../../src/config.js', () => ({
   getConfig: () => ({ dataDir: '/tmp/data' }),
 }));
 
+// Routing must be independent of local services and diagnostic probes.
+vi.mock('../../../../src/cli/doctor.js', () => ({ runDoctorColdChecks: () => [] }));
+vi.mock('../../../../src/integrations/cloud/llm/run.js', () => ({ isLlmConfigured: () => false }));
+vi.mock('../../../../src/cli/ollama-probe.js', () => ({
+  resolveProbeBaseUrl: () => 'http://localhost',
+  probeOllama: async () => ({ reachable: false }),
+  maybeOllamaHint: () => null,
+}));
+
+vi.mock('../../../../src/cli/tui/actions/setup-status.js', () => ({
+  defaultProbeDeps: () => ({}),
+  probeSetupStatus: async () => [],
+  summarizeSetup: () => ({ lines: [], exitCode: 0 }),
+}));
+
 import { runInit } from '../../../../src/cli/init.js';
 
 beforeEach(() => {
@@ -68,12 +83,12 @@ afterEach(() => {
 
 describe('runInit — reporter selection', () => {
   it('passes plain=true to autoReporter when --plain is set', async () => {
-    await runInit(['--non-interactive', '--agents=cursor', '--plain']);
+    await runInit(['--non-interactive', '--plain']);
     expect(autoReporterMock).toHaveBeenCalledWith(expect.objectContaining({ plain: true }));
   });
 
   it('passes plain=false when --plain is not set', async () => {
-    await runInit(['--non-interactive', '--agents=cursor']);
+    await runInit(['--non-interactive']);
     expect(autoReporterMock).toHaveBeenCalledWith(expect.objectContaining({ plain: false }));
   });
 });

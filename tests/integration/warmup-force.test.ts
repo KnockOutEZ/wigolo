@@ -4,36 +4,29 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { resetConfig } from '../../src/config.js';
 
-// Prevent the warmup from actually installing anything heavy
-vi.mock('../../src/searxng/bootstrap.js', async () => {
-  const actual = await vi.importActual<typeof import('../../src/searxng/bootstrap.js')>('../../src/searxng/bootstrap.js');
-  return {
-    ...actual,
-    bootstrapNativeSearxng: vi.fn().mockResolvedValue(undefined),
-  };
-});
+// Force must clear stale state before bootstrap, independent of installed runtimes.
+vi.mock('../../src/searxng/bootstrap.js', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../src/searxng/bootstrap.js')>(),
+  checkPythonAvailable: () => true,
+  bootstrapNativeSearxng: vi.fn(),
+}));
+vi.mock('../../src/python-env.js', () => ({ checkVenvModule: () => ({ available: true }) }));
 
-vi.mock('node:child_process', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('node:child_process')>();
-  return {
-    ...actual,
-    execSync: vi.fn(),
-    spawnSync: vi.fn(),
-  };
-});
-
+import { bootstrapNativeSearxng } from '../../src/searxng/bootstrap.js';
 import { runWarmup } from '../../src/cli/warmup.js';
 
 describe('warmup --force (integration)', () => {
   let dataDir: string;
   beforeEach(() => {
     dataDir = mkdtempSync(join(tmpdir(), 'wigolo-warmupforce-'));
-    process.env.WIGOLO_DATA_DIR = dataDir;
+    vi.stubEnv('WIGOLO_DATA_DIR', dataDir);
+    vi.stubEnv('SEARXNG_MODE', 'native');
+    vi.stubEnv('WIGOLO_SEARXNG_URL', '');
     resetConfig();
   });
   afterEach(() => {
     rmSync(dataDir, { recursive: true, force: true });
-    delete process.env.WIGOLO_DATA_DIR;
+    vi.unstubAllEnvs();
     resetConfig();
   });
 
@@ -44,12 +37,13 @@ describe('warmup --force (integration)', () => {
     writeFileSync(join(dataDir, 'searxng.lock'), JSON.stringify({ pid: 999999999, port: 8888 }));
     writeFileSync(join(dataDir, 'searxng.port'), '8888');
 
-    await runWarmup(['--force']);
-
-    expect(existsSync(join(dataDir, 'state.json'))).toBe(false);
-    expect(existsSync(join(dataDir, 'searxng'))).toBe(false);
-    expect(existsSync(join(dataDir, 'searxng.lock'))).toBe(false);
-    expect(existsSync(join(dataDir, 'searxng.port'))).toBe(false);
-    expect(existsSync(join(dataDir, 'bootstrap.lock'))).toBe(false);
+    vi.mocked(bootstrapNativeSearxng).mockImplementationOnce(async () => {
+      for (const name of ['state.json', 'searxng', 'searxng.lock', 'searxng.port', 'bootstrap.lock']) {
+        expect(existsSync(join(dataDir, name)), name).toBe(false);
+      }
+    });
+    const result = await runWarmup(['--force', '--searxng']);
+    expect(result.searxng).toBe('bootstrapped');
+    expect(bootstrapNativeSearxng).toHaveBeenCalledWith(dataDir);
   });
 });
