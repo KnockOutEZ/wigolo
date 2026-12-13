@@ -1,0 +1,261 @@
+{
+  "runId": "dev-034-offtopic",
+  "set": "off-topic",
+  "date": "2026-12-13T14:35:11.954Z",
+  "version": "0.3.4+nogit",
+  "build": "/tmp/wigolo-0.3.4/node_modules/wigolo/dist",
+  "machine": {
+    "os": "darwin 27.2.0",
+    "arch": "arm64",
+    "node": "v22.14.0",
+    "cpus": 12
+  },
+  "summary": {
+    "total": 30,
+    "passed": 30,
+    "failed": 0,
+    "durationMs": 688431,
+    "offtopic.offTopic": 25,
+    "offtopic.onTopic": 4,
+    "offtopic.unjudged": 1,
+    "offtopic.noResults": 0,
+    "offtopic.failed": 0
+  },
+  "tasks": [
+    {
+      "taskId": "ot-api-react-useeffect-cleanup",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 67667,
+      "outcome": "off_topic",
+      "detail": "\"react useEffect cleanup function\" (engines: bing)"
+    },
+    {
+      "taskId": "ot-api-tokio-spawn-blocking",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 6593,
+      "outcome": "off_topic",
+      "detail": "\"rust tokio spawn_blocking vs spawn\" (engines: bing)"
+    },
+    {
+      "taskId": "ot-api-asyncio-gather",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 10148,
+      "outcome": "on_topic"
+    },
+    {
+      "taskId": "ot-api-go-context-timeout",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 3552,
+      "outcome": "off_topic",
+      "detail": "\"go context.WithTimeout cancel function\" (engines: bing)"
+    },
+    {
+      "taskId": "ot-api-java-completablefuture",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 6230,
+      "outcome": "off_topic",
+      "detail": "\"java CompletableFuture thenCompose vs thenApply\" (engines: bing)"
+    },
+    {
+      "taskId": "ot-api-ts-satisfies",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 6540,
+      "outcome": "off_topic",
+      "detail": "\"typescript satisfies operator example\" (engines: bing)"
+    },
+    {
+      "taskId": "ot-api-sqlalchemy-scalars",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 8116,
+      "outcome": "off_topic",
+      "detail": "\"sqlalchemy 2.0 session.execute select scalars\" (engines: bing)"
+    },
+    {
+      "taskId": "ot-api-git-rebase-onto",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 5960,
+      "outcome": "off_topic",
+      "detail": "\"git rebase --onto example\" (engines: bing)"
+    },
+    {
+      "taskId": "ot-api-postgres-jsonb-set",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 66472,
+      "outcome": "off_topic",
+      "detail": "\"postgres jsonb_set nested key\" (engines: bing)"
+    },
+    {
+      "taskId": "ot-api-pandas-merge-indicator",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 7273,
+      "outcome": "off_topic",
+      "detail": "\"pandas merge indicator parameter\" (engines: bing)"
+    },
+    {
+      "taskId": "ot-err-js-undefined-map",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 6718,
+      "outcome": "on_topic"
+    },
+    {
+      "taskId": "ot-err-py-distutils",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 5994,
+      "outcome": "off_topic",
+      "detail": "\"ModuleNotFoundError: No module named 'distutils'\" (engines: bing)"
+    },
+    {
+      "taskId": "ot-err-rust-e0502",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 6151,
+      "outcome": "off_topic",
+      "detail": "\"error[E0502]: cannot borrow `self` as mutable because it is also borrowed as immutable\" (engines: bing, wikipedia)"
+    },
+    {
+      "taskId": "ot-err-git-unrelated-histories",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 15763,
+      "outcome": "off_topic",
+      "detail": "\"\"fatal: refusing to merge unrelated histories\"\" (engines: bing)"
+    },
+    {
+      "taskId": "ot-err-node-eaddrinuse",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 66498,
+      "outcome": "off_topic",
+      "detail": "\"Error: listen EADDRINUSE: address already in use :::3000\" (engines: bing, wikipedia)"
+    },
+    {
+      "taskId": "ot-err-java-heap-space",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 5906,
+      "outcome": "off_topic",
+      "detail": "\"\"java.lang.OutOfMemoryError: Java heap space\" gradle\" (engines: bing)"
+    },
+    {
+      "taskId": "ot-err-postgres-schema-public",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 66607,
+      "outcome": "off_topic",
+      "detail": "\"ERROR: permission denied for schema public\" (engines: bing)"
+    },
+    {
+      "taskId": "ot-err-npm-eresolve",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 6111,
+      "outcome": "off_topic",
+      "detail": "\"npm ERR! code ERESOLVE unable to resolve dependency tree\" (engines: bing, wikipedia)"
+    },
+    {
+      "taskId": "ot-err-ld-lssl",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 5224,
+      "outcome": "off_topic",
+      "detail": "\"/usr/bin/ld: cannot find -lssl\" (engines: bing)"
+    },
+    {
+      "taskId": "ot-err-go-nil-pointer",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 7765,
+      "outcome": "off_topic",
+      "detail": "\"panic: runtime error: invalid memory address or nil pointer dereference\" (engines: bing)"
+    },
+    {
+      "taskId": "ot-rel-postgres-17",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 66919,
+      "outcome": "unjudged"
+    },
+    {
+      "taskId": "ot-rel-node-22",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 7779,
+      "outcome": "on_topic"
+    },
+    {
+      "taskId": "ot-rel-typescript-5-5",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 66480,
+      "outcome": "off_topic",
+      "detail": "\"typescript 5.5 release notes\" (engines: bing)"
+    },
+    {
+      "taskId": "ot-rel-django-5-0",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 6002,
+      "outcome": "off_topic",
+      "detail": "\"django 5.0 release notes\" (engines: bing)"
+    },
+    {
+      "taskId": "ot-rel-go-1-22",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 6091,
+      "outcome": "off_topic",
+      "detail": "\"go 1.22 release notes loop variable\" (engines: bing)"
+    },
+    {
+      "taskId": "ot-ver-python-3-12-3-13",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 6029,
+      "outcome": "off_topic",
+      "detail": "\"python 3.12 vs 3.13 performance\" (engines: bing)"
+    },
+    {
+      "taskId": "ot-ver-react-18-19",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 67449,
+      "outcome": "off_topic",
+      "detail": "\"react 18 vs 19 breaking changes\" (engines: bing_news)"
+    },
+    {
+      "taskId": "ot-ver-java-17-21",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 6772,
+      "outcome": "off_topic",
+      "detail": "\"java 17 vs 21 virtual threads\" (engines: bing)"
+    },
+    {
+      "taskId": "ot-ver-vue-2-3",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 5049,
+      "outcome": "on_topic"
+    },
+    {
+      "taskId": "ot-ver-eslint-8-9",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 68573,
+      "outcome": "off_topic",
+      "detail": "\"eslint 8 vs 9 flat config migration\" (engines: bing)"
+    }
+  ]
+}
