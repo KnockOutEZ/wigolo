@@ -995,7 +995,21 @@ describe('the browser lane remembers browsers that could not start', () => {
     expect(launched).toEqual(['edge', 'chrome', 'chrome']);
   });
 
-  it('tries a failed browser again after ten minutes', async () => {
+  // Each search may run in a fresh process (a CLI call, a new MCP server), so
+  // the failure is kept in the engine health ledger, not only in memory.
+  it('skips a browser that failed to start in an earlier process', async () => {
+    const first = failing(async (name) => abort(name));
+    await new BingBrowserEngine(first.deps).search('rust ownership').catch(() => {});
+    const later = failing(async (name) => abort(name));
+    const t0 = Date.now();
+    const err = await new BingBrowserEngine(later.deps).search('rust borrowing').catch((e: unknown) => e as Error);
+    expect(Date.now() - t0).toBeLessThan(100);
+    expect(later.launched).toEqual([]);
+    expect(err.message).toMatch(/installed browser could not start/);
+    expect(restRemainingMs('bing_browser-edge')).toBeGreaterThan(29 * 60_000);
+  });
+
+  it('tries a failed browser again after thirty minutes', async () => {
     const realNow = Date.now.bind(Date);
     let skipped = 0;
     const clock = vi.spyOn(Date, 'now').mockImplementation(() => realNow() + skipped);
@@ -1003,7 +1017,7 @@ describe('the browser lane remembers browsers that could not start', () => {
     const engine = new BingBrowserEngine(deps);
     try {
       await engine.search('rust ownership');
-      skipped += 9 * 60_000;
+      skipped += 29 * 60_000;
       await engine.search('rust borrowing');
       skipped += 61_000;
       await engine.search('rust lifetimes');

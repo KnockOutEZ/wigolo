@@ -11,6 +11,7 @@ import {
 } from '../../fetch/installed-chrome.js';
 import { defaultConnectTransport, proxyArgFor, type CdpTransport } from '../../fetch/cdp-direct.js';
 import { EngineChallengeError, wrapWithRetryAndBreaker } from '../core/engine-base.js';
+import { recordEngineFailure, restRemainingMs } from '../core/engine-ledger.js';
 import { filterBingResults } from '../bing-script.js';
 import { bingResult, bingSearchUrl, type BingItem } from './bing.js';
 import { isCaptchaHtml } from './challenge-page.js';
@@ -34,10 +35,13 @@ const LANE_BUDGET_MS = 15_000;
 /** Too little time left to start a browser and load a page. */
 const MIN_START_MS = 3_000;
 const LAUNCH_TIMEOUT_MS = 8_000;
-/** A browser that failed to start is not tried again for this long: each
- * attempt costs up to the full start timeout, and the causes measured (the
- * sandbox refused by the system) do not clear between searches. */
-const START_FAILURE_COOL_DOWN_MS = 10 * 60_000;
+/** A browser that failed to start is not tried again for this long, by this
+ * or any later process: each attempt costs up to the full start timeout, and
+ * the causes measured (the system refusing the browser's sandbox) do not
+ * clear between searches. */
+const START_FAILURE_REST_MS = 30 * 60_000;
+/** The browser's own record in the engine health ledger. */
+const browserRecord = (name: string): string => `bing_browser-${name.toLowerCase()}`;
 const POLL_MS = 300;
 /** Give sparse pages time to reach the three results needed by #788. */
 const SETTLE_AFTER_LOAD_MS = 1_500;
@@ -223,8 +227,8 @@ export class BingBrowserEngine implements SearchEngine {
   private readonly deps: BrowserLaneDeps;
   /** One browser at a time: each costs hundreds of MB. */
   private queue: Promise<unknown> = Promise.resolve();
-  /** Browsers that failed to start, by name: when and why. */
-  private readonly startFailures = new Map<string, { at: number; detail: string }>();
+  /** Why each browser last failed to start in this process, for the reason given. */
+  private readonly startFailures = new Map<string, string>();
 
   constructor(deps: Partial<BrowserLaneDeps> = {}) {
     this.deps = { ...defaultDeps, ...deps };
@@ -252,9 +256,10 @@ export class BingBrowserEngine implements SearchEngine {
       ['Edge', this.deps.locateEdge],
       ['Chrome', this.deps.locateChrome],
     ] as const) {
-      const known = this.startFailures.get(name);
-      if (known && Date.now() - known.at < START_FAILURE_COOL_DOWN_MS) {
-        failures.push(`${name}: ${known.detail}`);
+      const restMs = restRemainingMs(browserRecord(name));
+      if (restMs > 0) {
+        const why = this.startFailures.get(name) ?? 'did not start in an earlier search';
+        failures.push(`${name}: ${why}; next try in ${Math.ceil(restMs / 60_000)} min`);
         continue;
       }
       const left = deadline - Date.now();
@@ -271,7 +276,6 @@ export class BingBrowserEngine implements SearchEngine {
           await res.chrome.close();
           throwIfShuttingDown();
         }
-        this.startFailures.delete(name);
         return res.chrome;
       }
       throwIfShuttingDown();
@@ -280,12 +284,21 @@ export class BingBrowserEngine implements SearchEngine {
         failures.push(`${name}: ${res.detail}`);
         // Cut short by the search's deadline: says nothing about the browser.
         const cut = scope.signal.aborted || (timeoutMs < LAUNCH_TIMEOUT_MS && Date.now() - startedAt >= timeoutMs);
-        if (!cut) this.startFailures.set(name, { at: Date.now(), detail: res.detail });
+        if (!cut) this.rememberStartFailure(name, res.detail);
       }
     }
     if (failures.length > 0) throw new Error(`browser lane: the installed browser could not start (${failures.join('; ')})`);
     if (deadline - Date.now() < MIN_START_MS) throw new Error('browser lane: timed out waiting to start a browser');
     throw new Error(NOT_INSTALLED);
+  }
+
+  private rememberStartFailure(name: string, detail: string): void {
+    this.startFailures.set(name, detail);
+    try {
+      recordEngineFailure(browserRecord(name), { reason: 'error', retryAfterMs: START_FAILURE_REST_MS });
+    } catch (err) {
+      log.warn('browser lane: start failure not recorded', { browser: name, error: String(err) });
+    }
   }
 
   async installed(): Promise<boolean> {
