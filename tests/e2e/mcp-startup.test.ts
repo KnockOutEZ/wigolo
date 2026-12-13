@@ -3,11 +3,30 @@ import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, aroundAll, beforeEach, afterEach, vi } from 'vitest';
 
 const REPO_ROOT = join(import.meta.dirname, '..', '..');
 const PKG_VERSION = (JSON.parse(readFileSync(join(REPO_ROOT, 'package.json'), 'utf-8')) as { version: string }).version;
 const DIST_ENTRY = join(REPO_ROOT, 'dist', 'index.js');
+
+vi.mock('node:fs', async (importOriginal) => {
+  const fs = await importOriginal<typeof import('node:fs')>();
+  // Hide the built entry during setup without moving it out from under other workers.
+  const existsSync = vi.fn(fs.existsSync).mockImplementation(path => path !== DIST_ENTRY && fs.existsSync(path));
+  return { ...fs, existsSync };
+});
+
+const sentinel = join(REPO_ROOT, 'dist', 'worker-' + randomUUID());
+aroundAll(async (runSuite) => {
+  mkdirSync(join(REPO_ROOT, 'dist'), { recursive: true });
+  writeFileSync(sentinel, 'in use');
+  try {
+    await runSuite();
+    expect(readFileSync(sentinel, 'utf8')).toBe('in use');
+  } finally {
+    rmSync(sentinel, { force: true });
+  }
+});
 
 interface InitResponse {
   result?: { protocolVersion: string; serverInfo: { name: string; version: string } };
@@ -83,6 +102,7 @@ describe('e2e: MCP server startup', () => {
   let dataDir: string;
 
   beforeEach(() => {
+    vi.mocked(existsSync).mockReset();
     dataDir = mkdtempSync(join(tmpdir(), 'wigolo-test-'));
   });
 
@@ -90,18 +110,14 @@ describe('e2e: MCP server startup', () => {
     try { rmSync(dataDir, { recursive: true, force: true }); } catch {}
   });
 
+  it('keeps shared output available to other workers during startup setup', () => {
+    expect(readFileSync(sentinel, 'utf8')).toBe('in use');
+  });
+
   it('preserves shared output used by other workers when the built entry is missing', async () => {
-    const dist = join(REPO_ROOT, 'dist');
-    mkdirSync(dist, { recursive: true });
-    const sentinel = join(dist, 'worker-' + randomUUID());
-    writeFileSync(sentinel, 'in use');
-    try {
-      const { response } = await spawnMcpAndInit(dataDir, 30000, 0, join(dataDir, 'missing.js'));
-      expect(readFileSync(sentinel, 'utf8')).toBe('in use');
-      expect(response?.result?.serverInfo.name).toBe('wigolo');
-    } finally {
-      rmSync(sentinel, { force: true });
-    }
+    const { response } = await spawnMcpAndInit(dataDir, 30000, 0, join(dataDir, 'missing.js'));
+    expect(readFileSync(sentinel, 'utf8')).toBe('in use');
+    expect(response?.result?.serverInfo.name).toBe('wigolo');
   }, 35000);
 
   it('responds to initialize before background bootstrap completes (cold start)', async () => {
