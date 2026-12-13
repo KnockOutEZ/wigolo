@@ -102,11 +102,14 @@ describe('HybridSearchProvider', () => {
     expect(out.data.citations_xml).toContain(url);
   });
 
-  it('rebuilds the whole answer because one citation is absent after an early script drop', async () => {
+  it('keeps the sample despite a missing citation because the script drop preceded synthesis', async () => {
     const guide = { ...makeResult('Guide', 'https://example.com/guide'), snippet: 'Visible text' };
     const core = mockProvider('core', () => ok({}));
     core.search.mockImplementation(async (_input: SearchInput, context: SearchContext) => {
-      if (context.scriptFilterStats) context.scriptFilterStats.dropped++;
+      if (context.scriptFilterStats) {
+        context.scriptFilterStats.dropped++;
+        context.scriptFilterStats.sourceUrls?.push(guide.url);
+      }
       return ok({
         results: [guide], answer: 'Sample [1] [2]',
         citations: [{ ...guide, index: 1 }, { ...guide, index: 2, url: 'https://example.com/hidden' }],
@@ -115,7 +118,7 @@ describe('HybridSearchProvider', () => {
     const hybrid = new HybridSearchProvider(core, mockProvider('searxng', () => ok({})));
     const out = await hybrid.search({ query: 'guide', format: 'answer' }, ctx);
     if (!out.ok) throw new Error(out.error);
-    expect(out.data.answer).toContain('[1] Guide — ' + guide.url);
+    expect(out.data.answer).toBe('Sample [1] [2]');
     expect(out.data.citations).toMatchObject([{ index: 1, url: guide.url }]);
   });
 
