@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import type { RawSearchResult, SearchResultItem } from '../../../../src/types.js';
+import type { LookupAll } from '../../../../src/watch/ssrf.js';
 import { initDatabase, closeDatabase } from '../../../../src/cache/db.js';
 import { resetConfig } from '../../../../src/config.js';
 
@@ -8,7 +9,7 @@ import { resetConfig } from '../../../../src/config.js';
 // the page. Before, the raw launch error became the page's fetch_failed, and
 // the search cache served that failed read for a day, also after the machine
 // was fixed. The search must report the machine-side code and read the page
-// again on the next call. Real router and browser pool; only the launch is stubbed.
+// again on the next call. Real router and browser pool; stub browser launch and DNS.
 
 const state = { broken: true, launches: 0 };
 
@@ -17,6 +18,11 @@ const PAGE_HTML =
   '<html><head><title>T</title></head><body><article><h1>T</h1>' +
   Array.from({ length: 12 }, (_, i) => `<p>${PAGE_TEXT} Paragraph ${i} adds enough prose for the content extractor to keep it.</p>`).join('') +
   '</article></body></html>';
+
+// Fake timers cannot advance the system resolver for the fixture hosts.
+vi.mock('node:dns', () => ({
+  lookup: ((_host, _options, callback) => callback(null, [{ address: '203.0.113.10', family: 4 }])) satisfies LookupAll,
+}));
 
 vi.mock('playwright', () => {
   const page = () => ({
@@ -95,9 +101,12 @@ describe('search read when the browser engine will not start', () => {
     state.launches = 0;
     runV1Search.mockReset();
     runV1Search.mockResolvedValue(dispatch());
+    // CPU contention during extraction must not spend the stage budget for the second page.
+    vi.useFakeTimers();
     pool = new MultiBrowserPool();
   });
   afterEach(async () => {
+    vi.useRealTimers();
     await pool.shutdown();
     closeDatabase();
     process.env = { ...saved };
