@@ -142,9 +142,8 @@ describe('last-resort lane', () => {
   });
 
   // The lane is a last resort: never asked while a direct engine answers.
-  // An answer with no results is still an answer: Wikipedia returns nothing
-  // for most long-tail queries, and a typo or a narrow search must not start
-  // a browser.
+  // An answer with no results from a web engine is still an answer: a typo or
+  // a narrow search must not start a browser.
   it.each<[Behaviour, Behaviour]>([
     ['ok', 'fail'],
     ['fail', 'ok'],
@@ -161,6 +160,46 @@ describe('last-resort lane', () => {
     expect(l.spy).not.toHaveBeenCalled();
     expect(out.outcomes.some((o) => o.engine === 'bing_browser')).toBe(false);
     expect(out.pool_degraded?.reasons ?? []).not.toContain('last_resort');
+  });
+
+  // An encyclopedia covers only part of the web, and it returns nothing for
+  // most error strings and long-tail questions. Its empty answer says nothing
+  // about the web, so when every web engine refused, the browser lane still
+  // runs instead of returning nothing (#795: 14 of 15 empty off-topic probe
+  // searches had only an empty encyclopedia answer between them and the lane).
+  function encyclopedia(behaviour: Behaviour): EngineEntry {
+    return { ...engine('wikipedia', behaviour).entry, partialIndex: true };
+  }
+
+  it.each<[Behaviour, Behaviour]>([
+    ['off', 'fail'],
+    ['off', 'rest'],
+    ['fail', 'fail'],
+  ])('runs when web engines refused (%s, %s) and the encyclopedia answered empty', async (a, b) => {
+    const l = lane();
+    roster.general = [engine('bing', a).entry, engine('duckduckgo', b).entry, encyclopedia('empty'), l.entry];
+    const out = await runV1Search({ query: QUERY, category: 'general' });
+    expect(l.spy).toHaveBeenCalledTimes(1);
+    expect(out.enginesUsed).toEqual(['bing_browser']);
+  });
+
+  // An encyclopedia hit cannot stand in for the web either: a single article
+  // alone is not a verifiable set, so the lane still runs beside it.
+  it('runs beside an encyclopedia that found something when every web engine refused', async () => {
+    const l = lane();
+    roster.general = [engine('bing', 'off').entry, engine('duckduckgo', 'fail').entry, encyclopedia('ok'), l.entry];
+    const out = await runV1Search({ query: QUERY, category: 'general' });
+    expect(l.spy).toHaveBeenCalledTimes(1);
+    expect(out.enginesUsed).toContain('bing_browser');
+  });
+
+  // A web engine's own empty answer still keeps the lane shut: a typo or a
+  // narrow search must not start a browser.
+  it('never runs when a web engine answered empty, whatever the encyclopedia did', async () => {
+    const l = lane();
+    roster.general = [engine('bing', 'empty').entry, engine('duckduckgo', 'fail').entry, encyclopedia('empty'), l.entry];
+    await runV1Search({ query: QUERY, category: 'general' });
+    expect(l.spy).not.toHaveBeenCalled();
   });
 
   // An engine still in flight at the soft deadline is slow, not refusing.
@@ -634,6 +673,23 @@ describe('last-resort lane', () => {
       expect(l.spy).toHaveBeenCalledTimes(1);
       expect(out.ok && out.data.engines_used).toEqual(['bing_browser']);
     });
+  });
+
+  // The core provider gates the lane across query variants too.
+  it('a balanced core search reaches the lane when only the encyclopedia answered, with nothing', async () => {
+    const l = lane();
+    roster.general = [
+      engine('bing', 'off').entry,
+      engine('duckduckgo', 'fail').entry,
+      { ...engine('wikipedia', 'empty').entry, partialIndex: true },
+      l.entry,
+    ];
+    const out = await new CoreSearchProvider().search(
+      { query: QUERY, include_content: false, search_depth: 'balanced' },
+      { engines: [], router: {} } as unknown as SearchContext,
+    );
+    expect(l.spy).toHaveBeenCalledTimes(1);
+    expect(out.ok && out.data.engines_used).toEqual(['bing_browser']);
   });
 
   // Hybrid mode asks its sidecar when core comes back empty. With the sidecar
