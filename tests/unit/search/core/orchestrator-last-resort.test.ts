@@ -224,14 +224,25 @@ describe('last-resort lane', () => {
     expect(out.enginesUsed).toEqual(['bing_browser']);
   });
 
-  // An engine still in flight at the soft deadline is slow, not refusing.
-  it('never runs when a direct engine only missed the soft deadline', async () => {
+  // An answer past the soft deadline is never read, so without the lane the
+  // search returns nothing. A throttled engine often answers slowly instead of
+  // refusing (measured: DuckDuckGo after a burst of searches), so a slow
+  // engine must not keep the lane shut.
+  it('runs when a direct engine only missed the soft deadline and the rest refused', async () => {
     const l = lane();
-    roster.general = [engine('bing', 'slow').entry, engine('duckduckgo', 'fail').entry, l.entry];
+    roster.general = [engine('bing', 'off').entry, engine('duckduckgo', 'slow').entry, l.entry];
     const out = await runV1Search({ query: QUERY, category: 'general' });
-    expect(out.outcomes.find((o) => o.engine === 'bing')?.timedOut).toBe(true);
+    expect(out.outcomes.find((o) => o.engine === 'duckduckgo')?.timedOut).toBe(true);
+    expect(l.spy).toHaveBeenCalledTimes(1);
+    expect(out.enginesUsed).toEqual(['bing_browser']);
+  }, 15_000);
+
+  // A slow engine does not open the lane while another engine gave a usable set.
+  it('never runs when a slow engine sits beside one that answered', async () => {
+    const l = lane();
+    roster.general = [engine('bing', 'ok').entry, engine('duckduckgo', 'slow').entry, l.entry];
+    await runV1Search({ query: QUERY, category: 'general' });
     expect(l.spy).not.toHaveBeenCalled();
-    expect(out.pool_degraded?.reasons ?? []).not.toContain('last_resort');
   }, 15_000);
 
   // Pacing is shared by every search in a process, so a burst of searches
@@ -632,8 +643,8 @@ describe('last-resort lane', () => {
   });
 
   // The general fallback is part of the same search: a vertical engine that
-  // was slow or was paced out is healthy and keeps the lane shut there too.
-  it.each<Behaviour>(['paced', 'slow'])(
+  // was paced out is healthy and keeps the lane shut there too.
+  it.each<Behaviour>(['paced'])(
     'never runs on the general fallback after a vertical engine was healthy (%s)',
     async (codeBehaviour) => {
       const l = lane();

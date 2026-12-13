@@ -860,9 +860,9 @@ async function runBatch(input: OrchestratorInput, opts: RunV1SearchOptions): Pro
   }
 
   // Every direct engine refused: it failed, was resting or had its set dropped
-  // as off-topic. An engine that answered (even with nothing, unless it covers
-  // only part of the web), only missed the soft deadline or was paced out is
-  // healthy, and the lane stays shut: pacing
+  // as off-topic, or it missed the soft deadline, so its answer is not read.
+  // An engine that answered with results, or was paced out, is healthy, and
+  // the lane stays shut: pacing
   // is shared by every search in a process, so a burst paces every engine out.
   // The lane's set goes through the same off-topic check.
   const allDirectRefused = (priorDirect.length > 0 || allOutcomes.length > 0)
