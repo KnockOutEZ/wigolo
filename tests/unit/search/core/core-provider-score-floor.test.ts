@@ -524,3 +524,90 @@ describe('off-topic check on the returned order (#908)', () => {
     });
   });
 });
+
+describe('single-engine named subjects', () => {
+  const yasir = 'In which city and country was Yasir Naqvi, a Canadian politician, born?';
+  const town = 'In which year was the municipality of Motavita, Boyacá, Colombia, founded?';
+  const ad = 'Windows installation services for your home';
+  const decoys = [
+    ...[
+      'python package installation guide windows troubleshooting',
+      'python package installation windows',
+      'python installation guide windows',
+      'python package installation guide windows',
+      'python package installation windows pip/venv/conda',
+      'python installation windows pip/venv/conda',
+      'python installation windows',
+    ].map(query => [query, ad]),
+    ['python package installation guide windows troubleshooting', 'Windows installation services'],
+    ['Python package installation guide', 'Python guide'],
+    ['Python package installation guide', 'package guide'],
+    ['solar battery charge controller repair', 'battery repair'],
+    ['Python package installation guide', 'package installation guide'],
+    ['java 21 migration guide', 'java 210 migration'],
+    ['java 21 migration guide', 'java migration guide'],
+    ['node_api package setup guide', 'node_api_extra package setup'],
+    ['What city and country was Ada Lovelace born in?', 'Ada born'],
+    ['What year was the town of Verona in Italy founded?', 'Verona founded'],
+    ['java 17 vs 21 virtual threads', 'Download Java', 'Nov 17, 2026'],
+    ['java 17 vs 21 virtual threads', 'Java Tutorial - GeeksforGeeks', 'Nov 21, 2026'],
+    ['ERR_MODULE_NOT_FOUND node import package', 'node-import package', 'Import a node package from any folder.'],
+    ['ERR_MODULE_NOT_FOUND package import resolution', 'ERR_MODULE_NOT_FOUND_EXTRA'],
+    ['ERR_MODULE_NOT_FOUND package import resolution', 'ERR_MODULE_NOT_FOUNDATION'],
+    ['error ENOENT package import resolution', 'ENOENT_EXTRA'],
+    ['error TS2345 package import resolution', 'TS23450'],
+    ['error[E0502] package import resolution', 'E05020'],
+    ['ERR_MODULE_NOT_FOUND node import package', 'Best Buy deals'],
+    ['rust borrow checker lifetimes', 'Best Buy deals', 'Save on electronics'],
+    ['TypeError: Cannot read properties of undefined (reading \'map\')', "Cannot use 'in' operator"],
+    ['city country', 'city country'],
+    ['The Year', 'The Year'],
+    ['University of Michigan', 'University Michigan'],
+    ['Jordan City Council', 'Jordan City'],
+    ['Yasir Naqvi and Ada Lovelace', 'Ada Lovelace'],
+    [yasir, 'City and country'],
+    [yasir, 'Canadian politician born'],
+    [yasir, 'Yasir/Naqvi'],
+    [yasir, 'Yasir Naqvi/Canadian'],
+    [yasir, 'Yasir Abbas Naqvi'],
+    [yasir, 'Yasir', 'Naqvi'],
+    [yasir, 'Yasir Naqvian'],
+    [town, 'Year - Wikipedia'],
+    [town, 'Motavita, Boyacá: datos del municipio', 'fundado en 1816'],
+    [town, 'Motavita', 'Modern Motavita was founded on December 23, 1816'],
+  ];
+
+  beforeEach(() => {
+    getConfig.mockReturnValue(cfg());
+  });
+
+  async function search(query: string, title: string, snippet = '', score = 0.01, enginesUsed = ['e1'], limit = 2) {
+    const first = res('https://first.example/', 0.8, 'Overview');
+    const page = { ...res('https://second.example/Yasir/Naqvi', score, title), snippet };
+    foldRerankIntoOrdering.mockResolvedValueOnce([first, page]);
+    runV1Search.mockResolvedValue({ ...dispatchOf([first, page]), enginesUsed });
+    const out = await new CoreSearchProvider().search(
+      { query, max_results: limit, force_refresh: true }, { router: undefined } as never,
+    );
+    if (!out.ok) throw new Error(out.error);
+    return out.data.results.map(r => r.title);
+  }
+
+  it('requires the complete name because generic overlap, partial identifiers and URLs also match ads', async () => {
+    for (const [query, title, snippet] of decoys) {
+      expect(await search(query, title, snippet), query + ' / ' + title).toEqual(['Overview']);
+    }
+    expect(await search(yasir, 'Yasir Naqvi - Reference.org', 'Born and raised in Karachi, Pakistan'))
+      .toEqual(['Overview', 'Yasir Naqvi - Reference.org']);
+  });
+
+  it('keeps the entire place name in one snippet because the title alone omits the location', async () => {
+    expect(await search(town, 'History', 'ＭＯＴＡＶＩＴＡ,  Boyacá, Colombia: founded in 1816.'))
+      .toEqual(['Overview', 'History']);
+  });
+
+  it('reserves the last slot only when a single engine answered because independent ranks already provide consensus', async () => {
+    expect(await search(yasir, 'Yasir Naqvi', '', 0.2, ['e1', 'e2'], 1)).toEqual(['Overview']);
+    expect(await search(yasir, 'Yasir Naqvi', '', 0.2, ['e1'], 1)).toEqual(['Yasir Naqvi']);
+  });
+});

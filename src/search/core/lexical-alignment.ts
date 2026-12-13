@@ -6,7 +6,7 @@
 // (typical brand-collision pattern: query about a technology, result is
 // a retail homepage with no technical tokens).
 
-import { tokenizeRankingText } from './text-tokenizer.js';
+import { tokenizeRankingText, wholeTokens } from './text-tokenizer.js';
 
 const STOPWORDS: ReadonlySet<string> = new Set([
   'the', 'a', 'an',
@@ -45,4 +45,33 @@ export function lexicalAlignment(query: string, title: string, snippet: string):
     if (docTokens.has(t)) overlap++;
   }
   return overlap / qTokens.size;
+}
+
+// A single name span, including connectors. A second plausible name is ambiguous.
+export function namedSubject(query: string): string[] {
+  if (query.length > 4096 || query.includes('/')) return [];
+  const words = wholeTokens(query);
+  let start = -1;
+  let span: [number, number] | undefined;
+  for (const [i, word] of words.entries()) {
+    const lower = word.toLowerCase();
+    if (/^(of|the|and)$/.test(lower)) continue;
+    const identifier = /^\p{L}+[_0-9]\w+$/u.test(word);
+    if (STOPWORDS.has(lower) || lower === 'which' || (!identifier && !/^\p{Lu}/u.test(word))) {
+      start = -1;
+    } else if (start < 0) {
+      start = i;
+    } else {
+      if (span && span[0] !== start) return [];
+      span = [start, i + 1];
+    }
+  }
+  return span ? wholeTokens(query.toLowerCase()).slice(...span) : [];
+}
+
+export function carriesSubject(subject: string[], page: { title: string; snippet: string }): boolean {
+  return [page.title, page.snippet].some(text => {
+    const words = wholeTokens(text.toLowerCase());
+    return words.some((_, i) => subject.every((word, j) => word === words[i + j]));
+  });
 }

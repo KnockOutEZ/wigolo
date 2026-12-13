@@ -39,3 +39,9 @@ export function tokenizeRankingText(text: string): string[] {
 
   return tokens;
 }
+
+export function wholeTokens(text: string): string[] {
+  return text.normalize('NFKC').split(/\s+/u)
+    .map(word => word.replace(/^\p{P}+|\p{P}+$/gu, ''))
+    .filter(Boolean);
+}
