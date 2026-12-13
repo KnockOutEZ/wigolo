@@ -240,12 +240,19 @@ it('rejects bread guides because only the generated suffix matches', async () =>
 });
 
 const vueQuery = 'vue 2 vs vue 3 composition api';
+const dottedVue = vueQuery.replace('vs', 'vs.');
 const vueFrame = `Search results for ${vueQuery}`;
 it.each([
+  vueQuery, `${vueQuery}→`, `←${vueQuery}→`, `→${vueQuery}`, `${vueQuery}|Page 1`,
+  `Search results for | ${vueQuery}`, `Search results for: → ${vueQuery}`, `${vueQuery} | Filters`,
+  `${vueFrame} — Clear filters`, `Search results for ${dottedVue}`, `Search results in ${vueQuery}`,
   `All results for ${vueQuery}`, `${vueFrame} | Sort by relevance`, `Showing results for ${vueQuery} | Filters`,
   `${vueFrame} | Showing 1 to 10 of 200`, `${vueFrame} | Sign in`,
   `${vueFrame}. Bake until the crust is golden brown.`,
-])('rejects "%s" on both reads because the stored MDN snippets include interface text', async snippet => {
+].map(snippet => ({ query: vueQuery, snippet })).concat([
+  { query: dottedVue, snippet: `Search results for ${dottedVue}` },
+  { query: dottedVue, snippet: vueFrame },
+]))('rejects "$snippet" for "$query" on both reads because the MDN pages only echo the subject', async ({ query, snippet }) => {
   const pages = [
     ['CompositionEvent: locale property', 'API/CompositionEvent/locale'],
     ['Performance Monitoring: RUM vs. synthetic monitoring', 'Performance/Guides/Rum-vs-Synthetic'],
@@ -253,7 +260,7 @@ it.each([
   ].map(([title, path], i) => ({
     title, url: `https://developer.mozilla.org/en-US/docs/Web/${path}`, snippet, engine: 'mdn', relevance_score: 1 - i / 10,
   }));
-  const input = { query: vueQuery, max_results: 3 };
+  const input = { query, max_results: 3 };
   const refusal = { status: 'failed', reason: 'off_query', results: [] };
   expect(await payload(core, { ...input, force_refresh: true }, pages)).toMatchObject(refusal);
   runV1Search.mockClear();
@@ -265,10 +272,17 @@ it.each([
 });
 
 it.each([
+  ['rust', 'In Rust 1.80, LazyLock is stable.'],
+  ['python', 'In Python 3.12, f-strings support comments.'],
+  ['python', 'In Python 3.12, type parameters use square brackets.'],
+  ['python', 'For Python 3.12, use the new syntax.'],
+  ['rust', 'Rust in 2024'],
+  ['C# features', 'Use C# for managed applications'],
+  ['mountain lion', 'The mountain lion is a large wild cat native to the Americas'],
   ['python', 'Python 3.12'], ['rust', 'Rust 1.80'], ['python', 'Python 3.13.1'], ['rust', 'Rust 2024'],
   ['mountain lion', 'Mountain lion populations inhabit forests'],
   ['rust', 'Rust prevents data races through ownership.'], ['python 3', 'Python 3 introduces new syntax.'],
-])('keeps %s fresh and cached because "%s" has no interface word', async (query, snippet) => {
+])('keeps %s fresh and cached because "%s" identifies the subject', async (query, snippet) => {
   const pages = ['Release notes', 'Changelog', 'Installation guide'].map((title, i) => ({
     ...unrelated[i], title, snippet,
   }));
@@ -297,6 +311,17 @@ it.each([
   expect(await payload(hybrid, { query }, [])).toMatchObject({
     results: pages.map(({ url }) => ({ url, snippet, cached: true })),
   });
+  expect(runV1Search).not.toHaveBeenCalled();
+});
+
+it('keeps separate caller matches on both reads because panther habitat covers two of four terms', async () => {
+  const query = ['cougar', 'panther habitat range diet'];
+  const pages = ['cougar', 'panther habitat', 'wildlife'].map((snippet, i) => ({
+    ...unrelated[i], title: 'Field guide', snippet,
+  }));
+  expect((await payload(core, { query, force_refresh: true }, pages)).results).toHaveLength(3);
+  runV1Search.mockClear();
+  expect((await payload(core, { query }, [])).results).toMatchObject(pages.map(({ snippet }) => ({ snippet, cached: true })));
   expect(runV1Search).not.toHaveBeenCalled();
 });
 

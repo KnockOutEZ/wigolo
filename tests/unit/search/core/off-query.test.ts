@@ -8,6 +8,7 @@ import {
   isOffQuerySet,
   guardOffQuery,
   queryTokens,
+  withoutQueryEchoes,
 } from '../../../../src/search/core/off-query.js';
 import { buildEngineWarnings } from '../../../../src/search/core/engine-warnings.js';
 
@@ -758,5 +759,37 @@ describe('guardOffQuery', () => {
     const out = guardOffQuery('rust', [failed, outcome('y', [])]);
     expect(out[0]).toBe(failed);
     expect(out[1].offQuery).toBeUndefined();
+  });
+});
+
+describe('withoutQueryEchoes', () => {
+  it.each([
+    'Rust', 'ＲＵＳＴ', '“Rust”', 'Rust | Clear filters', 'Rust — View more', 'Search results in Rust',
+    'Rust page 4', 'Rust showing 4', 'Rust of 4', 'Rust to 4', 'Rust # 4', 'Rust 4 of 5', 'Rust 4 to 5',
+    'Rust | Next | Previous | Sign in | Sort by relevance | All results | Showing １ of ２',
+  ])('drops "%s" because interface text cannot establish a subject', text => {
+    expect(withoutQueryEchoes(text, ['rust'])).toBe('');
+  });
+
+  it.each(['. ', '! ', '? ', '; ', '|', '•', '→', '←', '»', '«', '—', '–', ': ', '\n'])(
+    'keeps only independent evidence across %j because the first clause echoes the query', separator => {
+      expect(withoutQueryEchoes('rust' + separator + 'bake bread', ['rust'])).toBe('bake bread');
+    },
+  );
+
+  it.each(['vs.', 'etc.', 'e.g.', 'i.e.'])('keeps prose together because %s is an abbreviation', abbreviation => {
+    const text = 'Rust ' + abbreviation + ' ownership';
+    expect(withoutQueryEchoes(text, ['rust ' + abbreviation.replaceAll('.', '')])).toBe(text);
+  });
+
+  it.each([
+    'In Rust 1.80, LazyLock is stable.', 'Rust in 2024', 'Rust 1.80', 'Rust page 1.80', 'Rust 3.13.1', 'Rust, ownership', 'Rust:ownership',
+    'Rust!ownership', 'Rust?ownership', 'Rust;ownership', 'Rust guide', 'Rust 4 of', 'Rust 4 to',
+  ])('preserves "%s" verbatim because content is independent evidence', text => {
+    expect(withoutQueryEchoes(text, ['rust'])).toBe(text);
+  });
+
+  it('folds internal dots on both sides because version and abbreviation spelling varies', () => {
+    expect(withoutQueryEchoes('Rust 1.80 vs. Python 312', ['rust 180 vs python 3.12'])).toBe('');
   });
 });

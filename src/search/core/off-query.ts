@@ -261,38 +261,45 @@ export function withRankedSnippet(page: PageEvidence): PageEvidence {
   return { ...page, title: `${page.title ?? ''} ${page.snippet ?? ''}` };
 }
 
-export const SEARCH_INTERFACE_WORDS: ReadonlySet<string> = new Set([
+const SEARCH_INTERFACE_WORDS = new Set([
   'search', 'results', 'result', 'showing', 'all', 'for', 'in', 'of', 'page', 'sort', 'by',
-  'relevance', 'filters', 'filter', 'sign', 'next', 'previous', 'query', 'about', 'to',
+  'relevance', 'filters', 'filter', 'clear', 'sign', 'next', 'previous', 'query', 'about', 'to', 'more', 'view',
 ]);
 
-const CLAUSE = /[^.!?;|•‣◦∙●·\u2190-\u21ff\u27f0-\u27ff➜➝➞➡\r\n\u2028\u2029]+/gu;
+const CLAUSE_BOUNDARY = /[|•‣◦∙●·→←»«—–\r\n\u2028\u2029]|:\s|(?:[!?;]|(?<!\b(?:vs|etc|e\.g|i\.e))\.)(?=\s|$)/u;
+const NUMBER = /^\p{Nd}+$/u;
 
-function echoTokens(text: string): string[] {
-  return text.match(/[\p{L}\p{M}\p{Nd}]+/gu) ?? [];
-}
-
-function foldEchoText(text: string): string {
-  return text.normalize('NFKC').toLowerCase();
+export function withoutQueryEchoes(snippet: string, dispatched: string[], multipleCallers = false): string {
+  const fold = (text: string) => text.normalize('NFKC').toLowerCase();
+  const tokens = (text: string) => text.split(/\s+/u)
+    .map(word => word === '#' ? word : word.replace(/^[\p{P}\p{S}]+|(?<![\p{P}\p{S}])[\p{P}\p{S}]+$/gu, ''))
+    .filter(Boolean);
+  const key = (word: string) => word.replaceAll('.', '');
+  const terms = new Set(dispatched.flatMap(query => fold(query).split(CLAUSE_BOUNDARY).flatMap(tokens).map(key)));
+  const clauses = fold(snippet).split(CLAUSE_BOUNDARY).filter(clause => clause.trim());
+  const kept = clauses.filter(clause => {
+    const words = tokens(clause);
+    // Independent callers can contribute separate, unframed subject matches.
+    if (multipleCallers && !words.some(word => SEARCH_INTERFACE_WORDS.has(key(word)))) return true;
+    return words.some((word, i) => {
+      if (word === '#' || terms.has(key(word)) || SEARCH_INTERFACE_WORDS.has(key(word))) return false;
+      if (!NUMBER.test(word)) return true;
+      if (['page', 'showing', 'of', 'to', '#'].includes(words[i - 1])) return false;
+      return !(['of', 'to'].includes(words[i + 1]) && NUMBER.test(words[i + 2]));
+    });
+  });
+  return kept.length === clauses.length ? snippet : kept.join(' ').trim();
 }
 
 export function reliesOnEcho(queries: string[], dispatched: string[], pages: PageEvidence[]): boolean {
   if (pages.length < MIN_SET_SIZE || isOffQuerySet(queries, pages.map(withRankedSnippet))) return false;
 
-  const terms = new Set(dispatched.flatMap(query => echoTokens(foldEchoText(query))));
   let removed = false;
   const evidence = pages.map(page => {
-    const original = foldEchoText(page.snippet ?? '');
-    const snippet = original.replace(CLAUSE, clause => {
-      const words = echoTokens(clause);
-      if (!words.some(word => SEARCH_INTERFACE_WORDS.has(word))) return clause;
-      if (!words.every(word => terms.has(word) || SEARCH_INTERFACE_WORDS.has(word) || /^\p{Nd}+$/u.test(word))) {
-        return clause;
-      }
-      removed = true;
-      return '';
-    });
-    return withRankedSnippet(snippet === original ? page : { ...page, snippet });
+    const original = page.snippet ?? '';
+    const snippet = withoutQueryEchoes(original, dispatched, queries.length > 1);
+    if (snippet !== original) removed = true;
+    return withRankedSnippet({ ...page, snippet });
   });
   return removed && isOffQuerySet(queries, evidence);
 }
