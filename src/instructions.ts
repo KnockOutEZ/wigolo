@@ -211,20 +211,19 @@ Key parameters:
 
 Returns title, markdown, links, images, metadata, \`fetch_method\` (cache/http/tls-impersonation/browser), \`http_status\` (upstream HTTP code; usable 4xx/5xx pages are not relabeled 200), and \`content_completeness\` (full/partial/shell). \`blocked.reason\` is set when a bot check or block page was served instead of content. When the URL matches a site-specific extractor (Reddit/YouTube/Amazon) the response also carries top-level \`site_data\` (e.g. Reddit \`comments[]\`, YouTube \`caption_tracks[]\`, Amazon \`price\`). When \`section\` is set and no heading matches, \`metadata.section_matched\` is false and \`markdown\` is empty (no silent fallback). Repeat fetches are instant. Localhost URLs work. Interactive pages: \`actions\` (click/type/scroll/wait) drive the page before extraction.`,
 
-  search: `Web search returns title, URL, snippet. read: N adds excerpts + citations from the top N pages. include_full_markdown adds full text. Local cache, telemetry and score explanations.
+  search: `Web search: title, URL, snippet. read: N adds excerpts + citations from the top N pages. include_full_markdown adds full text.
 
-Key parameters:
-- query: string or string[] array (3-5 keyword variants; deduplicated).
-- objective: one sentence to guide ranking.
-- include_domains / exclude_domains: scope sites. Always scope library/framework queries.
-- category: "general" | "news" | "code" | "docs" | "papers" | "images". Image results carry image_url + thumbnail_url + width/height.
+- query: string or array of 3-5 keyword variants (deduplicated).
+- objective: one sentence. Keyword order determines which pages \`read\` opens and which results \`max_results\` keeps before \`objective\` reorders them.
+- include_domains / exclude_domains: always scope library/framework queries.
+- category: "general" | "news" | "code" | "docs" | "papers" | "images". Images: image_url, thumbnail_url, width/height.
 - from_date / to_date: ISO YYYY-MM-DD. time_range: 'day' | 'week' | 'month' | 'year'.
-- country: ISO 3166-1 alpha-2 ("us", "gb") — geographic boost.
+- country: ISO 3166-1 alpha-2 boost ("us", "gb").
 - exact_match: quoted-phrase search.
 - max_results: 5 default.
 - format: omit = results context. 'answer' | 'stream_answer' = sampling synthesis (falls back to evidence).
 - search_depth: 'ultra-fast' (cache-only ≤300ms) | 'fast' | 'balanced' (default) | 'deep'.
-- agent_context.text or intent loads the embedding model for fresh balanced and deep results.
+- agent_context.text or agent_context.intent loads the embedding model for fresh balanced and deep results.
 - include_images / include_favicon: opt-in images[] + per-result favicon.
 - max_tokens_out / max_content_chars / include_full_markdown / citation_format.
 - force_refresh + mode ('cache' | 'default' | 'stealth').

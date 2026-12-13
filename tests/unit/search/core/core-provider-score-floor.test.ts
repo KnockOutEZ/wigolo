@@ -270,6 +270,7 @@ describe('core-provider relevance-score floor (final-ordering seam)', () => {
 
   it('requests embeddings only for agent context because default ranking needs no model', async () => {
     getEmbedProvider.mockClear();
+    embed.mockClear();
     runV1Search.mockResolvedValue(dispatchOf([res('https://example.test/puma', 1, 'Puma habitat')]));
     const provider = new CoreSearchProvider();
     const input = { query: 'puma', max_results: 1, force_refresh: true };
@@ -277,11 +278,19 @@ describe('core-provider relevance-score floor (final-ordering seam)', () => {
 
     expect(await provider.search(input, ctx)).toMatchObject({ ok: true, data: { status: 'ok' } });
     expect(getEmbedProvider).not.toHaveBeenCalled();
+    expect(embed).not.toHaveBeenCalled();
 
     embed.mockResolvedValueOnce([Float32Array.of(1), Float32Array.of(1)]);
     await provider.search({ ...input, agent_context: { text: 'Big cats' } }, ctx);
     expect(getEmbedProvider).toHaveBeenCalledOnce();
-    expect(TOOL_DESCRIPTIONS.search).toMatch(/agent_context\.text.*embedding model/);
+    expect(embed).toHaveBeenCalledOnce();
+    expect(embed).toHaveBeenCalledWith(['puma\n\nContext:\nBig cats', 'Puma habitat\ns']);
+  });
+
+  it('names both context fields so callers know even default searches can load the model', () => {
+    expect(TOOL_DESCRIPTIONS.search.split('\n')).toContain(
+      '- agent_context.text or agent_context.intent loads the embedding model for fresh balanced and deep results.',
+    );
   });
 
   it('keeps context-ranked aliases because their snippets identify mountain lions', async () => {
