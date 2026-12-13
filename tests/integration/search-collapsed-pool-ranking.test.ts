@@ -242,3 +242,85 @@ describe.each(['none', 'onnx'] as const)('direct pool with reranker %s unavailab
     expect(data.engine_pool?.reasons).toEqual(mixed ? ['pool_collapsed'] : ['pool_collapsed', 'no_lexical_match']);
   });
 });
+
+// Reconstructed titles and snippets for the Ubuntu search results from run 49054670806.
+const questions: [string, string, Row[]][] = [
+  ['q004', 'What was the original name of the village of Berrien Springs, Michigan?', [
+    ['https://reference.org/facts/berrien_springs_michigan/7Eu4fmcB', 'Berrien Springs, Michigan', 'History of the village and its original name'],
+    ['https://quod.lib.umich.edu/m/micounty/BAD0855.0001.001/234', 'History of Berrien County, Michigan', 'Berrien Springs'],
+    ['https://en.wikipedia.org/wiki/Berrien_Springs,_Michigan', 'Berrien Springs, Michigan', 'A village in Berrien County'],
+    ['https://migenweb.org/berrien/history.htm', 'Berrien County history', 'Berrien Springs, Michigan'],
+    ['https://grokipedia.com/page/Berrien_Springs,_Michigan', 'Berrien Springs, Michigan', 'History and geography'],
+  ]],
+  ['q017', 'Which scientist received the Gregori Aminoff Prize in 1981?', [
+    ['https://www.apsnet.org/search/Pages/results.aspx?k=Gregori+Aminoff+Prize+1981+recipient', 'Gregori Aminoff Prize 1981 recipient', 'Which scientist received the prize?'],
+    ['https://www.rockefeller.edu/news/31300-seth-a-darst-honored-with-gregori-aminoff-prize/', 'Seth A. Darst honored with Gregori Aminoff Prize', 'Rockefeller University'],
+    ['https://en.wikipedia.org/wiki/Gregori_Aminoff_Prize', 'Gregori Aminoff Prize', 'Prize recipients since 1979'],
+    ['https://de.wikipedia.org/wiki/Gregori-Aminoff-Preis', 'Gregori-Aminoff-Preis', 'Gregori Aminoff 1981'],
+    ['https://www.eli-beams.eu/news-and-events/prof-janos-hajdu-was-rewarded-with-the-gregori-a', 'Prof Janos Hajdu was rewarded with the Gregori Aminoff Prize', 'News and events'],
+  ]],
+  ['q040', 'How many cards are in the "Moonology Messages Oracle" card deck created by Yasmin Boland?', [
+    ['https://elvitarot.com/blog/moonology-oracle-card-meanings/', 'Moonology Oracle card meanings', 'How many cards are in the Moonology Messages Oracle deck created by Yasmin Boland?'],
+    ['https://www.spiritualityinhand.co.uk/product/moonology-messages-oracle-card-deck', 'Moonology Messages Oracle card deck', '48 cards'],
+    ['https://elvitarot.com/decks/oracle/moonology-messages-oracle/', 'Moonology Messages Oracle', 'Oracle deck'],
+    ['https://rockandrealm.com/products/moonology-messages-oracle', 'Moonology Messages Oracle', 'Yasmin Boland'],
+    ['https://www.tarot.nl/en/product/moonology-messages-oracle', 'Moonology Messages Oracle', 'Oracle cards'],
+  ]],
+  ['q041', 'Between which years was Valery Matveevich Panov the artistic director of the Royal Ballet of Flanders?', [
+    ['https://en.wikipedia.org/wiki/Valery_Panov', 'Valery Panov', 'Ballet dancer'],
+    ['https://everything.explained.today/Valery_Panov/', 'Valery Panov explained', 'Ballet dancer and choreographer'],
+    ['https://www.pressreader.com/uk/the-daily-telegraph/20250708/282381225556779', 'Valery Panov', 'Ballet dancer'],
+    ['https://nanna.lib.umanitoba.ca/valery-panov-fonds', 'Valery Panov fonds', 'Valery Matveevich Panov was artistic director of the Royal Ballet of Flanders from 1984 to 1986'],
+    ['https://www.imdb.com/name/nm0659716/bio/', 'Valery Panov biography', 'Ballet'],
+  ]],
+  ['q067', "How much Half Moon Grass does the Royalty class start with in Demon's Souls (2009)?", [
+    ['https://demonssouls.wikidot.com/grass-farming', 'Grass farming', "Demon's Souls Half Moon Grass"],
+    ['https://demonssouls.wiki.fextralife.com/Half_Moon_Grass', 'Half Moon Grass', "Demon's Souls"],
+    ['https://www.demonssouls.com/Grass_Farming', 'Grass Farming', 'Half Moon Grass'],
+    ['https://www.demonssouls.com/Half_Moon_Grass', 'Half Moon Grass', 'Consumables'],
+    ['https://demonssouls.wikidot.com/half-moon-grass', 'Half Moon Grass', "Royalty class starting item in Demon's Souls (2009)"],
+  ]],
+  ['q099', "From which university did the chemist Allene Rosalind Jeanes obtain a Master's degree in organic chemistry in 1929?", [
+    ['https://cardinal.lib.iastate.edu/repositories/2/resources/314', 'Allene Rosalind Jeanes papers', "Chemist, master's degree in organic chemistry, 1929"],
+    ['https://science.interactiveatlas.org/scientist-chemistry/organic-chemists/allene-jeanes', 'Allene Jeanes', 'Organic chemist'],
+    ['https://findingaids.lib.iastate.edu/spcl/manuscripts/MS335.html', 'Allene Jeanes papers', 'Iowa State University'],
+    ['https://en.wikipedia.org/wiki/Allene_Jeanes', 'Allene Jeanes', 'American chemist'],
+    ['https://www2.baylor.edu/baylorproud/2017/06/baylor-alumna-inducted-into-national-inventors', 'Baylor alumna inducted into National Inventors', 'Allene Jeanes'],
+  ]],
+  ['q070', 'What is the surname of the individual who was awarded the Francis P. Garvan–John M. Olin Medal in 1947?', [
+    ['https://en.wikipedia.org/wiki/Garvan%E2%80%93Olin_Medal', 'Garvan–Olin Medal', 'Francis P. Garvan'],
+    ['https://www.acs.org/funding/awards/francis-p-garvan-john-m-olin-medal/recipients.html', 'Francis P. Garvan–John M. Olin Medal recipients', 'Awarded in 1947'],
+    ['https://cen.acs.org/articles/96/i2/Francis-P-Garvan-John-M.html', 'Francis P. Garvan–John M. Olin Medal', '2018'],
+    ['https://cen.acs.org/articles/95/i1/Francis-P-Garvan-John-M.html', 'Francis P. Garvan–John M. Olin Medal', '2017'],
+    ['https://www.wikidata.org/wiki/Q11203265', 'Garvan–Olin Medal', 'Francis P. Garvan'],
+  ]],
+  ['q074', 'What advanced reservoir simulation technology did Aramco unveil in 2010?', [
+    ['https://www.aramco.com/en/about-us/our-history', 'Our history | Aramco technology', 'Advanced reservoir simulation technology in 2010'],
+    ['https://japan.aramco.com/en/about-us/aramco-overview/history-of-aramco', 'History of Aramco reservoir simulation', 'Reservoir simulation'],
+    ['https://www.gulfoilandgas.com/webpro1/main/mainnews.asp?id=10328', 'Aramco reservoir simulation', 'Oil and gas news'],
+    ['https://www.aramco.com/en/news-media/news/2016/saudi-aramco-scientists-achieve-new-world-record', 'Saudi Aramco scientists achieve new world record', 'Reservoir simulation'],
+    ['https://oilandgasnewsonline.com/Article/33779/GigaPowers_delves_deep_into_reservoirs', 'GigaPowers delves deep into reservoirs', 'Aramco simulation technology'],
+  ]],
+];
+
+it.each(questions)('%s keeps all five sources because raw single-engine ranks are below the model score range', async (_, query, rows) => {
+  const data = await search(query, rows);
+  expect(data.results).toHaveLength(rows.length);
+  expect(data.results.map(r => r.url).sort()).toEqual(rows.map(([url]) => url).sort());
+  expect(getRerankProvider).not.toHaveBeenCalled();
+});
+
+it('keeps only visible matches because the URL can repeat a question without answering it', async () => {
+  const rows: Row[] = [
+    ['https://one.example/history', 'Valery Panov', 'Ballet director'],
+    ['https://two.example/dance', 'Valery Panov', 'Ballet dancer'],
+    ['https://shop.example/valery-panov-ballet', 'Ballet shoes', 'Buy online'],
+    ['https://shop.example/valery-panov', 'Winter sale', 'Save today'],
+  ];
+  const data = await search('When did Valery Panov direct the ballet', rows);
+  expect(data.results.map(r => r.url)).toEqual(rows.slice(0, 2).map(([url]) => url));
+  for (const row of data.results) {
+    expect(row.evidence_score?.final).toBe(row.relevance_score);
+    expect(row.evidence_score?.components.cross_encoder).toBeUndefined();
+  }
+});

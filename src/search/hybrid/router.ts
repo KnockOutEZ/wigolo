@@ -10,6 +10,9 @@ import type {
 } from '../../types.js';
 import { createLogger } from '../../logger.js';
 import { evaluateSignals } from './signals.js';
+import { buildStructuredFallback } from '../answer-synthesis.js';
+import { renderCitationsXml } from '../citations.js';
+import { canonicalResultUrl } from '../dedup.js';
 import { mergeResults } from './merge.js';
 import { capMergedPageReads } from '../page-read.js';
 import { withSearchStatus, engineCountsFromTelemetry } from '../status.js';
@@ -46,7 +49,32 @@ export class HybridSearchProvider implements SearchProvider {
     input: SearchInput,
     ctx: SearchContext,
   ): Promise<StageResult<SearchOutput>> {
-    return finishSearch(input.query, await this.searchBatch(input, ctx));
+    const sourceUrls: string[] = [];
+    const answerMode = input.format === 'answer' || input.format === 'stream_answer';
+    const scriptFilterStats = { dropped: 0, ...(answerMode && { sourceUrls }) };
+    const result = await this.searchBatch(input, { ...ctx, scriptFilterStats });
+    const key = (url: string) => canonicalResultUrl(url).key;
+    const finished = finishSearch(input.query, result, scriptFilterStats.dropped, key);
+    if (!result.ok || !finished.ok || !result.data.answer) return finished;
+
+    const data = finished.data;
+    if (data.results.length === result.data.results.length) return finished;
+
+    const visible = new Set(data.results);
+    const removed = new Set(result.data.results.filter(row => !visible.has(row)).map(row => key(row.url)));
+    if (!sourceUrls.some(url => removed.has(key(url)))) return finished;
+
+    const fallback = buildStructuredFallback(data.results, data.query);
+    if (fallback.answer) {
+      data.answer = fallback.answer;
+      data.citations = fallback.citations;
+      if (input.citation_format === 'anthropic_tags') data.citations_xml = renderCitationsXml(fallback.citations);
+    } else {
+      delete data.answer;
+      delete data.citations;
+      delete data.citations_xml;
+    }
+    return finished;
   }
 
   private async searchBatch(input: SearchInput, ctx: SearchContext): Promise<StageResult<SearchOutput>> {
