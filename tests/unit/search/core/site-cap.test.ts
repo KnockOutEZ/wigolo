@@ -21,6 +21,7 @@ const urls = (xs: { url: string }[]) => xs.map((x) => x.url);
 describe('capPerSite', () => {
   it('keeps malformed URLs in place because they have no shared site', () => {
     const input = ['bad one', 'bad two', 'bad three', 'https://valid.example/page'].map(u);
+    input[3].title = 'page';
     expect(capPerSite(input, 2, ['page'])).toEqual(input);
   });
 
@@ -97,7 +98,10 @@ describe('core-provider applies the per-site cap before the top-N slice', () => 
     return { title: url.endsWith('/query') ? 'site cap query' : 'site cap', url, snippet: 's', relevance_score: score, engine: 'e1' };
   }
 
-  it('a site holding the top four slots yields two of them to other sites', async () => {
+  it.each([
+    ['balanced', 'https://b.com/query', 'https://c.com/query'],
+    ['deep', 'https://a.com/3', 'https://a.com/4'],
+  ] as const)('only default ranking lets other sites displace the third and fourth pages (%s)', async (search_depth, third, fourth) => {
     runV1Search.mockResolvedValue({
       results: [
         res('https://a.com/1', 1), res('https://a.com/2', 0.9), res('https://a.com/3', 0.8),
@@ -105,11 +109,11 @@ describe('core-provider applies the per-site cap before the top-N slice', () => 
       ],
       enginesUsed: ['e1'], outcomes: [], degraded: false,
     });
-    const out = await new CoreSearchProvider().search({ query: 'site cap query', max_results: 4 }, { router: undefined } as never);
+    const out = await new CoreSearchProvider().search({ query: 'site cap query', search_depth, include_content: false, max_results: 4 }, { router: undefined } as never);
     expect(out.ok).toBe(true);
     if (!out.ok) return;
     expect(out.data.results.map((r) => r.url)).toEqual([
-      'https://a.com/1', 'https://a.com/2', 'https://b.com/query', 'https://c.com/query',
+      'https://a.com/1', 'https://a.com/2', third, fourth,
     ]);
   });
 
