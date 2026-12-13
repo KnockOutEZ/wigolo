@@ -16,17 +16,26 @@ ownBrowserProcesses('suite');
 const missingBrowser = 'Browser engine is not installed';
 
 const browserCases: TestContext['task'][] = [];
+const skipReasons = new Set<string>();
 
 afterAll(() => {
-  if (!process.env.GITHUB_ACTIONS) return;
+  const reason = [...skipReasons].join('; ');
+  if (!process.env.GITHUB_ACTIONS) {
+    if (reason) process.stderr.write(`Browser capability tests skipped: ${reason}\n`);
+    return;
+  }
   const passed = browserCases.filter(test => test.result?.state === 'pass').length;
   const skipped = browserCases.filter(test => test.result?.state === 'skip').length;
-  process.stderr.write(`::notice::Browser capability tests: ${passed} passed, ${skipped} skipped\n`);
+  const detail = reason ? ` — ${reason}` : '';
+  process.stderr.write(`::notice::Browser capability tests: ${passed} passed, ${skipped} skipped${detail}\n`);
 });
 
 function checkCapability(ctx: TestContext, skipReason?: string) {
   browserCases.push(ctx.task);
-  if (skipReason) ctx.skip(skipReason);
+  if (skipReason) {
+    skipReasons.add(skipReason);
+    ctx.skip(skipReason);
+  }
 }
 
 describe('shouldEscalate', () => {
