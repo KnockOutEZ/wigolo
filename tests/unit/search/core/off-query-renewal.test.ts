@@ -384,10 +384,22 @@ describe('a Bing session that served an off-topic set is renewed', () => {
     const hidden = 'https://site1.example/page';
     it.each([
       `[the tutorial](${hidden})`,
+      `**[guide](${hidden})**`,
+      `*[guide](${hidden})*`,
+      `\`${hidden}\``,
+      `(${hidden})`,
+      `"${hidden}"`,
       `See ${hidden}.`,
+      `See ${hidden}, please.`,
       `<${hidden}>`,
       `<a href="${hidden}">tutorial</a>`,
       `${hidden}/?utm_source=sample`,
+      `${hidden}?edition=2`,
+      `${hidden}#examples`,
+      'http://site1.example/page',
+      'https://www.site1.example/page',
+      'SITE1.EXAMPLE/Page',
+      `${hidden}s and ${hidden}`,
     ])('rebuilds because %s links a hidden source even without a numbered citation', async link => {
       const server = sampler(1, link);
       const data = await readGuides(hiddenGuides, 'hybrid', 'different', format, undefined, server, cap, false);
@@ -399,7 +411,7 @@ describe('a Bing session that served an off-topic set is renewed', () => {
     });
 
     it('keeps links to visible and unrelated pages because neither was removed', async () => {
-      const links = `${page}/different and ${hidden}-other`;
+      const links = `${page}/different, ${hidden}-other, ${hidden}s, ${hidden}/child and https://never.example/page`;
       const server = sampler(1, links);
       const data = await readGuides(hiddenGuides, 'hybrid', 'different', format, undefined, server, cap);
       expect(data.answer).toBe('Sample 1 ' + links);

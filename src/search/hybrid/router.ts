@@ -35,11 +35,16 @@ function linksRemovedSource(answer: string, sourceUrls: string[], visible: Searc
   const removed = new Set(sourceUrls.map(canonicalizeUrl));
   for (const row of visible) removed.delete(canonicalizeUrl(row.url));
 
-  for (const [raw] of answer.matchAll(/\bhttps?:\/\/[^\s<>"'`]+/gi)) {
-    const url = raw.replace(/&amp;/gi, '&');
-    if (removed.has(canonicalizeUrl(url))) return true;
-    const trimmed = url.replace(/[.,;:!?)\]}]+$/, '');
-    if (trimmed !== url && removed.has(canonicalizeUrl(trimmed))) return true;
+  const text = answer.toLowerCase();
+  for (const url of removed) {
+    const parsed = URL.parse(url);
+    if (!parsed?.host) continue;
+    const key = (parsed.host + parsed.pathname.replace(/\/$/, '')).toLowerCase();
+    for (let at = text.indexOf(key); at !== -1; at = text.indexOf(key, at + 1)) {
+      // Allow a trailing slash and sentence punctuation, but not a longer path.
+      const suffix = text.slice(at + key.length).replace(/^\//, '');
+      if (!/^\.?[\p{L}\p{N}_~%/-]/u.test(suffix)) return true;
+    }
   }
   return false;
 }
