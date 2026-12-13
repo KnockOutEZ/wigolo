@@ -116,6 +116,7 @@ describe('SPA settle corpus (real browser)', () => {
       if (mount) {
         await advance(mount - 1);
         expect(await page.locator('article').count()).toBe(0);
+        expect(await page.evaluate(HYDRATION_PROBE_SOURCE)).toBe(false);
         await advance(1);
       } else {
         await advance(idleMs);
