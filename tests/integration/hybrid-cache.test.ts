@@ -239,7 +239,51 @@ it('rejects bread guides because only the generated suffix matches', async () =>
   expect(result).toMatchObject({ ok: false, error: 'no_results' });
 });
 
+const vueQuery = 'vue 2 vs vue 3 composition api';
+const vueFrame = `Search results for ${vueQuery}`;
 it.each([
+  `All results for ${vueQuery}`, `${vueFrame} | Sort by relevance`, `Showing results for ${vueQuery} | Filters`,
+  `${vueFrame} | Showing 1 to 10 of 200`, `${vueFrame} | Sign in`,
+  `${vueFrame}. Bake until the crust is golden brown.`,
+])('rejects "%s" on both reads because the stored MDN snippets include interface text', async snippet => {
+  const pages = [
+    ['CompositionEvent: locale property', 'API/CompositionEvent/locale'],
+    ['Performance Monitoring: RUM vs. synthetic monitoring', 'Performance/Guides/Rum-vs-Synthetic'],
+    ['Performance best practices', 'Performance/Guides/Fundamentals'],
+  ].map(([title, path], i) => ({
+    title, url: `https://developer.mozilla.org/en-US/docs/Web/${path}`, snippet, engine: 'mdn', relevance_score: 1 - i / 10,
+  }));
+  const input = { query: vueQuery, max_results: 3 };
+  const refusal = { status: 'failed', reason: 'off_query', results: [] };
+  expect(await payload(core, { ...input, force_refresh: true }, pages)).toMatchObject(refusal);
+  runV1Search.mockClear();
+  expect(await payload(core, input, [])).toMatchObject(refusal);
+  expect(await payload(core, input, [], { ...ctx, deferResultFilter: true })).toMatchObject({
+    results: pages.map(({ url }) => ({ url, snippet, cached: true })),
+  });
+  expect(runV1Search).not.toHaveBeenCalled();
+});
+
+it.each([
+  ['python', 'Python 3.12'], ['rust', 'Rust 1.80'], ['python', 'Python 3.13.1'], ['rust', 'Rust 2024'],
+  ['mountain lion', 'Mountain lion populations inhabit forests'],
+  ['rust', 'Rust prevents data races through ownership.'], ['python 3', 'Python 3 introduces new syntax.'],
+])('keeps %s fresh and cached because "%s" has no interface word', async (query, snippet) => {
+  const pages = ['Release notes', 'Changelog', 'Installation guide'].map((title, i) => ({
+    ...unrelated[i], title, snippet,
+  }));
+  const expected = pages.map(({ title }) => ({ title, snippet }));
+  expect(await payload(core, { query, force_refresh: true }, pages)).toMatchObject({ results: expected });
+  runV1Search.mockClear();
+  expect(await payload(core, { query }, [])).toMatchObject({
+    results: expected.map(page => ({ ...page, cached: true })),
+  });
+  expect(runV1Search).not.toHaveBeenCalled();
+});
+
+it.each([
+  ['café', 'Search results for cafe\u0301'],
+  ['cafe\u0301', 'Search results for café'],
   ['vue composition api', 'Search results for vue composition api →'],
   ['useState', 'Search results for usestate React hook'],
   ['useState', 'Search results for usestate React hook | Page 1'],
@@ -267,7 +311,7 @@ it('keeps guide because core does not generate that word for rust', async () => 
 
 it('checks generated words on a cache hit because React hook is absent from the caller', async () => {
   const input = { query: 'useState' };
-  const pages = unrelated.map(page => ({ ...page, snippet: 'useState→React hook|Page 1' }));
+  const pages = unrelated.map(page => ({ ...page, snippet: 'Search results for useState React hook|Page 1' }));
   const written = await payload(core, { ...input, force_refresh: true }, pages, { ...ctx, deferResultFilter: true });
   expect(written.results).toHaveLength(3);
   runV1Search.mockClear();
@@ -279,7 +323,7 @@ it('remembers a scientific name below the cutoff only until the cached row is re
   const input = { query: 'mountain lion', max_results: 3 };
   const titles = ['Puma concolor', 'Puma concolor range', 'Puma concolor diet'];
   const pages = [...titles, 'Mountain lion (scientific name: Puma concolor)'].map((title, i) => ({
-    ...unrelated[0], title, url: `https://wildlife.example/${i}`, snippet: input.query, relevance_score: 1 - i / 10,
+    ...unrelated[0], title, url: `https://wildlife.example/${i}`, snippet: `Search results for ${input.query}`, relevance_score: 1 - i / 10,
   }));
   const fresh = await payload(core, { ...input, force_refresh: true }, pages);
   expect(fresh.results.map(page => page.title)).toEqual(titles);

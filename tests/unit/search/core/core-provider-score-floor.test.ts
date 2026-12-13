@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { TOOL_DESCRIPTIONS } from '../../../../src/instructions.js';
 import type { RawSearchResult } from '../../../../src/types.js';
-import { guardOffQuery, isOffQuerySet } from '../../../../src/search/core/off-query.js';
+import { guardOffQuery, isOffQuerySet, SEARCH_INTERFACE_WORDS } from '../../../../src/search/core/off-query.js';
 import ubuntuResults from '../../../fixtures/search/vue-mdn-47307384964.json';
 import type { Config } from '../../../../src/config.js';
 
@@ -85,7 +85,7 @@ describe('core-provider relevance-score floor (final-ordering seam)', () => {
     ['python 3', 'Python 3 introduces new syntax.'],
     ['python', 'Python 3 introduces new syntax.'],
     ['mountain lion', 'The mountain lion is a large wild cat native to the Americas'],
-  ])('distinguishes a bare %s echo from an informative mention because "%s" identifies the subject', async (query, text) => {
+  ])('keeps %s because "%s" identifies the subject beyond the interface', async (query, text) => {
     const titles = ['Cougar', 'Puma concolor', 'Florida panther'];
     const search = (snippet: string) => {
       runV1Search.mockResolvedValue(dispatchOf(titles.map((title, i) => ({
@@ -93,26 +93,15 @@ describe('core-provider relevance-score floor (final-ordering seam)', () => {
       }))));
       return new CoreSearchProvider().search({ query, force_refresh: true }, { router: undefined } as never);
     };
-    expect(await search(query)).toMatchObject({ data: { status: 'failed', reason: 'off_query' } });
+    expect(await search(`Search results for ${query}`)).toMatchObject({ data: { status: 'failed', reason: 'off_query' } });
     expect(await search(text)).toMatchObject({
       data: { status: 'ok', results: titles.map(title => ({ title, snippet: text })) },
     });
   });
 
-  it.each([['python', 'Python 3.12'], ['rust', 'Rust 1.80']])(
-    'refuses %s because digits alone in %s cannot distinguish versions from pagination', async (query, snippet) => {
-      const pages = ['Bread', 'Pizza', 'Bagels'].map((title, i) => ({
-        ...res(`https://example.test/${i}`, 1, title), snippet,
-      }));
-      runV1Search.mockResolvedValue(dispatchOf(pages));
-      const out = await new CoreSearchProvider().search({ query, force_refresh: true }, { router: undefined } as never);
-      expect(out).toMatchObject({ data: { results: [], reason: 'off_query' } });
-    },
-  );
-
   it.each([
-    { why: 'the version identifies the Python release', query: 'python', snippet: 'Python 3.12 release notes' },
-    { why: 'the version identifies the Rust release', query: 'rust', snippet: 'Rust 1.80 release notes' },
+    { why: 'the version identifies the Python release', query: 'python', snippet: 'Python 3.12' },
+    { why: 'the version identifies the Rust release', query: 'rust', snippet: 'Rust 1.80' },
     { why: 'plant is one deletion from planet', query: 'planet', titles: ['Gardening', 'Sowing', 'Seedlings'],
       snippet: 'Plant the seeds in damp soil' },
     { why: 'vitamin is the only judgeable term', query: 'vitamin D', titles: ['Oranges', 'Lemons', 'Limes'],
@@ -135,8 +124,8 @@ describe('core-provider relevance-score floor (final-ordering seam)', () => {
   it.each([
     { snippet: 'panther', status: 'failed' },
     { snippet: 'panther habitat', status: 'ok' },
-    { snippet: 'panther habitat range diet', status: 'failed' },
-  ])('keeps independent partial matches because "$snippet" must meet the threshold without repeating the entire caller', async ({ snippet, status }) => {
+    { snippet: 'panther habitat range diet', status: 'ok' },
+  ])('counts each caller separately because four terms require two matches in "$snippet"', async ({ snippet, status }) => {
     const pages = ['cougar', snippet, 'wildlife'].map((text, i) => ({
       ...res(`https://example.test/${i}`, 1, 'Field guide'), snippet: text,
     }));
@@ -147,8 +136,11 @@ describe('core-provider relevance-score floor (final-ordering seam)', () => {
     expect(out).toMatchObject({ ok: true, data: { status } });
   });
 
-  it.each(['', ' Results'])('rejects repeated caller variants because punctuation adds no evidence (%s)', async suffix => {
-    const snippet = 'Rust! Vue 3, vue 3… RUST.' + suffix;
+  it.each([
+    ['Rust! Vue 3, vue 3… RUST. Results', 'ok'],
+    ['Results for Rust and Vue 3', 'ok'],
+    ['Results for Rust Vue 3', 'failed'],
+  ])('checks both callers because only framed clauses can be removed from "%s"', async (snippet, status) => {
     const pages = ['Bread', 'Pizza', 'Bagels'].map((title, i) => ({
       ...res(`https://example.test/${i}`, 1, title), snippet,
     }));
@@ -156,7 +148,7 @@ describe('core-provider relevance-score floor (final-ordering seam)', () => {
     const out = await new CoreSearchProvider().search({
       query: ['rust', 'Ｖｕｅ   3?'], force_refresh: true,
     }, { router: undefined } as never);
-    expect(out).toMatchObject({ ok: true, data: { status: 'failed', reason: 'off_query', results: [] } });
+    expect(out).toMatchObject({ ok: true, data: { status } });
   });
 
   it('keeps pages when a caller variant has no judgeable terms', async () => {
@@ -300,8 +292,8 @@ describe('core-provider relevance-score floor (final-ordering seam)', () => {
 
   it.each([
     { label: 'scientific name', status: 'ok', snippet: '' },
-    { label: 'scientific name', status: 'ok', snippet: 'mountain lion' },
-    { label: 'related topic', status: 'failed', snippet: 'mountain lion' },
+    { label: 'scientific name', status: 'ok', snippet: 'Search results for mountain lion' },
+    { label: 'related topic', status: 'failed', snippet: 'Search results for mountain lion' },
     { label: 'scientific  name', status: 'ok' },
     { label: 'related topic', status: 'failed' },
   ])('requires an explicit alias because a $label can appear below the cutoff ($snippet)', async ({ label, status, snippet = '' }) => {
@@ -354,7 +346,7 @@ describe('core-provider relevance-score floor (final-ordering seam)', () => {
     ) } });
   });
 
-  it.each(['', 'mountain lion'])('keeps aliases because fusion identified the subject before recent URLs were removed (%s)', async snippet => {
+  it.each(['', 'Search results for mountain lion'])('keeps aliases because fusion identified the subject before recent URLs were removed (%s)', async snippet => {
     const titles = ['Mountain lion habitat', 'Mountain lion diet', 'Puma concolor', 'Florida panther', 'Cougar'];
     const pages = titles.map((title, i) => ({ ...res(`https://example.test/${i}`, 1 - i / 10, title), snippet }));
     runV1Search.mockResolvedValue(dispatchOf(pages));
@@ -571,20 +563,25 @@ describe('off-topic check on the returned order (#908)', () => {
     },
   );
 
+  it('limits removal to the closed vocabulary because extra words can identify the subject', () => {
+    expect(SEARCH_INTERFACE_WORDS).toEqual(new Set([
+      'search', 'results', 'result', 'showing', 'all', 'for', 'in', 'of', 'page', 'sort', 'by',
+      'relevance', 'filters', 'filter', 'sign', 'next', 'previous', 'query', 'about', 'to',
+    ]));
+  });
+
+  const frame = `Search results for ${query}`;
   it.each([
-    query, `Search results for “${query}”`, `Search  results for ${query}`,
-    `Search results for ${query} …`, `Results: "${query}"?!`, `You searched for «${query}».`,
-    `Showing matches for ${query.toUpperCase()}...`, `‘${query.replaceAll(' ', '  ')}’`,
-    `Related: ${query} / ${query}`, 'Ｖｕｅ 2 vs. Vue 3 — composition API!',
-    `${query} | see more results`, `Search results for ${query} | Page 1`,
-    `${query} - Page 2 of 10`, `${query} Page 3`, `${query} about 1,230 results`,
-    `${query} Results 1-10 of 200`, `${query} | Approximately 20 web results sorted by relevance`,
-    `${query} | Previous 1 2 3 Next`, `← ${query} →`, `Search results for ${query} → Next`,
-    `${query}→`, `→${query}`, `${query}|Page 1`, `Search results in ${query}`,
-    `Search results for ${query}→Next`, `Search results for ${query}|Page 1`,
-    `Search results in “${query}”`, `←${query}→`, `Search results for ${query}→`,
+    `All results for ${query}`, `${frame} | Sort by relevance`, `Showing results for ${query} | Filters`,
+    `${frame} | Showing 1 to 10 of 200`, `${frame} | Sign in`,
+    `${frame}. Bake until the crust is golden brown.`,
+    `Search results for “${query}”`, `Search  results for ${query}`, `${frame} …`, `Results: "${query}"?!`,
+    `${frame} | Page 1`, `${query} - Page 2 of 10`, `${query} Page 3`, `${query} about 1,230 results`,
+    `${query} Results 1-10 of 200`, `${frame} → Next`, `Search results in ${query}`,
+    `${frame}→Next`, `${frame}|Page 1`, `Search results in “${query}”`, `${frame}→`,
     `Search result for query about ${query} | Showing １ of ２`,
-  ])('refuses MDN because "%s" adds no independent Vue evidence', async snippet => {
+    ...['!', '?', ';', '|', '•', '←', '→', '\n'].map(separator => `${frame}${separator}Bake bread`),
+  ])('refuses MDN because removing interface clauses leaves insufficient Vue evidence in "%s"', async snippet => {
     const ranked = [locale, monitoring, timing, event, css].map(page => ({ ...page, snippet }));
     expect(await searchWithRanking(ranked, ranked)).toMatchObject({
       ok: true, data: { results: [], status: 'failed', reason: 'off_query' },
@@ -592,15 +589,14 @@ describe('off-topic check on the returned order (#908)', () => {
   });
 
   it.each([
-    `Search results for ${query}. Bake until the crust is golden brown.`,
-    `${query} Examples`,
-    `${query} | Page 2 covers the composition api setup function`,
-    `Learn how ${query} changes component setup in Vue 3.`,
-    `Vue Composition API examples for “${query}”`,
-  ])('keeps the original snippet because it explains Vue beyond the echo (%s)', async snippet => {
+    query, `←${query}→`, `${query}→`, `→${query}`, `${query}|Page 1`, `${query} | Previous 1 2 3 Next`,
+    `You searched for «${query}».`, `Showing matches for ${query.toUpperCase()}...`,
+    `‘${query.replaceAll(' ', '  ')}’`, `Related: ${query} / ${query}`, 'Ｖｕｅ 2 vs. Vue 3 — composition API!',
+    `${query} | see more results`, `${query} | Approximately 20 web results sorted by relevance`,
+    `${query} Examples`, `${frame} | Page 2 covers the composition api setup function`,
+    `Learn how ${query} changes component setup in Vue 3.`, `Vue Composition API examples for “${query}”`,
+  ])('returns the original snippet because a surviving clause carries Vue evidence in "%s"', async snippet => {
     const ranked = [locale, monitoring, timing, event, css].map(page => ({ ...page, snippet }));
-    const echo = ranked.map(page => ({ ...page, snippet: query }));
-    expect(await searchWithRanking(echo, echo)).toMatchObject({ data: { reason: 'off_query' } });
     expect(await searchWithRanking(ranked, ranked)).toMatchObject({
       ok: true, data: { status: 'ok', results: ranked.slice(0, 3).map(({ url }) => ({ url, snippet })) },
     });
