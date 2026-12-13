@@ -534,6 +534,7 @@ describe('server stop on SIGTERM (E2E)', () => {
     expect(r.code, r.stderr).toBe(0);
     const events = r.stderr.match(/^(?:READY|STOPPING|WARM_ENDED|DRAINED)\b/gm);
     expect(events, r.stderr).toEqual(['READY', 'STOPPING', ...afterStop]);
+    expect(r.stderr).not.toContain('shutdown did not drain in time');
     expect(r.stderr).not.toContain('mutex lock failed');
   }
 
