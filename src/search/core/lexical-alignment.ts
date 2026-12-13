@@ -8,7 +8,7 @@
 
 import { tokenizeRankingText } from './text-tokenizer.js';
 
-const STOPWORDS: ReadonlySet<string> = new Set([
+export const STOPWORDS: ReadonlySet<string> = new Set([
   'the', 'a', 'an',
   'what', 'is', 'are', 'was', 'were', 'how', 'why', 'when', 'where', 'who',
   'do', 'does', 'did',

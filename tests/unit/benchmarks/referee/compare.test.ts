@@ -68,6 +68,42 @@ describe('compareReports', () => {
   });
 });
 
+describe('compareReports on an off-topic set that grew', () => {
+  type Task = Report['tasks'][number];
+  const task = (taskId: string, outcome: string, ok = true): Task => ({ taskId, ok, exitCode: ok ? 0 : 1, durationMs: 10, outcome });
+  const offTopicReport = (tasks: Task[]): Report => {
+    const passed = tasks.filter((t) => t.ok).length;
+    const count = (o: string) => tasks.filter((t) => t.outcome === o).length;
+    return {
+      ...report({ total: tasks.length, passed, failed: tasks.length - passed, durationMs: 10 * tasks.length }, 'off-topic'),
+      machine: { os: 'linux', arch: 'x64', node: '', cpus: 1 },
+      summary: {
+        total: tasks.length, passed, failed: tasks.length - passed, durationMs: 10 * tasks.length,
+        'offtopic.offTopic': count('off_topic'), 'offtopic.onTopic': count('on_topic'), 'offtopic.unjudged': count('unjudged'),
+        'offtopic.noResults': count('no_results'), 'offtopic.failed': count('failed'),
+      },
+      tasks,
+    };
+  };
+  const old = Array.from({ length: 30 }, (_, i) => task(`ot-${i}`, 'on_topic'));
+  const added = Array.from({ length: 7 }, (_, i) => task(`ot-mix-${i}`, i === 0 ? 'off_topic' : 'failed', false));
+
+  it('compares the tasks both reports ran, so new tasks alone cannot fail the gate', () => {
+    const c = compareReports(offTopicReport(old), offTopicReport([...old, ...added]));
+    expect(c.failed).toBe(false);
+    expect(c.rows.find((r) => r.metric === 'summary.total')).toMatchObject({ a: 30, b: 30 });
+    expect(c.rows.find((r) => r.metric === 'summary.offtopic.offTopic')).toMatchObject({ a: 0, b: 0 });
+    expect(c.warnings.join('\n')).toMatch(/comparing the 30 they share .*only in B: ot-mix-0/);
+  });
+
+  it('still fails when a shared task turns off-topic', () => {
+    const worse = [task('ot-0', 'off_topic'), ...old.slice(1), ...added];
+    const c = compareReports(offTopicReport(old), offTopicReport(worse));
+    expect(c.rows.find((r) => r.metric === 'summary.offtopic.offTopic')).toMatchObject({ a: 0, b: 1, mark: 'regression' });
+    expect(c.failed).toBe(true);
+  });
+});
+
 const withMetric = (metric: string, value: number, set = 'toy'): Report => {
   const r = report({}, set);
   (r.summary as Record<string, number>)[metric.replace(/^summary\./, '')] = value;

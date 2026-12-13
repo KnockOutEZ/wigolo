@@ -124,3 +124,18 @@ describe.skipIf(!process.env.RUN_TRANSFORMERS)('TransformersRerankProvider (real
     expect(results[0].id).toBe('related');
   }, 60_000);
 });
+
+describe('TransformersRerankProvider local-only load', () => {
+  it('asks the library for local files only when built for a search that must not download', async () => {
+    const { AutoTokenizer, AutoModelForSequenceClassification } = await import('@huggingface/transformers');
+    const tokenizer = vi.mocked(AutoTokenizer.from_pretrained);
+    const model = vi.mocked(AutoModelForSequenceClassification.from_pretrained);
+    tokenizer.mockClear();
+    model.mockClear();
+    await new TransformersRerankProvider({ localOnly: true }).warmup();
+    expect(tokenizer.mock.calls[0][1]).toEqual({ local_files_only: true });
+    expect(model.mock.calls[0][1]).toEqual({ local_files_only: true });
+    await new TransformersRerankProvider().warmup();
+    expect(tokenizer.mock.calls[1][1]).toEqual({ local_files_only: false });
+  });
+});

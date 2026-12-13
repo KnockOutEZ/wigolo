@@ -7,7 +7,9 @@ import type { EngineEntry } from '../../src/search/core/engine-base.js';
 // Why: the default search must rank without a model. Loading the reranker or
 // the embedding model costs a download, memory and seconds on every search, so
 // a default call must never reach either provider factory, even with the
-// shipped reranker setting ('onnx') in force.
+// shipped reranker setting ('onnx') in force. The one exception is a pool only
+// one engine answered (#966), which may use a reranker already on disk; when it
+// is not on disk, that search only looks for the file.
 
 // Capture even module-scope destructuring and nested APIs such as realpathSync.native.
 const modelFiles: string[] = [];
@@ -91,9 +93,10 @@ beforeEach(async () => {
   vi.resetModules();
   modelFiles.length = modelImports.length = 0;
   rerankCacheDir.mockClear();
-  vi.doMock('../../src/providers/rerank-cache.js', () => {
+  vi.doMock('../../src/providers/rerank-cache.js', async (importOriginal) => {
     modelImports.push('rerank-cache');
-    return { rerankCacheDir };
+    const { rerankModelFiles } = await importOriginal<typeof import('../../src/providers/rerank-cache.js')>();
+    return { rerankCacheDir, rerankModelFiles };
   });
   vi.doMock('../../src/providers/rerank-provider.js', () => {
     modelImports.push('rerank-provider');
@@ -136,6 +139,16 @@ describe('default search ranks without a model', () => {
     );
     expectNoModelAccess();
     expect(out.ok).toBe(true);
+  });
+
+  it('a pool one engine answered looks for the reranker on disk but loads nothing when it is absent', async () => {
+    verticalState.general = [verticalState.general[0]];
+    const out = await new CoreSearchProvider().search({ query: 'reciprocal rank fusion nomodelq single', force_refresh: true }, ctx);
+    expect(out.ok && out.data.results.length).toBeGreaterThan(0);
+    expect(modelImports).toEqual(['rerank-cache']);
+    expect(getRerankProvider).not.toHaveBeenCalled();
+    expect(getEmbedProvider).not.toHaveBeenCalled();
+    expect(out.ok && out.data.ranking_path).toBe('standard');
   });
 
   it('deep applies model scores, so opening the provider alone is insufficient', async () => {

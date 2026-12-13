@@ -1,7 +1,11 @@
 import { offTopicScorer } from '../offtopic-score.js';
 import type { RefereeSet } from '../types.js';
 
-/** Developer searches across four kinds: library APIs, error strings, release notes, version comparisons. */
+/**
+ * Developer searches across four kinds: library APIs, error strings, release notes, version comparisons. Then
+ * mixed-topic questions (#966): a named subject or a capitalized task phrase beside generic words that shopping pages
+ * repeat, the shape where a single answering engine returns commercial pages.
+ */
 const QUERIES: Array<[id: string, query: string]> = [
   ['api-react-useeffect-cleanup', 'react useEffect cleanup function'],
   ['api-tokio-spawn-blocking', 'rust tokio spawn_blocking vs spawn'],
@@ -33,6 +37,13 @@ const QUERIES: Array<[id: string, query: string]> = [
   ['ver-java-17-21', 'java 17 vs 21 virtual threads'],
   ['ver-vue-2-3', 'vue 2 vs vue 3 composition api'],
   ['ver-eslint-8-9', 'eslint 8 vs 9 flat config migration'],
+  ['mix-cloud-storage-backups', 'How does Cloud Storage work for encrypted backups?'],
+  ['mix-windows-installation-python', 'Windows Installation guide for python packages'],
+  ['mix-screen-repair-displays', 'How does Screen Repair work for cracked phone displays?'],
+  ['mix-home-loan-income-tax', 'How does Home Loan interest affect income tax?'],
+  ['mix-naqvi-birthplace', 'In which city and country was Yasir Naqvi, a Canadian politician, born?'],
+  ['mix-motavita-founding', 'In which year was the municipality of Motavita, Boyacá, Colombia, founded?'],
+  ['mix-van-der-waals-biography', 'What is the latest biography of Johannes Diderik van der Waals?'],
 ];
 
 /** Live searches: is junk ever returned as a successful result set? Each task forces a fresh, uncached search. */
