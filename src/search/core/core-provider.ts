@@ -611,11 +611,14 @@ export class CoreSearchProvider implements SearchProvider {
 
       const excludedRecent = processed.length < beforeExclusion;
 
-      // Cross-encoder rerank-fold: the LAST reorder, after
-      // all cross-query merges + context-rank. Deep only; images skip
-      // (snippet rerank on image results is noise); gated on the configured
-      // reranker backend. The helper is failure-safe.
-      if (
+      // Keep balanced scores on the same scale at the floor without loading a model.
+      if (defaultRanking) {
+        processed = await foldRerankIntoOrdering(processed, {
+          queries,
+          maxResults: input.max_results,
+          rerank: null,
+        });
+      } else if (
         depth === 'deep' &&
         !isImagesCategory &&
         (getConfig().reranker === 'onnx' || getConfig().reranker === 'remote')

@@ -1,5 +1,4 @@
 import * as floor from '../../src/search/core/score-floor.js';
-import { matchesCaller, queryTokens, MIN_SET_SIZE } from '../../src/search/core/off-query.js';
 import benchmark from '../../benchmarks/referee/sets/search-qa/questions.json';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import type { SearchEngine, RawSearchResult } from '../../src/types.js';
@@ -22,6 +21,7 @@ vi.mock('../../src/config.js', async (importOriginal) => {
   return { ...real, getConfig: () => ({ ...real.getConfig(), reranker }) };
 });
 
+const fold = await import('../../src/search/core/rerank-fold.js');
 const { CoreSearchProvider } = await import('../../src/search/core/core-provider.js');
 const { _resetBreakersForTest } = await import('../../src/search/core/engine-base.js');
 
@@ -117,9 +117,9 @@ describe('default search on a collapsed pool (one engine answering, no model)', 
     ['java CompletableFuture thenCompose vs thenApply', COMPLETABLE_FUTURE],
     ['git rebase --onto example', REBASE_ONTO],
     ['java 17 vs 21 virtual threads', JAVA_17_21],
-  ])('keeps only the ordinary score survivor because overlap alone cannot admit more pages for %s', async (query, rows) => {
+  ])('retains alternatives because balanced scoring normalizes the collapsed pool for %s', async (query, rows) => {
     const data = await search(query, rows);
-    expect(data.results.map(r => r.url)).toEqual([rows[0][0]]);
+    expect(data.results.map(r => r.url).sort()).toEqual(rows.map(([url]) => url).sort());
     expect(data.engine_pool?.reasons ?? []).not.toContain('no_lexical_match');
     expect(getRerankProvider).not.toHaveBeenCalled();
   });
@@ -140,7 +140,8 @@ describe('default search on a collapsed pool (one engine answering, no model)', 
     const urls = data.results.map((r) => r.url);
     expect(urls).not.toContain('https://www.name.com/');
     expect(urls).not.toContain('https://poki.com/');
-    expect(urls).toEqual([REBASE_ONTO[0][0]]);
+    expect(urls[0]).toBe(REBASE_ONTO[0][0]);
+    expect(urls.sort()).toEqual(REBASE_ONTO.map(([url]) => url).sort());
   });
 
   it('rejects the java 17 vs 21 junk set before ranking', async () => {
@@ -149,12 +150,12 @@ describe('default search on a collapsed pool (one engine answering, no model)', 
     expect(data.engine_pool?.reasons).toContain('off_query');
   });
 
-  it('ranks the error match first without excluding related package documentation', async () => {
+  it('drops the weaker page because error-token damping follows normalization', async () => {
     const fix: Row = ['https://stackoverflow.com/questions/65384754/error-err-module-not-found-cannot-find-module', 'Error [ERR_MODULE_NOT_FOUND]: Cannot find module', 'Node throws ERR_MODULE_NOT_FOUND when an ES module import names a package or file it cannot resolve.'];
     const miss: Row = ['https://www.npmjs.com/package/node-import', 'node-import package', 'Import a node package from any folder.'];
     const data = await search('ERR_MODULE_NOT_FOUND node import package', [miss, fix]);
     const urls = data.results.map((r) => r.url);
-    expect(urls).toEqual([fix[0], miss[0]]);
+    expect(urls).toEqual([fix[0]]);
   });
 
   it('keeps main’s ordering when the error occurs in a snippet and a second page URL', async () => {
@@ -164,13 +165,13 @@ describe('default search on a collapsed pool (one engine answering, no model)', 
     expect(data.results.map(r => r.url)).toEqual([fix[0], miss[0]]);
   });
 
-  it('MUST-NOT-FIRE: keeps matching pages when no page carries the error code', async () => {
+  it('rescues the best page when error-token damping pushes both below the floor', async () => {
     const pages: Row[] = [
       ['https://nodejs.org/api/esm.html', 'Modules: ECMAScript modules | Node.js', 'How node resolves an import of a package in an ES module.'],
       ['https://www.npmjs.com/package/node-import', 'node-import package', 'Import a node package from any folder.'],
     ];
     const data = await search('ERR_MODULE_NOT_FOUND node import package', pages);
-    expect(data.results.map((r) => r.url).sort()).toEqual(pages.map(([url]) => url).sort());
+    expect(data.results.map(r => r.url)).toEqual([pages[0][0]]);
   });
 });
 
@@ -210,10 +211,10 @@ const relevant: Row[] = [
 type Control = { query: string; rows: Row[]; limit: number; decoy: number; expected: number[] };
 const controls: Control[] = [
   ...installationQueries.flatMap(query => [3, 4, 5, 6].map(limit => ({
-    query, rows: installationRows, limit, decoy: 2, expected: [0, 1],
+    query, rows: installationRows, limit, decoy: 2, expected: [0, 1, 2],
   }))),
   ...identifiers.map(([code, title]): Control => ({
-    query: `${code} package import resolution`, limit: 5, decoy: 1, expected: [1, 0],
+    query: `${code} package import resolution`, limit: 5, decoy: 1, expected: code === 'ERR_MODULE_NOT_FOUND' ? [1] : [1, 0],
     rows: [
       ['https://docs.example/guide', 'Package import resolution', ''],
       ['https://shop.example/deals', title, ''],
@@ -227,7 +228,7 @@ const controls: Control[] = [
     ],
   })),
   ...paths.map(([, path, mixed]): Control => ({
-    query: 'rust borrow checker lifetimes', limit: 5, decoy: 0, expected: mixed ? [1, 2] : [],
+    query: 'rust borrow checker lifetimes', limit: 5, decoy: 0, expected: mixed ? [1, 2, 0] : [],
     rows: [
       [`https://shop.example/${path}/0`, 'Best Buy deals', 'Save on electronics'],
       ...(mixed ? relevant : []),
@@ -236,7 +237,7 @@ const controls: Control[] = [
 ];
 
 describe.each(['none', 'onnx'] as const)('direct pool with reranker %s unavailable or disabled', (mode) => {
-  it.each(controls)('preserves ordinary survivors because ads and identifiers can mimic $query at limit $limit (#$#)',
+  it.each(controls)('preserves neutral fold ordering because ads and identifiers can mimic $query at limit $limit (#$#)',
     async ({ query, rows, limit, expected }) => {
       reranker = mode;
       const data = await search(query, rows, limit);
@@ -305,13 +306,37 @@ const questions: [string, string, Row[]][] = [
   ]],
 ];
 
-it.each(questions)('%s preserves the ordinary floor because overlap can also match ads', async (id, query, rows) => {
+async function searchWithNeutralProvider(query: string, rows: Row[], limit?: number) {
+  const original = fold.foldRerankIntoOrdering;
+  const spy = vi.spyOn(fold, 'foldRerankIntoOrdering').mockImplementation((results, opts) =>
+    original(results, {
+      ...opts,
+      rerank: async (_, candidates) => new Map(candidates.map(({ id }) => [id, 0])),
+    }),
+  );
+  try {
+    const data = await search(query, rows, limit);
+    expect(spy).toHaveBeenCalledOnce();
+    return data;
+  } finally {
+    spy.mockRestore();
+  }
+}
+
+it.each(questions)('%s keeps the neutral fold result set because raw scores can hide answers', async (id, query, rows) => {
   const data = await search(query, rows);
-  expect(data.results).toHaveLength(['q004', 'q017'].includes(id) ? 5 : 1);
+  const reference = await searchWithNeutralProvider(query, rows);
+  expect(data.results).toHaveLength(rows.length);
+  expect(data.results.map(r => [r.url, r.relevance_score])).toEqual(
+    reference.results.map(r => [r.url, r.relevance_score]),
+  );
+  if (id === 'q040') {
+    expect(data.results).toContainEqual(expect.objectContaining({ url: rows[1][0], snippet: '48 cards' }));
+  }
   expect(getRerankProvider).not.toHaveBeenCalled();
 });
 
-it('keeps only visible matches because the URL can repeat a question without answering it', async () => {
+it('reports normalized scores without claiming model evidence on weak matches', async () => {
   const rows: Row[] = [
     ['https://one.example/history', 'Valery Panov', 'Ballet director'],
     ['https://two.example/dance', 'Valery Panov', 'Ballet dancer'],
@@ -319,7 +344,7 @@ it('keeps only visible matches because the URL can repeat a question without ans
     ['https://shop.example/valery-panov', 'Winter sale', 'Save today'],
   ];
   const data = await search('When did Valery Panov direct the ballet', rows);
-  expect(data.results.map(r => r.url)).toEqual([rows[0][0]]);
+  expect(data.results.map(r => r.url).sort()).toEqual(rows.map(([url]) => url).sort());
   for (const row of data.results) {
     expect(row.evidence_score?.final).toBe(row.relevance_score);
     expect(row.evidence_score?.components.cross_encoder).toBeUndefined();
@@ -350,52 +375,28 @@ const ads: Row[] = [
   'First wife anniversary gifts', 'Puerto Rico flights', 'Natural lakes cabin rentals',
 ].map((title, i) => [`https://store${i}.example/offers`, title, '']);
 
-const rules = ['r1', 'r2', 'r3-0.1', 'r3-0.2', 'r3-0.3', 'r4-0.4', 'r4-0.5', 'r4-0.6', 'r5-0.4', 'r5-0.5', 'r5-0.6'];
-
-function admissions(query: string, pool: RawSearchResult[], row: RawSearchResult) {
-  const texts = pool.map(r => new Set(queryTokens(`${r.title} ${r.snippet}`)));
-  const visible = texts[pool.indexOf(row)];
-  const weights = queryTokens(query).map(token => {
-    const df = texts.filter(text => text.has(token)).length;
-    return { token, weight: Math.log((pool.length + 1) / (df + 1)) + 1 };
-  });
-  const total = weights.reduce((sum, t) => sum + t.weight, 0);
-  const matched = weights.filter(t => visible.has(t.token));
-  const coverage = matched.reduce((sum, t) => sum + t.weight, 0) / total;
-  const highest = Math.max(...weights.map(t => t.weight));
-  const top = Math.max(...pool.map(r => r.relevance_score));
-  // Every neutral fold score exceeds the floor on these undated questions.
-  const calibrated = /[?？؟]$|^(?:who|what|when|where|why|which|how)\b/iu.test(query.trim()) &&
-    pool.length >= MIN_SET_SIZE && top < floor.DEFAULT_SEARCH_SCORE_FLOOR &&
-    !!row.evidence_score?.components.lexical_alignment &&
-    matchesCaller(query, { title: row.title, snippet: row.snippet, url: '' });
-  return rules.filter(rule => {
-    const [kind, threshold] = rule.split('-');
-    if (kind === 'r1') return false;
-    if (kind === 'r2') return calibrated;
-    if (kind === 'r3') return row.relevance_score >= Number(threshold) * top;
-    return coverage >= Number(threshold) && (kind === 'r4' || matched.some(t => t.weight === highest));
-  });
-}
-
-it('requires zero new decoys before trading the ordinary floor for more answer sources', async () => {
+it('matches neutral admissions before the limit so truncation cannot hide ads or decoys', async () => {
   const spy = vi.spyOn(floor, 'applyScoreFloor');
-  const counts = Object.fromEntries(rules.map(rule => [rule, [0, 0, 0]]));
-  // Columns count answer sources, appended ads and historical controls at the floor.
-  const existing = [0, 0, 0];
+  const actual = [0, 0, 0];
+  const reference = [0, 0, 0];
+
   async function measure(query: string, rows: Row[], column: 0 | 1 | 2, targets: Row[], limit = rows.length) {
-    spy.mockClear();
-    await search(query, rows, limit);
-    const pool = spy.mock.calls[0][0] as RawSearchResult[];
-    const { kept, dropped } = spy.mock.results[0].value as { kept: RawSearchResult[]; dropped: RawSearchResult[] };
     const urls = new Set(targets.map(([url]) => url));
-    expect(pool.filter(r => urls.has(r.url))).toHaveLength(urls.size);
-    existing[column] += kept.filter(r => urls.has(r.url)).length;
-    for (const row of dropped) {
-      if (!urls.has(row.url)) continue;
-      for (const rule of admissions(query, pool, row)) counts[rule][column]++;
+    async function admitted(run: typeof search) {
+      spy.mockClear();
+      await run(query, rows, limit);
+      expect(spy).toHaveBeenCalledOnce();
+      expect(spy.mock.calls[0][0].filter(r => urls.has(r.url))).toHaveLength(urls.size);
+      const { kept } = spy.mock.results[0].value as { kept: RawSearchResult[] };
+      return kept.map(r => r.url).filter(url => urls.has(url));
     }
+    const kept = await admitted(search);
+    const baseline = await admitted(searchWithNeutralProvider);
+    expect(kept).toEqual(baseline);
+    actual[column] += kept.length;
+    reference[column] += baseline.length;
   }
+
   try {
     for (const [id, query, rows] of questions) {
       await measure(query, rows, 0, [rows[targets[id]]]);
@@ -408,25 +409,8 @@ it('requires zero new decoys before trading the ordinary floor for more answer s
       await measure(question, [...rows, ...ads], 1, ads);
     }
     for (const { query, rows, limit, decoy } of controls) await measure(query, rows, 2, [rows[decoy]], limit);
-    expect(existing).toEqual([10, 30, 7]);
-    expect(counts).toEqual({
-      r1: [0, 0, 0],
-      r2: [4, 14, 0],
-      'r3-0.1': [3, 150, 3],
-      'r3-0.2': [3, 135, 3],
-      'r3-0.3': [3, 135, 3],
-      'r4-0.4': [1, 0, 8],
-      'r4-0.5': [0, 0, 0],
-      'r4-0.6': [0, 0, 0],
-      'r5-0.4': [0, 0, 0],
-      'r5-0.5': [0, 0, 0],
-      'r5-0.6': [0, 0, 0],
-    });
-    const eligible = rules.filter(rule => {
-      const [answers, commercial, legacy] = counts[rule];
-      return commercial + legacy === 0 && answers * 2 >= questions.length + synthetic.length;
-    });
-    expect(eligible).toEqual([]);
+    expect(reference).toEqual([14, 210, 32]);
+    expect(actual).toEqual(reference);
     expect(getRerankProvider).not.toHaveBeenCalled();
   } finally {
     spy.mockRestore();

@@ -229,12 +229,12 @@ describe('rerank-fold wiring', () => {
     }
   });
 
-  it('default depth: fold not applied even with a reranker configured', async () => {
+  it('default depth: neutral fold ignores the configured model to avoid loading it', async () => {
     rerankScores['OFFTOPIC uniqq'] = -5;
     rerankScores['ONTOPIC uniqq'] = 5;
     seedEngines();
     const provider = new CoreSearchProvider();
-    const out = await provider.search({ query: 'default depth no fold uniqq', include_content: false }, ctx);
+    const out = await provider.search({ query: 'default depth neutral fold uniqq', include_content: false }, ctx);
     expect(out.ok).toBe(true);
     if (!out.ok) return;
     expect(out.data.results[0].url).toBe('https://off.example.com'); // fusion order kept
