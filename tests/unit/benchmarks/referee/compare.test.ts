@@ -90,7 +90,7 @@ const FIXED: Record<string, { direction: Dir; amount: number }> = {
 };
 const TASKS: Record<string, Dir> = { 'summary.passed': 'higher-better', 'summary.failed': 'lower-better' };
 const TASKS_BY_SET: Record<string, number> = {
-  'off-topic': 3,
+  'off-topic': 16,
   'fetch-docs-news': 1,
   'fetch-apps-shops': 1,
   runtime: 0,
@@ -155,10 +155,10 @@ describe('compare tolerances', () => {
     }
   });
 
-  it('shows losses without failing because identical search-qa builds can swing by 18 passes', () => {
+  it('shows losses without failing because the same macOS build lost 19 passes and 16 found answers', () => {
     const c = compareReports(
-      report({ total: 100, passed: 30, failed: 70, 'searchqa.found': 18 }, 'search-qa'),
-      report({ total: 100, passed: 12, failed: 88, 'searchqa.found': 7 }, 'search-qa'),
+      report({ total: 100, passed: 41, failed: 59, 'searchqa.found': 30 }, 'search-qa'),
+      report({ total: 100, passed: 22, failed: 78, 'searchqa.found': 14 }, 'search-qa'),
     );
     for (const metric of ['summary.passed', 'summary.failed', 'summary.searchqa.found']) {
       expect(c.rows.find((r) => r.metric === metric)).toMatchObject({ gated: false, mark: 'regression' });
