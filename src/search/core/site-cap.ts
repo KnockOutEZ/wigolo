@@ -1,9 +1,9 @@
+import { wholeWords } from './lexical-alignment.js';
+
 export const MAX_RESULTS_PER_SITE = 2;
 
 function tokens(text: string): string[] {
-  return text.toLowerCase().normalize('NFKC').split(/\s+/u)
-    .map((word) => word.replace(/^\p{P}+|\p{P}+$/gu, ''))
-    .filter(Boolean);
+  return wholeWords(text.toLowerCase());
 }
 
 function siteOf(url: string): string | null {

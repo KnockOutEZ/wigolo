@@ -23,7 +23,7 @@ import { applyContextRank } from './context-rank.js';
 import { dedupAgainstRecentUrls } from './recent-cache-dedup.js';
 import { foldRerankIntoOrdering } from './rerank-fold.js';
 import { applyLexicalFloor, applyScoreFloor, DEFAULT_SEARCH_SCORE_FLOOR } from './score-floor.js';
-import { hasLexicalTerms, sharedQueryWords } from './lexical-alignment.js';
+import { hasLexicalTerms } from './lexical-alignment.js';
 import { capPerSite, MAX_RESULTS_PER_SITE } from './site-cap.js';
 import { recencyDemotion, hasTemporalIntent } from './recency-boost.js';
 import {
@@ -707,8 +707,6 @@ export class CoreSearchProvider implements SearchProvider {
         (r) => r.evidence_score?.components.cross_encoder !== undefined,
       );
       const rankingQueries = objective ? [objective] : queries;
-      const sharedWordsOf = (r: RawSearchResult): number =>
-        Math.max(...rankingQueries.map((q) => sharedQueryWords(q, r.title, r.snippet)));
       // Browser fallback verifies a set after score filtering. Removing weak
       // pages individually first can leave too few pages to verify the set.
       const browserFallback = processed.some(r => r.engine === 'bing_browser');
@@ -721,7 +719,7 @@ export class CoreSearchProvider implements SearchProvider {
         lexicalAlignmentOf,
       });
       const floored = useLexicalFloor
-        ? applyLexicalFloor(processed, lexicalAlignmentOf, sharedWordsOf, new Set(scored.kept))
+        ? applyLexicalFloor(processed, lexicalAlignmentOf, rankingQueries, new Set(scored.kept))
         : scored;
       // A degraded pool that the lexical gate emptied entirely (every survivor
       // was zero-lexical junk) surfaces 'no_lexical_match' so callers see WHY
