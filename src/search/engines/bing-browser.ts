@@ -34,6 +34,10 @@ const LANE_BUDGET_MS = 15_000;
 /** Too little time left to start a browser and load a page. */
 const MIN_START_MS = 3_000;
 const LAUNCH_TIMEOUT_MS = 8_000;
+/** A browser that failed to start is not tried again for this long: each
+ * attempt costs up to the full start timeout, and the causes measured (the
+ * sandbox refused by the system) do not clear between searches. */
+const START_FAILURE_COOL_DOWN_MS = 10 * 60_000;
 const POLL_MS = 300;
 /** Give sparse pages time to reach the three results needed by #788. */
 const SETTLE_AFTER_LOAD_MS = 1_500;
@@ -219,6 +223,8 @@ export class BingBrowserEngine implements SearchEngine {
   private readonly deps: BrowserLaneDeps;
   /** One browser at a time: each costs hundreds of MB. */
   private queue: Promise<unknown> = Promise.resolve();
+  /** Browsers that failed to start, by name: when and why. */
+  private readonly startFailures = new Map<string, { at: number; detail: string }>();
 
   constructor(deps: Partial<BrowserLaneDeps> = {}) {
     this.deps = { ...defaultDeps, ...deps };
@@ -246,27 +252,38 @@ export class BingBrowserEngine implements SearchEngine {
       ['Edge', this.deps.locateEdge],
       ['Chrome', this.deps.locateChrome],
     ] as const) {
+      const known = this.startFailures.get(name);
+      if (known && Date.now() - known.at < START_FAILURE_COOL_DOWN_MS) {
+        failures.push(`${name}: ${known.detail}`);
+        continue;
+      }
       const left = deadline - Date.now();
       if (left < MIN_START_MS) break;
       // A server stop cancels the start like the deadline does.
       const scope = anySignal([AbortSignal.timeout(left), shutdownSignal()]);
+      const timeoutMs = Math.min(LAUNCH_TIMEOUT_MS, left);
+      const startedAt = Date.now();
       const res = await this.deps
-        .launch({ args, browserName: name, timeoutMs: Math.min(LAUNCH_TIMEOUT_MS, left), signal: scope.signal }, locate)
+        .launch({ args, browserName: name, timeoutMs, signal: scope.signal }, locate)
         .finally(() => scope.cleanup());
       if (res.ok) {
         if (shutdownSignal().aborted) {
           await res.chrome.close();
           throwIfShuttingDown();
         }
+        this.startFailures.delete(name);
         return res.chrome;
       }
       throwIfShuttingDown();
       if (res.reason === 'launch-failed') {
         log.warn('browser lane: browser did not start', { browser: name, detail: res.detail });
         failures.push(`${name}: ${res.detail}`);
+        // Cut short by the search's deadline: says nothing about the browser.
+        const cut = scope.signal.aborted || (timeoutMs < LAUNCH_TIMEOUT_MS && Date.now() - startedAt >= timeoutMs);
+        if (!cut) this.startFailures.set(name, { at: Date.now(), detail: res.detail });
       }
     }
-    if (failures.length > 0) throw new Error(`browser lane: no installed browser started (${failures.join('; ')})`);
+    if (failures.length > 0) throw new Error(`browser lane: the installed browser could not start (${failures.join('; ')})`);
     if (deadline - Date.now() < MIN_START_MS) throw new Error('browser lane: timed out waiting to start a browser');
     throw new Error(NOT_INSTALLED);
   }
