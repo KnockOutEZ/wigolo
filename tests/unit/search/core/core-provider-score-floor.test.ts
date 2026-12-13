@@ -288,18 +288,38 @@ describe('core-provider relevance-score floor (final-ordering seam)', () => {
     expect(embed).toHaveBeenCalledWith(['puma\n\nContext:\nBig cats', 'Puma habitat\ns']);
   });
 
-  it.each([
-    ['search description', TOOL_DESCRIPTIONS.search],
-    ['tools page', readFileSync(new URL('../../../../docs/tools.md', import.meta.url), 'utf8')],
-  ])('keeps %s consistent because default searches with context can load the model', (_, source) => {
-    const text = source.replace(/[`*'"]/g, '').replace(/[\s‑-]+/g, ' ');
-    expect(text).toMatch(
-      /agent_context\.text or agent_context\.intent loads (?:the|a separate) embedding model [^.]*at any depth\b/i,
-    );
-    expect(text).not.toMatch(/\b(?:deep|balanced|fast)(?: depth| mode| searches?)? (?:only|exclusively)\b/i);
-    expect(text).not.toMatch(
-      /\b(?:only|exclusively|limited to|restricted to|requires?)(?: \w+){0,4}[:=]? (?:deep|balanced|fast)\b/i,
-    );
+  function depthSentences(source: string) {
+    return source.split(/\r?\n|(?<=[.!?])\s+/)
+      .filter(sentence => /\b(?:deep|depth|search_depth|balanced|fast)\b/i.test(sentence))
+      .sort();
+  }
+
+  it('pins search depth guidance because default searches with context can load the model', () => {
+    const context = '- agent_context.text or agent_context.intent loads the embedding model for fresh results at any depth with context ranking (balanced or deep).';
+    expect(TOOL_DESCRIPTIONS.search.split('\n')).toContain(context);
+    expect(depthSentences(TOOL_DESCRIPTIONS.search)).toEqual([
+      "- search_depth: 'ultra-fast' (cache-only ≤300ms) | 'fast' | 'balanced' (default) | 'deep'.",
+      context,
+    ].sort());
+  });
+
+  it('reviews depth claims across the tools page because separate sentences can contradict context guidance', () => {
+    const page = readFileSync(new URL('../../../../docs/tools.md', import.meta.url), 'utf8');
+    expect(depthSentences(page)).toEqual([
+      'Search no longer downloads or loads the ML reranker at default depth, even when you ask to read pages.',
+      'Set `search_depth: "deep"` to opt in.',
+      'Supplying `agent_context.text` or `agent_context.intent` loads a separate embedding model to rank fresh results at any depth with context ranking (`balanced` by default or `deep`).',
+      '`fast` and `ultra-fast` skip context ranking.',
+      '`format: "answer"` / `"stream_answer"`, `include_full_markdown: true` and `search_depth: "deep"` read pages unless `read` is `0`, and `read` caps how many.',
+      '`search_depth: "fast"` and `category: "images"` never read pages.',
+      '| `max_fetches` | number | Without `read`, caps the pages an answer format, `include_full_markdown` or `deep` reads.',
+      '| `search_depth` | enum | `ultra-fast` (cache-only, ≤300ms; when a call asks for page text and the cached results have none, it returns them with a `notice`), `fast` (engines only, ≤1s), `balanced` (default, no ML reranker), `deep` (opts into the ML reranker and reads result pages unless `read: 0`).',
+      'A cache-only (`ultra-fast`) miss is `empty` on the default backend; on the hybrid backend a fallback can run, and its failure makes the status `failed`.',
+      '| `strategy` | enum | `bfs` (default behavior), `dfs`, `sitemap`, `map` (URLs only — fast).',
+      '| `depth` | enum | `quick` (~15s), `standard` (~40s, default), `comprehensive` (~80s).',
+      '| `max_sources` | number | Override the depth default (max 50).',
+      '{ "question": "How do Deno and Bun differ in Node.js compatibility?", "depth": "standard" }',
+    ].sort());
   });
 
   it('keeps context-ranked aliases because their snippets identify mountain lions', async () => {
