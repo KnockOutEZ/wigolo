@@ -1,4 +1,5 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { ownBrowserProcesses } from '../browser-process.js';
+import { vi, describe, it, expect, beforeEach, afterEach } from 'vitest';
 import * as http from 'node:http';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -6,6 +7,8 @@ import { join } from 'node:path';
 import type { AddressInfo } from 'node:net';
 import { resetConfig } from '../../../src/config.js';
 import { BrowserPool } from '../../../src/fetch/browser-pool.js';
+
+ownBrowserProcesses();
 
 function startServer(handler: http.RequestListener): Promise<http.Server> {
   return new Promise((resolve) => {
@@ -32,6 +35,8 @@ describe('BrowserPool', () => {
   });
 
   afterEach(async () => {
+    vi.useRealTimers();
+    vi.unstubAllEnvs();
     if (pool) {
       await pool.shutdown();
     }
@@ -89,20 +94,20 @@ describe('BrowserPool', () => {
       const ctx1 = await pool.acquire();
       const ctx2 = await pool.acquire();
 
-      let resolved = false;
-      const pending = pool.acquire().then((ctx) => {
-        resolved = true;
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      const resolved = vi.fn();
+      const pending = pool.acquire().then(ctx => {
+        resolved(ctx);
         return ctx;
       });
-
-      // Give the pending acquire a short window — it should NOT resolve yet
-      await new Promise<void>((r) => setTimeout(r, 200));
-      expect(resolved).toBe(false);
-
-      // Release one — now the pending should resolve
+      await vi.advanceTimersByTimeAsync(200);
+      vi.useRealTimers();
+      expect(resolved).not.toHaveBeenCalled();
+      // The third request must already be queued before we free a slot.
+      expect(pool['pools'].get('chromium')!.waitQueue).toHaveLength(1);
       pool.release(ctx1);
       const ctx3 = await pending;
-      expect(resolved).toBe(true);
+      expect(resolved).toHaveBeenCalledTimes(1);
       expect(ctx3).toBe(ctx1);
 
       pool.release(ctx2);
@@ -113,18 +118,21 @@ describe('BrowserPool', () => {
   describe('idle timeout', () => {
     it('closes idle context after timeout elapses', async () => {
       process.env.MAX_BROWSERS = '3';
-      process.env.BROWSER_IDLE_TIMEOUT = '100';
+      vi.stubEnv('BROWSER_IDLE_TIMEOUT', '100');
       resetConfig();
       pool = new BrowserPool();
 
       const ctx = await pool.acquire();
+      const closed = ctx.waitForEvent('close');
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
       pool.release(ctx);
-
-      // Wait for idle timeout to fire
-      await new Promise<void>((r) => setTimeout(r, 300));
-
-      // After idle timeout the context should be closed — isClosed() returns true
+      vi.advanceTimersByTime(99);
+      expect(pool.getStats()[0].pooledCount).toBe(1);
+      vi.advanceTimersByTime(1);
+      vi.useRealTimers();
+      await closed;
       expect(ctx.browser()).toBeDefined();
+      expect(pool.getStats()[0]).toMatchObject({ activeCount: 0, pooledCount: 0 });
     }, 30000);
   });
 
@@ -216,15 +224,10 @@ describe('BrowserPool', () => {
       const ctx2 = await pool.acquire();
       pool.release(ctx1);
 
+      const closed = [ctx1.waitForEvent('close'), ctx2.waitForEvent('close')];
       await pool.shutdown();
-
-      // After shutdown, contexts should be closed
-      // We create a new pool reference so afterEach doesn't double-shutdown
-      const shutdownPool = pool;
-      pool = null as unknown as BrowserPool;
-
-      // Verify shutdown completed without error
-      expect(shutdownPool).toBeDefined();
+      await Promise.all(closed);
+      expect(ctx1.browser()?.isConnected()).toBe(false);
     }, 30000);
 
     it('is safe to call multiple times', async () => {

@@ -70,6 +70,17 @@ describe('settlePage — hybrid probe + stability gate', () => {
     expect(page.evalCallCount()).toBe(0);
   });
 
+  it('keeps the default deadline open for the five-second SPA mount', async () => {
+    vi.useFakeTimers();
+    const page = makeFakePage({
+      probeResolvesAtMs: 5000,
+      metrics: Array.from({ length: 15 }, (_, i) => ({ textLen: 500 * i, nodes: i })),
+    });
+    const result = settlePage(page, {});
+    await vi.advanceTimersByTimeAsync(5000);
+    expect((await result).settledBy).toBe('probe');
+  });
+
   it('probe never resolves, metrics stop growing after 2 ticks → settledBy stability', async () => {
     vi.useFakeTimers();
     // Grows once, then flat: ticks read 1000, 1000, 1000 → two stable

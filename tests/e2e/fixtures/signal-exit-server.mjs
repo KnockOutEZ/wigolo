@@ -60,6 +60,24 @@ if (process.platform === 'win32') {
   });
 }
 
+async function loadReranker(getProvider) {
+  if (process.platform !== 'win32') return getProvider();
+
+  // A native path open can fail with access denied on a freshly cached model.
+  // Read the same bytes with shared file access before starting inference.
+  const { InferenceSession } = await import('onnxruntime-node');
+  const create = InferenceSession.create;
+  try {
+    InferenceSession.create = async (source, ...options) => {
+      const model = typeof source === 'string' ? await fs.promises.readFile(source) : source;
+      return create.call(InferenceSession, model, ...options);
+    };
+    return await getProvider();
+  } finally {
+    InferenceSession.create = create;
+  }
+}
+
 let ready = [];
 if (load === 'rerank' || load === 'crawl') {
   // Inference can finish while the cache is still streaming the same model.
@@ -74,7 +92,7 @@ if (load === 'rerank' || load === 'crawl') {
   };
   try {
     const { getRerankProvider } = await importDist('providers/rerank-provider.js');
-    const reranker = await getRerankProvider();
+    const reranker = await loadReranker(getRerankProvider);
     const scored = await reranker.rerank('how does the node.js event loop work', [
       { id: 'on-topic', text: 'The Node.js event loop processes timers, I/O callbacks and microtasks in phases.' },
       { id: 'off-topic', text: 'Bananas are a good source of potassium.' },
