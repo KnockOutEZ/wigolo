@@ -162,6 +162,7 @@ export async function dropRejectedPages(
   if (results.length <= 1 || !query.trim()) return results;
   const size = Math.min(results.length, Math.max(opts.maxResults ?? 0, RERANK_WINDOW));
   const window = results.slice(0, size);
+  if (!window.some((r) => commercialSignal(r.url))) return results;
   const candidates = window.map((r, i) => ({ id: String(i), text: rerankInputText(r.title, r.snippet, r.url) }));
   let scores: Map<string, number>;
   try {

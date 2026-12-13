@@ -126,6 +126,8 @@ describe('named subjects in single-engine pools (#962)', () => {
     for (const limit of [3, rows.length]) {
       expect(urls(await search(query, rows, limit))).toEqual(urls(await main(query, rows, limit)));
     }
+    // With no retail URL in the window nothing could be removed, so the model is not called.
+    expect(getRerankProvider).not.toHaveBeenCalled();
   });
 
   it.each(decoyPairs.filter(d => d.kind === 'generic'))(

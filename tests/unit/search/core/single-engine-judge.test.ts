@@ -78,6 +78,13 @@ describe('dropRejectedPages', () => {
     expect(kept.map(r => r.title)).toEqual(['Answer', 'Is it just me?', 'rewrite-target annotation', 'XPS 15 fan noise']);
   });
 
+  it('does not call the model when no page in the window has a retail URL, since nothing could be removed', async () => {
+    const rerank = vi.fn();
+    const pages = [page('Answer', 0, 'a.example', '/guide'), page('Thread', 1, 'www.reddit.com', '/r/x/comments/1/')];
+    expect(await dropRejectedPages(pages, 'q', { rerank })).toEqual(pages);
+    expect(rerank).not.toHaveBeenCalled();
+  });
+
   it('keeps the input order and scores of the pages it keeps', async () => {
     const pages = [page('B', 0), page('Ad', 1), page('A', 2)];
     const rerank = judge({ A: 9, B: 1, Ad: -5 });
