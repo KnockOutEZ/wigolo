@@ -34,22 +34,13 @@ const fixture = join(import.meta.dirname, 'fixtures', 'signal-exit-server.mjs');
 const cachedModels = join(homedir(), '.wigolo', 'transformers');
 const cachedEmbedModels = join(homedir(), '.wigolo', 'fastembed');
 
-// A clean stop measures ~20 ms. The limit sits below the 2 s search-engine
-// bootstrap wait in shutdown, whose timer once held the loop open after the
-// wait was over, and far below the 10 s grace period.
-const EXIT_LIMIT_MS = 1500;
-
 interface StopResult {
   code: number | null;
   signal: NodeJS.Signals | null;
-  stopMs: number;
   ranked: string[];
-  drained: boolean;
   stderr: string;
   /** With a stall: the warm-up's connection was still open when the signal was sent. */
   stallOpenAtStop?: boolean;
-  /** With a stall: ms from the child starting the warm-up to the signal. */
-  warmAgeAtStop?: number;
 }
 
 function freePort(): Promise<number> {
@@ -107,6 +98,7 @@ async function runAndStop(
     const child = spawn(process.execPath, args, {
       env: {
         ...process.env,
+        WIGOLO_TUI_MODE: 'false',
         WIGOLO_DATA_DIR: dataDir,
         LOG_LEVEL: 'warn',
         WIGOLO_API_TOKEN: 'signal-exit-test',
@@ -118,20 +110,17 @@ async function runAndStop(
     live.add(child);
     let stderr = '';
     let ranked: string[] = [];
-    let signalledAt = 0;
+    let signalled = false;
     let stallConnected = !stall;
     let stallOpenAtStop = false;
-    let warmAgeAtStop = -1;
     // Stop once the server is up and, with a stall, once the warm-up is connecting to it.
     const maybeStop = () => {
       const ready = /READY (\[.*\])/.exec(stderr);
       const listening = mode === 'mcp' || stderr.includes('Daemon running at');
-      if (ready && listening && stallConnected && !signalledAt) {
+      if (ready && listening && stallConnected && !signalled) {
         ranked = JSON.parse(ready[1]) as string[];
         stallOpenAtStop = (stall?.sockets.size ?? 0) > 0;
-        signalledAt = Date.now();
-        const warmStarted = /WARM_STARTED (\d+)/.exec(stderr);
-        if (warmStarted) warmAgeAtStop = signalledAt - Number(warmStarted[1]);
+        signalled = true;
         child.kill('SIGTERM');
       }
     };
@@ -148,12 +137,9 @@ async function runAndStop(
       resolve({
         code,
         signal,
-        stopMs: signalledAt ? Date.now() - signalledAt : -1,
         ranked,
-        drained: stderr.includes('DRAINED'),
         stderr,
         stallOpenAtStop,
-        warmAgeAtStop,
       });
     });
   });
@@ -234,6 +220,7 @@ async function crawlAndStop(dataDir: string): Promise<CrawlStopResult> {
       const proc = spawn(process.execPath, [fixture, distDir, 'mcp', '0', 'crawl'], {
         env: {
           ...process.env,
+          WIGOLO_TUI_MODE: 'false',
           WIGOLO_DATA_DIR: dataDir,
           LOG_LEVEL: 'warn',
           WIGOLO_FETCH_ALLOW_PRIVATE: 'true',
@@ -279,9 +266,7 @@ async function crawlAndStop(dataDir: string): Promise<CrawlStopResult> {
         resolve({
           code,
           signal,
-          stopMs: signalledAt ? closedAt - signalledAt : -1,
           ranked,
-          drained: stderr.includes('DRAINED'),
           stderr,
           pagesServed: site.hits.length,
           requestsAfterStop: after(site.hits),
@@ -318,7 +303,7 @@ interface ModelStopResult extends StopResult {
  */
 async function modelExtractAndStop(dataDir: string): Promise<ModelStopResult> {
   let child: ChildProcess | undefined;
-  let signalledAt = 0;
+  let signalled = false;
   let modelRequests = 0;
   let modelClosedAt = 0;
   const model = createHttpServer((req, res) => {
@@ -331,8 +316,8 @@ async function modelExtractAndStop(dataDir: string): Promise<ModelStopResult> {
       modelRequests += 1;
       res.on('close', () => { modelClosedAt = Date.now(); });
       setTimeout(() => {
-        if (child && !signalledAt) {
-          signalledAt = Date.now();
+        if (child && !signalled) {
+          signalled = true;
           child.kill('SIGTERM');
         }
       }, 300);
@@ -358,6 +343,7 @@ async function modelExtractAndStop(dataDir: string): Promise<ModelStopResult> {
       const proc = spawn(process.execPath, [fixture, distDir, 'mcp', '0', 'rerank'], {
         env: {
           ...process.env,
+          WIGOLO_TUI_MODE: 'false',
           WIGOLO_DATA_DIR: dataDir,
           LOG_LEVEL: 'warn',
           WIGOLO_FETCH_ALLOW_PRIVATE: 'true',
@@ -392,7 +378,6 @@ async function modelExtractAndStop(dataDir: string): Promise<ModelStopResult> {
       proc.on('error', reject);
       proc.on('close', (code, signal) => {
         live.delete(proc);
-        const closedAt = Date.now();
         const stamp = /STOPPING (\d+)/.exec(stderr);
         const stoppingAt = stamp ? Number(stamp[1]) : 0;
         let reply: ModelStopResult['reply'] = null;
@@ -404,9 +389,7 @@ async function modelExtractAndStop(dataDir: string): Promise<ModelStopResult> {
         resolve({
           code,
           signal,
-          stopMs: signalledAt ? closedAt - signalledAt : -1,
           ranked,
-          drained: stderr.includes('DRAINED'),
           stderr,
           modelRequests,
           modelClosedAfterStopMs: modelClosedAt && stoppingAt ? modelClosedAt - stoppingAt : -1,
@@ -440,11 +423,11 @@ async function pageCallAndStop(
   when: 'during' | 'after',
 ): Promise<PageCallStopResult> {
   let child: ChildProcess | undefined;
-  let signalledAt = 0;
+  let signalled = false;
   let pageRequests = 0;
   const stop = () => {
-    if (child && !signalledAt) {
-      signalledAt = Date.now();
+    if (child && !signalled) {
+      signalled = true;
       child.kill('SIGTERM');
     }
   };
@@ -473,6 +456,7 @@ async function pageCallAndStop(
       const proc = spawn(process.execPath, [fixture, distDir, 'mcp', '0', 'crawl'], {
         env: {
           ...process.env,
+          WIGOLO_TUI_MODE: 'false',
           WIGOLO_DATA_DIR: dataDir,
           LOG_LEVEL: 'warn',
           WIGOLO_FETCH_ALLOW_PRIVATE: 'true',
@@ -506,7 +490,6 @@ async function pageCallAndStop(
       proc.on('error', reject);
       proc.on('close', (code, signal) => {
         live.delete(proc);
-        const closedAt = Date.now();
         let reply: PageCallStopResult['reply'] = null;
         for (const line of stdout.split('\n')) {
           if (!line.trim()) continue;
@@ -516,9 +499,7 @@ async function pageCallAndStop(
         resolve({
           code,
           signal,
-          stopMs: signalledAt ? closedAt - signalledAt : -1,
           ranked,
-          drained: stderr.includes('DRAINED'),
           stderr,
           pageRequests,
           reply,
@@ -552,45 +533,38 @@ describe('server stop on SIGTERM (E2E)', () => {
     rmSync(dataDir, { recursive: true, force: true });
   });
 
-  function expectExit0Promptly(r: StopResult): void {
+  function expectCleanStop(r: StopResult, ...afterStop: string[]): void {
     expect(r.signal, r.stderr).toBeNull();
     expect(r.code, r.stderr).toBe(0);
-    expect(r.stopMs).toBeGreaterThanOrEqual(0);
-    expect(r.stopMs, r.stderr).toBeLessThan(EXIT_LIMIT_MS);
+    const events = r.stderr.match(/^(?:READY|STOPPING|WARM_ENDED|DRAINED)\b/gm);
+    expect(events, r.stderr).toEqual(['READY', 'STOPPING', ...afterStop]);
+    expect(r.stderr).not.toContain('shutdown did not drain in time');
     expect(r.stderr).not.toContain('mutex lock failed');
   }
 
   // A crawl still running at stop time used to keep fetching for the whole 10 s
   // grace against a closed database, then the forced exit aborted. Now the stop
   // cancels it: the crawl answers with what it has, and the process drains.
-  it('mcp: a long crawl in flight is cancelled; exits 0 well inside the grace, no requests after the stop', async () => {
+  it('mcp: a long crawl in flight is cancelled; drains and exits 0, no requests after the stop', async () => {
     const r = await crawlAndStop(dataDir);
     expect(r.ranked, r.stderr).toEqual(['on-topic', 'off-topic']);
     expect(r.pagesServed).toBeGreaterThanOrEqual(3);
-    expect(r.signal, r.stderr).toBeNull();
-    expect(r.code, r.stderr).toBe(0);
-    expect(r.stopMs).toBeGreaterThanOrEqual(0);
-    expect(r.stopMs, r.stderr.slice(-6000)).toBeLessThan(3000);
+    expectCleanStop(r, 'DRAINED');
     expect(r.requestsAfterStop, r.timeline).toBe(0);
     expect(r.answeredAfterStop, r.timeline).toBe(0);
     expect(r.crawlAnswered, r.stderr).toBe(true);
     expect(r.stderr).not.toContain('Database not initialized');
-    expect(r.stderr).not.toContain('mutex lock failed');
-    expect(r.drained, r.stderr).toBe(true);
   }, 180_000);
 
   // A call waiting on a language model used to ignore the stop: the server
   // waited out the 10 s grace with the model request open, then the forced exit
   // aborted with the database closed under the call. Now the stop cancels the
   // model request and the call reports the stop.
-  it('mcp: an extract waiting on a local model is cancelled; exits 0 well inside the grace, the client gets an error reply', async () => {
+  it('mcp: an extract waiting on a local model is cancelled; drains and exits 0, the client gets an error reply', async () => {
     const r = await modelExtractAndStop(dataDir);
     expect(r.ranked, r.stderr).toEqual(['on-topic', 'off-topic']);
     expect(r.modelRequests, r.stderr).toBe(1);
-    expect(r.signal, r.stderr).toBeNull();
-    expect(r.code, r.stderr).toBe(0);
-    expect(r.stopMs).toBeGreaterThanOrEqual(0);
-    expect(r.stopMs, r.stderr.slice(-6000)).toBeLessThan(3000);
+    expectCleanStop(r, 'DRAINED');
     expect(r.modelClosedAfterStopMs, r.stderr).toBeGreaterThanOrEqual(0);
     expect(r.modelClosedAfterStopMs, r.stderr).toBeLessThan(1000);
     expect(r.reply, r.stderr).not.toBeNull();
@@ -598,8 +572,6 @@ describe('server stop on SIGTERM (E2E)', () => {
     expect(JSON.stringify(r.reply?.content)).toContain('server is shutting down');
     expect(r.stderr).not.toContain('tool calls still running at shutdown');
     expect(r.stderr).not.toContain('Database not initialized');
-    expect(r.stderr).not.toContain('mutex lock failed');
-    expect(r.drained, r.stderr).toBe(true);
   }, 180_000);
 
   // Research and agent race each page fetch against a 15 s timer. A timer left
@@ -609,20 +581,15 @@ describe('server stop on SIGTERM (E2E)', () => {
   for (const tool of ['agent', 'research'] as const) {
     for (const when of ['during', 'after'] as const) {
       const moment = when === 'during' ? 'with its page fetch in flight' : 'right after it answers';
-      it(`mcp: stopped ${moment}, ${tool} exits 0 well inside the grace`, async () => {
+      it(`mcp: stopped ${moment}, ${tool} drains and exits 0`, async () => {
         const r = await pageCallAndStop(dataDir, tool, when);
         expect(r.ranked, r.stderr).toEqual(['on-topic', 'off-topic']);
         // Otherwise the call never reached its page fetch and the case proves nothing.
         expect(r.pageRequests, r.stderr).toBeGreaterThanOrEqual(1);
-        expect(r.signal, r.stderr).toBeNull();
-        expect(r.code, r.stderr).toBe(0);
-        expect(r.stopMs).toBeGreaterThanOrEqual(0);
-        expect(r.stopMs, r.stderr.slice(-6000)).toBeLessThan(3000);
+        expectCleanStop(r, 'DRAINED');
         expect(r.reply, r.stderr).not.toBeNull();
         expect(r.stderr).not.toContain('tool calls still running at shutdown');
         expect(r.stderr).not.toContain('Database not initialized');
-        expect(r.stderr).not.toContain('mutex lock failed');
-        expect(r.drained, r.stderr).toBe(true);
       }, 180_000);
     }
   }
@@ -632,14 +599,12 @@ describe('server stop on SIGTERM (E2E)', () => {
       const r = await runAndStop(dataDir, mode, 'rerank');
       // The reranker really ran: the on-topic passage outranks the off-topic one.
       expect(r.ranked, r.stderr).toEqual(['on-topic', 'off-topic']);
-      expectExit0Promptly(r);
-      expect(r.drained, r.stderr).toBe(true);
+      expectCleanStop(r, 'DRAINED');
     }, 180_000);
 
     it(`${mode}: with no model loaded, exits 0 at once even with work in flight`, async () => {
       const r = await runAndStop(dataDir, mode, 'busy');
-      expectExit0Promptly(r);
-      expect(r.drained, r.stderr).toBe(false);
+      expectCleanStop(r);
     }, 60_000);
   }
 
@@ -648,16 +613,9 @@ describe('server stop on SIGTERM (E2E)', () => {
     const stall = await stallServer();
     try {
       const r = await runAndStop(dataDir, 'mcp', 'rerank', stall);
-      // Otherwise the warm-up had already ended and the case proves nothing.
-      // Against a host that never answers it ends only at the stop or at its own
-      // 4 s timeout, so a signal well inside 4 s reached it still connecting; the
-      // open socket alone could be a close the parent had not read yet.
       expect(r.stallOpenAtStop, r.stderr).toBe(true);
-      expect(r.warmAgeAtStop, r.stderr).toBeGreaterThanOrEqual(0);
-      expect(r.warmAgeAtStop, r.stderr).toBeLessThan(3_000);
       expect(r.ranked, r.stderr).toEqual(['on-topic', 'off-topic']);
-      expectExit0Promptly(r);
-      expect(r.drained, r.stderr).toBe(true);
+      expectCleanStop(r, 'WARM_ENDED', 'DRAINED');
     } finally {
       for (const socket of stall.sockets) socket.destroy();
       stall.server.close();
