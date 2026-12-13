@@ -41,8 +41,8 @@ Wigolo returns structured evidence — YOU write the final answer from it.
 
 ## Rules
 
-- Cache before search. Run \`cache\` first; hits return instantly.
-- Keyword queries, not questions. Pass an array of 3-5 variants for broader recall. Set \`objective\` to guide ranking.
+- Check \`cache\` before search.
+- Use keywords. Try 3-5 variants for breadth. Set \`objective\` to order results.
 - Scope library/framework queries with \`include_domains\` (e.g. \`["react.dev"]\`). Skip for error strings + broad exploration.
 - \`format: 'answer'\` for direct answers; \`read: 3\` for citable evidence.
 - \`search_depth\`: 'ultra-fast' (cache-only) | 'fast' | 'balanced' (default) | 'deep'.
