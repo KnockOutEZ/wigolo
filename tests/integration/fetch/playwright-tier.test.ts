@@ -2,7 +2,7 @@ import { ownBrowserProcesses } from '../browser-process.js';
 import { HYDRATION_PROBE_SOURCE } from '../../../src/fetch/hydration-probe.js';
 import { chromium } from 'playwright';
 import { createServer, type Server } from 'node:http';
-import { describe, it, expect, vi, beforeAll, beforeEach, afterAll } from 'vitest';
+import { describe, it, expect, vi, beforeAll, beforeEach, afterAll, type TestContext } from 'vitest';
 import {
   getDaemonBrowser,
   detectPlaywrightInstall,
@@ -12,6 +12,22 @@ import {
 } from '../../../src/fetch/playwright-tier.js';
 
 ownBrowserProcesses('suite');
+
+const missingBrowser = 'Browser engine is not installed';
+
+const browserCases: TestContext['task'][] = [];
+
+afterAll(() => {
+  if (!process.env.GITHUB_ACTIONS) return;
+  const passed = browserCases.filter(test => test.result?.state === 'pass').length;
+  const skipped = browserCases.filter(test => test.result?.state === 'skip').length;
+  process.stderr.write(`::notice::Browser capability tests: ${passed} passed, ${skipped} skipped\n`);
+});
+
+function checkCapability(ctx: TestContext, skipReason?: string) {
+  browserCases.push(ctx.task);
+  if (skipReason) ctx.skip(skipReason);
+}
 
 describe('shouldEscalate', () => {
   it('escalates when body is shorter than 500 chars', () => {
@@ -45,7 +61,7 @@ describe('fetchWithPlaywright hydration', () => {
 
   beforeAll(async () => {
     if (!(await detectPlaywrightInstall()).installed) {
-      skipReason = 'Browser engine is not installed';
+      skipReason = missingBrowser;
       return;
     }
     server = createServer((req, res) => {
@@ -74,9 +90,7 @@ describe('fetchWithPlaywright hydration', () => {
     await context.clock.pauseAt(60_000);
   }, 60_000);
 
-  beforeEach(ctx => {
-    if (skipReason) ctx.skip(skipReason);
-  });
+  beforeEach(ctx => checkCapability(ctx, skipReason));
 
   afterAll(async () => {
     await closeDaemonBrowser();
@@ -156,7 +170,8 @@ describe('getDaemonBrowser race safety', () => {
   });
 
   it('coalesces concurrent calls into a single launch when installed', async ctx => {
-    if (!(await detectPlaywrightInstall()).installed) ctx.skip('Browser engine is not installed');
+    const { installed } = await detectPlaywrightInstall();
+    checkCapability(ctx, installed ? undefined : missingBrowser);
     await closeDaemonBrowser();
     const launch = vi.mocked(chromium.launch).mockClear();
     try {
