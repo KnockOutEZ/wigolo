@@ -1,17 +1,25 @@
-import type { SearchOutput, StageResult } from '../types.js';
+import type { SearchOutput, SearchResultItem, StageResult } from '../types.js';
 import { lexicalAlignment } from './core/lexical-alignment.js';
 
-// Only the final response may change order. Ties retain the query ranking.
+export function hasObjective(objective: unknown): objective is string {
+  return typeof objective === 'string' && objective.trim() !== '';
+}
+
+// Ties retain the query ranking.
+export function objectiveOrder<T extends SearchResultItem>(items: T[], objective: string): T[] {
+  return items
+    .map(item => ({ item, alignment: lexicalAlignment(objective, item.title, item.snippet) }))
+    .sort((a, b) => b.alignment - a.alignment)
+    .map(({ item }) => item);
+}
+
+// Only the final response may change order.
 export function orderByObjective(
   result: StageResult<SearchOutput>,
   objective?: string,
 ): StageResult<SearchOutput> {
-  if (!result.ok || result.data.results.length < 2 || typeof objective !== 'string' || !objective.trim()) {
+  if (!result.ok || result.data.results.length < 2 || !hasObjective(objective)) {
     return result;
   }
-  const results = result.data.results
-    .map(item => ({ item, alignment: lexicalAlignment(objective, item.title, item.snippet) }))
-    .sort((a, b) => b.alignment - a.alignment)
-    .map(({ item }) => item);
-  return { ...result, data: { ...result.data, results } };
+  return { ...result, data: { ...result.data, results: objectiveOrder(result.data.results, objective) } };
 }

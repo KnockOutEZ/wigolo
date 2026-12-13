@@ -25,7 +25,8 @@ import { filterByLanguageWithFallback } from '../language-filter.js';
 import { hasRecencyIntent } from '../reranker/recency.js';
 import { buildSearchCacheKey, cacheSearchResults, getCachedSearchResults } from '../../cache/store.js';
 import { normaliseEngineList } from '../../util/engine-list.js';
-import { fetchContentForResults } from '../content-fetch.js';
+import { fetchContentForResults, type FetchContentContext } from '../content-fetch.js';
+import { readObjectiveTargets, recordPageReads } from '../objective-reads.js';
 import { pageReadPlan } from '../page-read.js';
 import { getConfig } from '../../config.js';
 import { resolveMode } from '../../util/mode.js';
@@ -191,6 +192,15 @@ async function runLegacyBatch(input: SearchInput, ctx: SearchContext, errors: st
   const maxTotalChars = input.max_total_chars ?? DEFAULT_MAX_TOTAL_CHARS;
   const totalTimeoutMs = config.searchTotalTimeoutMs;
   const fetchTimeoutMs = config.searchFetchTimeoutMs;
+  // A function: recency intent below can turn on force_refresh.
+  const readOptions = (): FetchContentContext => ({
+    contentMaxChars,
+    maxContentChars,
+    maxTotalChars,
+    fetchTimeoutMs,
+    totalDeadline: start + totalTimeoutMs,
+    forceRefresh: input.force_refresh ?? false,
+  });
 
   // when the query has temporal intent ("latest", "recent", "this week", current year),
   // bypass cache and constrain engines to recent results. Existing recency-boost in rerank
@@ -418,12 +428,7 @@ async function runLegacyBatch(input: SearchInput, ctx: SearchContext, errors: st
       await emit(3, 5, `Fetching content from ${results.length} sources...`);
       const fetchStart = Date.now();
       await fetchContentForResults(readPlan.exact ? results.slice(0, readPlan.limit) : results, router, {
-        contentMaxChars,
-        maxContentChars,
-        maxTotalChars,
-        fetchTimeoutMs,
-        totalDeadline: start + totalTimeoutMs,
-        forceRefresh: input.force_refresh ?? false,
+        ...readOptions(),
         maxFetches: readPlan.limit,
       });
       fetchElapsed = Date.now() - fetchStart;
@@ -448,6 +453,15 @@ async function runLegacyBatch(input: SearchInput, ctx: SearchContext, errors: st
       if (!results.length && input.format !== 'answer' && input.format !== 'stream_answer') {
         return { ok: false, error: 'no_results', error_reason: LEGACY_NO_RESULTS_REASON, stage: 'search' };
       }
+    }
+
+    // Objective reads change this response only: the row above keeps the keyword-order reads.
+    if (includeContent && results.length > 0) {
+      const guidedStart = Date.now();
+      const guided = await readObjectiveTargets(input, results, router, readOptions());
+      results = guided.items;
+      if (guided.read > 0) fetchElapsed += Date.now() - guidedStart;
+      recordPageReads(ctx.pageReads, results);
     }
 
     const _elapsedMq2 = Date.now() - start;
@@ -653,7 +667,7 @@ async function runLegacyBatch(input: SearchInput, ctx: SearchContext, errors: st
 
   merged = merged.slice(0, maxResults);
 
-  const results: SearchResultItem[] = merged.map(m => restoreScript({
+  let results: SearchResultItem[] = merged.map(m => restoreScript({
     title: m.title,
     url: m.url,
     snippet: m.snippet,
@@ -668,12 +682,7 @@ async function runLegacyBatch(input: SearchInput, ctx: SearchContext, errors: st
     await emit(3, 5, `Fetching content from ${results.length} sources...`);
     const fetchStart = Date.now();
     await fetchContentForResults(readPlan.exact ? results.slice(0, readPlan.limit) : results, router, {
-      contentMaxChars,
-      maxContentChars,
-      maxTotalChars,
-      fetchTimeoutMs,
-      totalDeadline: start + totalTimeoutMs,
-      forceRefresh: input.force_refresh ?? false,
+      ...readOptions(),
       maxFetches: readPlan.limit,
     });
     fetchElapsed = Date.now() - fetchStart;
@@ -685,6 +694,14 @@ async function runLegacyBatch(input: SearchInput, ctx: SearchContext, errors: st
     } catch (err) {
       log.warn('failed to cache search results', { error: String(err) });
     }
+  }
+
+  if (includeContent && results.length > 0) {
+    const guidedStart = Date.now();
+    const guided = await readObjectiveTargets(input, results, router, readOptions());
+    results = guided.items;
+    if (guided.read > 0) fetchElapsed += Date.now() - guidedStart;
+    recordPageReads(ctx.pageReads, results);
   }
 
   const _elapsedSq2 = Date.now() - start;

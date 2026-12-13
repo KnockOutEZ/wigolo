@@ -214,7 +214,7 @@ Returns title, markdown, links, images, metadata, \`fetch_method\` (cache/http/t
   search: `Title, URL, snippet. read: N adds top N excerpts + citations. include_full_markdown adds full text.
 
 - query: string or array of 3-5 keyword variants (deduplicated).
-- objective: one sentence. Keyword order determines which pages \`read\` opens and which results \`max_results\` keeps before \`objective\` reorders them.
+- objective: one sentence. It reorders only the results \`max_results\` keeps by keyword order; \`read: N\` opens the top N after reordering.
 - include_domains / exclude_domains: always scope library/framework queries.
 - category: "general" | "news" | "code" | "docs" | "papers" | "images". Images: image_url, thumbnail_url, width/height.
 - from_date / to_date: ISO YYYY-MM-DD. time_range: 'day' | 'week' | 'month' | 'year'.

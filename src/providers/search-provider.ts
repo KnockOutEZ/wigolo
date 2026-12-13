@@ -1,4 +1,4 @@
-import type { SearchInput, SearchOutput, StageResult, ProgressCallback, SearchEngine } from '../types.js';
+import type { SearchInput, SearchOutput, SearchResultItem, StageResult, ProgressCallback, SearchEngine } from '../types.js';
 import type { SmartRouter } from '../fetch/router.js';
 import type { BackendStatus } from '../server/backend-status.js';
 import type { SamplingCapableServer } from '../search/sampling.js';
@@ -21,6 +21,9 @@ export interface SearchContext {
   scriptFilterStats?: { dropped: number; sourceUrls?: string[] };
   /** Contributions before either hybrid provider caps its results. */
   scriptSources?: Map<string, object>;
+  /** Page reads each hybrid provider returned, by canonical URL, kept before
+   * evidence drops page text so the merged reply can reuse them. */
+  pageReads?: Map<string, SearchResultItem>;
   engines: SearchEngine[];
   router: SmartRouter;
   backendStatus?: BackendStatus;

@@ -336,8 +336,8 @@ it('keeps the optional ranking goal discoverable alongside search keywords', () 
   }
 });
 
-it('explains why the first result after objective ranking can be unread', () => {
-  const sentence = 'Keyword order determines which pages `read` opens and which results `max_results` keeps before `objective` reorders them.';
+it('states that the objective reorders within max_results and that read follows the objective order', () => {
+  const sentence = 'It reorders only the results `max_results` keeps by keyword order; `read: N` opens the top N after reordering.';
   expect(TOOL_DESCRIPTIONS.search).toContain(sentence);
   expect(readFileSync(new URL('../../docs/tools.md', import.meta.url), 'utf8')).toContain(sentence);
 });

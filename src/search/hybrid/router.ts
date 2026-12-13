@@ -16,6 +16,9 @@ import { renderCitationsXml } from '../citations.js';
 import { canonicalResultUrl } from '../dedup.js';
 import { mergeResults } from './merge.js';
 import { capMergedPageReads } from '../page-read.js';
+import { readObjectiveTargets, readsFollowObjective, restorePageReads } from '../objective-reads.js';
+import { searchReadOptions } from '../core/core-provider.js';
+import { applyEvidenceDefault } from '../evidence.js';
 import { withSearchStatus, engineCountsFromTelemetry } from '../status.js';
 import { LEGACY_NO_RESULTS_REASON } from '../legacy/searxng-orchestrator.js';
 
@@ -89,6 +92,7 @@ export class HybridSearchProvider implements SearchProvider {
       offQueryRenewed: new Set<string>(),
       deferResultFilter: true,
       scriptSources: new Map<string, object>(),
+      ...(readsFollowObjective(input) && { pageReads: new Map() }),
     };
     const coreResult = await this.core.search(input, callContext);
     if (!coreResult.ok) {
@@ -157,6 +161,7 @@ export class HybridSearchProvider implements SearchProvider {
       return withFallback({ ...coreResult.data, fallback_signal: signalLabel }, !answeredEmpty);
     }
 
+    const mergeStart = Date.now();
     const merged = mergeResults(coreResult.data, searxngResult.data, {
       maxResults: input.max_results,
       scriptSources: callContext.scriptSources,
@@ -176,6 +181,24 @@ export class HybridSearchProvider implements SearchProvider {
       total_time_ms: totalTime,
       fallback_signal: signalLabel,
     };
+
+    // Each backend read its own objective top N; the merge can rank a page
+    // neither read into the top N, so the merged reply reads its own.
+    if (callContext.pageReads) {
+      const restored = restorePageReads(callContext.pageReads, merged.results);
+      const guided = await readObjectiveTargets(input, restored, ctx.router, searchReadOptions(input, mergeStart));
+      data.results = guided.items;
+      if (input.format === 'answer' || input.format === 'stream_answer') {
+        if (!input.include_full_markdown) {
+          for (const r of data.results) r.markdown_content = undefined;
+        }
+      } else {
+        delete data.evidence;
+        delete data.citations;
+        delete data.citations_xml;
+        await applyEvidenceDefault(input, data, data.results, data.query);
+      }
+    }
 
     if (merged.engine_outcomes) {
       data.engine_outcomes = merged.engine_outcomes;
