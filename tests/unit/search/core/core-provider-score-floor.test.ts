@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { TOOL_DESCRIPTIONS } from '../../../../src/instructions.js';
 import type { RawSearchResult } from '../../../../src/types.js';
@@ -270,6 +271,7 @@ describe('core-provider relevance-score floor (final-ordering seam)', () => {
 
   it('requests embeddings only for agent context because default ranking needs no model', async () => {
     getEmbedProvider.mockClear();
+    embed.mockClear();
     runV1Search.mockResolvedValue(dispatchOf([res('https://example.test/puma', 1, 'Puma habitat')]));
     const provider = new CoreSearchProvider();
     const input = { query: 'puma', max_results: 1, force_refresh: true };
@@ -277,11 +279,44 @@ describe('core-provider relevance-score floor (final-ordering seam)', () => {
 
     expect(await provider.search(input, ctx)).toMatchObject({ ok: true, data: { status: 'ok' } });
     expect(getEmbedProvider).not.toHaveBeenCalled();
+    expect(embed).not.toHaveBeenCalled();
 
     embed.mockResolvedValueOnce([Float32Array.of(1), Float32Array.of(1)]);
     await provider.search({ ...input, agent_context: { text: 'Big cats' } }, ctx);
     expect(getEmbedProvider).toHaveBeenCalledOnce();
-    expect(TOOL_DESCRIPTIONS.search).toMatch(/agent_context\.text.*embedding model/);
+    expect(embed).toHaveBeenCalledOnce();
+    expect(embed).toHaveBeenCalledWith(['puma\n\nContext:\nBig cats', 'Puma habitat\ns']);
+  });
+
+  it('pins the search description because context ranking works at default depth', () => {
+    // A restriction can be phrased anywhere, so review every edit explicitly.
+    expect(TOOL_DESCRIPTIONS.search).toBe(`Title, URL, snippet. read: N adds top N excerpts + citations. include_full_markdown adds full text.
+
+- query: string or array of 3-5 keyword variants (deduplicated).
+- objective: one sentence. Keyword order determines which pages \`read\` opens and which results \`max_results\` keeps before \`objective\` reorders them.
+- include_domains / exclude_domains: always scope library/framework queries.
+- category: "general" | "news" | "code" | "docs" | "papers" | "images". Images: image_url, thumbnail_url, width/height.
+- from_date / to_date: ISO YYYY-MM-DD. time_range: 'day' | 'week' | 'month' | 'year'.
+- country: ISO 3166-1 alpha-2 boost ("us", "gb").
+- exact_match: quoted-phrase search.
+- max_results: 5 default.
+- format: omit = results context. 'answer' | 'stream_answer' = sampling synthesis (falls back to evidence).
+- search_depth: 'ultra-fast' (cache-only ≤300ms) | 'fast' | 'balanced' (default) | 'deep'.
+- agent_context.text or agent_context.intent loads the embedding model for fresh results at any depth with context ranking (balanced or deep).
+- include_images / include_favicon: opt-in images[] + per-result favicon.
+- max_tokens_out / max_content_chars / include_full_markdown / citation_format.
+- force_refresh + mode ('cache' | 'default' | 'stealth').
+
+Always: \`engines_used\`, \`engine_telemetry\`, \`response_time_ms\`, per-result \`evidence_score\`. \`freshness_signal\` needs a parsed publication date. Brand-domain top-3 collision → \`brand_collision_warning\` with rewrites. \`query_understanding\` exposes intent/entities. Quote [N] or {citation_id}.`);
+  });
+
+  it('keeps the search context paragraph clear about which depths load embeddings', () => {
+    const page = readFileSync(new URL('../../../../docs/tools.md', import.meta.url), 'utf8');
+    const search = page.split(/^## search\r?$/m)[1]?.split(/^## /m)[0];
+    const paragraph = search?.split(/\r?\n\r?\n/).find(text => text.includes('`agent_context.text`'));
+    expect(paragraph).toBe(
+      'Supplying `agent_context.text` or `agent_context.intent` loads a separate embedding model to rank fresh results at any depth with context ranking (`balanced` by default or `deep`). `fast` and `ultra-fast` skip context ranking.',
+    );
   });
 
   it('keeps context-ranked aliases because their snippets identify mountain lions', async () => {

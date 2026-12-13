@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { describe, it, expect } from 'vitest';
 import {
   WIGOLO_INSTRUCTIONS,
@@ -333,4 +334,10 @@ it('keeps the optional ranking goal discoverable alongside search keywords', () 
   for (const text of [WIGOLO_INSTRUCTIONS, WIGOLO_INSTRUCTIONS_FULL, TOOL_DESCRIPTIONS.search]) {
     expect(text).toContain('objective');
   }
+});
+
+it('explains why the first result after objective ranking can be unread', () => {
+  const sentence = 'Keyword order determines which pages `read` opens and which results `max_results` keeps before `objective` reorders them.';
+  expect(TOOL_DESCRIPTIONS.search).toContain(sentence);
+  expect(readFileSync(new URL('../../docs/tools.md', import.meta.url), 'utf8')).toContain(sentence);
 });

@@ -1,8 +1,9 @@
-import { spawn, execSync } from 'node:child_process';
-import { mkdtempSync, rmSync, readFileSync, existsSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { spawn } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { describe, it, expect, beforeAll, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 
 const REPO_ROOT = join(import.meta.dirname, '..', '..');
 const PKG_VERSION = (JSON.parse(readFileSync(join(REPO_ROOT, 'package.json'), 'utf-8')) as { version: string }).version;
@@ -19,9 +20,13 @@ async function spawnMcpAndInit(
   dataDir: string,
   timeoutMs: number,
   settleMs = 0,
+  entry = DIST_ENTRY,
 ): Promise<{ response: InitResponse | null; elapsedMs: number; stderr: string }> {
+  const args = existsSync(entry)
+    ? [entry, 'mcp']
+    : ['--import', 'tsx', join(REPO_ROOT, 'src', 'index.ts'), 'mcp'];
   const start = Date.now();
-  const child = spawn('node', [DIST_ENTRY, 'mcp'], {
+  const child = spawn('node', args, {
     // LOG_LEVEL=info so the lazy model-load info line would be visible IF it
     // ever fired at boot — the assertion below proves it does not.
     env: { ...process.env, WIGOLO_DATA_DIR: dataDir, LOG_LEVEL: 'info' },
@@ -77,12 +82,6 @@ async function spawnMcpAndInit(
 describe('e2e: MCP server startup', () => {
   let dataDir: string;
 
-  beforeAll(() => {
-    if (!existsSync(DIST_ENTRY)) {
-      execSync('npm run build', { cwd: REPO_ROOT, stdio: 'pipe' });
-    }
-  }, 60000);
-
   beforeEach(() => {
     dataDir = mkdtempSync(join(tmpdir(), 'wigolo-test-'));
   });
@@ -90,6 +89,20 @@ describe('e2e: MCP server startup', () => {
   afterEach(() => {
     try { rmSync(dataDir, { recursive: true, force: true }); } catch {}
   });
+
+  it('preserves shared output used by other workers when the built entry is missing', async () => {
+    const dist = join(REPO_ROOT, 'dist');
+    mkdirSync(dist, { recursive: true });
+    const sentinel = join(dist, 'worker-' + randomUUID());
+    writeFileSync(sentinel, 'in use');
+    try {
+      const { response } = await spawnMcpAndInit(dataDir, 30000, 0, join(dataDir, 'missing.js'));
+      expect(readFileSync(sentinel, 'utf8')).toBe('in use');
+      expect(response?.result?.serverInfo.name).toBe('wigolo');
+    } finally {
+      rmSync(sentinel, { force: true });
+    }
+  }, 35000);
 
   it('responds to initialize before background bootstrap completes (cold start)', async () => {
     // Cold start: empty WIGOLO_DATA_DIR. Pre-fix this took 30s+ because the
