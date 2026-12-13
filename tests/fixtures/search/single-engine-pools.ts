@@ -188,6 +188,28 @@ export const namedSubjectPools: Array<{ id: string; query: string; rows: Row[]; 
 ];
 
 /**
+ * A synthetic pool with real retail URL shapes (a retail search page, a product
+ * page and a marketplace item) beside two answers. The #848 shopping rows above
+ * are `/offers` pages on made-up hosts and have no retail shape, so this pool is
+ * what exercises removal.
+ */
+export const retailPool: { query: string; rows: Row[]; retail: string[] } = {
+  query: 'How does Cloud Storage work for encrypted backups?',
+  retail: [
+    'https://www.amazon.com/s?k=cloud+storage',
+    'https://www.amazon.com/Portable-External-Hard-Drive-Storage/dp/B0C1234567',
+    'https://www.ebay.com/itm/314159265358',
+  ],
+  rows: [
+    ['https://www.amazon.com/s?k=cloud+storage', 'Amazon.com: cloud storage', 'Results. Check each product page for other buying options.'],
+    ['https://www.amazon.com/Portable-External-Hard-Drive-Storage/dp/B0C1234567', 'Portable External Hard Drive 2TB, USB 3.0 Storage', 'Black'],
+    ['https://www.explainer.example/cloud-backup-encryption', 'How cloud backup encryption works', 'Client-side encryption encrypts backup data before it reaches the cloud storage provider.'],
+    ['https://www.ebay.com/itm/314159265358', 'Cloud Storage Gift Card 1 Year Plan', 'Brand new'],
+    ['https://www.security.example/encrypted-backups', 'Encrypted backups explained', 'End-to-end encrypted backup services keep the keys on your device, so the storage provider cannot read your files.'],
+  ],
+};
+
+/**
  * Review decoys from #848 and #984, each beside a page that answers the question.
  * `generic` pages share only generic or task words with the question and must
  * never hold a slot the answer needs. `named` pages carry part of the name, a
@@ -289,5 +311,46 @@ export const reviewProbes: Array<{ id: string; query: string; rows: Row[]; remov
   { id: 'ingress-issue', query: 'kubernetes ingress nginx annotations', rows: [
     ['https://kubernetes.github.io/ingress-nginx/user-guide/nginx-configuration/annotations/', 'Annotations - Ingress-Nginx Controller', 'You can add these Kubernetes annotations to specific Ingress objects to customize their behavior.'],
     ['https://github.com/kubernetes/ingress-nginx/issues/9999', 'rewrite-target annotation', 'Open'],
+  ] },
+  // Third review round: forum threads that quote prices or say "buy", and listings that are the answer.
+  { id: 'steam-deck-price-thread', query: 'is the steam deck oled worth it', rows: [
+    ['https://www.reviews.example/steam-deck-oled-review', 'Steam Deck OLED review: is it worth it?', 'The OLED Steam Deck has a brighter HDR screen and longer battery life than the LCD model.'],
+    ['https://www.guides.example/steam-deck-oled-vs-lcd', 'Steam Deck OLED vs LCD: which should you get?', 'We compare the screen, battery and price of both Steam Deck models.'],
+    ['https://www.reddit.com/r/SteamDeck/comments/i/', 'Finally pulled the trigger', 'Picked one up for $549 and the screen is unreal, battery way better than my LCD.'],
+  ] },
+  { id: 'rtx-upgrade-threads', query: 'rtx 4090 worth upgrading from 3080', rows: [
+    ['https://www.benchmarks.example/rtx-4090-vs-rtx-3080', 'RTX 4090 vs RTX 3080: is it worth upgrading?', 'The RTX 4090 is about twice as fast as the RTX 3080 at 4K in our tests.'],
+    ['https://www.hardware.example/rtx-4090-review', 'Nvidia GeForce RTX 4090 review', 'RTX 4090 performance against the 3080 and 3090 across 20 games.'],
+    ['https://www.reddit.com/r/nvidia/comments/a/', 'Is it worth it at $1,599?', 'Coming from an older card, debating whether to pull the trigger.'],
+    ['https://www.reddit.com/r/buildapc/comments/b/', 'Should I buy now or wait?', 'Prices keep dropping, not sure what to do.'],
+    ['https://www.pcgamer.com/x', 'Is the $1,599 card worth it?', 'We break down performance per dollar.'],
+    ['https://www.forum.example/threads/upgrading-from-3080-to-4090', 'Upgrading from 3080 to 4090', 'Worth it for 4K gaming?'],
+  ] },
+  { id: 'steam-refund-thread', query: 'how do I get a refund on steam', rows: [
+    ['https://help.steampowered.com/en/faqs/view/5FDA-B2B8-7E3F-1F47', 'Steam Refunds - Steam Support', 'You can request a refund for nearly any purchase on Steam within 14 days of purchase, if played for less than two hours.'],
+    ['https://www.howto.example/steam-refund', 'How to get a refund on Steam', 'Open Steam Support, pick the game and choose I would like to request a refund.'],
+    ['https://www.reddit.com/r/Steam/comments/g/', 'Refund denied after 2.1 hours?', 'Bought it on sale and it crashes.'],
+  ] },
+  { id: 'europe-flights-thread', query: 'cheap flights europe tips', rows: [
+    ['https://www.travel.example/cheap-flights-europe', 'How to find cheap flights in Europe: 12 tips', 'Fly budget airlines midweek, book about six weeks ahead and check secondary airports.'],
+    ['https://www.blog.example/europe-cheap-flights-tips', 'Cheap flights around Europe: tips from a frequent flyer', 'Use fare alerts and pack carry-on only.'],
+    ['https://www.reddit.com/r/travel/comments/h/', 'Best way to hop around Europe?', "Ryanair, buses, trains? I'd rather not pay $300 per leg."],
+  ] },
+  { id: 'rust-job-listings', query: 'remote rust developer jobs', rows: [
+    ['https://www.rustboard.example/remote', 'Remote Rust developer jobs', 'Browse 120 remote Rust jobs from companies hiring Rust developers.'],
+    ['https://www.jobsearch.example/q-remote-rust-developer-jobs', 'Remote Rust Developer Jobs, Employment', 'Rust developer jobs available on our job board.'],
+    ['https://weworkremotely.com/remote-jobs/acme-senior-backend-engineer', 'Senior Backend Engineer at Acme', 'Apply now. Tokio, Axum, Postgres. Fully remote.'],
+    ['https://www.linkedin.com/jobs/view/123', 'Backend Engineer - Systems', 'Acme · Remote · $180K/yr'],
+    ['https://www.careers.example/rust-engineer', 'Rust Engineer (Remote)', 'Join our Rust platform team.'],
+  ] },
+  { id: 'austin-house-listings', query: 'houses in austin under 400k', rows: [
+    ['https://www.homesearch.example/austin-tx/under-400k', 'Houses for sale in Austin, TX under $400K', '312 homes in Austin under 400k.'],
+    ['https://www.guide.example/austin-houses-under-400k', 'Where to find houses in Austin under 400k', 'Neighborhoods in Austin with homes under $400,000.'],
+    ['https://www.redfin.com/city/30818/TX/Austin', 'Austin, TX Real Estate', 'Median sale price $520K'],
+  ] },
+  { id: 'brooklyn-rental-listings', query: '2 bedroom apartment brooklyn', rows: [
+    ['https://www.apartments.example/brooklyn-ny/2-bedrooms', '2 bedroom apartments for rent in Brooklyn', '845 two bedroom apartments in Brooklyn, NY.'],
+    ['https://www.rentguide.example/brooklyn-2-bedroom-apartment', 'Brooklyn 2 bedroom apartment guide', 'What a 2 bedroom apartment in Brooklyn costs by neighborhood.'],
+    ['https://www.zillow.com/brooklyn-new-york-ny/rentals/2-_beds/', 'Brooklyn NY Rentals', '$3,400/mo · 2 bds'],
   ] },
 ];

@@ -5,7 +5,7 @@ import { writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { TransformersRerankProvider } from '../../../src/search/reranker/transformers-rerank-provider.js';
 import { rerankInputText } from '../../../src/search/core/rerank-fold.js';
-import { ads, answerPools, controls, decoyPairs, namedSubjectPools, reviewProbes, type Row } from './single-engine-pools.js';
+import { ads, answerPools, controls, decoyPairs, namedSubjectPools, retailPool, reviewProbes, type Row } from './single-engine-pools.js';
 
 const pools = new Map<string, Row[]>();
 const add = (query: string, rows: Row[]) => pools.set(query, [...(pools.get(query) ?? []), ...rows]);
@@ -14,6 +14,7 @@ for (const { query, rows } of controls) add(query, rows);
 for (const { query, rows } of namedSubjectPools) add(query, rows);
 for (const { query, answer, decoy } of decoyPairs) add(query, [answer, decoy]);
 for (const { query, rows } of reviewProbes) add(query, rows);
+add(retailPool.query, retailPool.rows);
 
 const provider = new TransformersRerankProvider();
 const out: Record<string, Record<string, number>> = {};

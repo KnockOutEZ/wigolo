@@ -120,36 +120,28 @@ describe('dropRejectedPages', () => {
 });
 
 describe('commercialSignal', () => {
-  const at = (url: string, title = 'Page', snippet = '') => commercialSignal({ url, title, snippet });
-
-  it('recognises product, cart, search and listing URLs', () => {
+  it('recognises retail product, search and cart URLs', () => {
     for (const url of [
-      'https://www.amazon.com/dp/B0ABC', 'https://www.amazon.com/gp/product/B0ABC', 'https://www.amazon.com/s?k=mechanical+keyboard',
-      'https://www.ebay.com/itm/123', 'https://www.ebay.com/sch/i.html?_nkw=fan', 'https://brand.example/products/fan',
-      'https://brand.example/p/12345', 'https://brand.example/shop/fans', 'https://brand.example/cart',
-      'https://www.etsy.com/listing/1/mug', 'https://www.facebook.com/marketplace/item/1', 'https://store3.example/offers',
-      'https://www.zillow.com/homes-for-sale/berrien-springs-mi/', 'https://board.example/jobs/42', 'https://shop.example/x',
-    ]) expect(at(url), url).toBe(true);
+      'https://www.amazon.com/dp/B0ABC', 'https://www.amazon.com/Some-Headphones/dp/B0ABC', 'https://www.amazon.com/gp/product/B0ABC',
+      'https://www.amazon.com/s?k=mechanical+keyboard', 'https://www.ebay.com/itm/123', 'https://www.ebay.com/sch/i.html?_nkw=fan',
+      'https://brand.example/products/quiet-fan', 'https://brand.example/product/123', 'https://www.target.example/p/12345',
+      'https://brand.example/cart', 'https://brand.example/checkout/step-1', 'https://brand.example/shop/products/fan',
+      'https://brand.example/store/item/fan', 'https://brand.example/shop/12345-quiet-fan',
+    ]) expect(commercialSignal(url), url).toBe(true);
   });
 
-  it('recognises prices and sales wording in the title or snippet', () => {
-    expect(at('https://a.example/x', 'Fan replacement kit', 'Only $19.99')).toBe(true);
-    expect(at('https://a.example/x', 'Cloud storage', 'Save 50% off 2TB plans')).toBe(true);
-    expect(at('https://a.example/x', 'Laptop fans on sale', '')).toBe(true);
-    expect(at('https://a.example/x', 'Cooling pad', 'Free shipping. In stock.')).toBe(true);
-  });
-
-  it('does not flag forums, issue trackers, docs, encyclopedias or news', () => {
-    for (const [url, title, snippet] of [
-      ['https://www.reddit.com/r/Windows11/comments/x/', 'Is it just me?', 'Since the last patch my fans spin up constantly while doing nothing.'],
-      ['https://www.dell.com/community/XPS/XPS-15-fan-noise/td-p/1', 'XPS 15 fan noise', 'My XPS 15 is very noisy since Tuesday, the fans never stop. Any ideas?'],
-      ['https://forums.tomshardware.com/threads/fan.123/', 'Laptop fan constantly running', 'Solved'],
-      ['https://github.com/kubernetes/ingress-nginx/issues/9999', 'rewrite-target annotation', 'Open'],
-      ['https://stackoverflow.com/questions/1/x', 'Workshop scheduling in Photoshop', 'Wholesale import of layers'],
-      ['https://en.wikipedia.org/wiki/Year', 'Year - Wikipedia', 'A year is the time a planet takes to orbit its star.'],
-      ['https://substack.example/p/why-fans-get-loud', 'Why laptop fans get loud', ''],
-      ['https://news.example/2024/05/products-recall', 'Product recall announced', ''],
-    ]) expect(at(url, title, snippet), url).toBe(false);
+  it('ignores listings, forums, issue trackers, docs and news, which are often the answer', () => {
+    for (const url of [
+      'https://www.reddit.com/r/SteamDeck/comments/i/', 'https://www.reddit.com/r/buildapc/comments/b/', 'https://www.pcgamer.com/x',
+      'https://www.dell.com/community/XPS/XPS-15-fan-noise/td-p/1', 'https://github.com/kubernetes/ingress-nginx/issues/9999',
+      'https://weworkremotely.com/remote-jobs/acme-senior-backend-engineer', 'https://www.linkedin.com/jobs/view/123',
+      'https://www.redfin.com/city/30818/TX/Austin', 'https://www.zillow.com/brooklyn-new-york-ny/rentals/2-_beds/',
+      'https://www.zillow.com/homes-for-sale/berrien-springs-mi/', 'https://www.etsy.com/listing/1/mug',
+      'https://www.facebook.com/marketplace/item/1', 'https://store3.example/offers', 'https://shop.example/deals',
+      'https://redux.js.org/api/store/', 'https://docs.example/store/redux-store', 'https://brand.example/shop/',
+      'https://en.wikipedia.org/wiki/Year', 'https://substack.example/p/why-fans-get-loud', 'https://news.example/2024/05/products',
+      'https://www.apsnet.org/search/Pages/results.aspx?k=prize', 'not a url',
+    ]) expect(commercialSignal(url), url).toBe(false);
   });
 });
 

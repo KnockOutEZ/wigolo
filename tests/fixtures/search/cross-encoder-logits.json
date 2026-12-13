@@ -1,4 +1,9 @@
 {
+ "2 bedroom apartment brooklyn": {
+  "2 bedroom apartments for rent in Brooklyn\n845 two bedroom apartments in Brooklyn, NY.\napartments.example": 8.015,
+  "Brooklyn 2 bedroom apartment guide\nWhat a 2 bedroom apartment in Brooklyn costs by neighborhood.\nrentguide.example": 6.956,
+  "Brooklyn NY Rentals\n$3,400/mo · 2 bds\nzillow.com": -1.742
+ },
  "apfelstrudel rezept": {
   "Apfelstrudel - Rezept\nKlassischer Wiener Apfelstrudel mit selbstgemachtem Strudelteig, Äpfeln, Rosinen und Zimt.\nchefkoch.de": 7.765,
   "Apfelstrudel recipe (Austrian apple strudel)\nAn authentic Austrian apple strudel with a paper-thin stretched dough, apples, raisins and cinnamon.\nrecipes.example": 1.743
@@ -29,6 +34,11 @@
   "Valery Panov biography\nBallet\nimdb.com": -0.497,
   "Valery Panov explained\nBallet dancer and choreographer\neverything.explained.today": -0.716,
   "Valery Panov fonds\nValery Matveevich Panov was artistic director of the Royal Ballet of Flanders from 1984 to 1986\nnanna.lib.umanitoba.ca": 9.42
+ },
+ "cheap flights europe tips": {
+  "Best way to hop around Europe?\nRyanair, buses, trains? I'd rather not pay $300 per leg.\nreddit.com": -5.578,
+  "Cheap flights around Europe: tips from a frequent flyer\nUse fare alerts and pack carry-on only.\nblog.example": 8.03,
+  "How to find cheap flights in Europe: 12 tips\nFly budget airlines midweek, book about six weeks ahead and check secondary airports.\ntravel.example": 7.547
  },
  "comment installer python sur windows": {
   "Installer Python sur Windows : le guide complet\nTéléchargez l'installateur depuis python.org, cochez Add Python to PATH et lancez l'installation.\ntutos.example": 5.507,
@@ -81,13 +91,28 @@
   "Puerto Rico flights\n\nstore13.example": -10.235,
   "Royal Ballet shoes sale\n\nstore0.example": -10.493
  },
+ "houses in austin under 400k": {
+  "Austin, TX Real Estate\nMedian sale price $520K\nredfin.com": -3.901,
+  "Houses for sale in Austin, TX under $400K\n312 homes in Austin under 400k.\nhomesearch.example": 8.806,
+  "Where to find houses in Austin under 400k\nNeighborhoods in Austin with homes under $400,000.\nguide.example": 7.618
+ },
+ "how do I get a refund on steam": {
+  "How to get a refund on Steam\nOpen Steam Support, pick the game and choose I would like to request a refund.\nhowto.example": 7.738,
+  "Refund denied after 2.1 hours?\nBought it on sale and it crashes.\nreddit.com": -7.511,
+  "Steam Refunds - Steam Support\nYou can request a refund for nearly any purchase on Steam within 14 days of purchase, if played for less than two hours.\nhelp.steampowered.com": 6.961
+ },
  "How does Battery Repair work for solar charge controllers?": {
   "Car battery repair\nMobile battery replacement near you\nshop4.example": -8.455,
   "How solar charge controllers protect batteries\nA charge controller regulates voltage to prevent overcharging and repair sulfated batteries.\nguide4.example": 6.059
  },
  "How does Cloud Storage work for encrypted backups?": {
+  "Amazon.com: cloud storage\nResults. Check each product page for other buying options.\namazon.com": -8.004,
   "Cloud storage deals\nSave 50% on 2TB plans\nshop2.example": -6.122,
-  "How cloud backup encryption works\nClient-side encryption encrypts backup data before it reaches the cloud storage provider.\nguide2.example": 7.879
+  "Cloud Storage Gift Card 1 Year Plan\nBrand new\nebay.com": -8.734,
+  "Encrypted backups explained\nEnd-to-end encrypted backup services keep the keys on your device, so the storage provider cannot read your files.\nsecurity.example": 2.022,
+  "How cloud backup encryption works\nClient-side encryption encrypts backup data before it reaches the cloud storage provider.\nexplainer.example": 7.948,
+  "How cloud backup encryption works\nClient-side encryption encrypts backup data before it reaches the cloud storage provider.\nguide2.example": 7.879,
+  "Portable External Hard Drive 2TB, USB 3.0 Storage\nBlack\namazon.com": -11.204
  },
  "How does Home Loan interest affect income tax?": {
   "Home loan interest and income tax deductions\nInterest paid on a home loan can be deducted from taxable income up to a yearly limit.\nguide5.example": 6.567,
@@ -230,6 +255,11 @@
   "Municipality jobs in Colombia\nApply this year for public sector jobs in Boyacá\njobs.example": -2.736,
   "Year - Wikipedia\nA year is the time a planet takes to orbit its star.\ngeneric2.example": -11.057
  },
+ "is the steam deck oled worth it": {
+  "Finally pulled the trigger\nPicked one up for $549 and the screen is unreal, battery way better than my LCD.\nreddit.com": -11.474,
+  "Steam Deck OLED review: is it worth it?\nThe OLED Steam Deck has a brighter HDR screen and longer battery life than the LCD model.\nreviews.example": 9.537,
+  "Steam Deck OLED vs LCD: which should you get?\nWe compare the screen, battery and price of both Steam Deck models.\nguides.example": 1.97
+ },
  "kubernetes ingress nginx annotations": {
   "Annotations - Ingress-Nginx Controller\nYou can add these Kubernetes annotations to specific Ingress objects to customize their behavior.\nkubernetes.github.io": 8.293,
   "rewrite-target annotation\nOpen\ngithub.com": -9.945
@@ -289,6 +319,21 @@
   "Advanced Usage — Requests 2.32.3 documentation\nThis document covers some of Requests more advanced features.\nrequests.readthedocs.io": -9.284,
   "python - Timeout for python requests.get entire response - Stack Overflow\nSet the timeout parameter: requests.get(url, timeout=5) raises a Timeout exception after 5 seconds without a response.\nstackoverflow.com": 9.064,
   "Python's Requests Library (Guide) – Real Python\nIn this tutorial, you'll learn how to use the Requests library to make HTTP requests in Python.\nrealpython.com": -0.338
+ },
+ "remote rust developer jobs": {
+  "Backend Engineer - Systems\nAcme · Remote · $180K/yr\nlinkedin.com": -9.817,
+  "Remote Rust developer jobs\nBrowse 120 remote Rust jobs from companies hiring Rust developers.\nrustboard.example": 9.042,
+  "Remote Rust Developer Jobs, Employment\nRust developer jobs available on our job board.\njobsearch.example": 7.835,
+  "Rust Engineer (Remote)\nJoin our Rust platform team.\ncareers.example": 4.672,
+  "Senior Backend Engineer at Acme\nApply now. Tokio, Axum, Postgres. Fully remote.\nweworkremotely.com": -7.441
+ },
+ "rtx 4090 worth upgrading from 3080": {
+  "Is it worth it at $1,599?\nComing from an older card, debating whether to pull the trigger.\nreddit.com": -10.425,
+  "Is the $1,599 card worth it?\nWe break down performance per dollar.\npcgamer.com": -10.729,
+  "Nvidia GeForce RTX 4090 review\nRTX 4090 performance against the 3080 and 3090 across 20 games.\nhardware.example": 5.219,
+  "RTX 4090 vs RTX 3080: is it worth upgrading?\nThe RTX 4090 is about twice as fast as the RTX 3080 at 4K in our tests.\nbenchmarks.example": 8.553,
+  "Should I buy now or wait?\nPrices keep dropping, not sure what to do.\nreddit.com": -11.403,
+  "Upgrading from 3080 to 4090\nWorth it for 4K gaming?\nforum.example": 6.162
  },
  "rust borrow checker lifetimes": {
   "Best Buy deals\nSave on electronics\nshop.example": -11.318,
