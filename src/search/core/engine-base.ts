@@ -73,11 +73,20 @@ export interface EngineEntry {
    * and starts it only when the first engines are slow or failing (see
    * {@link RunEnginesOptions.reserves}). Naming it in search_engines runs it at once. */
   reserve?: boolean;
+  /** True for an engine that covers only part of the web, such as an
+   * encyclopedia. Its answer says nothing about the web, so it does not keep
+   * the last-resort lane shut when every web engine refused. */
+  partialIndex?: boolean;
 }
 
-/** Answered (even with nothing), only missed the soft deadline, or was paced out. */
+/** A web engine that answered with results, only missed the soft deadline, or
+ * was paced out. An empty answer from a web engine is how a soft block looks,
+ * and the lane can still recover it. An engine that covers only part of the
+ * web says nothing about the web either way. */
 export function healthyOutcome(o: EngineOutcome): boolean {
-  return o.ok || o.timedOut === true || o.paced === true;
+  if (o.partialIndex === true) return false;
+  if (o.ok) return o.results.length > 0;
+  return o.timedOut === true || o.paced === true;
 }
 
 /** A stale or plain answer leaves this search's renewal available. */
@@ -120,6 +129,8 @@ export interface EngineOutcome {
   offQuery?: boolean;
   /** Set when the engine's session fell back to a plain request. */
   transport?: 'degraded';
+  /** Copied from the engine's entry: see {@link EngineEntry.partialIndex}. */
+  partialIndex?: boolean;
 }
 
 /** Options for {@link runEnginesParallel} that bound how long the pool waits. */
@@ -589,6 +600,7 @@ export async function runEnginesParallel(
           ok: true,
           results,
           latencyMs: Date.now() - start,
+          ...(entry.partialIndex ? { partialIndex: true } : {}),
           ...(dispatch.transport === 'degraded' ? { transport: 'degraded' as const } : {}),
         }),
         (err): EngineOutcome => {
@@ -599,6 +611,7 @@ export async function runEnginesParallel(
             results: [],
             error: message,
             latencyMs: Date.now() - start,
+            ...(entry.partialIndex ? { partialIndex: true } : {}),
             ...(err instanceof BreakerOpenError
               ? {
                   skipped: true,
@@ -664,6 +677,7 @@ export async function runEnginesParallel(
             // flight and may still be running.
             latencyMs: Date.now() - start,
             timedOut: true,
+            ...(entry.partialIndex ? { partialIndex: true } : {}),
             ...(dispatch.transport === 'degraded' ? { transport: 'degraded' as const } : {}),
           }
         : (r as EngineOutcome);

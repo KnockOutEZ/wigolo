@@ -41,7 +41,7 @@ function getBuiltInGeneralEngines(): EngineEntry[] {
   const entries: EngineEntry[] = [
     { engine: wrapWithRetryAndBreaker(new BingEngine()), weight: 1, supportsDateFilter: false, quality: 'medium' },
     { engine: wrapWithRetryAndBreaker(new DuckDuckGoEngine()), weight: 1, supportsDateFilter: false, quality: 'medium' },
-    { engine: wrapWithRetryAndBreaker(new WikipediaEngine()), weight: 0.6, supportsDateFilter: false, quality: 'high' },
+    { engine: wrapWithRetryAndBreaker(new WikipediaEngine()), weight: 0.6, supportsDateFilter: false, quality: 'high', partialIndex: true },
     // Mojeek runs its own independent web index (no Bing/Google
     // reliance), adding a real lexical signal that dilutes brand-collision
     // outcomes from the existing major-engine pool. Weight stays low and the
