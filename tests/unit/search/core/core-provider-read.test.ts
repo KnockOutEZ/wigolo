@@ -275,7 +275,13 @@ describe('read stops at the search deadline', () => {
       { query: 'deadline one hangs', read: 2, include_full_markdown: true },
       { router } as never,
     );
-    await vi.advanceTimersByTimeAsync(300);
+    const settled = vi.fn();
+    void search.then(settled);
+    await vi.advanceTimersByTimeAsync(299);
+    expect(settled).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(1);
+    expect(settled).toHaveBeenCalledOnce();
     const r = await search;
 
     expect(r.ok).toBe(true);
