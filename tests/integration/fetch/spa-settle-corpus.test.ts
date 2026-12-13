@@ -1,5 +1,6 @@
 import { ownBrowserProcesses } from '../browser-process.js';
 import { vi, describe, it, expect, beforeAll, afterAll, beforeEach, afterEach } from 'vitest';
+import { HYDRATION_PROBE_SOURCE } from '../../../src/fetch/hydration-probe.js';
 import { BrowserPool } from '../../../src/fetch/browser-pool.js';
 import { SmartRouter, type BrowserPoolInterface, type HttpClient } from '../../../src/fetch/router.js';
 import { httpFetch } from '../../../src/fetch/http-client.js';
@@ -38,15 +39,30 @@ describe('SPA settle corpus (real browser)', () => {
     pool.release(ctx);
 
     const url = `${srv.baseUrl}/delayed?ms=${delay}`;
-    // Leave only the shell visible through network idle, then cross the mount boundary.
-    const mount = ctx.waitForEvent('page').then(async (page) => {
-      await page.waitForURL(url, { waitUntil: 'networkidle' });
-      await ctx.clock.fastForward(delay - 1);
-      expect(await page.locator('article').count()).toBe(0);
-      await ctx.clock.fastForward(1);
-      await ctx.clock.resume();
+    // Charge the page's virtual mount time against the pool's real settle deadline.
+    const start = Date.now();
+    const now = vi.spyOn(Date, 'now').mockReturnValue(start);
+
+    const mounted = ctx.waitForEvent('page').then(async page => {
+      const probe = vi.spyOn(page, 'waitForFunction');
+      const wait = page.waitForLoadState.bind(page);
+      const mount = page.waitForURL(url, { waitUntil: 'networkidle' }).then(async () => {
+        await ctx.clock.fastForward(delay - 1);
+        expect(await page.locator('article').count()).toBe(0);
+        await ctx.clock.fastForward(1);
+        await ctx.clock.resume();
+      });
+      vi.spyOn(page, 'waitForLoadState').mockImplementationOnce((state, options) =>
+        wait(state, options).finally(async () => {
+          await mount;
+          now.mockReturnValue(start + delay);
+        }),
+      );
+      await mount;
+      return probe;
     });
-    const [r] = await Promise.all([pool.fetchWithBrowser(url), mount]);
+    const [r, probe] = await Promise.all([pool.fetchWithBrowser(url), mounted]).finally(() => now.mockRestore());
+    expect(probe).toHaveBeenCalledWith(HYDRATION_PROBE_SOURCE, undefined, { timeout: 6000 - delay });
     expect(r.html).toContain(ARTICLE_MARKER);
     expect(r.contentCompleteness?.settled_by).toBe('probe');
   }, 30000);
