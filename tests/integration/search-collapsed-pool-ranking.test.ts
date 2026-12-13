@@ -216,6 +216,13 @@ describe('default search on a collapsed pool (one engine answering, no model)', 
     expect(urls).not.toContain(miss[0]);
   });
 
+  it('keeps a snippet match without letting a URL alone qualify a second page', async () => {
+    const fix: Row = ['https://nodejs.org/api/esm.html', 'Node import package resolution', 'Fix ERR_MODULE_NOT_FOUND'];
+    const miss: Row = ['https://shop.example/ERR_MODULE_NOT_FOUND', 'Node import package', ''];
+    const data = await search('ERR_MODULE_NOT_FOUND node import package', [miss, fix]);
+    expect(data.results.map(r => r.url)).toEqual([fix[0]]);
+  });
+
   it('MUST-NOT-FIRE: keeps matching pages when no page carries the error code', async () => {
     const pages: Row[] = [
       ['https://nodejs.org/api/esm.html', 'Modules: ECMAScript modules | Node.js', 'How node resolves an import of a package in an ES module.'],
@@ -227,6 +234,20 @@ describe('default search on a collapsed pool (one engine answering, no model)', 
 });
 
 describe.each(['none', 'onnx'] as const)('direct pool with reranker %s unavailable or disabled', (mode) => {
+  it.each(['ERR_MODULE_NOT_FOUND', 'ERR_MODULE_NOT_FOUND_EXTRA'])(
+    'keeps the main ranking when only a shop URL carries %s',
+    async (path) => {
+      reranker = mode;
+      const rows: Row[] = [
+        ['https://nodejs.org/api/esm.html', 'Node import package resolution', ''],
+        [`https://shop.example/${path}`, 'Best Buy deals', ''],
+      ];
+      const data = await search('ERR_MODULE_NOT_FOUND node import package', rows);
+      expect(data.results.map(r => r.url)).toEqual([rows[1][0], rows[0][0]]);
+      expect(data.engine_pool?.reasons).toEqual(['pool_collapsed']);
+    },
+  );
+
   const query = 'rust borrow checker lifetimes';
   const relevant: Row[] = [
     ['https://docs.example/1', 'Rust borrow checker', 'Lifetimes'],
