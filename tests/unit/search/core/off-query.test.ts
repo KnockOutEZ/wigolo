@@ -5,6 +5,7 @@ import { describe, it, expect } from 'vitest';
 import type { RawSearchResult } from '../../../../src/types.js';
 import type { EngineOutcome } from '../../../../src/search/core/engine-base.js';
 import {
+  coversBrowserQuery,
   isOffQuerySet,
   guardOffQuery,
   queryTokens,
@@ -17,6 +18,16 @@ const r = (title: string, snippet: string, url: string): RawSearchResult => ({
   url,
   relevance_score: 1,
   engine: 'e',
+});
+
+it.each([
+  ['Go', 'Google'], ['C', 'C++'], ['R', 'Rust'], ['3', '2'], ['3.12', '3.11'],
+  ['E0502', 'E0308'], ['__init__', '__init__0'], ['thenApply', 'thenApplies'],
+])('requires %s in the answer itself before recovering a below-floor result', (subject, other) => {
+  const query = `${subject} tutorial`;
+  const url = `https://example.org/${subject}`;
+  expect(coversBrowserQuery(query, r('Tutorial', other, url))).toBe(false);
+  expect(coversBrowserQuery(query, r('Tutorial', subject, url))).toBe(true);
 });
 
 const JUNK = [

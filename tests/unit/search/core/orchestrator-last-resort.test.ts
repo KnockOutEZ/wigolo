@@ -317,7 +317,7 @@ describe('last-resort lane', () => {
     return result.data;
   }
 
-  async function searchPage(query: string, titles: string[], suffix = '', search_depth: 'balanced' | 'deep' = 'balanced') {
+  async function searchPage(query: string, titles: readonly string[], suffix = '', search_depth?: 'balanced' | 'deep') {
     const browser = lane();
     browser.spy.mockResolvedValue(titles.map((title, i) => ({
       title, snippet: title, engine: 'bing_browser', relevance_score: 1,
@@ -326,10 +326,32 @@ describe('last-resort lane', () => {
     return (await browserSearch(browser, { query, search_depth })).results;
   }
 
+  it.each([
+    ['python list sort descending', ['Python list sort in reverse order', 'Python list sort highest to lowest', 'Python list sort reverse=True']],
+    ['seoul places to visit', ['Seoul attractions', 'Seoul sightseeing', 'Seoul landmarks']],
+  ] as const)('preserves default answers that paraphrase %s', async (query, titles) => {
+    const results = await searchPage(query, titles);
+    expect(results.map(r => r.title)).toEqual(titles);
+  });
+
+  it.each([
+    ['python 3 tutorial', ['Python 3 tutorial', 'Python 2 tutorial', 'Python 2 tutorial guide']],
+    ['C programming tutorial', ['Java programming tutorial', 'Python programming tutorial', 'Rust programming tutorial']],
+    ['R programming tutorial', ['Java programming tutorial', 'Python programming tutorial', 'Rust programming tutorial']],
+  ] as const)('cannot verify %s with answers about other versions or languages', async (query, titles) => {
+    expect(await searchPage(query, titles, '', 'deep')).toEqual([]);
+  });
+
+  it('recovers three Python 3 answers without carrying a Python 2 answer with them', async () => {
+    const titles = ['Python 3 tutorial', 'Python 3 tutorial guide', 'Python 3 tutorial examples'];
+    const results = await searchPage('python 3 tutorial', [...titles, 'Python 2 tutorial'], '', 'deep');
+    expect(results.map(r => r.title)).toEqual(titles);
+  });
+
   it('accepts a numeronym expansion without confusing it with a different product', async () => {
     const query = 'k8s deployment';
     expect(await searchPage(query, Array(3).fill('Kubernetes deployment guide'))).toHaveLength(3);
-    expect(await searchPage(query, Array(3).fill('k3s deployment guide'))).toEqual([]);
+    expect(await searchPage(query, Array(3).fill('k3s deployment guide'), '', 'deep')).toEqual([]);
   });
 
   it.each([
@@ -353,7 +375,6 @@ describe('last-resort lane', () => {
     ['foo__bar', 'foo bar'],
   ] as const)('distinguishes %s from %s before relaxing the browser floor', async (query, decoy, suffix) => {
     const titles = typeof decoy === 'string' ? Array(3).fill(decoy) : [...decoy];
-    expect(await searchPage(query, titles, suffix)).toEqual([]);
     expect(await searchPage(query, titles, suffix, 'deep')).toEqual([]);
   });
 

@@ -279,18 +279,19 @@ export function namesSpecies(query: string, pages: RawSearchResult[], candidates
   });
 }
 
-// A single browser page has no independent engine to corroborate a missing subject.
-export function coversBrowserQuery(query: string, pages: PageEvidence[]): boolean {
-  const text = pages.slice(0, MIN_SET_SIZE).map(r =>
-    visibleText(r) + ' ' + urlText({ ...r, url: r.url.split(/[?#]/)[0] }),
-  ).join(' ');
+// Below the normal floor, each answer must carry the subject in its own visible text.
+export function coversBrowserQuery(query: string, result: PageEvidence): boolean {
+  const text = visibleText(result);
   const words = new Set(text.split(SPLIT_RE));
-  const identifiers = (s: string) => s.match(/\w+(?:\.\d+)*/g) ?? [];
+  const identifiers = (s: string) => s.match(/\w+(?:\.\d+)*(?:\+\+|#)?/g) ?? [];
   const exact = new Set(identifiers(text));
-  return identifiers(normalise(query)).every(t =>
-    !/[\d_]/.test(t) || exact.has(t) || (NUMERONYM_RE.test(t) && tokenPresent(t, text, words)),
-  ) &&
-    queryTokens(query).every(t => tokenPresent(t, text, words));
+  return identifiers(query).every(id => {
+    const t = normalise(id);
+    if (/[\d_]/.test(t) || /[a-z][A-Z]/.test(id) || (t.length <= 2 && !STOPWORDS.has(t))) {
+      return exact.has(t) || (NUMERONYM_RE.test(t) && tokenPresent(t, text, words));
+    }
+    return true;
+  }) && queryTokens(query).every(t => tokenPresent(t, text, words));
 }
 
 export function isOffQuerySet(query: string | readonly string[], results: PageEvidence[]): boolean {

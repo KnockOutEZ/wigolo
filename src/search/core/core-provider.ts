@@ -713,25 +713,28 @@ export class CoreSearchProvider implements SearchProvider {
       rescored = processed.some(
         (r) => r.evidence_score?.components.cross_encoder !== undefined,
       );
-      const singleBrowser = queries.length === 1 && !isImagesCategory && !rescored &&
-        processed.length >= MIN_SET_SIZE &&
-        processed.every(r => r.engine === 'bing_browser');
-      // Without a ranking fold, even strong single-engine scores cluster below the default floor.
-      const best = singleBrowser && depth === 'deep' && !rewrite
-        ? Math.max(...processed.map(r => r.relevance_score))
-        : 0;
-      const cutoff = best > 0 && processed.some(r => r.relevance_score === best && lexicalAlignmentOf(r) === 1)
-        ? Math.max(configuredThreshold, Math.min(floor, 0.9 * best))
-        : floor;
-      const floored = applyScoreFloor(processed, cutoff, {
+      let { kept } = applyScoreFloor(processed, floor, {
         perEngineKeep: 1,
         degraded: poolIsDegraded,
         lexicalAlignmentOf,
       });
+      // Only retry a browser page too small to verify after the normal floor.
+      if (kept.length < MIN_SET_SIZE && depth === 'deep' && !rescored && !rewrite &&
+          queries.length === 1 && !isImagesCategory && processed.length >= MIN_SET_SIZE &&
+          processed.every(r => r.engine === 'bing_browser') && !isOffQuerySet(queries[0], processed)) {
+        const best = Math.max(...processed.map(r => r.relevance_score));
+        const cutoff = Math.max(configuredThreshold, 0.9 * best);
+        if (best > 0 && cutoff < floor &&
+            processed.some(r => r.relevance_score === best && lexicalAlignmentOf(r) === 1)) {
+          const recovered = processed.filter(r =>
+            r.relevance_score >= cutoff && coversBrowserQuery(queries[0], r));
+          if (recovered.length >= MIN_SET_SIZE) kept = recovered;
+        }
+      }
       // A degraded pool that the lexical gate emptied entirely (every survivor
       // was zero-lexical junk) surfaces 'no_lexical_match' so callers see WHY
       // the response is empty rather than a bare zero-result.
-      if (poolIsDegraded && floored.kept.length === 0 && processed.length > 0) {
+      if (poolIsDegraded && kept.length === 0 && processed.length > 0) {
         poolReasons.add('no_lexical_match');
         if (processed.every(r => r.engine === 'bing_browser')) {
           allDegraded = true;
@@ -739,15 +742,14 @@ export class CoreSearchProvider implements SearchProvider {
         }
       }
       const maxResults = input.max_results ?? DEFAULT_MAX_RESULTS;
-      const hasBrowser = floored.kept.some(r => r.engine === 'bing_browser');
+      const hasBrowser = kept.some(r => r.engine === 'bing_browser');
       const candidates = hasBrowser
-        ? finalResults(input.query, floored.kept.map(r => restoreScript({ ...r })))
-        : floored.kept;
-      scriptFilterStats.dropped += floored.kept.length - candidates.length;
+        ? finalResults(input.query, kept.map(r => restoreScript({ ...r })))
+        : kept;
+      scriptFilterStats.dropped += kept.length - candidates.length;
       const unverifiedBrowserSet = (pages: RawSearchResult[]) =>
         hasBrowser && pages.every(r => r.engine === 'bing_browser') &&
-        (pages.length < MIN_SET_SIZE || queries.every(q => isOffQuerySet(q, pages)) ||
-          (singleBrowser && !coversBrowserQuery(queries[0], pages)));
+        (pages.length < MIN_SET_SIZE || queries.every(q => isOffQuerySet(q, pages)));
       const unverified = unverifiedBrowserSet(candidates);
       insufficientBrowserResults = unverified && candidates.length > 0 && candidates.length < MIN_SET_SIZE;
       const ranked = defaultRanking ? capPerSite(candidates, MAX_RESULTS_PER_SITE, queries) : candidates;
