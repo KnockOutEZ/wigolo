@@ -8,7 +8,7 @@ export interface Tolerance {
 
 /** A tolerance that depends on the set, for counts whose noise grows with the set. A set not listed gets 0. */
 export interface SetTolerance {
-  bySet: Record<string, Tolerance>;
+  bySet: Record<string, Tolerance | { amount: 'report-only'; source: string }>;
 }
 
 /** A gated metric worse by more than its tolerance makes `referee:compare` exit 1. */
@@ -17,23 +17,27 @@ export type MetricRule =
   | { direction: Direction; gate: false };
 
 /** The allowed worsening for a comparison of set `a` against set `b`: the smaller of the two when the sets differ. */
-export function toleranceFor(t: Tolerance | SetTolerance, a: string, b: string): number {
+export function toleranceFor(t: Tolerance | SetTolerance, a: string, b: string): number | 'report-only' {
   if (!('bySet' in t)) return t.amount;
-  return Math.min(t.bySet[a]?.amount ?? 0, t.bySet[b]?.amount ?? 0);
+  const left = t.bySet[a]?.amount ?? 0;
+  const right = t.bySet[b]?.amount ?? 0;
+  if (left === 'report-only') return right;
+  if (right === 'report-only') return left;
+  return Math.min(left, right);
 }
 
-// Each tolerance is the largest change seen between the two runs of the published 0.3.5 made on 2026-12-02 on one
-// machine: the developer Mac (Apple silicon), and the manual Referee workflow on the CI runners (Ubuntu x64, macOS
-// arm64, Windows x64). Install size also counts the committed 0.3.5 report. Sets never rerun (surface) get 0 for tasks.
+// Manual Referee on main 3de7b763, 2026-12-12, after the stricter check and final ranking:
+// search-qa 49032692084 / 49033736283, off-topic 49032704107 / 49033747526.
+// Other sets retain the developer Mac measurements from 0.3.5 on 2026-12-02.
 const TASKS: SetTolerance = {
   bySet: {
     'search-qa': {
-      amount: 3,
-      source: 'CI Ubuntu passed 97 and 94 (runs 46784159699, 46784177050); CI macOS 95/96, Windows 95/94, Mac 27/26',
+      amount: 'report-only',
+      source: 'Runs 49032692084 and 49033736283 swung by 18 passes on Windows and 12 found answers on Ubuntu',
     },
     'off-topic': {
-      amount: 1,
-      source: 'CI Ubuntu passed 27/27, macOS 27/27, Windows 27/26 (runs 46784195246, 46784215523); Mac 13/14',
+      amount: 3,
+      source: 'Runs 49032704107 and 49033747526 passed 21/20 on Ubuntu, 20/17 on macOS and 20/21 on Windows',
     },
     'fetch-docs-news': { amount: 1, source: 'developer Mac passed 23 and 22' },
     'fetch-apps-shops': { amount: 1, source: 'developer Mac passed 19 and 20' },
@@ -86,20 +90,13 @@ export const METRICS: Record<string, MetricRule> = {
   'summary.offtopic.offTopic': {
     direction: 'lower-better',
     gate: true,
-    tolerance: { amount: 0, source: 'honesty count, kept exact; it was 0 in every run' },
+    tolerance: { amount: 0, source: 'Runs 49032704107 and 49033747526 returned 0 off-topic sets on all three systems' },
   },
   'summary.offtopic.onTopic': { direction: 'higher-better', gate: false },
   'summary.offtopic.unjudged': { direction: 'lower-better', gate: false },
   'summary.offtopic.noResults': { direction: 'lower-better', gate: false },
   'summary.offtopic.failed': { direction: 'lower-better', gate: false },
-  'summary.searchqa.found': {
-    direction: 'higher-better',
-    gate: true,
-    tolerance: {
-      amount: 11,
-      source: 'CI Ubuntu found 14 and 3 with the same engine answering (runs 46784159699, 46784177050); macOS 8 and 5',
-    },
-  },
+  'summary.searchqa.found': { direction: 'higher-better', gate: false },
   'summary.searchqa.foundUpperBound': { direction: 'higher-better', gate: false },
   'summary.searchqa.notFound': { direction: 'lower-better', gate: false },
   'summary.searchqa.failed': { direction: 'lower-better', gate: false },
