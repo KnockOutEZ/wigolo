@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { TOOL_DESCRIPTIONS } from '../../../../src/instructions.js';
 import type { RawSearchResult } from '../../../../src/types.js';
@@ -287,13 +288,18 @@ describe('core-provider relevance-score floor (final-ordering seam)', () => {
     expect(embed).toHaveBeenCalledWith(['puma\n\nContext:\nBig cats', 'Puma habitat\ns']);
   });
 
-  it('names both context fields so callers know even default searches can load the model', () => {
-    const contextLines = TOOL_DESCRIPTIONS.search.split('\n').filter(line =>
-      /agent_context|agent context|context ranking|embedding/i.test(line),
+  it.each([
+    ['search description', TOOL_DESCRIPTIONS.search],
+    ['tools page', readFileSync(new URL('../../../../docs/tools.md', import.meta.url), 'utf8')],
+  ])('keeps %s consistent because default searches with context can load the model', (_, source) => {
+    const text = source.replace(/[`*'"]/g, '').replace(/[\s‑-]+/g, ' ');
+    expect(text).toMatch(
+      /agent_context\.text or agent_context\.intent loads (?:the|a separate) embedding model [^.]*at any depth\b/i,
     );
-    expect(contextLines).toEqual([
-      '- agent_context.text or agent_context.intent loads the embedding model for fresh balanced and deep results.',
-    ]);
+    expect(text).not.toMatch(/\b(?:deep|balanced|fast)(?: depth| mode| searches?)? (?:only|exclusively)\b/i);
+    expect(text).not.toMatch(
+      /\b(?:only|exclusively|limited to|restricted to|requires?)(?: \w+){0,4}[:=]? (?:deep|balanced|fast)\b/i,
+    );
   });
 
   it('keeps context-ranked aliases because their snippets identify mountain lions', async () => {

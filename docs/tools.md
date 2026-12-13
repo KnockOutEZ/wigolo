@@ -16,7 +16,7 @@ The default search runs query variants in parallel and ranks results by engine r
 
 Search no longer downloads or loads the ML reranker at default depth, even when you ask to read pages. Set `search_depth: "deep"` to opt in. Add `read: 0` to rerank results without opening pages.
 
-Supplying `agent_context.text` or `agent_context.intent` loads a separate embedding model to rank fresh results at both `balanced` (the default) and `deep` depths. `fast` and `ultra-fast` skip context ranking.
+Supplying `agent_context.text` or `agent_context.intent` loads a separate embedding model to rank fresh results at any depth with context ranking (`balanced` by default or `deep`). `fast` and `ultra-fast` skip context ranking.
 
 The response reports the result ordering in `ranking_path`. A value of `ml` means the ML reranker scored results. A value of `standard` means no ML reranker scores were applied, including when the reranker was unavailable. A value of `cache` means no fresh ranking ran.
 
