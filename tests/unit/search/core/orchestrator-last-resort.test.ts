@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { formatSearchResults } from '../../../../src/repl/formatters.js';
 import { initDatabase, closeDatabase } from '../../../../src/cache/db.js';
+import { resetConfig } from '../../../../src/config.js';
 import type { RawSearchResult, SearchEngine, SearchInput, SearchOutput, StageResult } from '../../../../src/types.js';
 import type { SearchContext } from '../../../../src/providers/search-provider.js';
 import {
@@ -19,6 +20,14 @@ vi.mock('../../../../src/search/core/verticals/general.js', () => ({
 vi.mock('../../../../src/search/core/verticals/code.js', () => ({
   getCodeEngines: () => roster.code,
   _resetCodeEnginesForTest: () => {},
+}));
+
+// A stand-in for the ML reranker: confident for a row that states the query,
+// confidently negative otherwise. Only reached when a test turns the reranker on.
+const rerank = vi.fn(async (query: string, candidates: { id: string; text: string }[]) =>
+  candidates.map(c => ({ id: c.id, score: c.text.toLowerCase().includes(query.toLowerCase()) ? 6 : -7 })));
+vi.mock('../../../../src/providers/rerank-provider.js', () => ({
+  getRerankProvider: async () => ({ modelId: 'stub', rerank }),
 }));
 
 const { runV1Search } = await import('../../../../src/search/core/orchestrator.js');
@@ -679,5 +688,72 @@ describe('last-resort lane', () => {
       expect(sx.search).not.toHaveBeenCalled();
       expect(out.ok && out.data.engines_used).toEqual(['bing_browser']);
     });
+  });
+});
+
+describe('deep browser recall (#938)', () => {
+  const ORIGINAL_RERANKER = process.env.WIGOLO_RERANKER;
+  afterEach(() => {
+    process.env.WIGOLO_RERANKER = ORIGINAL_RERANKER;
+    resetConfig();
+  });
+
+  async function deepBrowserPage(query: string, rows: Array<{ title: string; snippet: string; url?: string }>) {
+    const browser = lane();
+    browser.spy.mockResolvedValue(rows.map((row, i) => ({
+      relevance_score: 1, engine: 'bing_browser', url: `https://guide${i}.example/article`, ...row,
+    })));
+    roster.general = [engine('bing', 'fail').entry, browser.entry];
+    const result = await new CoreSearchProvider().search({
+      query, category: 'general', include_content: false, force_refresh: true, search_depth: 'deep',
+    }, {} as SearchContext);
+    if (!result.ok) throw new Error(result.error);
+    return { data: result.data, browser };
+  }
+
+  // With the ML reranker on, the deep fold puts every row it judges relevant
+  // above the score floor, so a relevant browser page keeps its answers.
+  it.each([
+    ['rust ownership', 3], ['rust ownership', 10], ['java CompletableFuture thenCompose vs thenApply', 10],
+  ] as const)('keeps at least three relevant answers for %s with %i links when the ML reranker judges them', async (query, count) => {
+    process.env.WIGOLO_RERANKER = 'onnx';
+    resetConfig();
+    rerank.mockClear();
+    const rows = Array.from({ length: count }, () => ({ title: `${query} guide`, snippet: query }));
+    const { data, browser } = await deepBrowserPage(query, rows);
+    expect(browser.spy).toHaveBeenCalledTimes(1);
+    expect(rerank).toHaveBeenCalled();
+    expect(data.results.length).toBeGreaterThanOrEqual(3);
+    expect(data.results.every(r => r.url.startsWith('https://guide'))).toBe(true);
+  });
+
+  // Every decoy class raised against the two lexical recovery attempts. Without
+  // a model, a deep browser search must keep returning nothing for them.
+  const same = (title: string, snippet = title) => Array.from({ length: 3 }, () => ({ title, snippet }));
+  it.each([
+    ['#806 off-topic set', QUERY, offTopic('bing_browser').map(({ title, snippet }) => ({ title, snippet }))],
+    ['one-word overlap', 'rust ownership', ['Rust paint', 'Rust removal spray', 'Rust converter primer'].map(t => ({ title: t, snippet: t }))],
+    ['one-word overlap (brand)', 'java concurrency', same('Java coffee beans dark roast')],
+    ['wrong major version', 'python 3 tutorial', same('Python 2 tutorial')],
+    ['wrong minor version', 'python 3.12 release date', same('Python 3.11 release date')],
+    ['disjoint version ranges', 'python 3.10–3.11 tutorial', same('Python 3.8–3.9 tutorial', 'python 3.10–3.11 tutorial')],
+    ['wrong error code', 'rust E0502 error fix', same('Rust E0308 error fix')],
+    ['wrong status code', 'HTTP 404 error fix', same('HTTP 403 error fix')],
+    ['.NET losing its subject', '.NET 8 tutorial', same('Java 8 tutorial', '.NET 8 tutorial')],
+    ['Objective-C with a dash', 'C programming tutorial', same('Objective-C programming tutorial')],
+    ['Objective C with a space', 'C programming tutorial', same('Objective C programming tutorial')],
+    ['spelled-out contradiction', 'python 3 tutorial', same('Python 3 tutorial', 'Version two only')],
+    ['URL parameter carrying the subject', 'rust ownership transfer rules', Array.from({ length: 3 }, (_, i) => ({
+      title: 'Car ownership transfer rules', snippet: 'Car ownership transfer rules', url: `https://cars${i}.example/?q=rust`,
+    }))],
+    ['stopword-only overlap', 'how to use rust', same('How to use Java', 'Rust removal')],
+    ['wrong subject in a longer query', 'rust ownership transfer rules', same('Car ownership transfer rules', 'Rust inspection is mandatory')],
+    ['wrong planet in a longer query', 'mercury planet surface temperature', same('Mars planet surface temperature', 'Mercury thermometer')],
+    ['opposite order in a longer query', 'python list sort descending', same('Python list sort ascending', 'Descending a mountain')],
+    ['wrong numeronym', 'k8s deployment', same('k3s deployment guide')],
+  ] as const)('returns nothing for the %s decoy without a model', async (_class, query, rows) => {
+    const { data } = await deepBrowserPage(query, [...rows]);
+    expect(data.results).toEqual([]);
+    expect(data.reason).toBe('off_query');
   });
 });
