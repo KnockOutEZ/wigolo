@@ -14,6 +14,8 @@ Multi-engine web search: query variants dispatched in parallel across direct eng
 
 For queries written entirely in Latin script, fresh searches hide results supplied only by Bing when most letters in the title and snippet use another script. A cached response matches what was stored. It can include pages that a fresh search would hide because the cache does not record which engines supplied each result. Use `force_refresh: true` to search again.
 
+Only fresh standalone searches check pages found solely through an automatic rewrite against your original query. An automatic expansion and the same list of queries supplied explicitly can share a cache entry. The cache stores the full ranked set without recording which query found each URL. Repeating the check could hide pages your own queries returned, so a cache hit can include pages omitted from the fresh response.
+
 | Param | Type | Notes |
 | --- | --- | --- |
 | `query` | string \| string[] | Array form runs variants in parallel, dedupes, reranks together. |

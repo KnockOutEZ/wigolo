@@ -319,6 +319,7 @@ export class CoreSearchProvider implements SearchProvider {
     let allDegraded = false;
     const dispatchWarnings = new Set<string>();
     const browserFailures = new Map<string, string>();
+    let insufficientBrowserResults = false;
     let searchElapsed = 0;
     let fetchElapsed = 0;
     let contentFetched = false;
@@ -732,6 +733,7 @@ export class CoreSearchProvider implements SearchProvider {
         hasBrowser && pages.every(r => r.engine === 'bing_browser') &&
         (pages.length < MIN_SET_SIZE || queries.every(q => isOffQuerySet(q, pages)));
       const unverified = unverifiedBrowserSet(candidates);
+      insufficientBrowserResults = unverified && candidates.length > 0 && candidates.length < MIN_SET_SIZE;
       const ranked = defaultRanking ? capPerSite(candidates, MAX_RESULTS_PER_SITE, queries) : candidates;
       let selected = unverified ? [] : ranked.slice(0, maxResults);
       if (!ctx.deferResultFilter && !input.exact_match && isRankedOffQuery(queries, selected, candidates) &&
@@ -943,13 +945,13 @@ export class CoreSearchProvider implements SearchProvider {
     if (allDegraded) {
       const browser = engineWarnings.find(w => w.engine === 'bing_browser');
       const selected = normaliseEngineList(input.search_engines);
-      if (!items.length && selected?.includes('bing') && selected.includes('bing_browser')) {
-        const direct = engineWarnings.find(w => w.engine === 'bing');
-        if (direct && browser) {
-          const reason = direct.code === 'http_403' ? 'Bing refused the direct search.' : 'The direct Bing search failed.';
-          dispatchWarnings.add(reason);
-          if (browser.message) browserFailures.set(browser.code, browser.message);
-        }
+      const direct = engineWarnings.find(w => w.engine === 'bing');
+      const bothSelected = selected?.includes('bing') && selected.includes('bing_browser');
+      const refusedBeforeSmallSet = insufficientBrowserResults && direct?.code === 'http_403';
+      if (!items.length && direct && (refusedBeforeSmallSet || (bothSelected && browser))) {
+        const reason = direct.code === 'http_403' ? 'Bing refused the direct search.' : 'The direct Bing search failed.';
+        dispatchWarnings.add(reason);
+        if (bothSelected && browser?.message) browserFailures.set(browser.code, browser.message);
       }
       if (browser && browserFailures.has(browser.code)) browser.in_warning = true;
       data.warning = [...dispatchWarnings, ...browserFailures.values()].join(' ') || 'all engines failed or no results';
