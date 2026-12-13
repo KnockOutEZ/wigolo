@@ -255,18 +255,22 @@ function tokenPresent(tok: string, text: string, words: Set<string>): boolean {
   return false;
 }
 
-export function isOffQuerySet(query: string | readonly string[], results: RawSearchResult[]): boolean {
+type Evidence = 'title-url' | 'visible' | 'all';
+
+export function isOffQuerySet(
+  query: string | readonly string[], results: RawSearchResult[], evidence: Evidence = 'title-url',
+): boolean {
   if (results.length < MIN_SET_SIZE) return false;
   // A token in a script the set's titles and snippets never use cannot be
   // judged (cross-language results), so it is not counted against the set.
   // URLs are ignored here: Latin URLs say nothing about the language.
   const visible = results.map(visibleText).join(' ');
   const queries = typeof query === 'string' ? [query] : query;
-  const matches = queries.map(q => carrierFor(q, visible));
+  const matches = queries.map(q => carrierFor(q, visible, evidence));
   return results.slice(0, 3).filter(page => matches.some(carries => carries(page))).length < MIN_CARRIERS;
 }
 
-function carrierFor(query: string, visible: string): (page: RawSearchResult) => boolean {
+function carrierFor(query: string, visible: string, evidence: Evidence): (page: RawSearchResult) => boolean {
   const readable = (t: string) => {
     const s = scriptOf(t);
     return s === null || SCRIPTS.find(([n]) => n === s)![1].test(visible);
@@ -291,8 +295,8 @@ function carrierFor(query: string, visible: string): (page: RawSearchResult) => 
   return (r: RawSearchResult) => {
     // Hyphenated compounds in titles also match their joined form; URLs are
     // left alone (en-US is not a word).
-    const title = normalise(r.title ?? '');
-    const text = `${title} ${title.replace(/(?<=\p{L})-(?=\p{L})/gu, '')} ${urlText(r)}`;
+    const title = evidence === 'title-url' ? normalise(r.title ?? '') : visibleText(r);
+    const text = `${title} ${title.replace(/(?<=\p{L})-(?=\p{L})/gu, '')} ${evidence === 'visible' ? '' : urlText(r)}`;
     const words = new Set(text.split(SPLIT_RE));
     const has = (g: string[]) => g.some((tok) => tokenPresent(tok, text, words));
     const held = terms.filter(has).length;
