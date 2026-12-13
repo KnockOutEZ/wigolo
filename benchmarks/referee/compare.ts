@@ -1,6 +1,6 @@
 import { readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
-import { METRICS, toleranceFor } from './gates.js';
+import { METRICS, OFF_TOPIC_FALLBACK, offTopicOS, toleranceFor } from './gates.js';
 import type { Report } from './types.js';
 
 export interface Row {
@@ -44,12 +44,19 @@ export function compareReports(a: Report, b: Report): Comparison {
   const warnings: string[] = [];
   if (a.set !== b.set) warnings.push(`warning: reports are from different sets ("${a.set}" vs "${b.set}")`);
 
+  const offTopic = [a, b].filter((r) => r.set === 'off-topic');
+  const os = offTopicOS(offTopic[0]?.machine?.os);
+  const sharedOS = offTopic.every((r) => offTopicOS(r.machine?.os) === os) ? os : undefined;
+  if (offTopic.length && !sharedOS) {
+    warnings.push(`warning: unknown or different OS, using shared off-topic task tolerance of ${OFF_TOPIC_FALLBACK}`);
+  }
+
   const rows = names.flatMap((metric): Row[] => {
     const rule = METRICS[metric];
     const x = na[metric];
     const y = nb[metric];
     if (x === undefined && y === undefined) return [];
-    const tolerance = rule?.gate ? toleranceFor(rule.tolerance, a.set, b.set) : 'report-only';
+    const tolerance = rule?.gate ? toleranceFor(rule.tolerance, a.set, b.set, sharedOS) : 'report-only';
     const gated = tolerance !== 'report-only';
     if (x === undefined || y === undefined) {
       return [{ metric, a: x, b: y, mark: gated ? 'regression' : '', gated }];

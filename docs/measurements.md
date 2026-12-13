@@ -350,7 +350,7 @@ The manual Referee workflow ran each set five times on main `777b687a` on 2026-1
 | macOS | 18, 20, 21, 17, 17 | 0, 0, 0, 0, 0 | 12, 10, 9, 13, 13 | 4 / 0 / 4 |
 | Windows | 30, 30, 30, 30, 17 | 0, 0, 0, 0, 0 | 0, 0, 0, 0, 13 | 13 / 0 / 13 |
 
-Compare uses one rule per set across all machines. For each metric we take the largest within-OS spread (maximum minus minimum). This covers the observed variation on each system without counting differences between systems as noise.
+For `off-topic` tasks, compare reads the platform from each off-topic report's `machine.os` and ignores the version. Each tolerance is the difference between the highest and lowest pass counts on that OS. If the platform is missing, unknown or differs between the two off-topic reports, compare warns and uses the largest measured spread (16).
 
 **Search QA stays report-only.** On macOS, runs 49051827451 and 49052833066 differed by 19 passes, 19 failures and 16 found answers. Allowing those losses would hide nearly a fifth of the tasks or more than half the answers found in the stronger run. Compare still flags losses in `passed`, `failed` and `searchqa.found`. Check `noResults` and engine warnings before attributing a change to the build.
 
@@ -359,7 +359,10 @@ Other sets retain their 2026-12-02 tolerances from two runs of 0.3.5 on the deve
 | Gate | Set | Tolerance | Source |
 | --- | --- | --- | --- |
 | `passed`, `failed` | `search-qa` (100 tasks) | report-only | macOS ranged from 22 to 41 passes. |
-| `passed`, `failed` | `off-topic` (30 tasks) | 16 | Ubuntu passed 14 in 49053595538 and 30 in 49054680725. |
+| `passed`, `failed` | `off-topic` (darwin) | 4 | macOS passed 17 to 21 of 30 tasks. |
+| `passed`, `failed` | `off-topic` (linux) | 16 | Ubuntu passed 14 to 30 of 30 tasks. |
+| `passed`, `failed` | `off-topic` (win32) | 13 | Windows passed 17 to 30 of 30 tasks. |
+| `passed`, `failed` | `off-topic` (fallback) | 16 | Largest spread across the three platforms. |
 | `passed`, `failed` | `fetch-docs-news` (25 tasks) | 1 | Developer Mac passed 23 and 22. |
 | `passed`, `failed` | `fetch-apps-shops` (25 tasks) | 1 | Developer Mac passed 19 and 20. |
 | `passed`, `failed` | `runtime` (4 tasks) | 0 | Developer Mac passed 4 and 4. |
@@ -371,7 +374,7 @@ Other sets retain their 2026-12-02 tolerances from two runs of 0.3.5 on the deve
 | `offtopic.offTopic` | all sets | 0 | All five rounds returned zero off-topic sets on all three systems. One extra off-topic set fails compare. |
 | `runtime.leftoverProcesses` | all sets | 0 | Kept exact: a process left running is a defect. It was 0 in every run. |
 
-**Limits.** The off-topic task tolerance covers more than half the set. Review smaller losses too. A change outside the measured spread can still be noise, and a real regression can fall inside it. Compare does not check that the reports came from the same machine. Use the same runner type and inspect the deltas even when compare exits 0.
+**Limits.** On Linux and when using the fallback, the off-topic task tolerance covers more than half the set. Review smaller losses too. A change outside the measured spread can still be noise, and a real regression can fall inside it. Compare does not check that the reports came from the same machine. Use the same runner type and inspect the deltas even when compare exits 0.
 
 ## Search time limits
 
