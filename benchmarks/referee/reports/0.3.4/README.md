@@ -59,14 +59,14 @@ Every referee task runs in its own temp home and data folder, so no earlier wigo
   started at 14:23 and 14:35 UTC with `npm run referee -- --set off-topic --build <0.3.4 dist>` and
   `npm run referee:surface -- --build <0.3.4 dist>`. Those runs used the referee's current off-topic reading, which is
   stricter than the one used on 2026-11-30 (#788), so the developer-machine off-topic count (25 of 30 sets off-topic)
-  is not directly comparable with the CI off-topic reports in this folder. In the surface run, 55 of the 100 searches
-  carry an engine warning and 5 returned no results.
+  is not directly comparable with the CI off-topic reports in this folder. In the surface run, 95 of the 100 searches
+  returned results, 55 of those with an engine warning; 5 returned no results, 3 of them also with an engine warning.
 - **Search engines refused the CI runners too.** In every CI `search-qa` report, every question carries at least one
   engine warning (`searchqa.engineWarnings` is 100 of 100): most general search engines refused, rate-limited or
   timed out. According to the run traces, which are not kept here, nearly all results came from a single engine. In the `surface` reports, about two thirds of the
   searches carry engine warnings (63 to 68 of 100), and some searches returned no results (16 of 100 on CI macOS, 3 on CI Windows; 8 of the 100 `search-qa` questions on CI Windows). Read these
   search numbers as 0.3.4 under heavy refusal, not as its best case.
-- **The off-topic count is a lenient check.** `offtopic.offTopic` counts result sets that share no terms with the
+- **The 2026-11-30 off-topic counts use a lenient check.** In the CI off-topic reports, `offtopic.offTopic` counts result sets that share no terms with the
   query. A set that matches only one word of the query still counts as on-topic, so the true number of off-topic sets
   is higher than these reports show (#788).
 - **`searchqa.found` is a strict string check.** It counts questions whose exact answer string appears in a top-five
