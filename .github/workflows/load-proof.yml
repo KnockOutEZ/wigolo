@@ -1,0 +1,67 @@
+name: Loaded full suite
+on:
+  workflow_dispatch:
+  push:
+    branches: [cq/main-load-proof]
+permissions:
+  contents: read
+jobs:
+  suite:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci
+      - run: npm run build
+      - if: runner.os == 'Linux'
+        run: echo "PLAYWRIGHT_HOST_PLATFORM_OVERRIDE=ubuntu24.04-x64" >> "$GITHUB_ENV"
+      - run: npx playwright install chromium
+        continue-on-error: true
+      - name: Prepare loaded suite
+        id: prepare
+        run: |
+          cat > "$RUNNER_TEMP/loaded.cjs" <<'NODE'
+          const { Worker } = require('node:worker_threads');
+          const { spawn } = require('node:child_process');
+          const workers = require('node:os').cpus().map(() =>
+            new Worker('for (;;) {}', { eval: true }));
+          Promise.all(workers.map(w => require('node:events').once(w, 'online'))).then(() => {
+            console.error('CPU workers:', workers.length);
+            const suite = spawn('npm test', { shell: true, stdio: 'inherit' });
+            suite.on('exit', code => process.exit(code ?? 1));
+          });
+          NODE
+      - name: Run 1
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        run: |
+          set -o pipefail
+          node "$RUNNER_TEMP/loaded.cjs" 2>&1 | tee "$RUNNER_TEMP/suite.log" || status=$?
+          summary=$(sed -E 's/\x1B\[[0-9;]*m//g' "$RUNNER_TEMP/suite.log" | grep -E '^ +Tests +[0-9]' | tail -1 || true)
+          echo "::notice::$summary"
+          exit "${status:-0}"
+      - name: Run 2
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        run: |
+          set -o pipefail
+          node "$RUNNER_TEMP/loaded.cjs" 2>&1 | tee "$RUNNER_TEMP/suite.log" || status=$?
+          summary=$(sed -E 's/\x1B\[[0-9;]*m//g' "$RUNNER_TEMP/suite.log" | grep -E '^ +Tests +[0-9]' | tail -1 || true)
+          echo "::notice::$summary"
+          exit "${status:-0}"
+      - name: Run 3
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        run: |
+          set -o pipefail
+          node "$RUNNER_TEMP/loaded.cjs" 2>&1 | tee "$RUNNER_TEMP/suite.log" || status=$?
+          summary=$(sed -E 's/\x1B\[[0-9;]*m//g' "$RUNNER_TEMP/suite.log" | grep -E '^ +Tests +[0-9]' | tail -1 || true)
+          echo "::notice::$summary"
+          exit "${status:-0}"
