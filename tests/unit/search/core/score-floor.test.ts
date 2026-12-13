@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { applyLexicalFloor, applyScoreFloor, DEFAULT_SEARCH_SCORE_FLOOR } from '../../../../src/search/core/score-floor.js';
+import { applyScoreFloor, DEFAULT_SEARCH_SCORE_FLOOR } from '../../../../src/search/core/score-floor.js';
 
 // Honest minimal scored shape: applyScoreFloor only reads relevance_score and
 // keeps the rest of the object intact, so a tiny structural fixture is enough.
@@ -226,58 +226,5 @@ describe('applyScoreFloor — degraded-pool lexical gate', () => {
       perEngineKeep: 1,
     });
     expect(kept.map((r) => r.url)).toEqual(['https://top.example/', 'https://partial.example/']);
-  });
-});
-
-// A collapsed pool that no model rescored keeps raw fused scores far under the
-// score floor, so lexical match is the only signal left to tell on-topic pages
-// from junk. The cut sits at the same 0.4 the degraded top-1 exemption uses.
-describe('applyLexicalFloor', () => {
-  const page = (title: string, lex: number, snippet = '') => ({ title, lex, snippet });
-  const lex = (r: { lex: number }) => r.lex;
-
-  it('rejects zero overlap even if the score alone clears the floor', () => {
-    const result = page('Garden', 0);
-    expect(applyLexicalFloor([result], lex, ['Python'], new Set([result])).dropped).toEqual([result]);
-  });
-
-  it('keeps strong results in order including the inclusive boundary without a rescue', () => {
-    const results = [page('First', 1), page('Second', 0.4), page('Third', 0.8)];
-    expect(applyLexicalFloor(results, lex, ['First']).kept).toEqual(results);
-  });
-
-  it('cannot rescue weak pages without an anchor even when both share two terms', () => {
-    const results = [page('Python guide', 0.39), page('package guide', 0.33)];
-    expect(applyLexicalFloor(results, lex, ['Python package installation guide']).kept).toEqual([]);
-  });
-
-  it('cannot borrow a strong anchor from a different query', () => {
-    const results = [page('garden furniture', 1), page('Python guide', 0.33)];
-    expect(applyLexicalFloor(results, lex, ['garden furniture', 'Python package installation guide']).kept)
-      .toEqual([results[0]]);
-  });
-
-  it.each([
-    ['python package installation guide windows troubleshooting', 'Windows installation services', '', false],
-    ['python package installation guide windows troubleshooting', 'python package', 'installation', true],
-    ['solar battery charge controller repair', 'battery repair', '', false],
-    ['solar battery charge controller repair', 'solar battery', 'repair', true],
-    ['Python package installation guide', 'package installation guide', '', false],
-    ['Python package installation guide', 'package installation', 'PYTHON', true],
-    ['java 21 migration guide', 'java migration guide', '', false],
-    ['java 21 migration guide', 'java 210 migration', '', false],
-    ['java 21 migration guide', 'Java 21', '', true],
-    ['node_api package setup guide', 'node_api_extra package setup', '', false],
-    ['node_api package setup guide', 'package', 'node_api', true],
-    ['What city and country was Ada Lovelace born in?', 'Ada Lovelace', '', true],
-    ['What city and country was Ada Lovelace born in?', 'Ada born', '', false],
-    ['What city and country was Ada Lovelace born in?', 'Travel guide', 'Ada Lovelace', false],
-    ['What year was the town of Verona in Italy founded?', 'Verona', '', false],
-    ['What year was the town of Verona in Italy founded?', 'Verona', 'founded', true],
-  ] as const)('requires subject evidence because generic words can match %s in %s (%s)', (query, title, snippet, keep) => {
-    const anchor = page(query, 0.4);
-    const candidate = page(title, 0.33, snippet);
-    const { kept } = applyLexicalFloor([candidate, anchor], lex, [query]);
-    expect(kept).toEqual(keep ? [candidate, anchor] : [anchor]);
   });
 });

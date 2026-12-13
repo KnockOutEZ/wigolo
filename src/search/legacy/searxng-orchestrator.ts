@@ -1,3 +1,4 @@
+import { matchesCaller } from '../core/off-query.js';
 import { finishSearch, latinOnly, markDispatch } from '../bing-script.js';
 import type {
   SearchInput,
@@ -10,14 +11,14 @@ import type {
 } from '../../types.js';
 import type { SmartRouter } from '../../fetch/router.js';
 import type { SearchContext } from '../../providers/search-provider.js';
-import { deduplicateResults, scriptByUrl } from '../dedup.js';
+import { canonicalResultUrl, deduplicateResults, scriptByUrl } from '../dedup.js';
 import { decomposeQuery } from '../query.js';
 import { validateLinks } from '../validator.js';
 import { rerankResults } from '../rerank.js';
 import { applyAllFilters } from '../filters.js';
 import { runSynthesis } from '../answer-synthesis.js';
 import { applyEvidenceDefault } from '../evidence.js';
-import { normalizeQueries, fanOutSearch, synthesizeIntent, expandIfSingle } from '../multi-query.js';
+import { normalizeQueries, fanOutSearch, synthesizeIntent, expandIfSingle, hasGeneratedSuffix } from '../multi-query.js';
 import { withSearchStatus, type EngineCounts } from '../status.js';
 import { filterByLanguageWithFallback } from '../language-filter.js';
 import { hasRecencyIntent } from '../reranker/recency.js';
@@ -313,10 +314,16 @@ async function runLegacyBatch(input: SearchInput, ctx: SearchContext): Promise<S
 
     await emit(1, 5, `Running ${normalizedQueries.length} search queries across engines...`);
 
+    const checkSuffixes = autoExpanded && !input.exact_match && !ctx.deferResultFilter &&
+      hasGeneratedSuffix(normalizedQueries);
+    const directUrls = new Set<string>();
     const { results: rawResults, enginesUsed, errors, attempted } = await fanOutSearch(
       normalizedQueries,
       mode === 'cache' ? activeEngines.slice(0, 1) : activeEngines,
       {
+        onResult: checkSuffixes ? (query, page) => {
+          if (query === normalizedQueries[0]) directUrls.add(canonicalResultUrl(page.url).key);
+        } : undefined,
         originalQuery: autoExpanded ? displayQuery : undefined,
         offQueryRenewed: ctx.offQueryRenewed,
         maxResults,
@@ -382,7 +389,7 @@ async function runLegacyBatch(input: SearchInput, ctx: SearchContext): Promise<S
     if (mode !== 'cache') merged = await validateLinks(merged);
     merged = merged.slice(0, maxResults);
 
-    const results: SearchResultItem[] = merged.map(m => restoreScript({
+    let results: SearchResultItem[] = merged.map(m => restoreScript({
       title: m.title,
       url: m.url,
       snippet: m.snippet,
@@ -416,6 +423,16 @@ async function runLegacyBatch(input: SearchInput, ctx: SearchContext): Promise<S
         cacheSearchResults(cacheKey, results, enginesUsed);
       } catch (err) {
         log.warn('failed to cache multi-query search results', { error: String(err) });
+      }
+    }
+
+    // Explicit arrays share this cache key and must see the full set.
+    if (checkSuffixes) {
+      results = results.filter(page =>
+        directUrls.has(canonicalResultUrl(page.url).key) || matchesCaller(displayQuery, page),
+      );
+      if (!results.length && input.format !== 'answer' && input.format !== 'stream_answer') {
+        return { ok: false, error: 'no_results', error_reason: LEGACY_NO_RESULTS_REASON, stage: 'search' };
       }
     }
 

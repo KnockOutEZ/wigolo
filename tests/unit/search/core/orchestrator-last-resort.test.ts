@@ -449,7 +449,7 @@ describe('last-resort lane', () => {
       query, category: 'general', include_content: false, force_refresh: true,
     }, {} as SearchContext);
     const urls = control.ok && control.data.results.map(r => r.url);
-    expect(urls).toEqual(results.map(r => r.url));
+    expect(urls).toEqual([results[0].url]);
     expect(out.ok && out.data.results).toEqual([]);
     expect(out.ok && out.data.reason).toBe('off_query');
   });

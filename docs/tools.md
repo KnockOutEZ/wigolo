@@ -50,7 +50,7 @@ Notable response fields:
 - `query_understanding` — classifier view: `intent`, `entities`, `date_hint`, `language`, `is_brand_collision_prone`, considered `rewrites`, `compound_terms`.
 - `engines_used`, `engine_telemetry[]` (`name`, `latency_ms`, `result_count`, `outcome`, `dedup_kept`), `engine_warnings`, `engine_pool` — degraded engines are reported, not hidden.
 - `total_time_ms`, `response_time_ms`, `search_time_ms`, `fetch_time_ms`.
-- On the `hybrid` backend, a merged response carries `fallback_signal` naming why the fallback fired.
+- On the `hybrid` backend, a merged response carries `fallback_signal` naming why the fallback fired. The ranked off-topic check does not judge hybrid fallback results. An `ok` status can include unrelated pages.
 
 ```json
 { "query": ["rust async traits", "rust trait async fn stabilization"],
