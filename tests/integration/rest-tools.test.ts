@@ -76,12 +76,13 @@ describe('REST tools — loopback happy paths (documented top-level fields)', ()
 
   afterAll(async () => { await daemon.stop(); }, 30000);
 
-  it('crawl → 200 with pages[]', async () => {
-    const r = await post(port, '/v1/crawl', { url: `http://127.0.0.1:${origin.port}/`, max_pages: 3, max_depth: 1 }, {}, 60000);
+  it('crawl → returns the seed and both linked pages so an empty crawl cannot pass', async () => {
+    const url = `http://127.0.0.1:${origin.port}/`;
+    const r = await post(port, '/v1/crawl', { url, max_pages: 3, max_depth: 1 }, {}, 60000);
     expect(r.status).toBe(200);
-    const body = r.body as Record<string, unknown>;
+    const body = r.body as { error?: unknown; pages: { url: string }[] };
     expect(body.error).toBeUndefined();
-    expect(Array.isArray(body.pages)).toBe(true);
+    expect(body.pages.map(page => new URL(page.url).href).sort()).toEqual([url, `${url}page1`, `${url}page2`]);
   }, 60000);
 
   it('cache → 200 with results[] (stats query)', async () => {

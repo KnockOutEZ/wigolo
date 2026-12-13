@@ -24,7 +24,7 @@ import { describe, it, expect, beforeAll, afterAll, afterEach } from 'vitest';
 import { spawn, type ChildProcess, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { cpSync, existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { createServer, type Server, type Socket } from 'node:net';
-import { createServer as createHttpServer, type Server as HttpServer } from 'node:http';
+import { createServer as createHttpServer, type Server as HttpServer, type ServerResponse } from 'node:http';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -164,9 +164,16 @@ interface CrawlStopResult extends StopResult {
   crawlAnswered: boolean;
 }
 
+// Server shutdown can finish before the pending response emits close.
+function cancelledOnClose(res: ServerResponse): Promise<boolean> {
+  return new Promise(resolve => {
+    res.once('close', () => resolve(!res.writableEnded));
+  });
+}
+
 // One link per page keeps the third request unambiguous even with concurrent workers.
 async function startEndlessSite(onPending: () => void) {
-  const site = { port: 0, hits: 0, cancelled: false, server: createHttpServer() };
+  const site = { port: 0, hits: 0, cancelled: Promise.resolve(false), server: createHttpServer() };
   site.server.on('request', (req, res) => {
     const m = /^\/p\/(\d+)$/.exec(req.url ?? '');
     if (!m) {
@@ -175,7 +182,7 @@ async function startEndlessSite(onPending: () => void) {
     }
     site.hits++;
     if (site.hits === 3) {
-      res.once('close', () => { site.cancelled = !res.writableEnded; });
+      site.cancelled = cancelledOnClose(res);
       onPending();
       return;
     }
@@ -250,7 +257,7 @@ async function crawlAndStop(dataDir: string): Promise<CrawlStopResult> {
           ranked,
           stderr,
           pagesRequested: site.hits,
-          pendingPageCancelled: site.cancelled,
+          pendingPageCancelled: await site.cancelled,
           crawlAnswered,
         });
       });
@@ -277,7 +284,7 @@ async function modelExtractAndStop(dataDir: string): Promise<ModelStopResult> {
   let child: ChildProcess | undefined;
   let signalled = false;
   let modelRequests = 0;
-  let modelCancelled = false;
+  let modelCancelled = Promise.resolve(false);
   const model = createHttpServer((req, res) => {
     if (req.url === '/api/tags') {
       res.writeHead(200, { 'content-type': 'application/json' });
@@ -286,7 +293,7 @@ async function modelExtractAndStop(dataDir: string): Promise<ModelStopResult> {
     }
     if (req.method === 'POST' && req.url === '/v1/chat/completions') {
       modelRequests += 1;
-      res.once('close', () => { modelCancelled = !res.writableEnded; });
+      modelCancelled = cancelledOnClose(res);
       req.once('end', () => {
         if (child && !signalled) {
           signalled = true;
@@ -362,7 +369,7 @@ async function modelExtractAndStop(dataDir: string): Promise<ModelStopResult> {
           ranked,
           stderr,
           modelRequests,
-          modelCancelled,
+          modelCancelled: await modelCancelled,
           reply,
         });
       });
