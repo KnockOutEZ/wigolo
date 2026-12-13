@@ -247,12 +247,13 @@ async function fetchOneNow(
 
 function cachedPage(item: SearchResultItem, ctx: FetchContentContext): SingleFetch | undefined {
   if (!ctx.reuseCachedPages || !item.cached || ctx.forceRefresh) return;
-  if (item.markdown_content !== undefined && !item.content_truncated && !item.fetch_failed) {
+  if (item.markdown_content !== undefined && !item.fetch_failed &&
+      (!item.content_truncated || item.markdown_content.length >= ctx.maxTotalChars)) {
     return { content: item.markdown_content };
   }
   try {
     const hit = getCachedContent(item.url);
-    if (hit?.url === item.url && isCacheUsable(hit).usable) {
+    if (hit?.url === item.url && hit.contentCompleteness?.level !== 'shell' && isCacheUsable(hit).usable) {
       const text = hit.markdown.slice(0, ctx.contentMaxChars);
       return { content: ctx.maxContentChars === undefined ? text : truncateSmartly(text, ctx.maxContentChars) };
     }
@@ -374,11 +375,13 @@ export async function fetchContentForResults(
       const result = fetchTargets[i];
       const outcome = fetched[i];
       if (!outcome) continue;
-      const { content, error } = outcome;
+      const retained = ctx.reuseCachedPages && result.cached && result.content_truncated &&
+        result.markdown_content !== undefined && (outcome.error || outcome.content === result.markdown_content);
+      const { content, error } = retained ? { content: result.markdown_content, error: undefined } : outcome;
       if (ctx.reuseCachedPages && result.cached) {
         delete result.markdown_content;
         delete result.fetch_failed;
-        delete result.content_truncated;
+        if (!retained) delete result.content_truncated;
         delete result.content_from_snippet;
       }
 

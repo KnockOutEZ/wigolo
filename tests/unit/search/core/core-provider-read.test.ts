@@ -569,6 +569,39 @@ describe('read on a cached row', () => {
     expect(fetchedUrls(router)).toEqual([]);
   });
 
+  it('ignores a cached browser shell because the requested page never finished loading', async () => {
+    const router = spyRouter();
+    const provider = new CoreSearchProvider();
+    const input = { query: 'result', read: 1, include_full_markdown: true };
+    await provider.search(input, { router } as never);
+    getDatabase().prepare("UPDATE url_cache SET content_completeness_level = 'shell'").run();
+    await provider.search({ ...input, read: 0, force_refresh: true }, { router } as never);
+    router.fetch.mockClear();
+    await provider.search({ ...input, objective: 'result' }, { router } as never);
+    expect(fetchedUrls(router)).toEqual([URLS[0]]);
+  });
+
+  it('retains partial text when the page cache expires because a failed refresh cannot improve it', async () => {
+    const batch = dispatch();
+    batch.results[1].snippet = 'rainforest habitat';
+    runV1Search.mockResolvedValue(batch);
+    const router = spyRouter();
+    const provider = new CoreSearchProvider();
+    const input = { query: 'result', read: 2, include_full_markdown: true, max_total_chars: 1800 };
+    const first = await provider.search(input, { router } as never);
+    if (!first.ok) throw new Error(first.error_reason);
+    const partial = first.data.results[1];
+    expect(partial.content_truncated).toBe(true);
+    expect(partial.markdown_content).toBeTruthy();
+    getDatabase().prepare("UPDATE url_cache SET expires_at = datetime('now', '-1 hour')").run();
+    router.fetch.mockClear().mockRejectedValue(new Error('offline'));
+    const next = await provider.search({ ...input, objective: 'habitat', read: 1 }, { router } as never);
+    if (!next.ok) throw new Error(next.error_reason);
+    expect(fetchedUrls(router)).toEqual([URLS[1]]);
+    expect(next.data.results[0]).toMatchObject({ markdown_content: partial.markdown_content, content_truncated: true });
+    expect(next.data.results[0].fetch_failed).toBeUndefined();
+  });
+
   it('refetches a promoted page because the previous leader consumed its text budget', async () => {
     const batch = dispatch();
     batch.results[1].snippet = 'rainforest habitat';
