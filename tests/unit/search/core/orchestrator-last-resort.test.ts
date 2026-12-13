@@ -326,6 +326,12 @@ describe('last-resort lane', () => {
     return (await browserSearch(browser, { query, search_depth })).results;
   }
 
+  it('accepts a numeronym expansion without confusing it with a different product', async () => {
+    const query = 'k8s deployment';
+    expect(await searchPage(query, Array(3).fill('Kubernetes deployment guide'))).toHaveLength(3);
+    expect(await searchPage(query, Array(3).fill('k3s deployment guide'))).toEqual([]);
+  });
+
   it.each([
     ['rust ownership', ['Rust paint', 'Rust removal spray', 'Rust converter primer']],
     ['java concurrency', ['Java coffee beans', 'Java coffee beans dark roast', 'Java coffee beans whole']],

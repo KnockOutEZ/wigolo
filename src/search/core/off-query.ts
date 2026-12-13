@@ -287,7 +287,9 @@ export function coversBrowserQuery(query: string, pages: PageEvidence[]): boolea
   const words = new Set(text.split(SPLIT_RE));
   const identifiers = (s: string) => s.match(/\w+(?:\.\d+)*/g) ?? [];
   const exact = new Set(identifiers(text));
-  return identifiers(normalise(query)).every(t => !/[\d_]/.test(t) || exact.has(t)) &&
+  return identifiers(normalise(query)).every(t =>
+    !/[\d_]/.test(t) || exact.has(t) || (NUMERONYM_RE.test(t) && tokenPresent(t, text, words)),
+  ) &&
     queryTokens(query).every(t => tokenPresent(t, text, words));
 }
 
