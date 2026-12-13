@@ -1,5 +1,5 @@
 import { ownBrowserProcesses } from '../browser-process.js';
-import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach } from 'vitest';
+import { vi, describe, it, expect, beforeAll, afterAll, beforeEach, afterEach } from 'vitest';
 import { BrowserPool } from '../../../src/fetch/browser-pool.js';
 import { SmartRouter, type BrowserPoolInterface, type HttpClient } from '../../../src/fetch/router.js';
 import { httpFetch } from '../../../src/fetch/http-client.js';
@@ -57,7 +57,18 @@ describe('SPA settle corpus (real browser)', () => {
     expect(r.contentCompleteness).toMatchObject({ level: 'shell', settled_by: 'budget' });
   }, 30000);
 
-  it.each(['never-idle', 'instant', 'ticker'])('captures %s via the probe before budget exhaustion', async (route) => {
+  it('limits a never-idle page to one bounded network wait before capture', async () => {
+    const ctx = await pool.acquire();
+    const waits = ctx.waitForEvent('page').then(page => vi.spyOn(page, 'waitForLoadState'));
+    pool.release(ctx);
+
+    const r = await pool.fetchWithBrowser(`${srv.baseUrl}/never-idle`);
+    expect((await waits).mock.calls).toEqual([['networkidle', { timeout: 2000 }]]);
+    expect(r.html).toContain(ARTICLE_MARKER);
+    expect(r.contentCompleteness).toMatchObject({ level: 'full', settled_by: 'probe' });
+  }, 30000);
+
+  it.each(['instant', 'ticker'])('captures %s via the probe before budget exhaustion', async (route) => {
     const r = await pool.fetchWithBrowser(`${srv.baseUrl}/${route}`);
     expect(r.html).toContain(ARTICLE_MARKER);
     expect(r.contentCompleteness).toMatchObject({ level: 'full', settled_by: 'probe' });
