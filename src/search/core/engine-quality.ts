@@ -79,6 +79,8 @@ const ENGINE_QUALITY: Record<string, EngineQualityTier> = {
   // lobsters/devdocs.
   mojeek: 'low',
   marginalia: 'low',
+  // mwmbl: own open index, short extracts; opt-in and `secondary` like the two above.
+  mwmbl: 'low',
   // Image engines: image-search results carry source-page +
   // thumbnail/url + alt text rather than evidence-quality snippets. Tag as
   // `medium` so the RRF tuning treats them like the general medium pool

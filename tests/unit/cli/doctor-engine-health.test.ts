@@ -56,21 +56,17 @@ describe('formatEngineHealthLines', () => {
     expect(lines[0]).toMatch(/ok$/);
   });
 
-  // Breaker visibility. WHY: an open breaker is the one state where "ok"
+  // Rest visibility. WHY: a resting engine is the one state where "ok"
   // config status actively lies to the user — the engine is configured fine
-  // but will not dispatch.
-  it('renders breaker state and truncated lastError when the breaker is not closed', () => {
-    const longError = 'x'.repeat(200);
+  // but will not dispatch. Show why and for how long.
+  it('renders a resting engine with its reason and the time left', () => {
     const entries: EngineHealthEntry[] = [
-      { name: 'mojeek', vertical: 'general', status: 'ok', breaker: 'open', lastError: longError },
-      { name: 'marginalia', vertical: 'general', status: 'ok', breaker: 'half-open' },
+      { name: 'duckduckgo', vertical: 'general', status: 'ok', resting: { reason: 'challenge', remainingMs: 540_500 } },
+      { name: 'marginalia', vertical: 'general', status: 'ok', resting: { remainingMs: 1_000 } },
     ];
     const lines = formatEngineHealthLines(entries);
-    const mojeek = lines.find((l) => l.includes('mojeek'))!;
-    expect(mojeek).toMatch(/breaker open/);
-    expect(mojeek).toContain('x'.repeat(10));
-    expect(mojeek).not.toContain(longError); // truncated
-    expect(lines.find((l) => l.includes('marginalia'))).toMatch(/breaker half-open/);
+    expect(lines.find((l) => l.includes('duckduckgo'))).toMatch(/\[resting 541s after challenge\]/);
+    expect(lines.find((l) => l.includes('marginalia'))).toMatch(/\[resting 1s\]/);
   });
 
   // An informational note (e.g. mojeek's IP-reputation limitation) renders
@@ -86,14 +82,14 @@ describe('formatEngineHealthLines', () => {
     expect(mojeek).toContain('intermittent 403s (IP reputation)');
   });
 
-  it('does not render breaker info for closed or never-tripped breakers', () => {
+  it('does not render rest info for engines that are not resting', () => {
     const entries: EngineHealthEntry[] = [
-      { name: 'bing', vertical: 'general', status: 'ok', breaker: 'closed' },
+      { name: 'bing', vertical: 'general', status: 'ok' },
       { name: 'ddg', vertical: 'general', status: 'ok' },
     ];
     const lines = formatEngineHealthLines(entries);
     for (const line of lines) {
-      expect(line).not.toMatch(/breaker/);
+      expect(line).not.toMatch(/resting/);
     }
   });
 });

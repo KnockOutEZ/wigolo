@@ -14,6 +14,7 @@ import { probeSitemap } from './sitemap-first.js';
 import { isIndexingEnabled, enqueueIndexCrawl } from './index-to-vec.js';
 import { getConfig } from '../config.js';
 import { createLogger } from '../logger.js';
+import { isShuttingDown } from '../util/shutdown.js';
 
 const log = createLogger('crawl');
 
@@ -130,6 +131,11 @@ export class Crawler {
 
       // Rate limit
       const release = await this.rateLimiter.acquire(url);
+      // A server shutdown ends the crawl with the pages fetched so far.
+      if (isShuttingDown()) {
+        release();
+        break;
+      }
 
       let fetchResult: FetchOutput;
       try {
@@ -320,6 +326,10 @@ export class Crawler {
       fetches++;
 
       const release = await this.rateLimiter.acquire(url);
+      if (isShuttingDown()) {
+        release();
+        break;
+      }
 
       try {
         const result = await this.fetchFn(url);

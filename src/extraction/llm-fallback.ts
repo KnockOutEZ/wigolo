@@ -13,6 +13,8 @@ import { allProviders, providerEnvVar, selectProviderWithKeyStore } from '../int
 import { resolveModel } from '../integrations/cloud/llm/model-select.js';
 import type { LLMCallOpts, LLMExtractResult, LLMProvider } from '../integrations/cloud/llm/types.js';
 import { validateAgainstSchema } from '../integrations/cloud/llm/validate.js';
+import { anySignal } from '../util/abort.js';
+import { isShuttingDown, shutdownSignal } from '../util/shutdown.js';
 
 const MAX_HTML_BYTES = 50_000;
 
@@ -97,16 +99,20 @@ export async function extractWithLLM(
   }
 
   let result: LLMExtractResult;
+  const scope = anySignal(input.signal ? [input.signal, shutdownSignal()] : [shutdownSignal()]);
   try {
     result = await ADAPTERS[provider](
-      { prompt, jsonSchema: input.jsonSchema, signal: input.signal, modelOverride: model },
+      { prompt, jsonSchema: input.jsonSchema, signal: scope.signal, modelOverride: model },
       apiKey,
     );
   } catch (e) {
+    // A server stop is not a model failure: the call reports the stop.
+    if (isShuttingDown()) throw e;
     return emptyResult(input.partial, [
       `LLM fallback (${provider}) failed: ${(e as Error).message}`,
     ]);
   } finally {
+    scope.cleanup();
     budget.remaining = Math.max(0, budget.remaining - 1);
   }
 

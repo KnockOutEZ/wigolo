@@ -64,7 +64,7 @@ const stubRouter = {
   }),
 } as unknown as SmartRouter;
 
-describe('search default → evidence shape', () => {
+describe('search with include_content → evidence shape', () => {
   const originalEnv = process.env;
 
   beforeEach(() => {
@@ -86,7 +86,7 @@ describe('search default → evidence shape', () => {
 
   it('returns evidence list with non-empty excerpts under 2000 tokens', async () => {
     const __r_out = await handleSearch(
-      { query: 'rust async', max_tokens_out: 2000 },
+      { query: 'rust async', max_tokens_out: 2000, include_content: true },
       [stubEngine],
       stubRouter,
     );;
@@ -104,7 +104,7 @@ describe('search default → evidence shape', () => {
 
   it('strips markdown_content by default (include_full_markdown=false)', async () => {
     const __r_out = await handleSearch(
-      { query: 'rust async' },
+      { query: 'rust async', include_content: true },
       [stubEngine],
       stubRouter,
     );;
@@ -129,7 +129,7 @@ describe('search default → evidence shape', () => {
 
   it('citation_format=numbered (default) appends citation_id to numeric citations', async () => {
     const __r_out = await handleSearch(
-      { query: 'rust async' },
+      { query: 'rust async', include_content: true },
       [stubEngine],
       stubRouter,
     );;
@@ -145,7 +145,7 @@ describe('search default → evidence shape', () => {
 
   it('citation_format=json emits citations[] with citation_id', async () => {
     const __r_out = await handleSearch(
-      { query: 'rust async', citation_format: 'json' },
+      { query: 'rust async', citation_format: 'json', include_content: true },
       [stubEngine],
       stubRouter,
     );;
@@ -158,7 +158,7 @@ describe('search default → evidence shape', () => {
 
   it('citation_format=anthropic_tags emits citations_xml string of <source> tags', async () => {
     const __r_out = await handleSearch(
-      { query: 'rust async', citation_format: 'anthropic_tags' },
+      { query: 'rust async', citation_format: 'anthropic_tags', include_content: true },
       [stubEngine],
       stubRouter,
     );;
@@ -171,9 +171,9 @@ describe('search default → evidence shape', () => {
   });
 
   it('citation_id is stable for same url+passage start across calls', async () => {
-    const __r_out1 = await handleSearch({ query: 'rust async' }, [stubEngine], stubRouter);;
+    const __r_out1 = await handleSearch({ query: 'rust async', include_content: true }, [stubEngine], stubRouter);;
     const out1 = __r_out1.ok ? __r_out1.data : ({ ...__r_out1 } as any);
-    const __r_out2 = await handleSearch({ query: 'rust async' }, [stubEngine], stubRouter);;
+    const __r_out2 = await handleSearch({ query: 'rust async', include_content: true }, [stubEngine], stubRouter);;
     const out2 = __r_out2.ok ? __r_out2.data : ({ ...__r_out2 } as any);
     const ids1 = (out1.evidence ?? []).map((e) => e.citation_id).sort();
     const ids2 = (out2.evidence ?? []).map((e) => e.citation_id).sort();

@@ -67,7 +67,7 @@ vi.mock('../../../src/embedding/fastembed-provider.js', () => {
 import { existsSync } from 'node:fs';
 import { rmSync } from 'node:fs';
 import { runCommand } from '../../../src/cli/tui/run-command.js';
-import { runWarmup, installBrowser, installEmbeddings, wipeSearxngState, sanitizeBrowserInstallError, warmupArgsError, isWarmupHelp, WARMUP_USAGE } from '../../../src/cli/warmup.js';
+import { runWarmup, installBrowser, installEmbeddings, wipeSearxngState, sanitizeBrowserInstallError, warmupArgsError, isWarmupHelp, WARMUP_USAGE, warmupExitCode } from '../../../src/cli/warmup.js';
 import { checkPythonAvailable, bootstrapNativeSearxng, getBootstrapState } from '../../../src/searxng/bootstrap.js';
 import { checkVenvModule } from '../../../src/python-env.js';
 import { getConfig } from '../../../src/config.js';
@@ -441,6 +441,17 @@ describe('warmup --json (S9)', () => {
     const result = await runWarmup(['--json']);
     expect(result.playwright).toBe('ok');
     expect(result.searxng).toBe('skipped');
+  });
+
+  it('prints the full JSON body when a component fails, and the result maps to a failing exit code (#777)', async () => {
+    // WHY: the non-zero exit tells scripts setup failed; the body still tells
+    // them which component and why, so the failure must not swallow it.
+    vi.mocked(runCommand).mockResolvedValue(failWith('download failed'));
+    const result = await runWarmup(['--browser', '--json']);
+    const parsed = JSON.parse(stdoutBuf);
+    expect(parsed.browserEngine).toBe('failed');
+    expect(parsed.browserEngineError).toBe('download failed');
+    expect(warmupExitCode(result)).toBe(1);
   });
 });
 

@@ -1,0 +1,845 @@
+{
+  "runId": "search-qa-2026-12-03T20-25-32-782Z",
+  "set": "search-qa",
+  "date": "2026-12-03T21:14:13.557Z",
+  "version": "0.3.4+nogit",
+  "build": "/tmp/wigolo-0.3.4/node_modules/wigolo/dist",
+  "machine": {
+    "os": "darwin 27.2.0",
+    "arch": "arm64",
+    "node": "v22.14.0",
+    "cpus": 12
+  },
+  "notes": [
+    "This check is a strict proxy: the exact answer string must be in a top-five snippet (pages count only toward the upper bound), and no model judges it.",
+    "Two numbers. `searchqa.found` counts questions whose answer is in a top-five snippet; it is the headline and the gated number. `searchqa.foundUpperBound` counts questions whose answer is in a snippet or in one of those five pages; it is an upper bound and is not gated.",
+    "Why the page number is only an upper bound: on a hand-checked sample of 29 on-subject pages that contained the answer string but did not answer the question, the page check still counted 11 of 29, while it found 28 of 29 pages that did answer. Page hits over-count.",
+    "A snippet hit needs only the answer. A page hit also needs the answer within 30 words of two distinctive question terms (question words minus a small English stopword list, words under three letters and the answer's own words; all of them if the question has fewer than two), so a bare \"7\" or \"none\" elsewhere on the page does not count. So a short answer such as a year or a small number can match a snippet that does not answer the question: on 15 hand-written on-subject snippets that contained the answer string without answering, 14 counted. How often real searches return such snippets was not measured.",
+    "On a list or table page the award or year is often only in the page title or a section heading, far from the row that answers. So the distinctive words of the page `<title>` and of the nearest h1-h3 heading above the answer count as present in every window. They never stand in for the answer itself, which must be in the page body. The body leaves out the title and any element with the `hidden` attribute; text hidden by a style or a class still counts.",
+    "Short answers are held to the body: a number (decimals and years included), a number word (one to twenty, the tens, hundred, thousand, million, billion), \"none\", \"zero\", or anything of four characters or fewer after normalisation. For these, a page hit needs two distinctive question terms within 30 words in the body text itself. Title and heading words do not count as present, and question terms that are also in the page title do not count at all, since they name the page's subject and appear all over it. Without this, a year or a small number on a page about the right subject matched by chance. Longer answers (names, phrases, tags) keep the title and heading rule above.",
+    "Remaining risk: a short answer can still match by chance when it sits near two question terms that are not the page subject, and a correct page that words the context differently, or whose title holds most of the question, is missed. A paraphrase or a number written as a word counts as not found.",
+    "Refused searches show up as `searchqa.noResults` (questions whose search returned no results) and `searchqa.engineWarnings` (questions whose search reported at least one engine warning, such as a block or rate limit). A question with no results scores as not found; a question with an engine warning is scored on whatever results came back.",
+    "Search time is the search's own reported `total_time_ms` (else `response_time_ms`); process start and the referee's page fetches are not in it. Searches that crashed, timed out or returned a tool error are left out of the times; a search that answered with an empty set is timed. When no search is timed, the report has no median or p95.",
+    "Normalisation, applied to the answer and the text alike: compatibility decomposition with diacritics removed (Džumhur = Dzumhur); lowercase; HTML entities decoded in snippets and pages; an ordinal superscript joined to its number (24<sup>th</sup>) and any other superscript, such as a footnote marker, split from the word before it; dates in the forms \"20 May 1992\", \"20th (of) May, 1992\", \"May 20(th), 1992\" and \"1992-05-20\" read as one date, and \"March 1925\" reads as that month, so it is found inside \"25 March 1925\" (English month names and three-letter abbreviations only); thousands separators dropped (1,078,692 = 1078692); all punctuation removed except a decimal point between digits, which also drops surrounding quotes and a trailing period; whitespace collapsed. The answer must appear as whole words.",
+    "Not normalised: number words are not equated with digits (\"four times\" does not match \"4 times\"), and a unit joined to its number is not split (\"1270 mm\" does not match \"1,270mm\")."
+  ],
+  "summary": {
+    "total": 100,
+    "passed": 97,
+    "failed": 3,
+    "durationMs": 2773544,
+    "searchqa.found": 2,
+    "searchqa.foundUpperBound": 3,
+    "searchqa.notFound": 94,
+    "searchqa.failed": 3,
+    "searchqa.noResults": 5,
+    "searchqa.engineWarnings": 97,
+    "searchqa.medianMs": 6846,
+    "searchqa.p95Ms": 8757
+  },
+  "tasks": [
+    {
+      "taskId": "q001",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 12140,
+      "outcome": "not_found",
+      "detail": "not found; answer \"Nine\"; 6371 ms; urls: https://www.goodtherapy.org/learn-about-therapy/issues/guilt, https://ipsychology.net/guilt/, https://www.verywellmind.com/guilt-complex-definition-symptoms-traits-causes-treatment-5115946, https://www.psychologytoday.com/us/basics/guilt?msockid=3c77f72dd5856f502d30ef09d4a16efa, https://en.wikipedia.org/wiki/Guilt_(emotion)"
+    },
+    {
+      "taskId": "q002",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 8370,
+      "outcome": "not_found",
+      "detail": "not found; answer \"University of Chile\"; 6097 ms; urls: https://profiles.stanford.edu/william-nix, https://cap.stanford.edu/profiles/frdActionServlet?choiceId=printerprofile&profileversion=full&profileId=10972, https://www.storywavemedia.org/contact-us, https://hollywoodhealthandsociety.org/about-us/people/william-nix/, https://mse.stanford.edu/professors-william-d-nix"
+    },
+    {
+      "taskId": "q003",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 7434,
+      "outcome": "not_found",
+      "detail": "not found; answer \"four times\"; 5705 ms; urls: https://dictionary.cambridge.org/dictionary/english/many, https://en.m.wikipedia.org/wiki/Many, https://dictionary.cambridge.org/us/dictionary/english/many, https://en.m.wiktionary.org/wiki/many, https://www.merriam-webster.com/dictionary/many"
+    },
+    {
+      "taskId": "q004",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 13000,
+      "outcome": "not_found",
+      "detail": "not found; answer \"Wolf's Prairie\"; 5316 ms; urls: https://joingenius.com/recruiting/project-management-recruitment-agencies/, https://federalnewsnetwork.com/hiring-retention/2026/04/trump-administration-recruiting-project-managers-across-agencies/, https://uk.indeed.com/project-manager-jobs-in-uk, https://www.simplyhired.com/search?q=project+manager, https://www.michaelpage.co.in/jobs/project-manager"
+    },
+    {
+      "taskId": "q005",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 4398,
+      "outcome": "not_found",
+      "detail": "not found; answer \"John Skelton\"; 3259 ms; urls: https://summerplaceal.com/contact-us/, https://summerplaceal.com/guestcard/, https://summerplaceal.com/resident/, https://summerplaceal.com/privacy-policy/, https://summerplaceal.com/neighborhood/"
+    },
+    {
+      "taskId": "q006",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 70916,
+      "outcome": "not_found",
+      "detail": "not found; answer \"Karachi, Pakistan\"; 5452 ms; urls: https://en.wikipedia.org/wiki/Rainbow_(rock_band), https://en.wikipedia.org/wiki/Rainbow, https://education.nationalgeographic.org/resource/rainbow/, https://www.rainbowshops.com/, https://www.colorwithleo.com/what-are-the-7-colors-of-rainbow-in-order-called/"
+    },
+    {
+      "taskId": "q007",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 68441,
+      "outcome": "found_snippet",
+      "detail": "snippet 1; answer \"20 May 1992\"; 5535 ms; urls: https://www.satnow.com/space-mission-details/isro/sross-c, https://spacelaunchlive.com/launches/aslv-sross-c/, https://www.spacelaunchschedule.com/launch/aslv-sross-c/, https://www.spacerealm.live/launch/aslv-sross-c, https://orbitcodex.com/operations/sross-c-aslv"
+    },
+    {
+      "taskId": "q008",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 6542,
+      "outcome": "not_found",
+      "detail": "not found; answer \"none\"; 5399 ms; urls: https://dictionary.cambridge.org/dictionary/english/many, https://en.m.wikipedia.org/wiki/Many, https://dictionary.cambridge.org/us/dictionary/english/many, https://en.m.wiktionary.org/wiki/many, https://www.merriam-webster.com/dictionary/many"
+    },
+    {
+      "taskId": "q009",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 3537,
+      "outcome": "not_found",
+      "detail": "not found; answer \"Electronics Engineer\"; 2815 ms; urls: https://summerplaceal.com/contact-us/, https://summerplaceal.com/guestcard/, https://summerplaceal.com/resident/, https://summerplaceal.com/privacy-policy/, https://summerplaceal.com/neighborhood/"
+    },
+    {
+      "taskId": "q010",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 71093,
+      "outcome": "not_found",
+      "detail": "not found; answer \"1898\"; 5362 ms; urls: https://www.bbc.com/travel/article/20251209-the-20-best-places-to-travel-in-2026, https://holidays.tripfactory.com/blogs/summer-tourist-places/, https://www.lonelyplanet.com/articles/where-to-go-in-summer, https://www.journeyfinder.net/trip-ideas/summer-vacation-ideas, https://www.lonelyplanet.com/campaigns/ultimate-guide-to-summer"
+    },
+    {
+      "taskId": "q011",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 68516,
+      "outcome": "not_found",
+      "detail": "not found; answer \"Brian T. Burgess\"; 5909 ms; urls: https://en.wikipedia.org/wiki/Lomax_v._Ortiz-Marquez, https://supreme.justia.com/cases/federal/us/590/18-8369/, https://www.supremecourt.gov/opinions/19pdf/18-8369_3dq3.pdf, https://www.law.cornell.edu/supremecourt/text/18-8369, https://www.law.cornell.edu/supct/cert/18-8369"
+    },
+    {
+      "taskId": "q012",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 66786,
+      "outcome": "not_found",
+      "detail": "not found; answer \"A crab and Heracles\"; 5614 ms; urls: https://www.messenger.com/, https://www.messenger.com/login, https://www.facebook.com/messenger/, https://www.facebook.com/Messenger_-&, https://www.meta.com/messenger/"
+    },
+    {
+      "taskId": "q013",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 8092,
+      "outcome": "not_found",
+      "detail": "not found; answer \"7\"; 6760 ms; urls: https://dictionary.cambridge.org/dictionary/english/many, https://en.m.wikipedia.org/wiki/Many, https://dictionary.cambridge.org/us/dictionary/english/many, https://en.m.wiktionary.org/wiki/many, https://www.merriam-webster.com/dictionary/many"
+    },
+    {
+      "taskId": "q014",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 7706,
+      "outcome": "not_found",
+      "detail": "not found; answer \"1948\"; 6215 ms; urls: http://arxiv.org/abs/1411.4413v2, http://arxiv.org/abs/2601.07595v3, http://arxiv.org/abs/2403.03004v1, http://arxiv.org/abs/2608.11620v2, http://arxiv.org/abs/2610.20276v1"
+    },
+    {
+      "taskId": "q015",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 28603,
+      "outcome": "not_found",
+      "detail": "not found; answer \"1270 mm\"; 5566 ms; urls: https://www.wikipedia.org/, https://www.xnxx.com/search/xxxx, https://en.m.wikipedia.org/wiki/Main_Page, https://xhamster.com/search/xxxx, https://en.m.wikipedia.org/wiki/Wikipedia"
+    },
+    {
+      "taskId": "q016",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 66254,
+      "outcome": "not_found",
+      "detail": "not found; answer \"Edward Teller\"; 5336 ms; urls: https://homesupport.irobot.com/s/article/55301, https://homesupport.irobot.com/s/article/10003, https://homesupport.irobot.com/s/my-account, https://homesupport.irobot.com/articles/en_US/Knowledge/19799, https://homesupport.irobot.com/s/article/8965"
+    },
+    {
+      "taskId": "q017",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 68656,
+      "outcome": "not_found",
+      "detail": "not found; answer \"Charles Frank\"; 5530 ms; urls: https://www.scientist.com/, https://en.wikipedia.org/wiki/Scientist, https://dictionary.cambridge.org/dictionary/english/scientist, https://www.the-scientist.com/, https://www.merriam-webster.com/dictionary/scientist"
+    },
+    {
+      "taskId": "q018",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 7987,
+      "outcome": "not_found",
+      "detail": "not found; answer \"Ovidiu Savin\"; 5631 ms; urls: https://mathworld.wolfram.com/Hypothesis.html, https://www.geeksforgeeks.org/maths/hypothesis/, https://www.merriam-webster.com/dictionary/hypothesis, https://schmidscience.com/what-does-the-mathematical-term-hypothesis-mean.html, https://en.wikipedia.org/wiki/Hypothesis"
+    },
+    {
+      "taskId": "q019",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 3303,
+      "outcome": "not_found",
+      "detail": "not found; answer \"\"Saint-Gral Labyrinth\"\"; 2662 ms; urls: https://summerplaceal.com/contact-us/, https://summerplaceal.com/guestcard/, https://summerplaceal.com/resident/, https://summerplaceal.com/privacy-policy/, https://summerplaceal.com/neighborhood/"
+    },
+    {
+      "taskId": "q020",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 6264,
+      "outcome": "not_found",
+      "detail": "not found; answer \"1985\"; 5250 ms; urls: https://dictionary.cambridge.org/dictionary/english/dismiss, https://dictionary.cambridge.org/dictionary/english/dismissed, https://www.merriam-webster.com/dictionary/dismiss, https://www.dictionary.com/browse/dismiss, https://www.thefreedictionary.com/dismiss"
+    },
+    {
+      "taskId": "q021",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 4030,
+      "outcome": "not_found",
+      "detail": "not found; answer \"Norberto Raffo\"; 3005 ms; urls: https://www.facebook.com/, https://www.facebook.com/login.php/, https://l.facebook.com/facebook/, https://secure.facebook.com/login/, https://upload.facebook.com/login/"
+    },
+    {
+      "taskId": "q022",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 3308,
+      "outcome": "not_found",
+      "detail": "not found; answer \"1954\"; 2675 ms; urls: https://summerplaceal.com/contact-us/, https://summerplaceal.com/2022/, https://summerplaceal.com/guestcard/, https://summerplaceal.com/resident/, https://summerplaceal.com/privacy-policy/"
+    },
+    {
+      "taskId": "q023",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 7100,
+      "outcome": "not_found",
+      "detail": "not found; answer \"Carl Preser\"; 5260 ms; urls: https://popularrecipes.com/, https://popularrecipes.com/recipe-index/, https://www.tasteofhome.com/collection/most-popular-recipes-2026-so-far/, https://www.foodnetwork.com/recipes/photos/foodnetwork-top-50-most-saved-recipes, https://www.allrecipes.com/recipes/"
+    },
+    {
+      "taskId": "q024",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 8517,
+      "outcome": "not_found",
+      "detail": "not found; answer \"Covid\"; 5223 ms; urls: https://www.journeyfinder.net/trip-ideas/summer-vacation-ideas, https://www.lonelyplanet.com/articles/where-to-go-in-summer, https://info.globaltraveldiary.com/summer-vacation-destinations/, https://sparknomad.com/summer-destinations/, https://www.expedia.com/unpack26/destinations-of-the-summer?msockid=1e2a522e46cc60cd34f04a0a47da6192"
+    },
+    {
+      "taskId": "q025",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 2502,
+      "outcome": "not_found",
+      "detail": "not found; answer \"Damir Dzumhur\"; 1892 ms; urls: none"
+    },
+    {
+      "taskId": "q026",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 7991,
+      "outcome": "not_found",
+      "detail": "not found; answer \"78\"; 4906 ms; urls: https://www.lonelyplanet.com/articles/where-to-go-in-summer, https://www.journeyfinder.net/trip-ideas/summer-vacation-ideas, https://www.bbc.com/travel/article/20251209-the-20-best-places-to-travel-in-2026, https://www.travelandleisure.com/trip-ideas/summer-vacations/summer-vacation-ideas, https://holidays.tripfactory.com/blogs/summer-tourist-places/"
+    },
+    {
+      "taskId": "q027",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 7322,
+      "outcome": "not_found",
+      "detail": "not found; answer \"Dentist\"; 5155 ms; urls: https://answerthis.io/blog/significance-of-the-study, https://www.cehd.umn.edu/sites/cehd/files/Significance-of-the-Study.pdf, https://www.researchprospect.com/significance-of-the-study/, https://researchmethod.net/significance-of-the-study/, https://www.enago.com/articles/significance-of-a-study-in-research-papers/"
+    },
+    {
+      "taskId": "q028",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 7522,
+      "outcome": "not_found",
+      "detail": "not found; answer \"$250,000\"; 5574 ms; urls: https://plato.stanford.edu/entries/assertion/, https://www.merriam-webster.com/dictionary/assertion, https://www.merriam-webster.com/dictionary/assert, https://dictionary.cambridge.org/dictionary/english/assertion, https://dictionary.cambridge.org/us/dictionary/english/assertion"
+    },
+    {
+      "taskId": "q029",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 7061,
+      "outcome": "not_found",
+      "detail": "not found; answer \"March 24, 1998\"; 4736 ms; urls: https://www.zhihu.com/question/2065905465041610440, https://www.zhihu.com/question/2102869416480354456, https://www.astrologyanswers.com/zodiac-signs/gemini/, https://www.astrologyanswers.com/zodiac-signs/gemini/compatibility/, https://www.zhihu.com/question/2030740792583664309"
+    },
+    {
+      "taskId": "q030",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 5910,
+      "outcome": "not_found",
+      "detail": "not found; answer \"1 year and 24 days\"; 5184 ms; urls: https://support.google.com/chrome/answer/95414?hl=en&co=GENIE.Platform%3DAndroid, https://support.google.com/chrome/answer/95346?hl=de&co=GENIE.Platform%3DDesktop, https://support.google.com/chrome/answer/6130773?hl=en, https://support.google.com/chrome/answer/95346?hl=fr&co=GENIE.Platform%3DAndroid, https://support.google.com/chrome/answer/15315800?hl=en"
+    },
+    {
+      "taskId": "q031",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 4382,
+      "outcome": "not_found",
+      "detail": "not found; answer \"Finn-Dorset\"; 3667 ms; urls: https://vn.linkedin.com/in/h%E1%BB%93-thang-1194923b9, https://www.linkedin.com/in/adam-jung-18221b, https://www.linkedin.com/in/gerrie-becker-a6951115, https://vn.linkedin.com/in/huyenttngo, https://id.linkedin.com/in/dzulfaidztiharpurnomo"
+    },
+    {
+      "taskId": "q032",
+      "ok": false,
+      "exitCode": null,
+      "durationMs": 15634,
+      "killed": "memory",
+      "outcome": "failed",
+      "detail": "failed; answer \"Ghiyas-ud-din Balban.\"; ? ms; urls: none"
+    },
+    {
+      "taskId": "q033",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 7553,
+      "outcome": "not_found",
+      "detail": "not found; answer \"Julio Corzo\"; 5408 ms; urls: https://support.google.com/youtube/answer/6361049?hl=en, https://support.google.com/youtube/answer/7650329?hl=en, https://obsproject.com/forum/resources/youtube-chat-transparent-background-solely-css.486/, https://obsproject.com/forum/threads/youtube-need-to-setup-broadcast-before-you-can-stream.149849/, https://support.google.com/youtube/answer/55756?hl=en"
+    },
+    {
+      "taskId": "q034",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 67021,
+      "outcome": "not_found",
+      "detail": "not found; answer \"Lahore\"; 5187 ms; urls: https://en.wikipedia.org/wiki/Instagram, https://about.instagram.com/, https://www.meta.com/instagram/, https://www.instagram.com/, https://applink.instagram.com/web/lite/"
+    },
+    {
+      "taskId": "q035",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 7112,
+      "outcome": "not_found",
+      "detail": "not found; answer \"Rajiv Gandhi\"; 5299 ms; urls: https://dictionary.cambridge.org/dictionary/english/theory, https://en.wikipedia.org/wiki/Theory, https://dictionary.cambridge.org/us/dictionary/english/theory, https://www.merriam-webster.com/dictionary/theory, https://www.dictionary.com/browse/theory"
+    },
+    {
+      "taskId": "q036",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 6357,
+      "outcome": "not_found",
+      "detail": "not found; answer \"15\"; 5323 ms; urls: https://dictionary.cambridge.org/dictionary/english/many, https://en.m.wikipedia.org/wiki/Many, https://dictionary.cambridge.org/us/dictionary/english/many, https://en.m.wiktionary.org/wiki/many, https://www.merriam-webster.com/dictionary/many"
+    },
+    {
+      "taskId": "q037",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 24608,
+      "outcome": "not_found",
+      "detail": "not found; answer \"221\"; 5728 ms; urls: https://xhamster.com/videos/bangladeshi-village-debor-bhabi-new-couple-xhWAL4C, https://www.banglaxxx.org/video/bangladeshi-bhabi-debor-affair-desi-devar-vabi-979.html, https://www.desitales2.com/videos/busty-dhaka-bhabhi-cheating-passionate-sex-with-young-devar/, https://faphouse.com/videos/debor-bhabhi-bangla-sex-oRWQA7, https://xhamster2.com/search/bangladeshi+debor+bhabi"
+    },
+    {
+      "taskId": "q038",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 9010,
+      "outcome": "not_found",
+      "detail": "not found; answer \"1878\"; 5349 ms; urls: https://dictionary.cambridge.org/dictionary/english/inference, https://en.wikipedia.org/wiki/Inference, https://dictionary.cambridge.org/us/dictionary/english/inference, https://www.merriam-webster.com/dictionary/inference, https://www.dictionary.com/browse/inference"
+    },
+    {
+      "taskId": "q039",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 8469,
+      "outcome": "not_found",
+      "detail": "not found; answer \"Devon Scout-Hale.\"; 6235 ms; urls: https://math.stackexchange.com/questions/276583/dirac-delta-function-of-a-function, https://support.microsoft.com/en-us/servicing/os/windows/2022/10/kb5020276-netjoin-domain-join-hardening-changes, https://math.stackexchange.com/questions/456960/should-a-high-school-introductory-calculus-class-teach-varepsilon-delta-pr, https://support.microsoft.com/en-us/servicing/dynamics/hotfix/2017/01/account-for-transaction-type-revaluations-this-year-value-model-xxx-does-not-exist-for-fixed-asset-y, https://math.stackexchange.com/questions/1317314/derivative-of-xxx-to-infinity"
+    },
+    {
+      "taskId": "q040",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 6252,
+      "outcome": "not_found",
+      "detail": "not found; answer \"48\"; 5185 ms; urls: https://dictionary.cambridge.org/dictionary/english/many, https://en.m.wikipedia.org/wiki/Many, https://dictionary.cambridge.org/us/dictionary/english/many, https://en.m.wiktionary.org/wiki/many, https://www.merriam-webster.com/dictionary/many"
+    },
+    {
+      "taskId": "q041",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 6631,
+      "outcome": "not_found",
+      "detail": "not found; answer \"1984 to 1986\"; 5215 ms; urls: https://between.us/, https://dictionary.cambridge.org/dictionary/english/between, https://dictionary.cambridge.org/dictionary/learner-english/between, https://en.m.wikipedia.org/wiki/Between_(TV_series), https://www.merriam-webster.com/dictionary/between"
+    },
+    {
+      "taskId": "q042",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 6726,
+      "outcome": "not_found",
+      "detail": "not found; answer \"MACHINE GIRL VS MACHINE GIRL\"; 4361 ms; urls: https://10fastfingers.com/text/129245-cpct-english-typing-test-passing-score-30-wpm-duration-15-minute, https://10fastfingers.com/text/203992-english-paragraph-writing-1, https://10fastfingers.com/text/58531-30-wpm-test, https://10fastfingers.com/text/196697-english-typewriting-40-wpm-7-minutes-passage, https://10fastfingers.com/text/816-100-most-common-english-words"
+    },
+    {
+      "taskId": "q043",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 13009,
+      "outcome": "not_found",
+      "detail": "not found; answer \"219\"; 7829 ms; urls: https://en.wikipedia.org/wiki/TikTok, https://www.tiktok.com/, https://www.tiktok.com/login, https://www.youtube.com/tiktok, https://m.tiktok.com/signup/phone-or-email/email"
+    },
+    {
+      "taskId": "q044",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 21426,
+      "outcome": "not_found",
+      "detail": "not found; answer \"Eagle\"; 7835 ms; urls: https://www.xvideos.com/tags/xxx, https://www.xvideos.com/tags/xxxvideo, https://www.xnxx.com/, https://xhamster.com/search/xxx+videos, https://www.xnxx.com/search/xxx-video"
+    },
+    {
+      "taskId": "q045",
+      "ok": false,
+      "exitCode": null,
+      "durationMs": 12293,
+      "killed": "memory",
+      "outcome": "failed",
+      "detail": "failed; answer \"1.3\"; ? ms; urls: none"
+    },
+    {
+      "taskId": "q046",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 21373,
+      "outcome": "not_found",
+      "detail": "not found; answer \"2015\"; 5321 ms; urls: https://summerplaceal.com/contact-us/, https://summerplaceal.com/guestcard/, https://summerplaceal.com/resident/, https://summerplaceal.com/privacy-policy/, https://summerplaceal.com/neighborhood/"
+    },
+    {
+      "taskId": "q047",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 70600,
+      "outcome": "not_found",
+      "detail": "not found; answer \"Hans Bohn\"; 7767 ms; urls: https://www.europeantourism.org/best-places-to-visit-in-europe-in-summer/, https://www.lonelyplanet.com/articles/where-to-go-in-summer, https://www.journeyfinder.net/trip-ideas/summer-vacation-ideas, https://www.lonelyplanet.com/campaigns/ultimate-guide-to-summer, https://www.bbc.com/travel/article/20251209-the-20-best-places-to-travel-in-2026"
+    },
+    {
+      "taskId": "q048",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 21141,
+      "outcome": "not_found",
+      "detail": "not found; answer \"1996\"; 7792 ms; urls: https://cloud.google.com/transform/ai-roi-report-token-efficiency-agentic-ai-ownership-workflows-fluency, https://www.deloitte.com/us/en/about/press-room/enterprise-ai-enters-an-roi-reckoning.html, https://www.unframe.ai/blog/your-guide-to-tracking-ai-value-realization, https://www.cloudzero.com/blog/ai-business-value/, https://www.cio.com/article/4106788/ai-roi-how-to-measure-the-true-value-of-ai-2.html"
+    },
+    {
+      "taskId": "q049",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 71918,
+      "outcome": "not_found",
+      "detail": "not found; answer \"10 years 3 months\"; 7734 ms; urls: https://www.geeksforgeeks.org/data-science/understanding-hypothesis-testing/, https://www.investopedia.com/terms/h/hypothesistesting.asp, https://statisticsfundamentals.com/hypothesis-testing/, https://www.simplilearn.com/tutorials/statistics-tutorial/hypothesis-testing-in-statistics, https://www.scribbr.com/statistics/hypothesis-testing/"
+    },
+    {
+      "taskId": "q050",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 24677,
+      "outcome": "not_found",
+      "detail": "not found; answer \"Now, my son\"; 8354 ms; urls: https://www.lonelyplanet.com/articles/where-to-go-in-summer, https://www.journeyfinder.net/trip-ideas/summer-vacation-ideas, https://www.lonelyplanet.com/campaigns/ultimate-guide-to-summer, https://www.bbc.com/travel/article/20251209-the-20-best-places-to-travel-in-2026, https://holidays.tripfactory.com/blogs/summer-tourist-places/"
+    },
+    {
+      "taskId": "q051",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 71362,
+      "outcome": "not_found",
+      "detail": "not found; answer \"Marcelo Viana\"; 8227 ms; urls: https://www.instagram.com/mrkiyotan/, https://en.bwdb.gov.bd/office-head, https://www.instagram.com/, https://www.bwdb.gov.bd/, https://help.instagram.com/1068717813216421"
+    },
+    {
+      "taskId": "q052",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 73109,
+      "outcome": "not_found",
+      "detail": "not found; answer \"31 December 1998\"; 7891 ms; urls: https://deepai.org/chat/chatgpt-alternative, https://www.coursera.org/articles/chatgpt?msockid=09f4325b663b61c50b7a2a7f67e36032, https://chatgpt.com/, https://openai.com/, https://chatgpt.com/overview/"
+    },
+    {
+      "taskId": "q053",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 21166,
+      "outcome": "not_found",
+      "detail": "not found; answer \"Kate Stoneman\"; 9347 ms; urls: https://physics.stackexchange.com/questions/167463/how-much-lux-does-the-sun-emit, https://physics.stackexchange.com/questions/45428/why-does-the-sun-shine-brighter-some-days, https://www.tenforums.com/graphic-cards/178907-screen-dimming-after-20-seconds.html, https://www.tenforums.com/threads/enable-or-disable-adaptive-brightness-in-windows-10.70157/, https://physics.stackexchange.com/questions/533207/why-do-main-sequence-stars-get-bigger-and-more-luminous-as-they-age"
+    },
+    {
+      "taskId": "q054",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 22004,
+      "outcome": "not_found",
+      "detail": "not found; answer \"Rajendra Achyut Badwe\"; 9426 ms; urls: https://stackoverflow.com/questions/30934225/facebook-android-app-error-invalid-key-hash, https://stackoverflow.com/questions/5023602/facebook-share-link-can-you-customize-the-message-body-text, https://stackoverflow.com/questions/37001004/facebook-login-message-url-blocked-this-redirect-failed-because-the-redirect, https://stackoverflow.com/questions/4421921/what-in-the-world-of-facebook-is-rsrc-php, https://stackoverflow.com/questions/38805105/message-unsupported-post-request-object-with-id-does-not-exist-cannot-be-l"
+    },
+    {
+      "taskId": "q055",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 21521,
+      "outcome": "not_found",
+      "detail": "not found; answer \"Francisco de las Carreras\"; 4516 ms; urls: none"
+    },
+    {
+      "taskId": "q056",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 21055,
+      "outcome": "not_found",
+      "detail": "not found; answer \"13 March 2021\"; 8991 ms; urls: https://stackoverflow.com/questions/53852315/excel-how-to-create-a-custom-cell-format-for-an-australian-phone-number-xxxx, https://stackoverflow.com/questions/4087468/ssn-regex-for-123-45-6789-or-xxx-xx-xxxx, https://serverfault.com/questions/666149/docker-copy-issue-no-such-file-or-directory, https://serverfault.com/questions/784616/runas-netonly-with-credentials-saved, https://www.tenforums.com/threads/where-are-the-temporary-internet-files-of-microsoft-edge-located.207755/"
+    },
+    {
+      "taskId": "q057",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 71762,
+      "outcome": "not_found",
+      "detail": "not found; answer \"Liverpool 2 - 1 Leicester\"; 7974 ms; urls: https://iabac.org/blog/ai-roi-framework, https://www.elsner.com/ai-roi-measurement-business-value/, https://www.cio.com/article/4230237/5-metrics-to-prove-your-ai-strategys-business-value.html, https://www.ricoh-usa.com/en/insights/articles/build-ai-roi-framework-that-proves-business-value, https://www.cloudzero.com/blog/ai-business-value/"
+    },
+    {
+      "taskId": "q058",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 73106,
+      "outcome": "not_found",
+      "detail": "not found; answer \"Meenakshi Balakrishnan\"; 7832 ms; urls: https://www.lonelyplanet.com/articles/where-to-go-in-summer, https://www.journeyfinder.net/trip-ideas/summer-vacation-ideas, https://www.lonelyplanet.com/campaigns/ultimate-guide-to-summer, https://www.bbc.com/travel/article/20251209-the-20-best-places-to-travel-in-2026, https://holidays.tripfactory.com/blogs/summer-tourist-places/"
+    },
+    {
+      "taskId": "q059",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 21379,
+      "outcome": "found_page",
+      "detail": "page 1; answer \"Carlo Balboni\"; 7925 ms; urls: https://www.capitale.gouv.qc.ca/commemorations/monument-dante-alighieri/, https://artpublic.ville.quebec.qc.ca/oeuvres/buste-de-dante-alighieri/, https://claudeyvonne.blogspot.com/2010/04/le-monument-dante-alighieri.html, https://questoapp.com/quebec/places-to-visit/monument-dante-alighieri, https://questoapp.com/fr/quebec/places-to-visit/monument-dante-alighieri"
+    },
+    {
+      "taskId": "q060",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 21366,
+      "outcome": "not_found",
+      "detail": "not found; answer \"Josh Souza\"; 7711 ms; urls: https://dictionary.cambridge.org/dictionary/english/fundamental, https://dictionary.cambridge.org/us/dictionary/english/fundamental, https://www.merriam-webster.com/dictionary/fundamental, https://www.dictionary.com/browse/fundamental, https://www.vocabulary.com/dictionary/fundamental"
+    },
+    {
+      "taskId": "q061",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 20900,
+      "outcome": "not_found",
+      "detail": "not found; answer \"Two.\"; 7927 ms; urls: https://dictionary.cambridge.org/dictionary/english/many, https://en.m.wikipedia.org/wiki/Many, https://dictionary.cambridge.org/us/dictionary/english/many, https://en.m.wiktionary.org/wiki/many, https://www.merriam-webster.com/dictionary/many"
+    },
+    {
+      "taskId": "q062",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 21120,
+      "outcome": "not_found",
+      "detail": "not found; answer \"J.B.S. Haldane\"; 7750 ms; urls: https://support.google.com/youtube/answer/6361049?hl=en, https://support.google.com/youtube/answer/7650329?hl=en, https://obsproject.com/forum/threads/youtube-need-to-setup-broadcast-before-you-can-stream.149849/, https://obsproject.com/forum/resources/youtube-chat-transparent-background-solely-css.486/, https://support.google.com/youtube/answer/55756?hl=en"
+    },
+    {
+      "taskId": "q063",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 21341,
+      "outcome": "not_found",
+      "detail": "not found; answer \"3\"; 8080 ms; urls: https://dictionary.cambridge.org/dictionary/english/many, https://en.m.wikipedia.org/wiki/Many, https://dictionary.cambridge.org/us/dictionary/english/many, https://en.m.wiktionary.org/wiki/many, https://www.merriam-webster.com/dictionary/many"
+    },
+    {
+      "taskId": "q064",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 21372,
+      "outcome": "not_found",
+      "detail": "not found; answer \"1986\"; 6870 ms; urls: https://aws.amazon.com/blogs/aws-cloud-financial-management/calculating-the-roi-of-ai/, https://www.unframe.ai/blog/your-guide-to-tracking-ai-value-realization, https://roi-ai.com/, https://videos.microsoft.com/roi-of-ai/, https://www.cio.com/article/4106788/ai-roi-how-to-measure-the-true-value-of-ai-2.html"
+    },
+    {
+      "taskId": "q065",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 72645,
+      "outcome": "not_found",
+      "detail": "not found; answer \"March 1925\"; 7761 ms; urls: https://en.wikipedia.org/wiki/Month, https://dictionary.cambridge.org/dictionary/english/month, https://www.calendarr.com/united-states/12-months-of-the-year-explained/, https://www.timeanddate.com/calendar/months/, https://www.timeanddate.com/calendar/monthly.html"
+    },
+    {
+      "taskId": "q066",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 22296,
+      "outcome": "not_found",
+      "detail": "not found; answer \"New York City\"; 8315 ms; urls: https://haraj.com.sa/11193200821/%D9%82%D8%B7%D9%87_%D8%B4%D9%8A%D8%B1%D8%A7%D8%B2%D9%8A/, https://origami.sa/es/blog/pre-arrival-self-service-design/, https://haraj.com.sa/users/fahdd28/, https://haraj.com.sa/users/iremee/, https://haraj.com.sa/11192287310/%D8%A8%D9%88%D8%B1%D8%B4_%D8%A8%D8%A7%D9%86%D8%A7%D9%85%D9%8A%D8%B1%D8%A7_4_2026_%D8%A7%D8%B3%D9%88%D8%AF/"
+    },
+    {
+      "taskId": "q067",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 70049,
+      "outcome": "not_found",
+      "detail": "not found; answer \"4\"; 8395 ms; urls: https://en.wikipedia.org/wiki/YouTube_(YouTube_channel), https://en.wikipedia.org/wiki/YouTube, https://en.wikipedia.org/wiki/History_of_YouTube, https://www.youtube.com/, https://www.facebook.com/youtube/"
+    },
+    {
+      "taskId": "q068",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 21352,
+      "outcome": "not_found",
+      "detail": "not found; answer \"February 24th, 1953\"; 7760 ms; urls: https://www.thefreedictionary.com/significance, https://www.thefreedictionary.com/signification, https://medical-dictionary.thefreedictionary.com/significance, https://idioms.thefreedictionary.com/cog, https://legal-dictionary.thefreedictionary.com/significance"
+    },
+    {
+      "taskId": "q069",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 71817,
+      "outcome": "not_found",
+      "detail": "not found; answer \"Gilgit\"; 7791 ms; urls: https://travorio.com/guides/best-places-to-visit-in-summer, https://www.expedia.com/unpack26/destinations-of-the-summer?msockid=37131c0f2e496e863a2b042b2f8b6fa3, https://www.lonelyplanet.com/articles/where-to-go-in-summer, https://www.journeyfinder.net/trip-ideas/summer-vacation-ideas, https://www.bbc.com/travel/article/20251209-the-20-best-places-to-travel-in-2026"
+    },
+    {
+      "taskId": "q070",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 21601,
+      "outcome": "not_found",
+      "detail": "not found; answer \"Sherrill\"; 4439 ms; urls: none"
+    },
+    {
+      "taskId": "q071",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 72080,
+      "outcome": "not_found",
+      "detail": "not found; answer \"March 1958.\"; 7935 ms; urls: https://en.wikipedia.org/wiki/Month, https://dictionary.cambridge.org/dictionary/english/month, https://www.timeanddate.com/calendar/months/, https://www.calendarr.com/united-states/12-months-of-the-year-explained/, https://vocaberry.com/vocabulary/months-of-the-year-in-english/"
+    },
+    {
+      "taskId": "q072",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 21146,
+      "outcome": "not_found",
+      "detail": "not found; answer \"Nelson and Winnie.\"; 6846 ms; urls: https://www.zhihu.com/question/2065905465041610440, https://www.zhihu.com/question/2022971009192478513, https://www.astrologyanswers.com/article/double-signs-and-what-they-mean/, https://www.astrologyanswers.com/horoscopes/, https://www.zhihu.com/question/2030740792583664309"
+    },
+    {
+      "taskId": "q073",
+      "ok": false,
+      "exitCode": null,
+      "durationMs": 34121,
+      "killed": "memory",
+      "outcome": "failed",
+      "detail": "failed; answer \"\"Clint Eastwood.\"\"; ? ms; urls: none"
+    },
+    {
+      "taskId": "q074",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 21540,
+      "outcome": "not_found",
+      "detail": "not found; answer \"GigaPOWERS\"; 8840 ms; urls: https://stackoverflow.com/questions/4421921/what-in-the-world-of-facebook-is-rsrc-php, https://stackoverflow.com/questions/30934225/facebook-android-app-error-invalid-key-hash, https://stackoverflow.com/questions/5023602/facebook-share-link-can-you-customize-the-message-body-text, https://stackoverflow.com/questions/37001004/facebook-login-message-url-blocked-this-redirect-failed-because-the-redirect, https://stackoverflow.com/questions/38805105/message-unsupported-post-request-object-with-id-does-not-exist-cannot-be-l"
+    },
+    {
+      "taskId": "q075",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 21996,
+      "outcome": "not_found",
+      "detail": "not found; answer \"October 9, 1952\"; 7562 ms; urls: https://www.bbc.com/travel/article/20251209-the-20-best-places-to-travel-in-2026, https://holidays.tripfactory.com/blogs/summer-tourist-places/, https://www.lonelyplanet.com/articles/where-to-go-in-summer, https://www.journeyfinder.net/trip-ideas/summer-vacation-ideas, https://www.travelandleisure.com/trip-ideas/summer-vacations/summer-vacation-ideas"
+    },
+    {
+      "taskId": "q076",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 21934,
+      "outcome": "not_found",
+      "detail": "not found; answer \"2005\"; 7889 ms; urls: https://letsporn.com/categories/indian, https://www.xxxindianstories.com/videos/, https://anysex.com/videos/categories/indian/, https://xgroovy.com/categories/indian/, https://xxxz.tv/indian/"
+    },
+    {
+      "taskId": "q077",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 21309,
+      "outcome": "not_found",
+      "detail": "not found; answer \"1786\"; 4465 ms; urls: none"
+    },
+    {
+      "taskId": "q078",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 21191,
+      "outcome": "not_found",
+      "detail": "not found; answer \"24 August 1942\"; 7818 ms; urls: https://wzpdcl.org.bd/, https://wzpdcl.org.bd/site/page/623c0e7e-3d8e-4cb6-beb1-62f7af72bd79/%E0%A6%AF%E0%A7%8B%E0%A6%97%E0%A6%BE%E0%A6%AF%E0%A7%8B%E0%A6%97, https://wzpdcl.org.bd/site/page/9ba7bbe8-b026-46e5-b836-e649603dd9e9/%E0%A6%85%E0%A6%A8%E0%A6%B2%E0%A6%BE%E0%A6%87%E0%A6%A8%E0%A7%87-%E0%A6%AC%E0%A6%BF%E0%A6%A6%E0%A7%8D%E0%A6%AF%E0%A7%81%E0%A7%8E-%E0%A6%AC%E0%A6%BF%E0%A6%B2-%E0%A6%AA%E0%A6%B0%E0%A6%BF%E0%A6%B6%E0%A7%8B%E0%A6%A7, https://wzpdcl.org.bd/site/page/30774d4e-e04c-4569-bbfd-d01d5cc5e4cd/, https://wzpdcl.org.bd/site/page/5edcc592-63da-439b-bb9c-102dee97e7fd/"
+    },
+    {
+      "taskId": "q079",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 22001,
+      "outcome": "not_found",
+      "detail": "not found; answer \"physics\"; 7763 ms; urls: https://www.lonelyplanet.com/articles/where-to-go-in-summer, https://www.journeyfinder.net/trip-ideas/summer-vacation-ideas, https://www.lonelyplanet.com/campaigns/ultimate-guide-to-summer, https://www.bbc.com/travel/article/20251209-the-20-best-places-to-travel-in-2026, https://holidays.tripfactory.com/blogs/summer-tourist-places/"
+    },
+    {
+      "taskId": "q080",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 21211,
+      "outcome": "not_found",
+      "detail": "not found; answer \"2010\"; 7761 ms; urls: https://pmc.ncbi.nlm.nih.gov/articles/PMC12534748/, https://simple.wikipedia.org/wiki/Hypothesis, https://researcher.life/blog/article/how-to-write-a-research-hypothesis-definition-types-examples/, https://www.collinsdictionary.com/dictionary/english/hypothesis, https://www.oxfordlearnersdictionaries.com/us/definition/english/hypothesis"
+    },
+    {
+      "taskId": "q081",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 70336,
+      "outcome": "not_found",
+      "detail": "not found; answer \"2022\"; 7853 ms; urls: https://sandiegoharley.com/service-department, https://www.calienteharley.com/Service/Service-Specials, https://www.lawabidingbiker.com/harley-davidson-oil-change-tools/, https://themotorcycleshopsa.com/service, https://www.harley-davidson.com/us/en/tools/find-a-dealer.ht?msockid=17f490713a676f7c285e88553b506e8a"
+    },
+    {
+      "taskId": "q082",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 21293,
+      "outcome": "not_found",
+      "detail": "not found; answer \"#blacklivesmatter\"; 7760 ms; urls: https://biology.kenyon.edu/courses/biol114/Chap11/Chapter_11.html, https://www.mansfieldcity.org/determination-in-developmental-biology, https://biologyterminology.net/general-biology/life-the-science-of-biology/determination/, https://www.biologyonline.com/dictionary/determination, https://www.ebsco.com/research-starters/health-and-medicine/cell-determination-and-differentiation/"
+    },
+    {
+      "taskId": "q083",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 20916,
+      "outcome": "not_found",
+      "detail": "not found; answer \"5\"; 7797 ms; urls: https://dictionary.cambridge.org/dictionary/english/many, https://en.m.wikipedia.org/wiki/Many, https://dictionary.cambridge.org/us/dictionary/english/many, https://en.m.wiktionary.org/wiki/many, https://www.merriam-webster.com/dictionary/many"
+    },
+    {
+      "taskId": "q084",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 20928,
+      "outcome": "not_found",
+      "detail": "not found; answer \"1902\"; 6969 ms; urls: https://learn.microsoft.com/en-us/answers/questions/5887240/how-to-change-microsoft-account-on-windows-11, https://learn.microsoft.com/en-us/answers/questions/5859069/how-to-switch-*back-to*-a-local-account-from-a-mic, https://support.microsoft.com/en-us/accounts-billing/manage/change-from-a-local-account-to-a-microsoft-account-in-windows, https://www.makeuseof.com/windows-switch-local-account-to-microsoft-account/, https://techbaked.com/switch-local-to-microsoft-account-windows/"
+    },
+    {
+      "taskId": "q085",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 21282,
+      "outcome": "not_found",
+      "detail": "not found; answer \"2001\"; 6788 ms; urls: https://en.wikipedia.org/wiki/WhatsApp, https://www.whatsapp.com/, https://web.whatsapp.com/, https://www.whatsapp.com/download, https://wa.me/"
+    },
+    {
+      "taskId": "q086",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 21246,
+      "outcome": "not_found",
+      "detail": "not found; answer \"1816\"; 8757 ms; urls: https://unix.stackexchange.com/questions/768361/kernel-panic-no-working-init-found, https://stackoverflow.com/questions/3941919/how-to-set-a-python-property-in-init, https://stackoverflow.com/questions/20522685/whats-the-use-of-initcomponents-in-java-constructor, https://unix.stackexchange.com/questions/334894/iwlwifi-failed-to-start-init-ucode-110, https://es.stackoverflow.com/questions/79502/duda-con-clases-para-que-sirve-init"
+    },
+    {
+      "taskId": "q087",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 30542,
+      "outcome": "found_snippet",
+      "detail": "snippet 1; answer \"20 April 1922\"; 7758 ms; urls: https://en.wikipedia.org/wiki/Chanie_Rosenberg, https://www.cfr.org/articles/model-citizens, https://www.timeslive.co.za/news/south-africa/2025-05-16-sa-born-artist-marlene-dumas-breaks-record-with-r246m-sale/, https://www.latimes.com/world-nation/story/2026-10-09/south-african-born-jurist-navi-pillay-wins-nobel-peace-prize-for-her-work-in-international-justice, https://www.un.org/sustainabledevelopment/goal-of-the-month/african-born-advocate-and-refugee/"
+    },
+    {
+      "taskId": "q088",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 21279,
+      "outcome": "not_found",
+      "detail": "not found; answer \"P. Dhanapal\"; 7728 ms; urls: https://dictionary.cambridge.org/dictionary/english/gathering, https://dictionary.cambridge.org/dictionary/english/gather, https://www.thefreedictionary.com/gathering, https://www.dictionary.com/browse/gathering, https://www.merriam-webster.com/dictionary/gathering"
+    },
+    {
+      "taskId": "q089",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 20742,
+      "outcome": "not_found",
+      "detail": "not found; answer \"0\"; 7787 ms; urls: https://dictionary.cambridge.org/dictionary/english/many, https://en.m.wikipedia.org/wiki/Many, https://dictionary.cambridge.org/us/dictionary/english/many, https://en.m.wiktionary.org/wiki/many, https://www.merriam-webster.com/dictionary/many"
+    },
+    {
+      "taskId": "q090",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 21248,
+      "outcome": "not_found",
+      "detail": "not found; answer \"Jawaharlal Nehru\"; 7720 ms; urls: https://en.wikipedia.org/wiki/Hypothesis, https://dictionary.cambridge.org/dictionary/english/hypothesis, https://www.geeksforgeeks.org/maths/hypothesis/, https://sciencenotes.org/hypothesis-definition-types-examples-and-how-to-write-one/, https://www.merriam-webster.com/dictionary/hypothesis"
+    },
+    {
+      "taskId": "q091",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 21219,
+      "outcome": "not_found",
+      "detail": "not found; answer \"5\"; 7750 ms; urls: https://dictionary.cambridge.org/dictionary/english/many, https://en.m.wikipedia.org/wiki/Many, https://dictionary.cambridge.org/us/dictionary/english/many, https://en.m.wiktionary.org/wiki/many, https://www.merriam-webster.com/dictionary/many"
+    },
+    {
+      "taskId": "q092",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 69377,
+      "outcome": "not_found",
+      "detail": "not found; answer \"En Marche!\"; 7718 ms; urls: https://en.wikipedia.org/wiki/WhatsApp, https://www.whatsapp.com/, https://web.whatsapp.com/, https://www.whatsapp.com/download, https://wa.me/"
+    },
+    {
+      "taskId": "q093",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 21224,
+      "outcome": "not_found",
+      "detail": "not found; answer \"Pankaj Singh Pundir\"; 4450 ms; urls: none"
+    },
+    {
+      "taskId": "q094",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 21158,
+      "outcome": "not_found",
+      "detail": "not found; answer \"Adelboden\"; 5579 ms; urls: https://summerplaceal.com/contact-us/, https://summerplaceal.com/guestcard/, https://summerplaceal.com/privacy-policy/, https://summerplaceal.com/resident/, https://summerplaceal.com/check_availability/"
+    },
+    {
+      "taskId": "q095",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 20953,
+      "outcome": "not_found",
+      "detail": "not found; answer \"Columbia High School\"; 7759 ms; urls: https://www.tiktok.com/, https://www.tiktok.com/download/en, https://play.google.com/store/apps/details?id=com.zhiliaoapp.musically&listing=sharing_descdeter&hl=en-US, https://apps.microsoft.com/detail/9nh2gph4jzs4?hl=en-US&gl=US, https://m.tiktok.com/login/phone-or-email/email"
+    },
+    {
+      "taskId": "q096",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 69787,
+      "outcome": "not_found",
+      "detail": "not found; answer \"Pathankot\"; 7729 ms; urls: https://en.wikipedia.org/wiki/WhatsApp, https://www.whatsapp.com/, https://web.whatsapp.com/, https://www.whatsapp.com/download, https://wa.me/"
+    },
+    {
+      "taskId": "q097",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 68607,
+      "outcome": "not_found",
+      "detail": "not found; answer \"2014\"; 7784 ms; urls: https://en.wikipedia.org/wiki/Witness_protection, https://dictionary.cambridge.org/dictionary/english/witness-protection, https://dictionary.cambridge.org/us/dictionary/english/witness-protection, https://www.merriam-webster.com/legal/witness%20protection%20program, https://www.lawinsider.com/dictionary/witness-protection"
+    },
+    {
+      "taskId": "q098",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 21845,
+      "outcome": "not_found",
+      "detail": "not found; answer \"new work\"; 7763 ms; urls: https://techdows.com/how-to-re-pair-bluetooth-earbuds-for-stereo-sound-on-windows.html, https://techbaked.com/re-pair-bluetooth-earbuds-stereo-sound-windows/, https://www.techpout.com/re-pair-bluetooth-earbuds-for-stereo-sound-on-windows/, https://www.skgeeks.com/re-pair-bluetooth-earbuds-for-stereo-sound-on-windows-11-10/, https://www.wikihow.com/Re-Pair-Bluetooth-Earbuds-for-Stereo-Sound-Windows"
+    },
+    {
+      "taskId": "q099",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 21269,
+      "outcome": "not_found",
+      "detail": "not found; answer \"University of California, Berkeley\"; 7730 ms; urls: https://www.mykissimmeemotorsports.com/, https://onyxmoto.com/, https://www.mintmotorcycles.com/, https://www.nashpowersports.com/, https://www.beavertonmotorcycles.com/"
+    },
+    {
+      "taskId": "q100",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 21948,
+      "outcome": "not_found",
+      "detail": "not found; answer \"Benjamin Netanyahu\"; 7842 ms; urls: https://www.bartleby.com/questions-and-answers/problem-1.7-salary-value-by-default-is-5000-otherwise-as-entered-values-solution-1.-define-the-new-c/505c68d0-4c90-4690-8d74-ac28fec2aec3, https://learn.microsoft.com/en-us/answers/questions/5832067/how-to-reinstall-bluetooth, https://www.bartleby.com/essay/The-Constitution-and-Literature-of-the-Gangster-P3ECDCE36YZA, https://learn.microsoft.com/en-us/answers/questions/3730456/how-to-reinstall-bluetooth-drivers, https://www.bartleby.com/topics/Communication-Essay"
+    }
+  ]
+}

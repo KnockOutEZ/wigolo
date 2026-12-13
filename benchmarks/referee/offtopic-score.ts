@@ -6,10 +6,12 @@ import type { RefereeTask, Scorer, Trace } from './types.js';
  * Search outcomes, per task. The query is the task's second argument (`search "<query>" ...`).
  * - failed: no parseable JSON (crash, timeout, non-JSON output) or a tool error with no results.
  * - no_results: the search answered with an empty set (every engine empty, or every engine failed and said so).
- * - off_topic: results came back and search's own set-level lexical check calls the returned set off-topic.
+ * - off_topic: results came back and search's own set-level check (`isOffQuerySet`, the function the search uses to
+ *   drop an engine's set) calls the returned set off-topic: fewer than two of the top three titles or URLs carry half
+ *   of the query's terms (at most two), so a set matched on one word of a longer query is off-topic.
  * - unjudged: results came back but fewer than the check can judge (it needs at least three); not counted as on-topic.
- * - on_topic: at least three results came back and the check does not call them off-topic. The check is lexical and
- *   lenient, so this undercounts junk.
+ * - on_topic: at least three results came back and the check does not call them off-topic. The check is lexical, so a
+ *   set whose titles name the query's words but miss its point still counts as on-topic.
  * Results are judged whenever they were returned, even on a non-zero exit, because the caller still received them.
  */
 export type OffTopicOutcome = 'no_results' | 'on_topic' | 'off_topic' | 'unjudged' | 'failed';

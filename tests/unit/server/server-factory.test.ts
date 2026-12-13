@@ -73,6 +73,9 @@ vi.mock('../../../src/embedding/embed.js', () => ({
   resetEmbeddingService: vi.fn(),
 }));
 
+const sweepStaleProfilesOnce = vi.fn().mockResolvedValue([]);
+vi.mock('../../../src/fetch/browser-reaper.js', () => ({ sweepStaleProfilesOnce }));
+
 describe('initSubsystems', () => {
   beforeEach(() => {
     resetConfig();
@@ -93,6 +96,14 @@ describe('initSubsystems', () => {
     // Boot-negative: the lazy provider probe must not fire at startup (this is
     // the ~150-200MB idle-footprint win).
     expect(embeddingEnsureProviderReady).not.toHaveBeenCalled();
+  });
+
+  // A crash leaves temporary browser profiles behind (they can hold cookies);
+  // the next start clears them, without waiting for a browser to be needed.
+  it('clears browser profiles left by a crashed run on start', async () => {
+    const { initSubsystems } = await import('../../../src/server.js');
+    await initSubsystems();
+    expect(sweepStaleProfilesOnce).toHaveBeenCalledTimes(1);
   });
 
   it('exports initSubsystems function', async () => {

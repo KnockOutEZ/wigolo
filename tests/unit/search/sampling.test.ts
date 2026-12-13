@@ -1,9 +1,11 @@
+import { getEventListeners } from 'node:events';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import {
   checkSamplingSupport,
   requestSampling,
   extractTextFromSamplingResponse,
 } from '../../../src/search/sampling.js';
+import { _resetShutdownForTest, beginShutdown, shutdownSignal } from '../../../src/util/shutdown.js';
 
 function createMockServer(opts: {
   samplingSupported?: boolean;
@@ -86,7 +88,7 @@ describe('requestSampling', () => {
         },
       ],
       maxTokens: 1500,
-    });
+    }, { signal: expect.any(AbortSignal) });
     expect(response).toBeDefined();
   });
 
@@ -146,6 +148,7 @@ describe('requestSampling', () => {
 
     expect(server.createMessage).toHaveBeenCalledWith(
       expect.objectContaining({ maxTokens: 2000 }),
+      expect.anything(),
     );
   });
 
@@ -156,7 +159,72 @@ describe('requestSampling', () => {
 
     expect(server.createMessage).toHaveBeenCalledWith(
       expect.objectContaining({ messages: [] }),
+      expect.anything(),
     );
+  });
+
+  // A request to the client's model holds the call open; a server stop must
+  // end it rather than leave the stop waiting on the client's answer.
+  it('a server stop cancels a request still waiting on the client', async () => {
+    _resetShutdownForTest();
+    try {
+      const server = {
+        getClientCapabilities: () => ({ sampling: {} }),
+        createMessage: (_p: unknown, options?: { signal?: AbortSignal }) =>
+          new Promise<never>((_, reject) => {
+            options?.signal?.addEventListener('abort', () => reject(options.signal!.reason), { once: true });
+          }),
+      };
+      const pending = requestSampling(server, [{ role: 'user', content: { type: 'text', text: 'q' } }], 100);
+      beginShutdown();
+      await expect(pending).rejects.toThrow('server is shutting down');
+    } finally {
+      _resetShutdownForTest();
+    }
+  });
+
+  // The MCP SDK adds an abort listener to the signal it is given and does not
+  // remove it after the reply. Handed the process-wide shutdown signal, every
+  // finished request would leave one listener behind, and at stop the server
+  // would send a cancel for each request that already finished.
+  function sdkLikeServer(outcome: 'resolve' | 'reject') {
+    return {
+      getClientCapabilities: () => ({ sampling: {} }),
+      createMessage: (_p: unknown, options?: { signal?: AbortSignal }) => {
+        options?.signal?.addEventListener('abort', () => {});
+        return outcome === 'resolve'
+          ? Promise.resolve({ model: 'm', content: { type: 'text', text: 'ok' } })
+          : Promise.reject(new Error('client refused'));
+      },
+    };
+  }
+
+  it('leaves no listener on the shutdown signal after a request completes', async () => {
+    _resetShutdownForTest();
+    try {
+      const server = sdkLikeServer('resolve');
+      for (let i = 0; i < 20; i++) {
+        await requestSampling(server, [{ role: 'user', content: { type: 'text', text: 'q' } }], 100);
+      }
+      expect(getEventListeners(shutdownSignal(), 'abort')).toHaveLength(0);
+    } finally {
+      _resetShutdownForTest();
+    }
+  });
+
+  it('leaves no listener on the shutdown signal after a request fails', async () => {
+    _resetShutdownForTest();
+    try {
+      const server = sdkLikeServer('reject');
+      for (let i = 0; i < 20; i++) {
+        await expect(
+          requestSampling(server, [{ role: 'user', content: { type: 'text', text: 'q' } }], 100),
+        ).rejects.toThrow('client refused');
+      }
+      expect(getEventListeners(shutdownSignal(), 'abort')).toHaveLength(0);
+    } finally {
+      _resetShutdownForTest();
+    }
   });
 });
 

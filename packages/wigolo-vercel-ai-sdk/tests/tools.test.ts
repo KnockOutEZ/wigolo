@@ -47,6 +47,36 @@ describe('createWebSearchTool', () => {
     expect(result.results.length).toBe(1);
   });
 
+  // WHY: wigolo search no longer reads result pages by default. This tool
+  // promises evidence from the pages, so it must ask for them, and with read:
+  // include_content is deprecated and goes away.
+  it('asks wigolo to read three result pages with read, never include_content', async () => {
+    const client = makeMockClient({ results: [] });
+    const tool = createWebSearchTool(client);
+    await tool.execute!({ query: 'test' }, { toolCallId: '1', messages: [], abortSignal: new AbortController().signal });
+    const params = (client.callTool as ReturnType<typeof vi.fn>).mock.calls[0][1];
+    expect(params.read).toBe(3);
+    expect(params).not.toHaveProperty('include_content');
+  });
+
+  // WHY: read: 0 is how a caller asks for a fast, snippet-only search; it must
+  // reach wigolo as 0, not fall back to the default.
+  it.each([0, 1, 2, 3])('sends read: %i when given it', async (read) => {
+    const client = makeMockClient({ results: [] });
+    const tool = createWebSearchTool(client);
+    await tool.execute!({ query: 'test', read }, { toolCallId: '1', messages: [], abortSignal: new AbortController().signal });
+    expect((client.callTool as ReturnType<typeof vi.fn>).mock.calls[0][1].read).toBe(read);
+  });
+
+  // WHY: wigolo refuses read outside 0..3; the model should hear it at the
+  // schema, before a call is made.
+  it('schema accepts read 0-3 and rejects other values', () => {
+    const tool = createWebSearchTool(makeMockClient());
+    const schema = tool.parameters as unknown as { safeParse(v: unknown): { success: boolean } };
+    for (const ok of [0, 3]) expect(schema.safeParse({ query: 'q', read: ok }).success).toBe(true);
+    for (const bad of [-1, 4, 1.5, true]) expect(schema.safeParse({ query: 'q', read: bad }).success).toBe(false);
+  });
+
   it('handles errors gracefully', async () => {
     const client = makeMockClient();
     (client.callTool as ReturnType<typeof vi.fn>).mockRejectedValue(new Error('Network down'));

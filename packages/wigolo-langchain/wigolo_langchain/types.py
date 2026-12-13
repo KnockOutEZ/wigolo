@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
-from typing import Optional
+from typing import Any, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
+from pydantic.json_schema import SkipJsonSchema
+
+INCLUDE_CONTENT_REMOVED = "include_content was removed; use read (0 to 3, 0 for snippets only)"
 
 
 class SearchInput(BaseModel):
@@ -12,7 +15,10 @@ class SearchInput(BaseModel):
 
     query: str = Field(description="Search query")
     max_results: int = Field(default=5, ge=1, le=20, description="Max results to return")
-    include_content: bool = Field(default=True, description="Fetch full content for results")
+    read: int = Field(
+        default=3, ge=0, le=3, strict=True,
+        description="How many top result pages wigolo reads for evidence excerpts, 0-3 (0 returns snippets only)",
+    )
     content_max_chars: int = Field(default=30000, ge=0, description="Max chars per result content")
     max_total_chars: int = Field(default=50000, ge=0, description="Max total chars across all results")
     time_range: Optional[str] = Field(
@@ -30,6 +36,16 @@ class SearchInput(BaseModel):
     format: Optional[str] = Field(
         default=None, pattern=r"^(full|context)$", description="Output format"
     )
+
+    # A field, not a model validator: agent runtimes such as LangGraph's ToolNode
+    # relay only errors that carry a field location. Hidden from the model's schema.
+    include_content: SkipJsonSchema[Any] = Field(default=None, exclude=True)
+
+    @field_validator("include_content", mode="before")
+    @classmethod
+    def _refuse_include_content(cls, value: Any) -> Any:
+        # Unknown fields are ignored, so include_content=False would read three pages.
+        raise ValueError(INCLUDE_CONTENT_REMOVED)
 
 
 class FetchInput(BaseModel):

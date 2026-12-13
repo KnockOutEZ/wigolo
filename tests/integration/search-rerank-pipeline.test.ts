@@ -84,8 +84,9 @@ describe('integration: search + rerank pipeline', () => {
     resetConfig();
     rerankMock.mockResolvedValue(byIds([2, 0, 3, 1], [0.98, 0.85, 0.6, 0.4]));
 
-    const input: SearchInput = { query: 'typescript tutorial', include_content: false };
+    const input: SearchInput = { query: 'typescript tutorial', search_depth: 'deep', read: 0 };
     const __r_output = await handleSearch(input, [mockEngine], mockRouter);
+    expect(rerankMock).toHaveBeenCalled();
     const output = __r_output.ok ? __r_output.data : ({ ...__r_output } as Record<string, unknown>);
 
     expect((output as { results: unknown[] }).results.length).toBeGreaterThanOrEqual(3);
@@ -105,8 +106,9 @@ describe('integration: search + rerank pipeline', () => {
       }));
     });
 
-    const input: SearchInput = { query: 'typescript tutorial', include_content: false };
+    const input: SearchInput = { query: 'typescript tutorial', search_depth: 'deep', read: 0 };
     const __r_output = await handleSearch(input, [mockEngine], mockRouter);
+    expect(rerankMock).toHaveBeenCalled();
     const output = __r_output.ok ? __r_output.data : ({ ...__r_output } as Record<string, unknown>);
 
     expect((output as { results: { relevance_score: number }[] }).results.every((r) => r.relevance_score >= 0.5)).toBe(true);
@@ -115,8 +117,9 @@ describe('integration: search + rerank pipeline', () => {
   it('gracefully falls through when rerank provider throws', async () => {
     rerankMock.mockRejectedValue(new Error('model not available'));
 
-    const input: SearchInput = { query: 'typescript tutorial', include_content: false };
+    const input: SearchInput = { query: 'typescript tutorial', search_depth: 'deep', read: 0 };
     const __r_output = await handleSearch(input, [mockEngine], mockRouter);
+    expect(rerankMock).toHaveBeenCalled();
     const output = __r_output.ok ? __r_output.data : ({ ...__r_output } as Record<string, unknown>);
 
     expect((output as { results: unknown[] }).results.length).toBeGreaterThan(0);

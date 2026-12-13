@@ -1,6 +1,7 @@
 import type { SearchEngine, SearchEngineOptions, RawSearchResult } from '../../types.js';
 import { createLogger } from '../../logger.js';
 import { getConfig } from '../../config.js';
+import { engineHttpError, engineJson } from '../core/engine-base.js';
 
 const log = createLogger('search');
 
@@ -50,9 +51,9 @@ export class MarginaliaEngine implements SearchEngine {
         'API-Key': getConfig().marginaliaApiKey ?? 'public',
       },
     });
-    if (!response.ok) throw new Error(`Marginalia returned ${response.status}`);
+    if (!response.ok) throw engineHttpError('Marginalia', response);
 
-    const body = (await response.json()) as MarginaliaBody;
+    const body = (await engineJson(response)) as MarginaliaBody;
     return this.parseResults(body, maxResults);
   }
 

@@ -1,0 +1,20 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>How do I resolve the 403 Request blocked error in CloudFront?</title>
+</head>
+<body>
+  <main>
+    <h1>How do I resolve the 403 Request blocked error in CloudFront?</h1>
+    <p>Last updated 2026-10-14</p>
+    <p>When viewers open my site through my distribution, they get a 403 error page. The page looks like this:</p>
+    <blockquote>403 ERROR<br>The request could not be satisfied.<br>Request blocked.<br>Request ID: 3uJpQ9vXc2kLmN0aB7dE</blockquote>
+    <h2>Short description</h2>
+    <p>Your distribution returns this error when a web access control list blocks the request, when a geographic restriction denies the viewer's country, or when the origin itself refuses the request and the distribution passes the 403 through.</p>
+    <h2>Resolution</h2>
+    <p>Check the access control list associated with the distribution. Look at the sampled requests to find the rule that matched, then change that rule or add an exception for the path. If geographic restrictions are on, confirm that the viewer's country is allowed. If neither applies, request the URL from the origin directly. A 403 from the origin means the origin's own access settings need to change.</p>
+    <p>Note the request ID from the error page before you contact support.</p>
+  </main>
+</body>
+</html>

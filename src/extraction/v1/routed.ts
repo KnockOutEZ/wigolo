@@ -66,10 +66,10 @@ export async function routedExtract(input: RoutedExtractInput): Promise<Extracti
         return (
           (await extractRecipe(scoped, url)) ?? (await fallbackChain(scoped, url))
         );
-      case 'product':
-        return (
-          (await extractProduct(scoped, url)) ?? (await fallbackChain(scoped, url))
-        );
+      case 'product': {
+        const summary = await extractProduct(scoped, url);
+        return summary ? withProductBody(summary, scoped, url) : fallbackChain(scoped, url);
+      }
       case 'news':
         return (await extractNews(scoped, url)) ?? (await fallbackChain(scoped, url));
       case 'code':
@@ -135,6 +135,27 @@ function trySiteExtractors(
   // structured shape is built once, inside the extractor's single HTML
   // parse — no re-parse, no helper re-call here.
   return match.extract(cleanedHtml, url);
+}
+
+// A Product JSON-LD block is a summary (name, one description line, price,
+// SKU), not the page. When a body extractor finds more text than the summary,
+// keep the summary first and the body after it. The raw whole-page dump is not
+// used here, so an unrendered shell still returns the summary alone.
+async function withProductBody(
+  summary: ExtractionResult,
+  html: string,
+  url: string,
+): Promise<ExtractionResult> {
+  const longer = (r: ExtractionResult | null) => (r && r.markdown.length > summary.markdown.length ? r : null);
+  const body = longer(await defuddleExtract(html, url)) ?? longer(readabilityExtract(html, url));
+  if (!body) return summary;
+  return {
+    ...summary,
+    markdown: `${summary.markdown}\n\n${body.markdown}`,
+    metadata: { ...body.metadata, ...summary.metadata },
+    links: body.links,
+    images: body.images,
+  };
 }
 
 async function fallbackChain(

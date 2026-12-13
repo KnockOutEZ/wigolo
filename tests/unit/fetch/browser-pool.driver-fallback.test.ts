@@ -19,8 +19,10 @@ interface State {
   hardenedAttempts: number;
   standardLaunches: Array<Record<string, unknown>>;
   hardenedWorks: boolean;
+  /** When set, a standard launch answers with this instead of a browser. */
+  onLaunch: ((opts: Record<string, unknown>) => Promise<unknown>) | null;
 }
-const state: State = { hardenedAttempts: 0, standardLaunches: [], hardenedWorks: false };
+const state: State = { hardenedAttempts: 0, standardLaunches: [], hardenedWorks: false, onLaunch: null };
 
 function makePage() {
   return {
@@ -57,6 +59,7 @@ function makeBrowser() {
 vi.mock('playwright', () => {
   const launch = vi.fn().mockImplementation((opts: Record<string, unknown>) => {
     state.standardLaunches.push(opts);
+    if (state.onLaunch) return state.onLaunch(opts);
     return Promise.resolve(makeBrowser());
   });
   const stub = { launch };
@@ -65,6 +68,7 @@ vi.mock('playwright', () => {
 
 import { MultiBrowserPool } from '../../../src/fetch/browser-pool.js';
 import { _setStealthDriverForTests, type StealthDriverLauncher } from '../../../src/fetch/stealth.js';
+import { beginShutdown, _resetShutdownForTest } from '../../../src/util/shutdown.js';
 
 /** A hardened driver that IMPORTS fine but always fails to LAUNCH — the exact
  *  shape of a browser-revision skew between the two packages. */
@@ -132,6 +136,62 @@ describe('dedicated stealth launch degrades when the hardened driver cannot laun
 
     expect(state.hardenedAttempts).toBe(2);
     expect(state.standardLaunches.length).toBe(0);
+    await pool.shutdown();
+  });
+});
+
+// WHY: the dedicated stealth launches do not go through the pool's launch
+// check. A server stop that begins while the first attempt is failing must not
+// start the fallback browser: the stop would wait for it, and it could outlive
+// the close.
+describe('dedicated stealth fallback launches during a server stop', () => {
+  beforeEach(() => {
+    state.hardenedAttempts = 0;
+    state.standardLaunches = [];
+    state.onLaunch = null;
+    resetConfig();
+  });
+  afterEach(() => {
+    _resetShutdownForTest();
+    _setStealthDriverForTests(undefined);
+    state.onLaunch = null;
+    process.env.WIGOLO_STEALTH_DRIVER = 'playwright';
+    delete process.env.WIGOLO_BROWSER_CHANNEL;
+    resetConfig();
+  });
+
+  it('the hardened driver failing as the stop begins does not start the standard one', async () => {
+    process.env.WIGOLO_STEALTH_DRIVER = 'auto';
+    process.env.WIGOLO_BROWSER_CHANNEL = 'chromium';
+    resetConfig();
+    _setStealthDriverForTests({
+      launch: vi.fn(() => {
+        state.hardenedAttempts++;
+        beginShutdown();
+        return Promise.reject(new Error('launch interrupted'));
+      }),
+    } as unknown as StealthDriverLauncher);
+    const pool = new MultiBrowserPool();
+
+    await expect(pool.fetchWithBrowser('https://blocked.example', { stealth: true })).rejects.toThrow(/shutting down/);
+    expect(state.hardenedAttempts).toBe(1);
+    expect(state.standardLaunches).toHaveLength(0);
+    await pool.shutdown();
+  });
+
+  it('the installed browser failing as the stop begins does not start the bundled one', async () => {
+    process.env.WIGOLO_STEALTH_DRIVER = 'playwright';
+    process.env.WIGOLO_BROWSER_CHANNEL = 'chrome';
+    resetConfig();
+    state.onLaunch = () => {
+      beginShutdown();
+      return Promise.reject(new Error('launch interrupted'));
+    };
+    const pool = new MultiBrowserPool();
+
+    await expect(pool.fetchWithBrowser('https://blocked.example', { stealth: true })).rejects.toThrow(/shutting down/);
+    expect(state.standardLaunches).toHaveLength(1);
+    expect(state.standardLaunches[0]).toMatchObject({ channel: 'chrome' });
     await pool.shutdown();
   });
 });

@@ -12,7 +12,7 @@ Local-first web intelligence for AI agents — **no keys, no cloud, no metered b
 [![npm downloads](https://img.shields.io/npm/dm/wigolo?color=cb3837&logo=npm&label=downloads)](https://www.npmjs.com/package/wigolo)
 [![GitHub stars](https://img.shields.io/github/stars/KnockOutEZ/wigolo?style=flat&logo=github&color=e3b341)](https://github.com/KnockOutEZ/wigolo/stargazers)
 [![CI](https://img.shields.io/github/actions/workflow/status/KnockOutEZ/wigolo/ci.yml?branch=main&logo=github&label=CI)](https://github.com/KnockOutEZ/wigolo/actions/workflows/ci.yml)
-[![node](https://img.shields.io/badge/node-%E2%89%A520-339933?logo=node.js&logoColor=white)](https://nodejs.org)
+[![node](https://img.shields.io/badge/node-%E2%89%A522-339933?logo=node.js&logoColor=white)](https://nodejs.org)
 [![MCP](https://img.shields.io/badge/MCP-server-7c3aed)](https://modelcontextprotocol.io)
 [![license](https://img.shields.io/badge/license-AGPL--3.0-2563eb)](#license)
 [![status](https://img.shields.io/badge/status-public%20beta-b7791f)](#beta--feedback)
@@ -23,7 +23,9 @@ Local-first web intelligence for AI agents — **no keys, no cloud, no metered b
 <a href="https://trendshift.io/repositories/79424?utm_source=trendshift-badge&utm_medium=badge&utm_campaign=badge-trendshift-79424" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/trendshift/repositories/79424/daily?language=TypeScript" alt="KnockOutEZ%2Fwigolo | Trendshift" width="250" height="55"/></a>
 
 <sub>sponsored by</sub><br>
-<a href="https://wigolo.app/go/testmu/?ref=readme-top"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/sponsors/testmu-ai-dark.svg"><img alt="TestMu AI" src="assets/sponsors/testmu-ai.svg" height="20"></picture></a>
+<a href="https://wigolo.app/go/testmu/?ref=readme-top"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/sponsors/testmu-ai-dark.svg"><img alt="TestMu AI" src="assets/sponsors/testmu-ai.svg" height="20"></picture></a>&nbsp;&nbsp;&nbsp;
+<a href="https://wigolo.app/go/agentapigate/?ref=readme-top"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/sponsors/agentapigate-dark.svg"><img alt="AgentAPIGate" src="assets/sponsors/agentapigate.svg" height="20"></picture></a>&nbsp;&nbsp;&nbsp;
+<a href="https://wigolo.app/go/byteful/?ref=readme-top"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/sponsors/byteful-dark.svg"><img alt="Byteful" src="assets/sponsors/byteful.svg" height="20"></picture></a>
 
 [Quickstart](#quickstart) · [Tools](#tools) · [Why wigolo](#why-its-different) · [Discord](https://discord.gg/BkUUgz2bNF) · [Sponsors](#sponsors) · [Benchmark](#benchmark) · [Docs](docs/README.md) · [Examples](examples/README.md) · [Licensing](LICENSING.md) · [Feedback](#beta--feedback) · [FAQ](#faq)
 
@@ -50,7 +52,7 @@ npx wigolo init                              # set up the local engine — any s
 npx wigolo init --agents=claude-code,cursor  # …or set up + wire your day-to-day agents in one command
 ```
 
-Requires **Node ≥ 20** and ~1.5 GB of free disk on macOS, Linux, or Windows. Bare `init` sets up the local engine: it downloads the browser engine and on-device models, runs a health check, and reports each component. Adding `--agents` wires the named agents in the same run, so a coding agent you use daily is ready in one command.
+Requires **Node ≥ 22** and ~1.5 GB of free disk on macOS, Linux, or Windows. Bare `init` sets up the local engine: it downloads the browser engine and on-device models, runs a health check, and reports each component. Adding `--agents` wires the named agents in the same run, so a coding agent you use daily is ready in one command.
 
 - **Supported agents** — `--agents` takes any of `claude-code` · `cursor` · `codex` · `gemini-cli` · `opencode` · `vscode` · `windsurf` · `zed` · `antigravity` (comma-separated); wigolo writes the MCP config and, where supported, instructions for each.
 - **Any other setup** — any MCP client, agent framework, or self-hosted agent registers `npx -y wigolo` in its own MCP config. The [installation guide](docs/installation.md) has the exact config block for every client, plus Docker, Homebrew, and single-file-binary channels.
@@ -79,7 +81,7 @@ Any provider works (`anthropic` · `openai` · `groq`), or stay fully local and 
 
 ## What your agent gets back
 
-Every search result is evidence the agent can act on. It carries a verbatim excerpt pinned to its exact position in the source, a citation ID the agent can quote, and a score it can inspect (abridged real shape):
+Every search result carries a title, URL, snippet and a score the agent can inspect. With `read: N`, wigolo also reads the top N pages (up to 3) and returns evidence: a verbatim excerpt pinned to its exact position in the source, and a citation ID the agent can quote (abridged real shape):
 
 ```jsonc
 {
@@ -102,7 +104,7 @@ Weak results get flagged as junk by wigolo's own scorer. Failed engines are repo
 
 | Tool | What it does |
 |------|--------------|
-| 🔎 `search` | Multi-engine web search (18 direct adapters) with rank fusion, ML reranking, and an explainable per-result score. Pass a query **array** for parallel breadth. Scope by domain and time range, match an exact phrase, or return image results. |
+| 🔎 `search` | Multi-engine web search (18 direct adapters) with rank fusion and an explainable per-result score. Set `search_depth` to `deep` to opt into model reranking. Pass a query **array** for parallel breadth. Scope by domain and time range, match an exact phrase, or return image results. |
 | 📄 `fetch` | Load one URL through a tiered router that auto-escalates from plain HTTP to a headless browser engine on anti-bot challenges or SPA shells. Clean markdown + metadata + links. Handles PDFs, a single-heading `section`, authenticated sessions, and page actions (click / type / scroll / screenshot). |
 | 🕸️ `crawl` | Multi-page crawl — BFS, DFS, sitemap, or map-only. Per-domain rate limits, robots.txt respect, boilerplate dedup. |
 | 🧩 `extract` | Structured data from a page: tables, metadata, JSON-LD, brand identity, named schemas (Article / Recipe / Product / …), or any custom JSON Schema. |
@@ -120,7 +122,7 @@ wigolo isn't a free stand-in for the paid tools — it's built to match them. It
 
 - **Built for agents.** One MCP call fans out many queries across many engines in parallel, which a serial host tool-loop can't replicate. Every result carries transparent per-result scoring, and output is budget-aware.
 - **Honest output.** Stale cache, failed fetches, degraded backends, and truncation are surfaced in the result. When a bot-protected page can't be read, you get a labeled `blocked_by_challenge` failure, not a challenge shell returned as content.
-- **$0 per query, free to re-query.** Default search talks to public engines through direct adapters; the reranker and embeddings run on-device. Every response is cached, so asking again is instant and costs nothing.
+- **$0 per query, free to re-query.** Default search talks to public engines through direct adapters and ranks results without a model. Deep search can rerank results on-device. Every response is cached, so asking again is instant and costs nothing.
 - **Private by default.** Cache, embeddings, models, and config live under `~/.wigolo/`. Nothing reaches a third party unless you explicitly opt into an LLM for synthesis.
 
 Here's what one real result looks like, dissected. It includes the failed engine and the weak result, because those are part of the answer too:
@@ -145,6 +147,8 @@ One cold query ran live inside a single **Claude Fable 5** session, fanned out t
 <img alt="wigolo vs built-in WebSearch, Tavily, and Exa on one real query, driven by Claude Fable 5" src="assets/wigolo-vs.gif" width="900">
 
 </div>
+
+To rerun wigolo's own measurements and compare a build with its earlier versions, see [Measurements](docs/measurements.md).
 
 ### How it compares
 
@@ -244,7 +248,7 @@ docker run -p 3333:3333 -v wigolo-data:/data \
   ghcr.io/knockoutez/wigolo serve --host 0.0.0.0
 ```
 
-The slim image lazy-loads models into the volume; `ghcr.io/knockoutez/wigolo:latest-full` preinstalls the browser engine. Versioned releases use the same `-full` suffix (for example, `0.3.4-full`). Also on Docker Hub as `towhid69420/wigolo`. → [installation & all channels](docs/installation.md)
+The slim image lazy-loads models into the volume; `ghcr.io/knockoutez/wigolo:latest-full` preinstalls the browser engine. Versioned releases use the same `-full` suffix (for example, `0.3.5-full`). Also on Docker Hub as `towhid69420/wigolo`. → [installation & all channels](docs/installation.md)
 
 ### Agent skills
 
@@ -281,7 +285,7 @@ flowchart TD
     C --> T2["cache · find_similar · research · agent"]
 
     T1 --> F["⚙️ Fetch router<br/>tiered escalation, learned per domain"]
-    T1 --> S["⚙️ Search<br/>18 engines → rank fusion → ML rerank<br/><i>explainable evidence score</i>"]
+    T1 --> S["⚙️ Search<br/>18 engines → rank fusion<br/>Optional model reranking for deep search<br/><i>explainable evidence score</i>"]
     T2 --> DB[("🗄️ Local cache<br/>keyword + vector index")]
     T2 --> ML["🧠 On-device ML<br/>embeddings + reranker"]
 
@@ -301,6 +305,7 @@ flowchart TD
 - **Code beats model.** Deterministic work stays off the LLM: canonicalization, rank fusion, dedup, and schema matching. The model is reserved for judgment, opt-in, and capped per request. LLM-filled fields are checked against the source and nulled if absent.
 - **Signal-driven routing.** The fetch ladder escalates to a real browser on observable signals, not domain guesses: SPA markers, challenge bodies, thin content. It learns per domain, unlearns when a site stops needing it, and `wigolo tune list` shows you exactly what it learned.
 - **Reads pages the way a browser does.** Tiered fetching waits out interstitial challenges and reuses clearances per domain, politely: robots.txt respected, per-domain rate limits, research-grade volumes. When a wall stays up, the failure is labeled and reported.
+- **Searches Bing as one browser.** Bing requests go out with one fixed browser identity in one session, warmed once and kept in memory only. This uses the optional TLS-impersonation component, pinned to the exact version that was tested. Without it, Bing falls back to plain requests and the engine telemetry marks its transport `degraded`.
 
 ## Configuration
 
@@ -419,6 +424,28 @@ Thank you to the sponsors below, who help keep wigolo maintained and free for ev
 </a>
 
 <sub>**[TestMu AI](https://wigolo.app/go/testmu/?ref=readme)** (formerly LambdaTest) is the world's first full-stack agentic AI quality engineering platform, trusted by 18,000+ enterprises.</sub>
+
+<br>
+
+<a href="https://wigolo.app/go/agentapigate/?ref=readme">
+<picture>
+<source media="(prefers-color-scheme: dark)" srcset="assets/sponsors/agentapigate-dark.svg">
+<img alt="AgentAPIGate" src="assets/sponsors/agentapigate.svg" height="32">
+</picture>
+</a>
+
+<sub>**[AgentAPIGate](https://wigolo.app/go/agentapigate/?ref=readme)** — Real-time X/Twitter, LinkedIn and TikTok data over MCP: 300+ APIs for platforms that need a login. $5 free credit with code WIGOLO.</sub>
+
+<br>
+
+<a href="https://wigolo.app/go/byteful/?ref=readme">
+<picture>
+<source media="(prefers-color-scheme: dark)" srcset="assets/sponsors/byteful-dark.svg">
+<img alt="Byteful" src="assets/sponsors/byteful.svg" height="32">
+</picture>
+</a>
+
+<sub>**[Byteful](https://wigolo.app/go/byteful/?ref=readme)** supplies ethical residential, mobile, ISP, and datacenter proxies, plus scraping and AI automation tools. Use code WIGOLO10: 10% off residential proxies.</sub>
 
 </div>
 

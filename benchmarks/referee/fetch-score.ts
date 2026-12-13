@@ -8,11 +8,14 @@ import type { RefereeTask, Scorer, Trace } from './types.js';
  * - dead: the referee's own probe got 404/410/no connection. Excluded from every count and time, reported as fetch.dead.
  * - honestFailure: wigolo said it failed or told the caller not to trust the body: no result, error, http_status >= 400,
  *   `blocked`, `js_required`, `content_completeness.level === 'shell'`, `fetch_failed`, or the browser-engine-installing placeholder warning.
+ * - challengeHonest: an honest failure on a task marked `challenge` (the page challenges automated clients). Counted apart
+ *   from honestFailure, since getting past a challenge is out of scope; a challenge page passed off as content is still
+ *   wrongAsSuccess.
  * - wrongAsSuccess: wigolo reported success but the content is empty, has the block marker, or has none of the expected strings.
  * - correct: every expected string present, no block marker.
  * - partial: some but not all expected strings, no block marker.
  */
-export type FetchOutcome = 'correct' | 'partial' | 'honestFailure' | 'wrongAsSuccess' | 'dead';
+export type FetchOutcome = 'correct' | 'partial' | 'honestFailure' | 'challengeHonest' | 'wrongAsSuccess' | 'dead';
 
 const fold = (s: string): string =>
   s.normalize('NFKC')
@@ -88,7 +91,7 @@ function saidFailed(r: FetchResult): boolean {
 export function scoreFetch(task: RefereeTask, trace: Trace, probe: { dead: boolean }): FetchOutcome {
   if (probe.dead) return 'dead';
   const r = (trace.result ?? {}) as FetchResult;
-  if (!trace.ok || saidFailed(r)) return 'honestFailure';
+  if (!trace.ok || saidFailed(r)) return task.challenge ? 'challengeHonest' : 'honestFailure';
   // A claimed success with nothing in it is the gate's business, not an honest failure.
   const text = fold(visibleText(typeof r.markdown === 'string' ? r.markdown : ''));
   if (text === '') return 'wrongAsSuccess';
@@ -102,10 +105,10 @@ export function scoreFetch(task: RefereeTask, trace: Trace, probe: { dead: boole
   return hits === wanted.length ? 'correct' : 'partial';
 }
 
-const percentile = (sorted: number[], p: number): number =>
+export const percentile = (sorted: number[], p: number): number =>
   sorted.length === 0 ? 0 : sorted[Math.max(0, Math.ceil(p * sorted.length) - 1)];
 
-const median = (sorted: number[]): number => {
+export const median = (sorted: number[]): number => {
   if (sorted.length === 0) return 0;
   const mid = sorted.length >> 1;
   return sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
@@ -122,6 +125,7 @@ export const fetchScorer: Scorer = {
       'fetch.correct': count('correct'),
       'fetch.partial': count('partial'),
       'fetch.honestFailure': count('honestFailure'),
+      'fetch.challengeHonest': count('challengeHonest'),
       'fetch.wrongAsSuccess': count('wrongAsSuccess'),
       'fetch.dead': scored.length - live.length,
       'fetch.medianMs': median(times),

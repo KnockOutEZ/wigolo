@@ -666,7 +666,7 @@ async function runWebSearchFallback(
           {
             query,
             max_results: maxResults,
-            include_content: true,
+            read: 3,
             include_domains: includeDomains,
             exclude_domains: excludeDomains,
           },

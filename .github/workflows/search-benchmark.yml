@@ -49,7 +49,7 @@ jobs:
   referee:
     needs: plan
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
@@ -86,11 +86,28 @@ jobs:
 
       - name: Run referee
         run: |
-          if [ -n "${BUILD_DIR:-}" ]; then
+          if [ "$SET" = "surface" ]; then
+            npm run referee:surface -- ${BUILD_DIR:+--build "$BUILD_DIR"}
+          elif [ -n "${BUILD_DIR:-}" ]; then
             npm run referee -- --set "$SET" --build "$BUILD_DIR"
           else
             npm run referee -- --set "$SET"
           fi
+
+      # A set with no limits passes; a set whose run wrote no report fails.
+      - name: Check limits
+        if: ${{ !cancelled() }}
+        run: |
+          shopt -s nullglob
+          reports=(benchmarks/referee/runs/*/report.json)
+          if [ ${#reports[@]} -eq 0 ]; then echo "no report to check"; exit 1; fi
+          status=0
+          for f in "${reports[@]}"; do
+            out="$(npm run --silent referee:limits -- "$f")" || status=1
+            printf '%s\n' "$out"
+            printf '### Limits (%s)\n\n```\n%s\n```\n' "${{ matrix.os }}" "$out" >> "$GITHUB_STEP_SUMMARY"
+          done
+          exit "$status"
 
       - name: Add report to job summary
         if: ${{ always() }}

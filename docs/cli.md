@@ -127,6 +127,14 @@ Re-runs component downloads — for CI images or repairing a broken component. `
 
 With no component flag it installs the browser engine. Naming components installs only those: `warmup --embeddings` fetches the embedding model without the browser engine; add `--browser` to get both. `--all` installs everything. `wigolo warmup --help` lists every option, and an unknown option is rejected.
 
+Warmup exits 1 when any component you asked for failed, and 0 when every one of them is ready. An unknown option exits 2. A component that is skipped on purpose does not count as a failure: one you did not ask for, a reranker that is turned off, or a search engine sidecar that falls back to the built-in search backend. A sidecar you asked for that cannot find Python 3 counts as failed. `--json` still prints the full result on a failure, so you can read which component failed and why:
+
+```bash
+wigolo warmup --browser --json
+# {"browserEngine":"failed","searchSidecar":"skipped","browserEngineError":"..."}
+echo "exit: $?"   # exit: 1
+```
+
 ### serve
 
 ```text

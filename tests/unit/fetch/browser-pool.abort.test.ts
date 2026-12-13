@@ -12,6 +12,8 @@ const state = {
   loadHang: false,
   pageCloseCalls: 0,
   ctxCloseCalls: 0,
+  // Runs while newPage is pending, before the fetch sees the page.
+  onNewPage: null as (() => void) | null,
 };
 
 let _pageRef: { close: ReturnType<typeof vi.fn> } | null = null;
@@ -50,7 +52,10 @@ vi.mock('playwright', () => {
           state.ctxCloseCalls++;
           return Promise.resolve(undefined);
         }),
-        newPage: vi.fn().mockResolvedValue(page),
+        newPage: vi.fn().mockImplementation(async () => {
+          state.onNewPage?.();
+          return page;
+        }),
       };
       _pageRef = page;
       _ctxRef = ctx;
@@ -64,6 +69,7 @@ vi.mock('playwright', () => {
 });
 
 import { MultiBrowserPool } from '../../../src/fetch/browser-pool.js';
+import { beginShutdown, _resetShutdownForTest } from '../../../src/util/shutdown.js';
 
 describe('browser-pool abort signal handling', () => {
   beforeEach(() => {
@@ -72,11 +78,46 @@ describe('browser-pool abort signal handling', () => {
     state.loadHang = false;
     state.pageCloseCalls = 0;
     state.ctxCloseCalls = 0;
+    state.onNewPage = null;
     _pageRef = null;
     _ctxRef = null;
   });
   afterEach(() => {
     resetConfig();
+  });
+
+  // WHY: a browser fetch still running when the server stops must end at once,
+  // even when its caller passed no signal, so the shutdown is not held open by
+  // a navigation that will never finish.
+  it('a server shutdown closes the page mid-goto, like the caller signal does', async () => {
+    const pool = new MultiBrowserPool();
+    const fetching = pool.fetchWithBrowser('https://example.com');
+    fetching.catch(() => {});
+    await vi.waitFor(() => expect(_pageRef).not.toBeNull());
+    try {
+      beginShutdown();
+      await expect(fetching).rejects.toMatchObject({ name: 'AbortError' });
+      expect(state.pageCloseCalls).toBeGreaterThanOrEqual(1);
+    } finally {
+      _resetShutdownForTest();
+      await pool.shutdown();
+    }
+  });
+
+  // WHY: a stop that lands while the page is still opening fires before the
+  // page's abort listener exists; the navigation must still never start.
+  it('a server shutdown while the page opens never starts the navigation', async () => {
+    const pool = new MultiBrowserPool();
+    state.onNewPage = beginShutdown;
+    try {
+      await expect(pool.fetchWithBrowser('https://example.com')).rejects.toMatchObject({ name: 'AbortError' });
+      expect(_pageRef).not.toBeNull();
+      expect((_pageRef as unknown as { goto: ReturnType<typeof vi.fn> }).goto).not.toHaveBeenCalled();
+      expect(state.pageCloseCalls).toBeGreaterThanOrEqual(1);
+    } finally {
+      _resetShutdownForTest();
+      await pool.shutdown();
+    }
   });
 
   it('closes the page (only) when the signal aborts mid-goto, freeing the slot', async () => {

@@ -63,6 +63,30 @@ describe('buildSearchCacheKey', () => {
     expect(balanced).not.toBe('q'); // depth always present -> always fingerprinted
   });
 
+  // WHY: only the legacy backend sets mode. A key without it must stay
+  // byte-identical, so rows the default backend already stored keep hitting.
+  it('mode changes the key when set and leaves keys without it untouched', () => {
+    const withoutMode = buildSearchCacheKey('q', { search_depth: 'balanced' });
+    expect(withoutMode).not.toContain('"mode"');
+    expect(buildSearchCacheKey('q', { mode: 'cache' })).not.toBe(buildSearchCacheKey('q', { mode: 'default' }));
+    expect(buildSearchCacheKey('q', { mode: 'default' })).not.toBe('q');
+  });
+
+  // WHY: a row stores page text already cut to the caller's page-text limits,
+  // so calls with different limits must not share a row. A key without them
+  // must stay byte-identical, so rows already stored keep hitting.
+  it.each(['content_max_chars', 'max_content_chars', 'max_total_chars'] as const)(
+    '%s changes the key when set and leaves keys without it untouched',
+    (field) => {
+      const without = buildSearchCacheKey('q', { search_depth: 'balanced' });
+      expect(without).not.toContain(field);
+      expect(buildSearchCacheKey('q', { search_depth: 'balanced', [field]: null })).toBe(without);
+      expect(buildSearchCacheKey('q', { search_depth: 'balanced', [field]: 2000 })).not.toBe(without);
+      expect(buildSearchCacheKey('q', { [field]: 2000 })).not.toBe(buildSearchCacheKey('q', { [field]: 3000 }));
+      expect(buildSearchCacheKey('q', { [field]: 2000 })).not.toBe('q');
+    },
+  );
+
   it('normalises search_engines: casing, order, and duplicates share one key', () => {
     const a = buildSearchCacheKey('q', { search_engines: ['DuckDuckGo'] });
     const b = buildSearchCacheKey('q', { search_engines: ['duckduckgo'] });

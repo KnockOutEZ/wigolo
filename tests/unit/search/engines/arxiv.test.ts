@@ -15,6 +15,7 @@ function captureFetch(text: string, ok = true, status = 200): { calls: FetchCall
       ok,
       status,
       text: async () => text,
+      arrayBuffer: async () => new TextEncoder().encode(text).buffer,
     } as Response;
   });
   return { calls };

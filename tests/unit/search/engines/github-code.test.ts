@@ -19,6 +19,7 @@ function captureFetch(body: unknown, ok = true, status = 200): {
       status,
       json: async () => body,
       text: async () => JSON.stringify(body),
+      arrayBuffer: async () => new TextEncoder().encode(JSON.stringify(body)).buffer,
     } as Response;
   });
   return { calls };
@@ -91,15 +92,9 @@ describe('GithubCodeEngine', () => {
 
   it('throws on malformed JSON', async () => {
     vi.spyOn(global, 'fetch').mockImplementation(async () => {
-      return {
-        ok: true,
-        status: 200,
-        json: async () => {
-          throw new Error('invalid json');
-        },
-      } as unknown as Response;
+      return new Response('{"items": [', { status: 200 });
     });
-    await expect(new GithubCodeEngine().search('q')).rejects.toThrow(/invalid json/);
+    await expect(new GithubCodeEngine().search('q')).rejects.toThrow(SyntaxError);
   });
 
   it('passes AbortSignal.timeout to fetch', async () => {

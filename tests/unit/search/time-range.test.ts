@@ -74,7 +74,9 @@ function makeEntry(
     name,
     search: vi.fn(async (q: string, opts?: SearchEngineOptions) => {
       capture?.(opts);
-      return results.map((r) => ({ ...r, snippet: `${r.snippet} ${q}` }));
+      // A real engine's hits carry the query in their titles; the off-query set
+      // check would otherwise drop these placeholder sets.
+      return results.map((r) => ({ ...r, title: `${r.title} ${q}`, snippet: `${r.snippet} ${q}` }));
     }),
   };
   return { engine };

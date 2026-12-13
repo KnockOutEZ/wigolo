@@ -414,6 +414,7 @@ describe('synthesizeAnswer', () => {
 
     expect(server.createMessage).toHaveBeenCalledWith(
       expect.objectContaining({ maxTokens: 1500 }),
+      expect.anything(),
     );
   });
 });

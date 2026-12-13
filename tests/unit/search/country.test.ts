@@ -1,8 +1,10 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import type { RawSearchResult, SearchEngineOptions } from '../../../src/types.js';
 import type { EngineEntry } from '../../../src/search/core/engine-base.js';
-import { BingEngine } from '../../../src/search/engines/bing.js';
-import { DuckDuckGoEngine } from '../../../src/search/engines/duckduckgo.js';
+import { BingEngine, _resetBingSessionForTests } from '../../../src/search/engines/bing.js';
+import { _setTlsBackendForTests } from '../../../src/fetch/tls-tier.js';
+import { makeFakeBackend } from '../../helpers/fake-tls-session.js';
+import { DuckDuckGoEngine, _resetDuckDuckGoSessionForTests } from '../../../src/search/engines/duckduckgo.js';
 
 const verticalState: {
   general: EngineEntry[];
@@ -75,59 +77,44 @@ describe('country option (sub-ticket 3.5)', () => {
   });
 
   it('Bing engine includes cc=<country> in URL when option set', async () => {
-    let calledUrl = '';
-    const fetchMock = vi.fn(async (input: string) => {
-      calledUrl = input;
-      return {
-        ok: true,
-        text: async () => '<html><body></body></html>',
-      } as Response;
-    });
-    const orig = globalThis.fetch;
-    globalThis.fetch = fetchMock as unknown as typeof fetch;
+    // A United States country sends no cc (the measured on-topic shape, pinned
+    // in bing.test.ts); any other country is passed through.
+    const fake = makeFakeBackend(() => ({ status: 200, body: '<html><body></body></html>' }));
+    _setTlsBackendForTests(fake.backend);
     try {
-      const e = new BingEngine();
-      await e.search('q', { country: 'us', timeoutMs: 1000 });
+      await new BingEngine().search('q', { country: 'gb', timeoutMs: 1000 });
     } finally {
-      globalThis.fetch = orig;
+      await _resetBingSessionForTests();
+      _setTlsBackendForTests(null);
     }
-    expect(calledUrl).toContain('cc=us');
+    const searched = fake.calls.find((c) => c.url.includes('/search?'));
+    expect(searched?.url).toContain('cc=gb');
   });
 
-  it('DuckDuckGo engine includes kl=<country>-<lang> in body params when option set', async () => {
-    let calledUrl = '';
-    const fetchMock = vi.fn(async (input: string) => {
-      calledUrl = input;
-      return {
-        ok: true,
-        text: async () => '<html><body></body></html>',
-      } as Response;
-    });
-    const orig = globalThis.fetch;
-    globalThis.fetch = fetchMock as unknown as typeof fetch;
+  it('DuckDuckGo engine includes kl=<country>-<lang> in the form when option set', async () => {
+    const fake = makeFakeBackend(() => ({ status: 200, body: '<html><body></body></html>' }));
+    _setTlsBackendForTests(fake.backend);
     try {
-      const e = new DuckDuckGoEngine();
-      await e.search('q', { country: 'gb', language: 'en', timeoutMs: 1000 });
+      await new DuckDuckGoEngine().search('q', { country: 'gb', language: 'en', timeoutMs: 1000 });
     } finally {
-      globalThis.fetch = orig;
+      await _resetDuckDuckGoSessionForTests();
+      _setTlsBackendForTests(null);
     }
-    expect(calledUrl).toContain('kl=gb-en');
+    const form = fake.calls.find((c) => c.method === 'POST');
+    expect(new URLSearchParams(form?.body).get('kl')).toBe('gb-en');
   });
 
   it('omits cc when country not set on Bing', async () => {
-    let calledUrl = '';
-    const fetchMock = vi.fn(async (input: string) => {
-      calledUrl = input;
-      return { ok: true, text: async () => '' } as Response;
-    });
-    const orig = globalThis.fetch;
-    globalThis.fetch = fetchMock as unknown as typeof fetch;
+    const fake = makeFakeBackend(() => ({ status: 200, body: '' }));
+    _setTlsBackendForTests(fake.backend);
     try {
-      const e = new BingEngine();
-      await e.search('q', { timeoutMs: 1000 });
+      await new BingEngine().search('q', { timeoutMs: 1000 });
     } finally {
-      globalThis.fetch = orig;
+      await _resetBingSessionForTests();
+      _setTlsBackendForTests(null);
     }
-    expect(calledUrl).not.toContain('cc=');
+    const searched = fake.calls.find((c) => c.url.includes('/search?'));
+    expect(searched).toBeDefined();
+    expect(searched!.url).not.toContain('cc=');
   });
 });

@@ -4,27 +4,44 @@ wigolo exposes ten tools. They're the same tools everywhere — MCP (stdio or HT
 
 **Cache first.** Every fetched, crawled, or searched page lands in the local knowledge cache. The `cache` tool answers from disk instantly and free — check it before going to the network, and expect repeat questions in a session to get cheaper as the cache warms.
 
-Common knobs shared by most tools: `max_tokens_out` (token-budget cap on total output, cl100k-base counting), `include_full_markdown` (multi-result tools return evidence excerpts by default; set `true` for full bodies), `citation_format` (`numbered` inline `[N]` markers, `json` for a `citations[]` array, or `anthropic_tags`), and `force_refresh` (skip all caches, go to the network).
+Common knobs shared by most tools: `max_tokens_out` (token-budget cap on total output, cl100k-base counting), `include_full_markdown` (`true` returns full page bodies; `fetch` and `crawl` default to `true`, `find_similar`, `research` and `agent` return evidence excerpts unless it is set, and on `search` it also reads the result pages), `citation_format` (`numbered` inline `[N]` markers, `json` for a `citations[]` array, or `anthropic_tags`), and `force_refresh` (skip all caches, go to the network).
 
 ---
 
 ## search
 
-Multi-engine web search: query variants dispatched in parallel across direct engine adapters, fused with reciprocal-rank fusion, reranked by the on-device ML reranker, and enriched with extracted page content. Returns scored evidence with citations rather than bare links.
+The default search runs query variants in parallel and ranks results by engine rank and how well the title, snippet and URL match the query. A search returns title, URL and snippet for each result and does not open the result pages. Set `read: N` to read the top N pages (at most 3) as well and get scored evidence excerpts with citations.
+
+### Breaking
+
+Search no longer downloads or loads the ML reranker at default depth, even when you ask to read pages. Set `search_depth: "deep"` to opt in. Add `read: 0` to rerank results without opening pages.
+
+Supplying `agent_context.text` or `agent_context.intent` loads a separate embedding model to rank fresh results at any depth with context ranking (`balanced` by default or `deep`). `fast` and `ultra-fast` skip context ranking.
+
+The response reports the result ordering in `ranking_path`. A value of `ml` means the ML reranker scored results. A value of `standard` means no ML reranker scores were applied, including when the reranker was unavailable. A value of `cache` means no fresh ranking ran.
+
+### Parameters
+
+For queries written entirely in Latin script, fresh searches hide results supplied only by Bing when most letters in the title and snippet use another script. A cached response matches what was stored. It can include pages that a fresh search would hide because the cache does not record which engines supplied each result. Use `force_refresh: true` to search again.
+
+Only fresh standalone searches check pages found solely through an automatic rewrite against your original query. An automatic expansion and the same list of queries supplied explicitly can share a cache entry. The cache stores the full ranked set without recording which query found each URL. Repeating the check could hide pages your own queries returned, so a cache hit can include pages omitted from the fresh response.
 
 | Param | Type | Notes |
 | --- | --- | --- |
-| `query` | string \| string[] | Array form runs variants in parallel, dedupes, reranks together. |
+| `objective` | string | Optional. Describe what you need in one sentence to guide ranking. For example, with `query: "jaguar"`, use `objective: "Find rainforest habitat and diet."` The engines receive only the keywords. Keyword order determines which pages `read` opens and which results `max_results` keeps before `objective` reorders them. |
+| `query` | string \| string[] | Array form runs variants in parallel, dedupes and ranks the combined results. |
 | `max_results` | number | Default 5, max 20. |
-| `max_fetches` | number | Cap content enrichment to the top N results. |
+| `read` | number | `0` to `3`; a larger value is refused. Reads the top N result pages and returns `evidence[]` and `citations[]` from their text; a page that fails is not replaced by a lower result. Reading stops at the search deadline; a page among the top N that was not read by then, or failed, carries `fetch_failed`. Results below the top N are not read and carry no marker. `format: "answer"` / `"stream_answer"`, `include_full_markdown: true` and `search_depth: "deep"` read pages unless `read` is `0`, and `read` caps how many. `search_depth: "fast"` and `category: "images"` never read pages. |
+| `max_fetches` | number | Without `read`, caps the pages an answer format, `include_full_markdown` or `deep` reads. |
+| `include_content` | boolean | Deprecated; removed in the next release. `true` works as `read: 3`, `false` as `read: 0`, and the response carries a `notice` saying so. |
 | `category` | enum | `general`, `news`, `code`, `docs`, `papers`, `images`. |
-| `search_engines` | string[] | Run only these engines. The only way to run opt-in engines such as `mojeek` and `marginalia` ([list](./configuration.md#default-and-opt-in-engines)). A list with no recognized engine name runs the default engines, which never include opt-in ones. |
+| `search_engines` | string[] | Run only these engines. The only way to run opt-in engines such as `mojeek`, `marginalia` and `mwmbl` ([list](./configuration.md#default-and-opt-in-engines)). A list with no recognized engine name runs the default engines, which never include opt-in ones. |
 | `include_domains` / `exclude_domains` | string[] | Domain allow/deny lists. |
 | `time_range` | enum | `day`/`week`/`month`/`year` — precision filter; undated pages pass through. |
 | `from_date` / `to_date` | string | Strict ISO date bounds (pair with a date-aware category). |
 | `exact_match` | boolean | Quoted-phrase semantics; non-matching results dropped. |
 | `country` / `language` | string | Advisory geographic/language hints. |
-| `search_depth` | enum | `ultra-fast` (cache-only, ≤300ms), `fast` (engines only, ≤1s), `balanced` (default, full pipeline), `deep` (max enrichment). |
+| `search_depth` | enum | `ultra-fast` (cache-only, ≤300ms; when a call asks for page text and the cached results have none, it returns them with a `notice`), `fast` (engines only, ≤1s), `balanced` (default, no ML reranker), `deep` (opts into the ML reranker and reads result pages unless `read: 0`). |
 | `mode` | enum | `cache`, `default`, `stealth` (full browser for JS-heavy result pages). |
 | `format` | enum | `answer` / `stream_answer` request LLM synthesis (falls back to evidence when no LLM). |
 | `agent_context` | object | `{ text, recent_urls, intent }` — ranks toward your task, drops already-seen URLs. |
@@ -36,11 +53,11 @@ Notable response fields:
 - `results[]` — `title`, `url`, `snippet`, `relevance_score`, and per-result:
   - `evidence_score` — explainable breakdown: `final` plus `components` (`base_rrf`, `context_cosine`, `domain_quality`, `lexical_alignment`, `recency_boost`, `engine_consensus`, `rare_terms`) and a one-line `explanation`.
   - `freshness_signal` — `published_date`, `inferred` flag, `confidence`.
-- `evidence[]` + `citations[]` — quotable excerpts with `citation_id` and `source_span` (exact character range in the source), so an agent can cite verbatim.
+- `evidence[]` + `citations[]` (with `read: N`) — quotable excerpts with `citation_id` and `source_span` (exact character range in the source), so an agent can cite verbatim.
 - `query_understanding` — classifier view: `intent`, `entities`, `date_hint`, `language`, `is_brand_collision_prone`, considered `rewrites`, `compound_terms`.
 - `engines_used`, `engine_telemetry[]` (`name`, `latency_ms`, `result_count`, `outcome`, `dedup_kept`), `engine_warnings`, `engine_pool` — degraded engines are reported, not hidden.
 - `total_time_ms`, `response_time_ms`, `search_time_ms`, `fetch_time_ms`.
-- On the `hybrid` backend, a merged response carries `fallback_signal` naming why the fallback fired.
+- On the `hybrid` backend, a merged response carries `fallback_signal` naming why the fallback fired. The ranked off-topic check does not judge hybrid fallback results. An `ok` status can include unrelated pages.
 
 ```json
 { "query": ["rust async traits", "rust trait async fn stabilization"],

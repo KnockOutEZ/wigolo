@@ -74,7 +74,7 @@ means in practice:
 curl -s -X POST http://YOUR-WIGOLO-HOST:3477/v1/search \
   -H 'Authorization: Bearer wigolo-demo-token' \
   -H 'Content-Type: application/json' \
-  -d '{"query": "typescript satisfies operator", "max_results": 3, "include_content": false}'
+  -d '{"query": "typescript satisfies operator", "max_results": 3}'
 ```
 
 And the MCP handshake, if you're wiring a custom MCP client (verified

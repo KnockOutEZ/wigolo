@@ -304,6 +304,7 @@ class Client:
         *,
         query: Union[str, list[str]],
         max_results: Optional[int] = None,
+        read: Optional[int] = None,
         max_fetches: Optional[int] = None,
         include_content: Optional[bool] = None,
         content_max_chars: Optional[int] = None,
@@ -338,6 +339,7 @@ class Client:
             {
                 "query": query,
                 "max_results": max_results,
+                "read": read,
                 "max_fetches": max_fetches,
                 "include_content": include_content,
                 "content_max_chars": content_max_chars,

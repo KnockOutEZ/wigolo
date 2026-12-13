@@ -15,11 +15,20 @@ const log = createLogger('providers');
  * can remain a thin pass-through.
  */
 export interface SearchContext {
+  /** Engines whose answering session was discarded during this hybrid call. */
+  offQueryRenewed?: Set<string>;
+  deferResultFilter?: boolean;
+  scriptFilterStats?: { dropped: number; sourceUrls?: string[] };
+  /** Contributions before either hybrid provider caps its results. */
+  scriptSources?: Map<string, object>;
   engines: SearchEngine[];
   router: SmartRouter;
   backendStatus?: BackendStatus;
   samplingServer?: SamplingCapableServer;
   onProgress?: ProgressCallback;
+  /** Core search skips its last-resort browser lane: the caller has its own
+   * fallback ready. */
+  skipLastResort?: boolean;
 }
 
 export interface SearchProvider {

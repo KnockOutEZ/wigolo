@@ -1,5 +1,6 @@
 import { isPrivateUrl } from './url-utils.js';
 import { getConfig } from '../config.js';
+import { delayUnlessShutdown } from '../util/shutdown.js';
 
 interface DomainState {
   domain: string;
@@ -137,7 +138,7 @@ export class RateLimiter {
       const elapsed = Date.now() - state.lastRequestTime;
       const remaining = wait - elapsed;
       if (remaining > 0 && state.lastRequestTime > 0) {
-        await new Promise<void>((r) => setTimeout(r, remaining));
+        await delayUnlessShutdown(remaining);
       }
       return this.startRequest(state);
     }

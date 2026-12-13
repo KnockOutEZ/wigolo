@@ -17,6 +17,7 @@
 import { getConfig } from '../config.js';
 import { createLogger } from '../logger.js';
 import { anySignal } from '../util/abort.js';
+import { shutdownSignal } from '../util/shutdown.js';
 import { guardFetchUrl, guardResolvedHost } from '../watch/ssrf.js';
 import { readCapped } from './read-capped.js';
 
@@ -77,8 +78,18 @@ interface WreqFetchInit {
 
 type WreqFetch = (url: string, init?: WreqFetchInit) => Promise<WreqResponse>;
 
+export interface WreqSession {
+  /** `timeout` is the native request bound in ms; it also ends a body read, which the signal does not. */
+  fetch(url: string, init?: { method?: string; body?: string; headers?: Record<string, string>; signal?: AbortSignal; timeout?: number }): Promise<WreqResponse>;
+  close(): Promise<void>;
+}
+
+export type WreqCreateSession = (options: { browser?: string; os?: string }) => Promise<WreqSession>;
+
 interface LoadedTlsBackend {
   fetch: WreqFetch;
+  /** Cookie-keeping session factory; absent on builds without session support. */
+  createSession?: WreqCreateSession;
 }
 
 let _backendPromise: Promise<LoadedTlsBackend> | null = null;
@@ -112,10 +123,11 @@ const WREQ_MODULE_ID: string = 'wreq-js';
 
 interface WreqJsModuleShape {
   fetch?: WreqFetch;
-  default?: { fetch?: WreqFetch };
+  createSession?: WreqCreateSession;
+  default?: { fetch?: WreqFetch; createSession?: WreqCreateSession };
 }
 
-async function loadBackend(): Promise<LoadedTlsBackend> {
+export async function loadBackend(): Promise<LoadedTlsBackend> {
   if (_testBackendOverride) return _testBackendOverride;
   if (_backendCached) return _backendCached;
   if (_backendPromise) return _backendPromise;
@@ -128,7 +140,10 @@ async function loadBackend(): Promise<LoadedTlsBackend> {
       if (!fetchFn) {
         throw new Error('wreq-js: no fetch export found');
       }
-      const backend: LoadedTlsBackend = { fetch: fetchFn };
+      const backend: LoadedTlsBackend = {
+        fetch: fetchFn,
+        createSession: mod.createSession ?? mod.default?.createSession,
+      };
       _backendCached = backend;
       return backend;
     } catch (err) {
@@ -163,7 +178,7 @@ function stripCookieHeader(
   return stripped ? out : headers;
 }
 
-function headersToRecord(h: WreqHeaders | undefined): Record<string, string> {
+export function headersToRecord(h: WreqHeaders | undefined): Record<string, string> {
   const out: Record<string, string> = {};
   if (!h) return out;
   if (typeof h.entries === 'function') {
@@ -287,13 +302,10 @@ export async function tlsFetch(url: string, options: TlsFetchOptions = {}): Prom
   let cleanup: (() => void) | undefined;
   try {
     const timeout = AbortSignal.timeout(timeoutMs);
-    if (options.signal) {
-      const combined = anySignal([options.signal, timeout]);
-      signal = combined.signal;
-      cleanup = combined.cleanup;
-    } else {
-      signal = timeout;
-    }
+    // A server shutdown cancels the request too.
+    const combined = anySignal(options.signal ? [options.signal, timeout, shutdownSignal()] : [timeout, shutdownSignal()]);
+    signal = combined.signal;
+    cleanup = combined.cleanup;
   } catch {
     signal = options.signal;
   }

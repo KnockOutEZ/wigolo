@@ -1,0 +1,59 @@
+{
+  "runId": "runtime-2026-11-30T17-04-09-470Z",
+  "set": "runtime",
+  "date": "2026-11-30T17:04:09.471Z",
+  "version": "0.3.5+nogit",
+  "build": "/tmp/wigolo-0.3.5/node_modules/wigolo/dist",
+  "machine": {
+    "os": "darwin 27.2.0",
+    "arch": "arm64",
+    "node": "v22.14.0",
+    "cpus": 12
+  },
+  "summary": {
+    "total": 4,
+    "passed": 3,
+    "failed": 1,
+    "durationMs": 62568,
+    "runtime.versionPeakRssBytes": 255066112,
+    "runtime.fetchPeakRssBytes": 483901440,
+    "runtime.fetchChildRssBytes": 305807360,
+    "runtime.firstFetchMs": 38513,
+    "runtime.warmFetchMs": 2066,
+    "runtime.leftoverProcesses": 0
+  },
+  "tasks": [
+    {
+      "taskId": "version",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 745,
+      "outcome": "ok",
+      "detail": "main 243.3 MB, children 0.0 MB, work 737 ms, exit lag 8 ms"
+    },
+    {
+      "taskId": "first-fetch",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 38612,
+      "outcome": "ok",
+      "detail": "main 422.5 MB, children 329.4 MB, work 38513 ms, exit lag 99 ms"
+    },
+    {
+      "taskId": "warm-fetch",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 2135,
+      "outcome": "ok",
+      "detail": "main 461.5 MB, children 291.6 MB, work 2066 ms, exit lag 69 ms"
+    },
+    {
+      "taskId": "search",
+      "ok": false,
+      "exitCode": 1,
+      "durationMs": 21076,
+      "outcome": "failed",
+      "detail": "failed: exit 1: orchestrator dispatching engines\",\"module\":\"search\",\"data\":{\"vertical\":\"general\",\"engineCount\":3,\"hasDateBound\":false}}\n{\"ts\":\"2026-11-30T17:03:52.202Z\",\"level\":\"warn\",\"msg\":\"orchestrator returning degraded result\",\"module\":\"search\",\"data\":{\"vertical\":\"general\",\"attempted\":3,\"ok\":1,\"resultCount\":0}}"
+    }
+  ]
+}

@@ -5,6 +5,7 @@ import { extractStructured } from '../structured.js';
 import { extractContent } from '../pipeline.js';
 import { htmlToMarkdown } from '../markdown.js';
 import type { StructuredData } from '../../types.js';
+import { isShuttingDown } from '../../util/shutdown.js';
 
 const log = createLogger('extract');
 
@@ -97,7 +98,8 @@ async function buildPrompt(request: LocalLlmRequest): Promise<string> {
  * a page (structured brief + trimmed markdown) rather than raw HTML. The result
  * is parsed + validated against the schema by runLlmJson. On any failure —
  * timeout, non-200, invalid JSON, transport error — this returns `null` so the
- * caller falls back to the deterministic path. Never throws.
+ * caller falls back to the deterministic path. Throws only when the server
+ * is shutting down.
  *
  * The resolved tier's endpoint/model are threaded to runLlmJson via the
  * per-call `backend` override — NOT process.env. That keeps the call routed to
@@ -118,6 +120,9 @@ export async function extractWithLocalLlm(
     });
     return r.values;
   } catch (err) {
+    // A server stop is not a model failure: the call reports the stop instead
+    // of a deterministic result that looks complete.
+    if (isShuttingDown()) throw err;
     log.warn('local llm schema extraction failed — falling back to deterministic', {
       error: err instanceof Error ? err.message : String(err),
     });

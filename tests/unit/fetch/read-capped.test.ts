@@ -184,3 +184,35 @@ describe('tlsFetch response-size cap', () => {
     expect(r.html).toBe('<html>ok</html>');
   });
 });
+
+describe('readCapped — the dispatcher wire cap', () => {
+  // The dispatchers count the cap on the wire, before decompression. When that trips first,
+  // fetch reports `TypeError: terminated`; callers must still see the over-cap error.
+  function failingBody(err: Error): { body: ReadableStream<Uint8Array> } {
+    return {
+      body: new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new Uint8Array(10));
+          controller.error(err);
+        },
+      }),
+    };
+  }
+
+  it('reports the wire cap as ResponseTooLargeError', async () => {
+    const cause = Object.assign(new Error('Response content exceeded max size'), {
+      code: 'UND_ERR_RES_EXCEEDED_MAX_SIZE',
+    });
+    const err = await readCapped(failingBody(new TypeError('terminated', { cause })), 1000, {
+      url: 'https://example.com/big',
+    }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ResponseTooLargeError);
+    expect((err as ResponseTooLargeError).maxBytes).toBe(1000);
+    expect((err as ResponseTooLargeError).url).toBe('https://example.com/big');
+  });
+
+  it('leaves other stream errors alone', async () => {
+    const reset = new TypeError('terminated', { cause: Object.assign(new Error('other side closed'), { code: 'UND_ERR_SOCKET' }) });
+    await expect(readCapped(failingBody(reset), 1000)).rejects.toBe(reset);
+  });
+});

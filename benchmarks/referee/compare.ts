@@ -1,6 +1,6 @@
 import { readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
-import { METRICS } from './gates.js';
+import { METRICS, OFF_TOPIC_FALLBACK, offTopicOS, toleranceFor } from './gates.js';
 import type { Report } from './types.js';
 
 export interface Row {
@@ -8,14 +8,14 @@ export interface Row {
   a?: number;
   b?: number;
   delta?: number;
-  mark: 'regression' | 'improvement' | '';
+  mark: 'regression' | 'within tolerance' | 'improvement' | '';
   gated: boolean;
 }
 
 export interface Comparison {
   rows: Row[];
   warnings: string[];
-  /** True when a gated metric got worse, or is missing from one side. */
+  /** True when a gated metric got worse by more than its tolerance, or is missing from one side. */
   failed: boolean;
 }
 
@@ -44,18 +44,29 @@ export function compareReports(a: Report, b: Report): Comparison {
   const warnings: string[] = [];
   if (a.set !== b.set) warnings.push(`warning: reports are from different sets ("${a.set}" vs "${b.set}")`);
 
+  const offTopic = [a, b].filter((r) => r.set === 'off-topic');
+  const os = offTopicOS(offTopic[0]?.machine?.os);
+  const sharedOS = offTopic.every((r) => offTopicOS(r.machine?.os) === os) ? os : undefined;
+  if (offTopic.length && !sharedOS) {
+    warnings.push(`warning: unknown or different OS, using shared off-topic task tolerance of ${OFF_TOPIC_FALLBACK}`);
+  }
+
   const rows = names.flatMap((metric): Row[] => {
     const rule = METRICS[metric];
     const x = na[metric];
     const y = nb[metric];
     if (x === undefined && y === undefined) return [];
-    const gated = rule?.gate ?? false;
+    const tolerance = rule?.gate ? toleranceFor(rule.tolerance, a.set, b.set, sharedOS) : 'report-only';
+    const gated = tolerance !== 'report-only';
     if (x === undefined || y === undefined) {
       return [{ metric, a: x, b: y, mark: gated ? 'regression' : '', gated }];
     }
     const delta = y - x;
     const worse = rule && (rule.direction === 'higher-better' ? delta < 0 : delta > 0);
     const better = rule && (rule.direction === 'higher-better' ? delta > 0 : delta < 0);
+    if (worse && gated && Math.abs(delta) <= tolerance) {
+      return [{ metric, a: x, b: y, delta, mark: 'within tolerance', gated }];
+    }
     return [{ metric, a: x, b: y, delta, mark: worse ? 'regression' : better ? 'improvement' : '', gated }];
   });
   return { rows, warnings, failed: rows.some((r) => r.gated && r.mark === 'regression') };

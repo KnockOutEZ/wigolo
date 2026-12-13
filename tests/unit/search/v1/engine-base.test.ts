@@ -70,51 +70,43 @@ describe('wrapWithRetryAndBreaker', () => {
     expect(wrapped.name).toBe('named-engine');
   });
 
-  it('trips breaker after threshold consecutive failures', async () => {
+  it('rests the engine after the ledger threshold of consecutive failures', async () => {
     const spy = vi.fn(async () => {
       throw new Error('boom');
     });
-    const wrapped = wrapWithRetryAndBreaker(makeEngine('e4', spy), {
-      failureThreshold: 2,
-      cooldownMs: 60_000,
-    });
+    const wrapped = wrapWithRetryAndBreaker(makeEngine('e4', spy));
 
-    // First attempt: 2 internal retries -> 1 failure recorded -> threshold not reached yet
-    await expect(wrapped.search('q')).rejects.toThrow();
-    expect(spy).toHaveBeenCalledTimes(2);
+    // Each call makes 2 attempts and records 1 failure; the third reaches the threshold.
+    for (let i = 1; i <= 3; i++) {
+      await expect(wrapped.search('q')).rejects.toThrow('boom');
+      expect(spy).toHaveBeenCalledTimes(2 * i);
+    }
 
-    // Second attempt: another set of retries -> 2 failures -> trip
-    await expect(wrapped.search('q')).rejects.toThrow();
-    expect(spy).toHaveBeenCalledTimes(4);
-
-    // Third attempt: should be skipped (breaker tripped) -> no new calls
+    // Fourth call: skipped (resting) -> no new calls
     await expect(wrapped.search('q')).rejects.toThrow(/breaker/i);
-    expect(spy).toHaveBeenCalledTimes(4);
+    expect(spy).toHaveBeenCalledTimes(6);
   });
 
-  it('auto-recovers after cooldown passes', async () => {
+  it('auto-recovers after the rest passes', async () => {
     let calls = 0;
     const spy = vi.fn(async () => {
       calls++;
-      if (calls <= 4) throw new Error('boom');
+      if (calls <= 3) throw new Error('boom');
       return [makeResult('ok')];
     });
-    const wrapped = wrapWithRetryAndBreaker(makeEngine('e5', spy), {
-      failureThreshold: 2,
-      cooldownMs: 5,
-    });
+    const wrapped = wrapWithRetryAndBreaker(makeEngine('e5', spy), { retryAttempts: 1 });
 
-    await expect(wrapped.search('q')).rejects.toThrow();
-    await expect(wrapped.search('q')).rejects.toThrow();
-    // breaker should now be tripped
-    await expect(wrapped.search('q')).rejects.toThrow(/breaker/i);
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      for (let i = 0; i < 3; i++) await expect(wrapped.search('q')).rejects.toThrow('boom');
+      await expect(wrapped.search('q')).rejects.toThrow(/breaker/i);
 
-    // Wait for cooldown
-    await new Promise((r) => setTimeout(r, 20));
-
-    // Now should attempt again
-    const results = await wrapped.search('q');
-    expect(results).toHaveLength(1);
+      vi.setSystemTime(Date.now() + 60_000);
+      const results = await wrapped.search('q');
+      expect(results).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('successful call resets failure counter', async () => {
@@ -126,10 +118,7 @@ describe('wrapWithRetryAndBreaker', () => {
       if (calls <= 2) throw new Error('boom');
       return [makeResult('ok')];
     });
-    const wrapped = wrapWithRetryAndBreaker(makeEngine('e6', spy), {
-      failureThreshold: 3,
-      cooldownMs: 60_000,
-    });
+    const wrapped = wrapWithRetryAndBreaker(makeEngine('e6', spy));
 
     await expect(wrapped.search('q')).rejects.toThrow();
     // Now a success
@@ -142,10 +131,7 @@ describe('wrapWithRetryAndBreaker', () => {
     const spy2 = vi.fn(async () => {
       throw new Error('boom2');
     });
-    const wrapped2 = wrapWithRetryAndBreaker(makeEngine('e6', spy2), {
-      failureThreshold: 3,
-      cooldownMs: 60_000,
-    });
+    const wrapped2 = wrapWithRetryAndBreaker(makeEngine('e6', spy2));
     // Since prior wrapped succeeded, breaker for 'e6' is at 0 failures
     // wrapped2 shares state with wrapped. Two more failures should not trip yet.
     await expect(wrapped2.search('q')).rejects.toThrow();
@@ -154,29 +140,24 @@ describe('wrapWithRetryAndBreaker', () => {
     await expect(wrapped2.search('q')).rejects.toThrow(/boom2|breaker/);
   });
 
-  it('multiple wrappers around same engine name share breaker state', async () => {
+  it('multiple wrappers around same engine name share one ledger record', async () => {
     const spyA = vi.fn(async () => {
       throw new Error('A fail');
     });
     const spyB = vi.fn(async () => {
       throw new Error('B fail');
     });
-    const wA = wrapWithRetryAndBreaker(makeEngine('shared', spyA), {
-      failureThreshold: 2,
-      cooldownMs: 60_000,
-    });
-    const wB = wrapWithRetryAndBreaker(makeEngine('shared', spyB), {
-      failureThreshold: 2,
-      cooldownMs: 60_000,
-    });
+    const wA = wrapWithRetryAndBreaker(makeEngine('shared', spyA));
+    const wB = wrapWithRetryAndBreaker(makeEngine('shared', spyB));
 
     await expect(wA.search('q')).rejects.toThrow();
     await expect(wB.search('q')).rejects.toThrow();
-    // Now both share state, 2 failures recorded -> tripped
+    await expect(wA.search('q')).rejects.toThrow();
+    // Three failures between them -> resting for both
     await expect(wA.search('q')).rejects.toThrow(/breaker/i);
     await expect(wB.search('q')).rejects.toThrow(/breaker/i);
-    // Underlying engines should not have been called for the tripped calls
-    expect(spyA).toHaveBeenCalledTimes(2); // first call: 2 retries
+    // Underlying engines are not called while resting
+    expect(spyA).toHaveBeenCalledTimes(4);
     expect(spyB).toHaveBeenCalledTimes(2);
   });
 
@@ -184,29 +165,22 @@ describe('wrapWithRetryAndBreaker', () => {
     const spy = vi.fn(async () => {
       throw new Error('boom');
     });
-    const wrapped = wrapWithRetryAndBreaker(makeEngine('e7', spy), {
-      failureThreshold: 1,
-      cooldownMs: 60_000,
-    });
+    const wrapped = wrapWithRetryAndBreaker(makeEngine('e7', spy), { retryAttempts: 1 });
 
-    await expect(wrapped.search('q')).rejects.toThrow();
-    // Should be tripped now
+    for (let i = 0; i < 3; i++) await expect(wrapped.search('q')).rejects.toThrow('boom');
+    // Resting now
     await expect(wrapped.search('q')).rejects.toThrow(/breaker/i);
 
     _resetBreakersForTest();
 
     // After reset, underlying engine should be called again
     await expect(wrapped.search('q')).rejects.toThrow('boom');
-    // 2 retries from first call + 2 from this fresh call = 4
     expect(spy).toHaveBeenCalledTimes(4);
   });
 
   it('does NOT count successful empty results as failures', async () => {
     const spy = vi.fn(async () => []);
-    const wrapped = wrapWithRetryAndBreaker(makeEngine('e8', spy), {
-      failureThreshold: 2,
-      cooldownMs: 60_000,
-    });
+    const wrapped = wrapWithRetryAndBreaker(makeEngine('e8', spy));
 
     await wrapped.search('q');
     await wrapped.search('q');

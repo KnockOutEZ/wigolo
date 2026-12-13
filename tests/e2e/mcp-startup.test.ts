@@ -1,12 +1,32 @@
-import { spawn, execSync } from 'node:child_process';
-import { mkdtempSync, rmSync, readFileSync, existsSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { spawn } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { describe, it, expect, beforeAll, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, aroundAll, beforeEach, afterEach, vi } from 'vitest';
 
 const REPO_ROOT = join(import.meta.dirname, '..', '..');
 const PKG_VERSION = (JSON.parse(readFileSync(join(REPO_ROOT, 'package.json'), 'utf-8')) as { version: string }).version;
 const DIST_ENTRY = join(REPO_ROOT, 'dist', 'index.js');
+
+vi.mock('node:fs', async (importOriginal) => {
+  const fs = await importOriginal<typeof import('node:fs')>();
+  // Hide the built entry during setup without moving it out from under other workers.
+  const existsSync = vi.fn(fs.existsSync).mockImplementation(path => path !== DIST_ENTRY && fs.existsSync(path));
+  return { ...fs, existsSync };
+});
+
+const sentinel = join(REPO_ROOT, 'dist', 'worker-' + randomUUID());
+aroundAll(async (runSuite) => {
+  mkdirSync(join(REPO_ROOT, 'dist'), { recursive: true });
+  writeFileSync(sentinel, 'in use');
+  try {
+    await runSuite();
+    expect(readFileSync(sentinel, 'utf8')).toBe('in use');
+  } finally {
+    rmSync(sentinel, { force: true });
+  }
+});
 
 interface InitResponse {
   result?: { protocolVersion: string; serverInfo: { name: string; version: string } };
@@ -19,9 +39,13 @@ async function spawnMcpAndInit(
   dataDir: string,
   timeoutMs: number,
   settleMs = 0,
+  entry = DIST_ENTRY,
 ): Promise<{ response: InitResponse | null; elapsedMs: number; stderr: string }> {
+  const args = existsSync(entry)
+    ? [entry, 'mcp']
+    : ['--import', 'tsx', join(REPO_ROOT, 'src', 'index.ts'), 'mcp'];
   const start = Date.now();
-  const child = spawn('node', [DIST_ENTRY, 'mcp'], {
+  const child = spawn('node', args, {
     // LOG_LEVEL=info so the lazy model-load info line would be visible IF it
     // ever fired at boot — the assertion below proves it does not.
     env: { ...process.env, WIGOLO_DATA_DIR: dataDir, LOG_LEVEL: 'info' },
@@ -77,19 +101,24 @@ async function spawnMcpAndInit(
 describe('e2e: MCP server startup', () => {
   let dataDir: string;
 
-  beforeAll(() => {
-    if (!existsSync(DIST_ENTRY)) {
-      execSync('npm run build', { cwd: REPO_ROOT, stdio: 'pipe' });
-    }
-  }, 60000);
-
   beforeEach(() => {
+    vi.mocked(existsSync).mockReset();
     dataDir = mkdtempSync(join(tmpdir(), 'wigolo-test-'));
   });
 
   afterEach(() => {
     try { rmSync(dataDir, { recursive: true, force: true }); } catch {}
   });
+
+  it('keeps shared output available to other workers during startup setup', () => {
+    expect(readFileSync(sentinel, 'utf8')).toBe('in use');
+  });
+
+  it('preserves shared output used by other workers when the built entry is missing', async () => {
+    const { response } = await spawnMcpAndInit(dataDir, 30000, 0, join(dataDir, 'missing.js'));
+    expect(readFileSync(sentinel, 'utf8')).toBe('in use');
+    expect(response?.result?.serverInfo.name).toBe('wigolo');
+  }, 35000);
 
   it('responds to initialize before background bootstrap completes (cold start)', async () => {
     // Cold start: empty WIGOLO_DATA_DIR. Pre-fix this took 30s+ because the

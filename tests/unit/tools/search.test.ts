@@ -6,6 +6,7 @@ import { resetConfig } from '../../../src/config.js';
 import { initDatabase, closeDatabase } from '../../../src/cache/db.js';
 import { cacheSearchResults } from '../../../src/cache/store.js';
 import { expandIfSingle } from '../../../src/search/multi-query.js';
+import { legacyCacheKey } from '../../../src/search/legacy/searxng-orchestrator.js';
 import { _resetSearchProviderForTest } from '../../../src/providers/search-provider.js';
 
 // The core provider builds its own engine pool and dispatches through
@@ -85,7 +86,7 @@ describe('handleSearch', () => {
     expect(output.total_time_ms).toBeGreaterThanOrEqual(0);
   });
 
-  it('fetches content when include_content=true (default)', async () => {
+  it('fetches content when include_full_markdown=true', async () => {
     const input: SearchInput = { query: 'test', max_results: 2, include_full_markdown: true };
     const __r_output = await handleSearch(input, [mockSearchBackend], mockRouter);;
     const output = __r_output.ok ? __r_output.data : ({ ...__r_output } as any);
@@ -106,7 +107,7 @@ describe('handleSearch', () => {
       fetch: vi.fn().mockRejectedValue(new Error('timeout')),
     } as unknown as SmartRouter;
 
-    const input: SearchInput = { query: 'test', max_results: 1 };
+    const input: SearchInput = { query: 'test', max_results: 1, include_content: true };
     const __r_output = await handleSearch(input, [mockSearchBackend], failRouter);;
     const output = __r_output.ok ? __r_output.data : ({ ...__r_output } as any);
 
@@ -136,7 +137,7 @@ describe('handleSearch', () => {
       extractor: 'defuddle' as const,
     });
 
-    const input: SearchInput = { query: 'test', max_results: 3, max_total_chars: 50000 };
+    const input: SearchInput = { query: 'test', max_results: 3, max_total_chars: 50000, include_content: true };
     const __r_output = await handleSearch(input, [mockSearchBackend], bigContentRouter);;
     const output = __r_output.ok ? __r_output.data : ({ ...__r_output } as any);
 
@@ -204,7 +205,7 @@ describe('handleSearch', () => {
 
   describe('force_refresh', () => {
     it('bypasses search cache when force_refresh is true', async () => {
-      cacheSearchResults('test', [
+      cacheSearchResults(legacyCacheKey(expandIfSingle('test'), { query: 'test', include_content: false }, 'default'), [
         { title: 'Stale', url: 'https://cached.example/1', snippet: 'stale snippet', relevance_score: 0.9 },
       ], ['cached-engine']);
 
@@ -218,8 +219,8 @@ describe('handleSearch', () => {
     });
 
     it('uses search cache when force_refresh is false/undefined', async () => {
-      // Single strings are auto-expanded; cache key uses the expanded multi-query join
-      const expandedKey = expandIfSingle('test').join(' | ');
+      // Single strings are auto-expanded; the legacy key is built from the expanded list
+      const expandedKey = legacyCacheKey(expandIfSingle('test'), { query: 'test', include_content: false }, 'default');
       cacheSearchResults(expandedKey, [
         { title: 'Stale', url: 'https://cached.example/1', snippet: 'stale snippet', relevance_score: 0.9 },
       ], ['cached-engine']);
@@ -234,7 +235,7 @@ describe('handleSearch', () => {
     });
 
     it('passes force_refresh to content fetching', async () => {
-      const input: SearchInput = { query: 'test', max_results: 1, force_refresh: true };
+      const input: SearchInput = { query: 'test', max_results: 1, force_refresh: true, include_content: true };
       await handleSearch(input, [mockSearchBackend], mockRouter);
 
       expect(mockRouter.fetch).toHaveBeenCalledWith(
@@ -244,7 +245,7 @@ describe('handleSearch', () => {
     });
 
     it('does not pass force_refresh to content fetching when false', async () => {
-      const input: SearchInput = { query: 'test', max_results: 1 };
+      const input: SearchInput = { query: 'test', max_results: 1, include_content: true };
       await handleSearch(input, [mockSearchBackend], mockRouter);
 
       const callArgs = vi.mocked(mockRouter.fetch).mock.calls[0][1];
@@ -252,7 +253,7 @@ describe('handleSearch', () => {
     });
 
     it('bypasses multi-query search cache when force_refresh is true', async () => {
-      cacheSearchResults('test a | test b', [
+      cacheSearchResults(legacyCacheKey(['test a', 'test b'], { query: ['test a', 'test b'], include_content: false }, 'default'), [
         { title: 'Stale Multi', url: 'https://cached.example/2', snippet: 'stale', relevance_score: 0.9 },
       ], ['multi-cached']);
 
@@ -346,7 +347,7 @@ describe('handleSearch — core-path snippet fallback on fetch timeout (e2e)', (
     // No include_full_markdown: the slim payload folds content into evidence and
     // clears markdown_content, but the fallback still ran (provenance flag set)
     // so the snippet fed the evidence pipeline rather than an empty body.
-    const input: SearchInput = { query: 'obscure niche library changelog', max_results: 2 };
+    const input: SearchInput = { query: 'obscure niche library changelog', max_results: 2, include_content: true };
     const __r_output = await handleSearch(input, [], timeoutRouter);;
     const output = __r_output.ok ? __r_output.data : ({ ...__r_output } as any);
 

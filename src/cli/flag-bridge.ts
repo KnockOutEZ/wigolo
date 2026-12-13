@@ -76,8 +76,8 @@ export const ROUND_TRIP_EXCLUSIONS: Record<string, ReadonlySet<string>> = {
 interface Alias {
   key: string;
   kind: FlagKind;
-  /** Fixed boolean value for negation aliases (e.g. --no-content → false). */
-  fixedBoolean?: boolean;
+  /** Value a no-value alias sets (e.g. --no-content → read: 0, --no-cache → false). */
+  fixed?: boolean | number;
   /** Restrict this alias to specific tools. */
   tools?: ReadonlySet<string>;
 }
@@ -91,9 +91,9 @@ function curatedAliases(tool: ToolName): Record<string, Alias> {
     'from-date': { key: 'from_date', kind: 'string' },
     to: { key: 'to_date', kind: 'string' },
     'to-date': { key: 'to_date', kind: 'string' },
-    'no-content': { key: 'include_content', kind: 'boolean', fixedBoolean: false },
-    'no-cache': { key: 'include_cache', kind: 'boolean', fixedBoolean: false },
-    'no-web': { key: 'include_web', kind: 'boolean', fixedBoolean: false },
+    'no-content': { key: 'read', kind: 'number', fixed: 0 },
+    'no-cache': { key: 'include_cache', kind: 'boolean', fixed: false },
+    'no-web': { key: 'include_web', kind: 'boolean', fixed: false },
     selector: { key: 'css_selector', kind: 'string' },
     urls: { key: 'urls', kind: 'array-string' },
     'max-pages': { key: 'max_pages', kind: 'number' },
@@ -197,8 +197,8 @@ export function booleanFlagsFor(command: string): Set<string> {
   if (tool) {
     const schemaKeys = new Set(toolFlagSpecs(tool).map((s) => s.key));
     for (const [flag, alias] of Object.entries(curatedAliases(tool))) {
-      if (alias.kind !== 'boolean') continue;
-      if (schemaKeys.has(alias.key) || alias.fixedBoolean !== undefined) set.add(flag);
+      if (alias.kind !== 'boolean' && alias.fixed === undefined) continue;
+      if (schemaKeys.has(alias.key) || alias.fixed !== undefined) set.add(flag);
     }
   }
   return set;
@@ -276,7 +276,7 @@ function resolveValue(flag: string, raw: string): { text?: string; error?: strin
 interface Resolved {
   key: string;
   kind: FlagKind;
-  fixedBoolean?: boolean;
+  fixed?: boolean | number;
 }
 
 /**
@@ -294,8 +294,8 @@ function resolveFlag(tool: ToolName, flag: string): Resolved | undefined {
   // OR it is a synthetic negation alias (no-content/no-cache/no-web) whose key
   // is a real boolean. Otherwise the alias is inert here and a same-named schema
   // flag (e.g. cache `limit`, watch `selector`) takes over.
-  if (alias && (schemaKeys.has(alias.key) || alias.fixedBoolean !== undefined)) {
-    return { key: alias.key, kind: alias.kind, fixedBoolean: alias.fixedBoolean };
+  if (alias && (schemaKeys.has(alias.key) || alias.fixed !== undefined)) {
+    return { key: alias.key, kind: alias.kind, fixed: alias.fixed };
   }
   const direct = bySchemaFlag.get(flag);
   if (direct) {
@@ -305,7 +305,7 @@ function resolveFlag(tool: ToolName, flag: string): Resolved | undefined {
   if (flag.startsWith('no-')) {
     const base = bySchemaFlag.get(flag.slice(3));
     if (base && base.kind === 'boolean') {
-      return { key: base.key, kind: 'boolean', fixedBoolean: false };
+      return { key: base.key, kind: 'boolean', fixed: false };
     }
   }
   return undefined;
@@ -321,7 +321,7 @@ function knownFlagNames(tool: ToolName): string[] {
     if (spec.kind === 'boolean') names.add(`no-${spec.flag}`);
   }
   for (const [flag, alias] of Object.entries(curatedAliases(tool))) {
-    if (schemaKeys.has(alias.key) || alias.fixedBoolean !== undefined) names.add(flag);
+    if (schemaKeys.has(alias.key) || alias.fixed !== undefined) names.add(flag);
   }
   return [...names];
 }
@@ -368,15 +368,15 @@ export function coerceFlags(
       continue;
     }
 
-    const { key, kind, fixedBoolean } = resolved;
+    const { key, kind, fixed } = resolved;
+    if (fixed !== undefined) {
+      input[key] = fixed;
+      continue;
+    }
 
     switch (kind) {
       case 'boolean': {
-        if (fixedBoolean !== undefined) {
-          input[key] = fixedBoolean;
-        } else {
-          input[key] = rawValue !== 'false';
-        }
+        input[key] = rawValue !== 'false';
         break;
       }
       case 'number': {

@@ -3,6 +3,7 @@ import { getConfig } from '../config.js';
 import { createLogger } from '../logger.js';
 import { DaemonHttpServer } from '../daemon/http-server.js';
 import { closeDaemonBrowser } from '../fetch/playwright-tier.js';
+import { createDrainShutdown } from '../util/native-exit.js';
 import { resolveApiToken, evaluateBindGate, isLoopbackBind } from '../daemon/rest/auth.js';
 
 const logger = createLogger('cli');
@@ -165,7 +166,7 @@ export function runDaemon(args: string[]): void {
       process.exit(1);
     });
 
-  const shutdown = async () => {
+  const shutdown = createDrainShutdown(async () => {
     log('Shutting down daemon...');
     try {
       await daemon.stop();
@@ -173,8 +174,7 @@ export function runDaemon(args: string[]): void {
       log(`Shutdown error: ${err instanceof Error ? err.message : String(err)}`);
     }
     await closeDaemonBrowser().catch((e) => logger.debug('closeDaemonBrowser failed', { error: e instanceof Error ? e.message : String(e) }));
-    process.exit(0);
-  };
+  });
 
   process.on('SIGINT', () => void shutdown());
   process.on('SIGTERM', () => void shutdown());

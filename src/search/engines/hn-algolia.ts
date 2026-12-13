@@ -1,5 +1,6 @@
 import type { SearchEngine, SearchEngineOptions, RawSearchResult } from '../../types.js';
 import { createLogger } from '../../logger.js';
+import { engineHttpError, engineJson } from '../core/engine-base.js';
 
 const log = createLogger('search');
 
@@ -64,9 +65,9 @@ export class HnAlgoliaEngine implements SearchEngine {
     log.debug('hn algolia search', { query });
 
     const response = await fetch(url, { signal: AbortSignal.timeout(timeoutMs) });
-    if (!response.ok) throw new Error(`HN Algolia returned ${response.status}`);
+    if (!response.ok) throw engineHttpError('HN Algolia', response);
 
-    const data = (await response.json()) as HnResponse;
+    const data = (await engineJson(response)) as HnResponse;
     return this.parseHits(data.hits ?? []);
   }
 

@@ -15,12 +15,16 @@ import type {
   SearchResultItem,
   StageResult,
 } from '../../types.js';
-import { runV1Search } from './orchestrator.js';
+import { finalResults, finishSearch, latinOnly, markDispatch } from '../bing-script.js';
+import { scriptByUrl } from '../dedup.js';
+import { runV1Search, type OrchestratorOutput } from './orchestrator.js';
+import { healthyOutcome, SEARCH_ENGINE_DEADLINE_MS, type EngineOutcome } from './engine-base.js';
 import { applyContextRank } from './context-rank.js';
-import { expandQuery, LOW_RECALL_THRESHOLD } from './query-expansion.js';
 import { dedupAgainstRecentUrls } from './recent-cache-dedup.js';
 import { foldRerankIntoOrdering } from './rerank-fold.js';
+import { orderByObjective } from '../objective.js';
 import { applyScoreFloor, DEFAULT_SEARCH_SCORE_FLOOR } from './score-floor.js';
+import { capPerSite, MAX_RESULTS_PER_SITE } from './site-cap.js';
 import { recencyDemotion, hasTemporalIntent } from './recency-boost.js';
 import {
   detectBrandCollision,
@@ -35,23 +39,29 @@ import { detectRareTerms } from './rare-terms.js';
 import { extractErrorTokens, resultMatchesErrorToken } from './error-intent.js';
 import { buildEngineWarnings } from './engine-warnings.js';
 import { faviconUrlFor } from './favicon.js';
-import { runSynthesis } from '../answer-synthesis.js';
+import { runSynthesis, synthesisContent } from '../answer-synthesis.js';
 import { applyEvidenceDefault, renderCitationsXml } from '../evidence.js';
-import { fetchContentForResults } from '../content-fetch.js';
+import { fetchContentForResults, SHUTDOWN_FLAG, TIMEOUT_FLAGS } from '../content-fetch.js';
+import { MACHINE_FAILURE_CODES } from '../../fetch/machine-failure.js';
+import { noteIncludeContentDeprecated, pageReadPlan, readRefusal } from '../page-read.js';
 import {
   buildSearchCacheKey,
   cacheSearchResults,
   getCachedSearchResults,
 } from '../../cache/store.js';
 import { getConfig } from '../../config.js';
+import { normaliseEngineList } from '../../util/engine-list.js';
 import { createLogger } from '../../logger.js';
 import type { Citation } from '../../types.js';
+import { isOffQuerySet, matchesCaller, namesSpecies, withRankedSnippet, MIN_SET_SIZE, OFF_QUERY_REASON } from './off-query.js';
 import { withSearchStatus } from '../status.js';
 
 const log = createLogger('search');
 
 const DEFAULT_CONTENT_MAX_CHARS = 30000;
 const DEFAULT_MAX_TOTAL_CHARS = 50000;
+// Results returned when the caller sets no max_results. Bounds a default reply.
+const DEFAULT_MAX_RESULTS = 5;
 
 const RRF_K = 60;
 
@@ -78,6 +88,49 @@ function matchesAnyDomain(url: string, domains: string[]): boolean {
     if (host === needle || host.endsWith(`.${needle}`)) return true;
   }
   return false;
+}
+
+function hasPageText(item: SearchResultItem): boolean {
+  return typeof item.markdown_content === 'string' && item.markdown_content.length > 0;
+}
+
+// Whether a cached row records a finished read of this page: its text (empty
+// when the page loaded and the extractor found none), a body dropped by the
+// char budget, or a failure of the page itself. A page the fetch router reports
+// as blocked carries that error in fetch_failed, never empty text. A timeout
+// belongs to the call that hit it, and a missing browser engine to this
+// machine, not the page, and a read cut short by a server stop to neither, so
+// in these cases the page counts as unread.
+function pageReadSettled(item: SearchResultItem): boolean {
+  if (item.fetch_failed) {
+    return (
+      !TIMEOUT_FLAGS.has(item.fetch_failed) &&
+      !MACHINE_FAILURE_CODES.has(item.fetch_failed) &&
+      item.fetch_failed !== SHUTDOWN_FLAG
+    );
+  }
+  return typeof item.markdown_content === 'string' || item.content_truncated === true;
+}
+
+// Resolves when `work` settles or the deadline passes, whichever is first.
+async function raceDeadline(work: Promise<unknown>, deadline: number): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const expiry = new Promise<void>((resolve) => {
+    timer = setTimeout(resolve, Math.max(0, deadline - Date.now()));
+  });
+  try {
+    await Promise.race([
+      work.catch((err) => log.debug('browser prewarm failed', { error: String(err) })),
+      expiry,
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function withoutPageText(item: SearchResultItem): SearchResultItem {
+  const { markdown_content, fetch_failed, content_truncated, content_from_snippet, ...rest } = item;
+  return rest;
 }
 
 // Recall backfill buffer. The downstream score-floor + stale
@@ -153,6 +206,44 @@ function buildRareTermVariant(query: string): string | null {
   return v !== query ? v : null;
 }
 
+const sameQuery = (a: string, b: string): boolean => a.trim().toLowerCase() === b.trim().toLowerCase();
+
+// The one rewrite a single-query search may add, chosen before dispatch and
+// run beside the query inside the same deadline. An error query gets its bare
+// error token(s) or nothing: engines that miss the long form often answer the
+// token alone, and the other rewrites anchor the wrong head. Otherwise the
+// entity or collision rewrite comes before the compound quote: a wrong-entity
+// set is off-topic, while ranking still demotes results that miss a compound.
+function chooseRewrite(query: string): string | null {
+  const errorTokens = extractErrorTokens(query);
+  const candidates =
+    errorTokens.length > 0
+      ? [errorTokens.join(' ')]
+      : [
+          detectEntityCollision(query) !== null ? entityQualifiedRewrite(query) : null,
+          topCollisionRewrite(query),
+          buildRareTermVariant(query),
+        ];
+  return candidates.find((c): c is string => c !== null && !sameQuery(c, query)) ?? null;
+}
+
+/** True unless every engine skipped the query: a request went to at least one. */
+function reachedAnEngine(dispatch: OrchestratorOutput): boolean {
+  const outcomes = dispatch.outcomes ?? [];
+  return outcomes.length === 0 || outcomes.some((o) => !o.skipped);
+}
+
+function skipReason(o: EngineOutcome): NonNullable<EngineTelemetry['reason']> {
+  if (o.notAwaited) return 'not_needed';
+  if (o.paced) return 'paced';
+  return o.restReason ?? 'breaker_open';
+}
+
+function isRankedOffQuery(queries: string[], pages: RawSearchResult[], candidates: RawSearchResult[]): boolean {
+  return isOffQuerySet(queries, pages.map(withRankedSnippet)) &&
+    !queries.some(query => namesSpecies(query, pages, candidates));
+}
+
 export class CoreSearchProvider implements SearchProvider {
   readonly name = 'core' as const;
 
@@ -173,6 +264,11 @@ export class CoreSearchProvider implements SearchProvider {
       };
     }
 
+    const refusal = readRefusal(input);
+    if (refusal) {
+      return { ok: false, error: 'invalid_input', error_reason: refusal, stage: 'search' };
+    }
+
     // The images vertical is first-class on core via
     // the DDG Image (zero-key) + Brave Image (key-gated) adapters. Earlier
     // releases returned `unsupported_category` here; that branch is gone.
@@ -183,6 +279,11 @@ export class CoreSearchProvider implements SearchProvider {
     // waste budget. We short-circuit include_content so the orchestrator
     // never spins up the router pool for an images call.
     const isImagesCategory = category === 'images';
+    const defaultRanking = depth === 'balanced' && !isImagesCategory;
+    // Result pages are read only on request (see pageReadPlan). A default
+    // search returns title, URL and snippet without starting a browser.
+    const readPlan = pageReadPlan(input);
+    const readPages = readPlan.read && depth !== 'fast' && !isImagesCategory;
 
     const start = Date.now();
 
@@ -205,26 +306,47 @@ export class CoreSearchProvider implements SearchProvider {
       search_depth: depth,
       reranker: getConfig().reranker,
       search_engines: input.search_engines,
+      // The row stores page text already cut to these limits.
+      ...(readPages && {
+        content_max_chars: input.content_max_chars,
+        max_content_chars: input.max_content_chars,
+        max_total_chars: input.max_total_chars,
+      }),
     });
 
+    const scriptFilterStats = ctx.scriptFilterStats ?? { dropped: 0 };
     let items: SearchResultItem[] = [];
     let enginesUsed: string[] = [];
     let allDegraded = false;
+    const dispatchWarnings = new Set<string>();
+    const browserFailures = new Map<string, string>();
+    let insufficientBrowserResults = false;
     let searchElapsed = 0;
     let fetchElapsed = 0;
     let contentFetched = false;
     let servedFromCache = false;
+    let rescored = false;
     let cachedAt: string | undefined;
     let engineOutcomes: EngineOutcomeSummary[] | undefined;
     let engineTelemetry: EngineTelemetry[] | undefined;
     // Reasons any dispatch reported its engine pool degraded (e.g. a thin
     // vertical starved and backfilled from general). Surfaced on engine_pool.
     const poolReasons = new Set<string>();
+    let pageTextNotCached = false;
 
     if (!input.force_refresh) {
       try {
         const cached = getCachedSearchResults(cacheKey);
-        if (cached && !cached.stale) {
+        // The cache key ignores the read count, so a row answers a call that
+        // reads pages only when each page that call would read is settled in
+        // the row: the top N for read: N, the top max_fetches (or every
+        // result) for an implied read. Backup bodies sit past that cap.
+        // ultra-fast is cache-only and cannot read pages, so it serves the row
+        // and says the text is missing.
+        const textMissing =
+          readPages && (cached?.results ?? []).slice(0, readPlan.limit).some((r) => !pageReadSettled(r));
+        if (cached && !cached.stale && (!textMissing || depth === 'ultra-fast')) {
+          if (textMissing) pageTextNotCached = true;
           // Defence-in-depth (sub-ticket 2.3): re-apply caller filters on
           // top of the cached payload before returning, so even if the
           // cache key omits a future filter, that filter still applies.
@@ -235,14 +357,22 @@ export class CoreSearchProvider implements SearchProvider {
           if (input.exclude_domains?.length) {
             filtered = filtered.filter((r) => !matchesAnyDomain(r.url, input.exclude_domains!));
           }
-          if (typeof input.max_results === 'number' && input.max_results >= 0) {
-            filtered = filtered.slice(0, input.max_results);
+          const maxResults = input.max_results ?? DEFAULT_MAX_RESULTS;
+          if (maxResults >= 0) {
+            filtered = filtered.slice(0, maxResults);
           }
-          items = filtered.map((r) => ({ ...r, cached: true, cached_at: cached.searched_at }));
+          // A row can hold text for more pages than a read: N call reads.
+          const textLimit = readPages ? (readPlan.exact ? (readPlan.limit ?? 0) : filtered.length) : 0;
+          items = filtered.map((r, i) => {
+            const item = { ...r, cached: true, cached_at: cached.searched_at };
+            return i < textLimit ? item : withoutPageText(item);
+          });
           enginesUsed = cached.engines_used;
           servedFromCache = true;
           cachedAt = cached.searched_at;
-          contentFetched = items.some((i) => typeof i.markdown_content === 'string' && i.markdown_content.length > 0);
+          // A row whose read pages are all settled stands in for the read, even
+          // when every one of them had empty text.
+          contentFetched = items.some(hasPageText) || (readPages && !textMissing);
         }
       } catch (err) {
         log.debug('cache lookup failed', { error: String(err) });
@@ -254,122 +384,20 @@ export class CoreSearchProvider implements SearchProvider {
       ultraFastMiss = true;
     }
 
-    // S11c sub-area 3: when the initial dispatch produces few results, fire
-    // ONE auto-rewrite from the static synonym map (acronyms, multi-word
-    // identifier joins, last-resort pluralization). The rewrite is reported
-    // back to the caller via query_understanding.rewrites so the auto-fired
-    // variant is not mistaken for user-supplied input. Only fires on a
-    // single-query call (multi-query callers already supplied their own
-    // variants — we trust them).
+    // The rewrite this search ran, if any. Reported in
+    // query_understanding.rewrites so it is not mistaken for caller input.
     const autoRewrites: string[] = [];
-    // Every query actually dispatched to the orchestrator (user query/queries
-    // plus any concurrent auto-variant — rare-term, entity-qualified,
-    // low-recall expansion). Surfaced as SearchOutput.queries_executed so the
-    // dual-dispatch fan-out is auditable. Defaults to the user queries so cache
-    // hits / ultra-fast misses still report what was asked.
+    // Every query actually dispatched: the caller's queries plus the rewrite.
+    // Surfaced as SearchOutput.queries_executed. Defaults to the caller's
+    // queries so cache hits and ultra-fast misses still report what was asked.
     const queriesExecuted: string[] = [...queries];
 
     if (!servedFromCache && !ultraFastMiss) {
-      // For a single-query call carrying a compound token
-      // (sqlite-vec, vec0, snake_case), add ONE quoted-phrase variant to the
-      // initial fan-out so engines that honour phrase quotes surface exact-match
-      // pages they'd otherwise drop by stripping the hyphen. The variant is
-      // dispatched CONCURRENTLY in the same Promise.all (not a serial second
-      // sweep), so it adds engine load but no extra wall-clock latency. Bounded
-      // to one extra concurrent dispatch; `queries` stays the user-supplied list
-      // (the low-recall block below still keys its single-query gate off it).
-      // Error-intent bare-token variant: when a single query carries an atomic
-      // error token (ERR_MODULE_NOT_FOUND, error[E0499], ...), engines that
-      // return ZERO for the long natural-language form often return on-target
-      // fix pages for the token ALONE. Dispatch the bare token(s) concurrently
-      // so those results enter the fused pool. Joined with a space when a query
-      // carries several tokens; skipped when the token(s) already equal the
-      // whole query (no new signal to gain).
-      const errorTokens =
-        category !== 'images' && queries.length === 1
-          ? extractErrorTokens(queries[0])
-          : [];
-      const errorTokenVariant =
-        errorTokens.length > 0 ? errorTokens.join(' ') : null;
-
-      // The rare-term quoted variant, the entity-qualified variant and the
-      // error-token variant each add ONE concurrent dispatch. When error-intent
-      // fires, the bare-token variant is the recall lever that works (engines
-      // ignore the phrase quote on error strings, and the entity rewrite anchors
-      // the wrong head — both verified); the other two add only wasted engine
-      // load. Prefer the error-token variant and suppress the rare-term + entity
-      // variants in that case so an error query stays at exactly two dispatches.
-      const rareVariant =
-        category !== 'images' && queries.length === 1 && errorTokens.length === 0
-          ? buildRareTermVariant(queries[0])
-          : null;
-      // Brand-collision dual-dispatch: when a single-query call is an
-      // "Entity + generic tail" collision (e.g. "Phoenix framework deployment"),
-      // run an entity-qualified variant CONCURRENTLY so the entity head is
-      // anchored and its results RRF-merge with the plain query. Gated on the
-      // SAME predicate the warning uses (detectEntityCollision) so an ordinary
-      // capitalized-head query with no collision ("React hooks useEffect
-      // cleanup", "Amazon rainforest deforestation") pays no extra dispatch.
-      // Multi-query callers author their own variants — single-query path only.
-      // Suppressed when error-intent fires: the bare-token variant is the right
-      // recall lever there and the entity rewrite would anchor the wrong head.
-      const entityVariant =
-        category !== 'images' &&
-        queries.length === 1 &&
-        errorTokens.length === 0 &&
-        detectEntityCollision(queries[0]) !== null
-          ? entityQualifiedRewrite(queries[0])
-          : null;
-      // Brand/lexical-collision dual-dispatch: a QUERY-ONLY collision the
-      // entity path does NOT already handle — a short common-noun brand
-      // collision ("next", "apple mint") or a single-token dev-term lexical
-      // collision ("useState"). Anchors the top disambiguating rewrite from
-      // detectBrandCollision/detectLexicalCollision so the correct-entity
-      // results RRF-merge with the plain query rather than being crowded out.
-      // Same concurrent one-extra-dispatch budget the entityVariant uses;
-      // suppressed when the entity variant already fired (no triple dispatch),
-      // when error-intent owns the query, and on multi-query/image callers.
-      const collisionVariant =
-        category !== 'images' &&
-        queries.length === 1 &&
-        errorTokens.length === 0 &&
-        entityVariant === null
-          ? topCollisionRewrite(queries[0])
-          : null;
-      const dispatchQueries = [...queries];
-      if (rareVariant && rareVariant.trim() !== queries[0]?.trim()) {
-        dispatchQueries.push(rareVariant);
-      }
-      if (
-        entityVariant &&
-        entityVariant.trim() !== queries[0]?.trim() &&
-        !dispatchQueries.includes(entityVariant)
-      ) {
-        dispatchQueries.push(entityVariant);
-        log.debug('entity-collision variant firing', { original: queries[0], variant: entityVariant });
-      }
-      if (
-        collisionVariant &&
-        collisionVariant.trim().toLowerCase() !== queries[0]?.trim().toLowerCase() &&
-        !dispatchQueries.some((q) => q.trim().toLowerCase() === collisionVariant.trim().toLowerCase())
-      ) {
-        dispatchQueries.push(collisionVariant);
-        log.debug('brand/lexical-collision variant firing', { original: queries[0], variant: collisionVariant });
-      }
-      // Error-token bare-token variant: recovers the on-target results engines
-      // return for the atomic token alone but miss on the long natural-language
-      // form. Concurrent, one extra dispatch; captured in queriesExecuted below.
-      if (
-        errorTokenVariant &&
-        errorTokenVariant.trim().toLowerCase() !== queries[0].trim().toLowerCase() &&
-        !dispatchQueries.some((q) => q.trim().toLowerCase() === errorTokenVariant.trim().toLowerCase())
-      ) {
-        dispatchQueries.push(errorTokenVariant);
-        log.debug('error-token variant firing', { original: queries[0], variant: errorTokenVariant });
-      }
-      if (rareVariant && dispatchQueries.includes(rareVariant)) {
-        log.debug('rare-term variant firing', { original: queries[0], variant: rareVariant });
-      }
+      // A caller who passes several queries supplied their own variants.
+      const rewrite = category !== 'images' && queries.length === 1 ? chooseRewrite(queries[0]) : null;
+      const dispatchQueries = rewrite ? [...queries, rewrite] : queries;
+      const callers = rewrite ? [...queries, queries[0]] : queries;
+      if (rewrite) log.debug('query rewrite firing', { original: queries[0], rewrite });
 
       // Recall backfill: the orchestrator slices to the
       // maxResults it is handed, so the downstream score-floor + stale
@@ -381,15 +409,29 @@ export class CoreSearchProvider implements SearchProvider {
       // proportional; when no max_results is set the orchestrator default
       // already over-fetches relative to a typical floor, so we leave it.
       const dispatchMaxResults = bufferedMaxResults(input.max_results);
+      // One engine deadline for this search, shared by every dispatch.
+      const engineDeadlineAt = Date.now() + SEARCH_ENGINE_DEADLINE_MS;
+      // At most one session renewal per engine across this search's dispatches.
+      const offQueryRenewed = ctx.offQueryRenewed ?? new Set<string>();
 
+      // A variant reports once: at its browser gate, or on completion if it
+      // never reached that gate (including a vertical's general fallback).
+      const reportHealth: Array<(healthy: boolean) => void> = [];
+      const directHealth = dispatchQueries.map(() => new Promise<boolean>(resolve => reportHealth.push(resolve)));
+      const allRefused = Promise.all(directHealth).then(health => !health.some(Boolean));
       const dispatches = await Promise.all(
-        dispatchQueries.map((q) =>
-          runV1Search({
+        dispatchQueries.map(async (q, i) => {
+          const report = reportHealth[i];
+          const out = await runV1Search({
             query: q,
+            defaultRanking,
+            callerQueries: queries,
+            originalQuery: callers[i],
             category,
             fromDate: input.from_date,
             toDate: input.to_date,
             maxResults: dispatchMaxResults,
+            deferBrowserLimit: true,
             language: input.language,
             includeDomains: input.include_domains,
             excludeDomains: input.exclude_domains,
@@ -398,75 +440,40 @@ export class CoreSearchProvider implements SearchProvider {
             timeRange: input.time_range,
             exactMatch: input.exact_match,
             engineFilter: input.search_engines,
-          }),
-        ),
+            deadlineAt: engineDeadlineAt,
+            // A fast search is engines only: it never waits on a browser.
+            skipLastResort: ctx.skipLastResort || depth === 'fast',
+            offQueryRenewed,
+            allowLastResort: () => {
+              report(false);
+              return allRefused;
+            },
+          }, { rawResults: true }).catch((error: unknown) => {
+            report(true); // A failed dispatch cannot establish that every engine refused.
+            throw error;
+          });
+          report(out.outcomes?.some(healthyOutcome) ?? false);
+          return out;
+        }),
       );
 
-      if (rareVariant && dispatchQueries.includes(rareVariant)) {
-        autoRewrites.push(rareVariant);
-      }
-      if (
-        errorTokenVariant &&
-        dispatchQueries.some((q) => q.trim().toLowerCase() === errorTokenVariant.trim().toLowerCase())
-      ) {
-        autoRewrites.push(errorTokenVariant);
-      }
-      if (entityVariant && dispatchQueries.includes(entityVariant)) {
-        autoRewrites.push(entityVariant);
-      }
-      if (collisionVariant && dispatchQueries.includes(collisionVariant)) {
-        autoRewrites.push(collisionVariant);
-      }
+      if (rewrite) autoRewrites.push(rewrite);
+      // A variant every engine skipped (paced out of the time budget, or
+      // resting) reached no engine, so it is not reported as run.
       queriesExecuted.length = 0;
-      queriesExecuted.push(...dispatchQueries);
+      queriesExecuted.push(...dispatchQueries.filter((_, i) => reachedAnEngine(dispatches[i])));
 
-      let fused =
-        dispatches.length === 1
-          ? dispatches[0].results
-          : fuseRankedLists(dispatches.map((d) => d.results));
-
-      // Low-recall expansion (S11c): only fire when single-query, result
-      // count is at or below threshold, and category is not 'images'. Image
-      // search uses entirely different snippets so the static synonym map
-      // would mostly noise. expandQuery returns null when no synonym
-      // applies, so the rewrite is silent on terminal stop-word queries.
-      if (
-        category !== 'images' &&
-        queries.length === 1 &&
-        fused.length <= LOW_RECALL_THRESHOLD
-      ) {
-        const rewrite = expandQuery(queries[0]);
-        if (rewrite && rewrite.trim() !== queries[0].trim()) {
-          log.debug('low-recall expansion firing', {
-            original: queries[0],
-            rewrite,
-            initialResultCount: fused.length,
-          });
-          const retry = await runV1Search({
-            query: rewrite,
-            category,
-            fromDate: input.from_date,
-            toDate: input.to_date,
-            maxResults: dispatchMaxResults,
-            language: input.language,
-            includeDomains: input.include_domains,
-            excludeDomains: input.exclude_domains,
-            includeScoreBreakdown: input.include_engine_outcomes,
-            country: input.country,
-            timeRange: input.time_range,
-            exactMatch: input.exact_match,
-            engineFilter: input.search_engines,
-          });
-          // RRF-merge the retry results on top of the initial dispatch so
-          // we keep ranking signal from both passes.
-          fused = fuseRankedLists([fused, retry.results]);
-          autoRewrites.push(rewrite);
-          queriesExecuted.push(rewrite);
-          // Merge enginesUsed + outcomes from the retry into the in-scope
-          // accumulators so the response telemetry reflects the full work.
-          dispatches.push(retry);
+      const sources = ctx.scriptSources ?? new Map<string, object>();
+      const lists = dispatches.map((dispatch, i) => {
+        const latin = latinOnly(callers[i]);
+        // Outcomes still include contributors below the dispatch cap.
+        for (const outcome of dispatch.outcomes ?? []) {
+          scriptByUrl(outcome.results.map(row => markDispatch(row, latin)), sources);
         }
-      }
+        return dispatch.results.map(row => markDispatch(row, latin));
+      });
+      const fused = lists.length === 1 ? lists[0] : fuseRankedLists(lists);
+      const restoreScript = scriptByUrl(lists.flat(), sources);
 
       const enginesUsedSet = new Set<string>();
       for (const d of dispatches) {
@@ -475,6 +482,7 @@ export class CoreSearchProvider implements SearchProvider {
       enginesUsed = [...enginesUsedSet];
       allDegraded = dispatches.every((d) => d.degraded);
       for (const d of dispatches) {
+        if (d.warning) dispatchWarnings.add(d.warning);
         for (const reason of d.pool_degraded?.reasons ?? []) poolReasons.add(reason);
       }
 
@@ -500,14 +508,22 @@ export class CoreSearchProvider implements SearchProvider {
       // dispatches (multi-query): sum latency, result_count, dedup_kept.
       const telemetryByEngine = new Map<string, EngineTelemetry>();
       const fusedUrlSet = new Set(fused.map((r) => r.url));
-      for (const d of dispatches) {
+      const browserVariants: NonNullable<EngineTelemetry['variants']> = [];
+      for (const [i, d] of dispatches.entries()) {
         for (const o of d.outcomes ?? []) {
           const existing = telemetryByEngine.get(o.engine);
-          const outcome: EngineTelemetry['outcome'] = o.skipped
+          const skipped = o.skipped || o.notAwaited;
+          const outcome: EngineTelemetry['outcome'] = skipped
             ? 'skipped'
             : o.ok
               ? 'ok'
               : 'error';
+          if (o.engine === 'bing_browser') {
+            browserVariants.push({
+              query: dispatchQueries[i], outcome, result_count: o.results.length,
+              ...(o.error ? { error: o.error } : {}),
+            });
+          }
           const kept = o.results.reduce(
             (acc, r) => (fusedUrlSet.has(r.url) ? acc + 1 : acc),
             0,
@@ -516,12 +532,21 @@ export class CoreSearchProvider implements SearchProvider {
             existing.latency_ms += o.latencyMs;
             existing.result_count += o.results.length;
             existing.dedup_kept += kept;
+            // A query that stopped waiting for this engine says nothing about
+            // it: any real attempt from another query decides the row.
+            if (o.notAwaited) continue;
+            if (existing.reason === 'not_needed') {
+              existing.outcome = outcome;
+              delete existing.reason;
+              delete existing.error;
+            }
             if (outcome !== 'ok' && existing.outcome === 'ok') existing.outcome = outcome;
             if (o.error && !existing.error) existing.error = o.error;
-            if (o.skipped && !existing.reason) existing.reason = 'breaker_open';
+            if (skipped && !existing.reason) existing.reason = skipReason(o);
             if (o.cooldownRemainingMs !== undefined && existing.cooldown_remaining_ms === undefined) {
               existing.cooldown_remaining_ms = o.cooldownRemainingMs;
             }
+            if (o.transport) existing.transport = o.transport;
           } else {
             telemetryByEngine.set(o.engine, {
               name: o.engine,
@@ -530,12 +555,23 @@ export class CoreSearchProvider implements SearchProvider {
               outcome,
               dedup_kept: kept,
               ...(o.error ? { error: o.error } : {}),
-              ...(o.skipped ? { reason: 'breaker_open' as const } : {}),
+              ...(skipped ? { reason: skipReason(o) } : {}),
               ...(o.cooldownRemainingMs !== undefined
                 ? { cooldown_remaining_ms: o.cooldownRemainingMs }
                 : {}),
+              ...(o.transport ? { transport: o.transport } : {}),
             });
           }
+        }
+      }
+      const browser = telemetryByEngine.get('bing_browser');
+      if (browser && browserVariants.length > 1) {
+        browser.variants = browserVariants;
+        if (browserVariants.some(v => v.outcome === 'ok')) {
+          browser.outcome = 'ok';
+          delete browser.error;
+          delete browser.reason;
+          delete browser.cooldown_remaining_ms;
         }
       }
       engineTelemetry = [...telemetryByEngine.values()];
@@ -571,22 +607,28 @@ export class CoreSearchProvider implements SearchProvider {
         processed = await applyContextRank(processed, queries[0], contextText);
       }
 
+      const beforeExclusion = processed.length;
       if (input.agent_context?.recent_urls?.length) {
         processed = dedupAgainstRecentUrls(processed, input.agent_context.recent_urls);
       }
 
-      // Cross-encoder rerank-fold: the LAST reorder, after
-      // all cross-query merges + context-rank. Balanced/deep only; images skip
-      // (snippet rerank on image results is noise); gated on the configured
-      // reranker backend. The helper is failure-safe.
-      if (
-        (depth === 'balanced' || depth === 'deep') &&
+      const excludedRecent = processed.length < beforeExclusion;
+
+      // Keep balanced scores on the same scale at the floor without loading a model.
+      if (defaultRanking) {
+        processed = await foldRerankIntoOrdering(processed, {
+          queries,
+          maxResults: input.max_results,
+          rerank: null,
+        });
+      } else if (
+        depth === 'deep' &&
         !isImagesCategory &&
         (getConfig().reranker === 'onnx' || getConfig().reranker === 'remote')
       ) {
         processed = await foldRerankIntoOrdering(processed, {
           queries,
-          deep: depth === 'deep',
+          deep: true,
           maxResults: input.max_results,
         });
       }
@@ -668,6 +710,9 @@ export class CoreSearchProvider implements SearchProvider {
       // results entirely (the kept-0 case). Rescue each engine's best result
       // when the query-wide floor would leave it with none — keeps cross-engine
       // keep like-for-like. Per-result on `engine`, one rescue per engine.
+      rescored = processed.some(
+        (r) => r.evidence_score?.components.cross_encoder !== undefined,
+      );
       const floored = applyScoreFloor(processed, floor, {
         perEngineKeep: 1,
         degraded: poolIsDegraded,
@@ -678,13 +723,39 @@ export class CoreSearchProvider implements SearchProvider {
       // the response is empty rather than a bare zero-result.
       if (poolIsDegraded && floored.kept.length === 0 && processed.length > 0) {
         poolReasons.add('no_lexical_match');
+        if (processed.every(r => r.engine === 'bing_browser')) {
+          allDegraded = true;
+          dispatchWarnings.add('Browser search found no titles or snippets that matched your query closely enough.');
+        }
       }
-      processed = floored.kept;
-
-      const maxResults = input.max_results ?? processed.length;
-      items = processed.slice(0, maxResults).map((r) => {
+      const maxResults = input.max_results ?? DEFAULT_MAX_RESULTS;
+      const hasBrowser = floored.kept.some(r => r.engine === 'bing_browser');
+      const candidates = hasBrowser
+        ? finalResults(input.query, floored.kept.map(r => restoreScript({ ...r })))
+        : floored.kept;
+      scriptFilterStats.dropped += floored.kept.length - candidates.length;
+      const unverifiedBrowserSet = (pages: RawSearchResult[]) =>
+        hasBrowser && pages.every(r => r.engine === 'bing_browser') &&
+        (pages.length < MIN_SET_SIZE || queries.every(q => isOffQuerySet(q, pages)));
+      const unverified = unverifiedBrowserSet(candidates);
+      insufficientBrowserResults = unverified && candidates.length > 0 && candidates.length < MIN_SET_SIZE;
+      const ranked = defaultRanking ? capPerSite(candidates, MAX_RESULTS_PER_SITE, queries) : candidates;
+      let selected = unverified ? [] : ranked.slice(0, maxResults);
+      if (!ctx.deferResultFilter && !input.exact_match && isRankedOffQuery(queries, selected, candidates) &&
+          (!excludedRecent || isOffQuerySet(queries, fused))) {
+        selected = [];
+        poolReasons.add(OFF_QUERY_REASON);
+        allDegraded = true;
+      }
+      const laneRejected = dispatches.some(d => d.outcomes?.some(o => o.engine === 'bing_browser' && o.offQuery));
+      if (unverified || (candidates.length === 0 && laneRejected)) {
+        poolReasons.add(OFF_QUERY_REASON);
+        allDegraded = true;
+        browserFailures.set(OFF_QUERY_REASON, 'The last-resort browser search found no results it could verify for your query.');
+      }
+      items = selected.map((r) => {
         const freshness = computeFreshnessSignal(r.url, r.published_date);
-        return {
+        return restoreScript({
           title: r.title,
           url: r.url,
           snippet: r.snippet,
@@ -705,17 +776,12 @@ export class CoreSearchProvider implements SearchProvider {
             ? { width: r.width, height: r.height }
             : {}),
           ...(r._score_breakdown ? { _score_breakdown: r._score_breakdown } : {}),
-        };
+        });
       });
 
       searchElapsed = Date.now() - start;
 
-      // fast tier short-circuits content fetch; ultra-fast already returned
-      // before reaching this block. Image search also skips fetch — the
-      // per-result `url` is the source page, not the asset, and callers who
-      // asked for image search don't want HTML extracted into markdown_content.
-      const includeContent = input.include_content !== false && depth !== 'fast' && !isImagesCategory;
-      if (includeContent && ctx.router && items.length > 0) {
+      if (readPages && ctx.router && items.length > 0) {
         const config = getConfig();
         const fetchStart = Date.now();
         const isDeep = depth === 'deep';
@@ -723,14 +789,21 @@ export class CoreSearchProvider implements SearchProvider {
         // hydration fetch doesn't pay the cold-start inline. Best-effort +
         // idempotent; latency-only. Awaited so the launch overlaps setup rather
         // than the per-fetch critical path.
-        if (config.searchPrewarmBrowser && typeof ctx.router.prewarmBrowser === 'function') {
-          await ctx.router.prewarmBrowser();
+        // Bounded by the search deadline: a slow browser start must not hold
+        // the search; pages it could not reach in time are marked not read.
+        const totalDeadline = start + config.searchTotalTimeoutMs;
+        if (
+          config.searchPrewarmBrowser &&
+          typeof ctx.router.prewarmBrowser === 'function' &&
+          Date.now() < totalDeadline
+        ) {
+          await raceDeadline(ctx.router.prewarmBrowser(), totalDeadline);
         }
         // Candidate set the fetcher will hydrate: min(maxFetches, items). A
         // NARROW set grants each URL a proportionally larger per-URL budget.
         const candidateCount =
-          input.max_fetches !== undefined
-            ? Math.min(input.max_fetches, items.length)
+          readPlan.limit !== undefined
+            ? Math.min(readPlan.limit, items.length)
             : items.length;
         // A domain-narrowed search (include_domains) whose candidate set is
         // small forces the browser-render path so JS-heavy documentation SPAs
@@ -741,15 +814,15 @@ export class CoreSearchProvider implements SearchProvider {
           input.include_domains?.length && config.searchNarrowRenderMaxCandidates > 0
             ? { maxCandidates: config.searchNarrowRenderMaxCandidates }
             : undefined;
-        await fetchContentForResults(items, ctx.router, {
+        await fetchContentForResults(readPlan.exact ? items.slice(0, readPlan.limit) : items, ctx.router, {
           contentMaxChars: input.content_max_chars ?? DEFAULT_CONTENT_MAX_CHARS,
           maxContentChars: input.max_content_chars,
           maxTotalChars: input.max_total_chars ?? DEFAULT_MAX_TOTAL_CHARS,
           fetchTimeoutMs: isDeep ? config.searchFetchTimeoutDeepMs : config.searchFetchTimeoutBalancedMs,
           stageBudgetMs: isDeep ? config.searchStageBudgetDeepMs : config.searchStageBudgetBalancedMs,
-          totalDeadline: start + config.searchTotalTimeoutMs,
+          totalDeadline,
           forceRefresh: input.force_refresh ?? false,
-          maxFetches: input.max_fetches,
+          maxFetches: readPlan.limit,
           candidateCount,
           narrowSetBudgetMs: config.searchNarrowSetBudgetMs || undefined,
           snippetFallback: true,
@@ -759,11 +832,25 @@ export class CoreSearchProvider implements SearchProvider {
         contentFetched = true;
       }
 
-      if (items.length > 0) {
+      if (selected.some(r => r.engine !== 'bing_browser')) {
         try {
           cacheSearchResults(cacheKey, items, enginesUsed);
         } catch (err) {
           log.debug('search cache write failed', { error: String(err) });
+        }
+      }
+
+      // Dispatch provenance belongs to this response only. Cache the full ranked set above.
+      if (rewrite && !ctx.deferResultFilter && !input.exact_match && selected.length) {
+        const direct = new Set(lists[0].map(page => page.url));
+        const remaining = selected.filter(page => direct.has(page.url) || matchesCaller(queries[0], page));
+        if (!remaining.length || (remaining.length < selected.length && unverifiedBrowserSet(remaining))) {
+          items = [];
+          poolReasons.add(OFF_QUERY_REASON);
+          allDegraded = true;
+        } else if (remaining.length < selected.length) {
+          const kept = new Set(remaining.map(page => page.url));
+          items = items.filter(page => kept.has(page.url));
         }
       }
     }
@@ -771,12 +858,8 @@ export class CoreSearchProvider implements SearchProvider {
 
     // category 'images' is rejected above, so by this point `category` is
     // either undefined or a vertical the orchestrator accepts.
-    // `rewrites` reports query expansions. When the
-    // caller hands us an array, they ARE the rewriter so echoing their own
-    // input back is misleading — we omit caller-supplied alternates. We DO
-    // surface S11c auto-rewrites (low-recall expansion fired by us) so
-    // callers can audit what wigolo actually searched for. queries_executed
-    // still carries the full dispatched-query list.
+    // `rewrites` reports the rewrite wigolo added, never the caller's own
+    // alternates. queries_executed carries the full dispatched-query list.
     const queryUnderstanding = buildQueryUnderstanding(displayQuery, {
       category,
       language: input.language,
@@ -798,11 +881,13 @@ export class CoreSearchProvider implements SearchProvider {
     // Pool health: total = engines dispatched, healthy = engines that returned
     // ≥1 result. Degraded when any didn't contribute OR a dispatch flagged a
     // degrade reason (e.g. starvation re-dispatch). Single "pool degraded to N
-    // engines" surface. Cache hits omit it (no telemetry to source from).
+    // engines" surface. Cache hits omit it (no telemetry to source from). An
+    // engine the search stopped waiting for on agreement is in neither count.
     const enginePool = engineTelemetry
       ? (() => {
-          const total = engineTelemetry.length;
-          const healthy = engineTelemetry.filter((t) => t.result_count > 0).length;
+          const counted = engineTelemetry.filter((t) => t.reason !== 'not_needed');
+          const total = counted.length;
+          const healthy = counted.filter((t) => t.result_count > 0).length;
           const reasons = [...poolReasons];
           const degraded = healthy < total || reasons.length > 0;
           return {
@@ -814,6 +899,7 @@ export class CoreSearchProvider implements SearchProvider {
         })()
       : undefined;
     const data: SearchOutput = {
+      ranking_path: servedFromCache || ultraFastMiss ? 'cache' : rescored ? 'ml' : 'standard',
       results: items,
       query: displayQuery,
       engines_used: enginesUsed,
@@ -863,30 +949,49 @@ export class CoreSearchProvider implements SearchProvider {
     }
 
     if (allDegraded) {
-      data.warning = 'all engines failed or no results';
+      const browser = engineWarnings.find(w => w.engine === 'bing_browser');
+      const selected = normaliseEngineList(input.search_engines);
+      const direct = engineWarnings.find(w => w.engine === 'bing');
+      const bothSelected = selected?.includes('bing') && selected.includes('bing_browser');
+      const refusedBeforeSmallSet = insufficientBrowserResults && direct?.code === 'http_403';
+      if (!items.length && direct && (refusedBeforeSmallSet || (bothSelected && browser))) {
+        const reason = direct.code === 'http_403' ? 'Bing refused the direct search.' : 'The direct Bing search failed.';
+        dispatchWarnings.add(reason);
+        if (bothSelected && browser?.message) browserFailures.set(browser.code, browser.message);
+      }
+      if (browser && browserFailures.has(browser.code)) browser.in_warning = true;
+      data.warning = [...dispatchWarnings, ...browserFailures.values()].join(' ') || 'all engines failed or no results';
     }
 
     if (ultraFastMiss) {
       data.notice = 'cache miss, retry with search_depth=fast or higher';
+    } else if (pageTextNotCached) {
+      data.notice = 'page text was not cached for every page this call reads; results without it carry snippets only, retry with search_depth=balanced to read pages';
     }
+    noteIncludeContentDeprecated(input, data);
 
-    if (input.format === 'answer' || input.format === 'stream_answer') {
+    const answerMode = input.format === 'answer' || input.format === 'stream_answer';
+    const sources = answerMode && !ctx.deferResultFilter ? finalResults(input.query, items) : items;
+    // Preserve synthesis diagnostics for an originally empty search.
+    if (answerMode && (sources.length > 0 || items.length === 0)) {
       const synthResult = await runSynthesis({
         query: displayQuery,
-        results: items,
+        results: sources,
         samplingServer: ctx.samplingServer,
         maxTotalChars: input.max_total_chars ?? DEFAULT_MAX_TOTAL_CHARS,
       });
 
       if (synthResult.ok) {
+        if (scriptFilterStats.sourceUrls) {
+          for (const row of sources) {
+            if (synthResult.data.fallback_level !== 1 || synthesisContent(row).trim()) {
+              scriptFilterStats.sourceUrls.push(row.url);
+            }
+          }
+        }
         data.answer = synthResult.data.answer;
         if (synthResult.data.citations.length > 0) {
           data.citations = synthResult.data.citations;
-        }
-        if (synthResult.data.warning) {
-          data.warning = synthResult.data.warning
-            ? (data.warning ? `${data.warning}; ${synthResult.data.warning}` : synthResult.data.warning)
-            : data.warning;
         }
         if (synthResult.data.synthesis_status) {
           data.synthesis_status = synthResult.data.synthesis_status;
@@ -894,32 +999,31 @@ export class CoreSearchProvider implements SearchProvider {
           data.synthesis_model = synthResult.data.synthesis_model;
           data.synthesis_advice = synthResult.data.synthesis_advice;
         }
-      } else {
-        data.warning = `synthesis failed: ${synthResult.error_reason}`;
+      }
+      const synthesisWarning = synthResult.ok
+        ? synthResult.data.warning
+        : `Synthesis failed: ${synthResult.error_reason}`;
+      if (synthesisWarning) {
+        const prefix = data.warning?.replace(/[.]?$/, '. ');
+        data.warning = (prefix ?? '') + synthesisWarning;
       }
 
       if (input.format === 'stream_answer') {
         data.streaming = true;
       }
-
-      // slim payload. The synthesized answer + citations are the contract
-      // when format=answer; per-result markdown_content is pure overhead
-      // (~3× cost in the bench). Drop bodies unless the caller explicitly
-      // asked for include_full_markdown.
-      if (!input.include_full_markdown) {
-        for (const r of items) {
-          if (r.markdown_content !== undefined) r.markdown_content = undefined;
-        }
-      }
-    } else if (items.length > 0 && contentFetched) {
-      // Evidence + citations defaults require fetched content to be useful;
-      // skip when content fetch was disabled or no router was available.
+    } else if (!answerMode && items.length > 0 && contentFetched) {
       await applyEvidenceDefault(input, data, items, displayQuery);
+    }
+
+    if (answerMode && !input.include_full_markdown) {
+      for (const r of items) {
+        if (r.markdown_content !== undefined) r.markdown_content = undefined;
+      }
     }
 
     if (input.citation_format) {
       if (!data.citations || data.citations.length === 0) {
-        const built: Citation[] = items.map((r, i) => ({
+        const built: Citation[] = sources.map((r, i) => ({
           index: i + 1,
           url: r.url,
           title: r.title,
@@ -932,6 +1036,13 @@ export class CoreSearchProvider implements SearchProvider {
       }
     }
 
-    return withSearchStatus({ ok: true, data });
+    if (!ctx.deferResultFilter && !items.length && poolReasons.has(OFF_QUERY_REASON)) {
+      return finishSearch(input.query, {
+        ok: true, data: { status: 'failed', reason: 'off_query', ...data },
+      }, scriptFilterStats.dropped);
+    }
+    const result = withSearchStatus({ ok: true, data });
+    if (ctx.deferResultFilter) return result;
+    return orderByObjective(finishSearch(input.query, result, scriptFilterStats.dropped), input.objective);
   }
 }

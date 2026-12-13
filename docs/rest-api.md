@@ -27,7 +27,7 @@ Defaults: `127.0.0.1:3333` (override with `WIGOLO_DAEMON_PORT` / `WIGOLO_DAEMON_
 | `/openapi.json` | GET | The OpenAPI 3.1 contract (also at `/v1/openapi.json`). |
 | `/mcp` | POST/GET/DELETE | Remote MCP over StreamableHTTP — point HTTP-capable MCP clients here. |
 | `/sse` + `/messages` | GET / POST | Legacy MCP-over-SSE transport. |
-| `/admin/reset-breakers` | POST | Operator control route (resets search-engine circuit breakers). Guarded by a per-process token written owner-only to disk; used by `wigolo doctor --fix`. |
+| `/admin/reset-breakers` | POST | Operator control route: clears every search engine's rest, so engines that were being skipped are called again. Rests are shared on disk, so this clears them for every wigolo process. Guarded by a per-process token written owner-only to disk. `wigolo doctor --fix` clears the same rests directly, without this route. |
 
 ## Auth model — fail closed
 

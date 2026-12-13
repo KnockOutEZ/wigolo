@@ -42,6 +42,73 @@ def test_run_search_drops_none_so_sdk_defaults_apply(mock_client):
     assert "include_domains" not in kwargs
 
 
+def test_run_search_reads_three_pages_by_default_and_never_sends_include_content(mock_client):
+    _core.run_search(mock_client, "q")
+    _, kwargs = mock_client.search.call_args
+    # WHY: the tool promises extracted page content, and wigolo search reads no
+    # pages unless asked. include_content is deprecated and goes away, so the
+    # ask must be read: 3 (the most search reads), not include_content.
+    assert kwargs["read"] == 3
+    assert "include_content" not in kwargs
+
+
+@pytest.mark.parametrize("old", [True, False])
+def test_run_search_refuses_include_content_instead_of_forwarding_it(mock_client, old):
+    # WHY: extra keywords pass straight through to the SDK, so the removed option
+    # would still reach wigolo. Refusing it names read, which the caller needs.
+    with pytest.raises(TypeError, match="use read"):
+        _core.run_search(mock_client, "q", include_content=old)
+    mock_client.search.assert_not_called()
+
+
+@pytest.mark.parametrize("read", [0, 1, 2, 3])
+def test_run_search_sends_the_read_value_it_is_given(mock_client, read):
+    _core.run_search(mock_client, "q", read=read)
+    _, kwargs = mock_client.search.call_args
+    # WHY: read: 0 is how a caller asks for a fast, snippet-only search.
+    assert kwargs["read"] == read
+
+
+def test_run_search_read_is_a_parameter_the_sdk_accepts():
+    from unittest.mock import create_autospec
+
+    from wigolo import Client
+
+    # WHY: a MagicMock accepts any keyword; the real SDK signature does not. A
+    # misnamed parameter would raise TypeError inside the agent's tool call.
+    client = create_autospec(Client, instance=True)
+    client.search.return_value = {"results": []}
+    _core.run_search(client, "q", read=2)
+    _, kwargs = client.search.call_args
+    assert kwargs["read"] == 2
+
+
+def test_requires_an_sdk_new_enough_to_take_read():
+    import re
+    from pathlib import Path
+
+    pyproject = (Path(__file__).resolve().parents[1] / "pyproject.toml").read_text()
+    floor = re.search(r'^\s*"wigolo>=([\d.]+)",?\s*$', pyproject, re.MULTILINE)
+    # WHY: SDK 0.3.5 and older have no read parameter; run_search would raise
+    # TypeError inside the agent's tool call.
+    assert floor is not None
+    assert tuple(map(int, floor.group(1).split("."))) > (0, 3, 5)
+
+
+def test_search_input_read_defaults_to_three_and_rejects_out_of_range():
+    from pydantic import ValidationError
+
+    from wigolo_crewai.types import SearchInput
+
+    assert SearchInput(query="q").read == 3
+    assert "include_content" not in SearchInput.model_fields
+    # WHY: wigolo refuses read outside 0..3; the agent should hear it at the
+    # schema, before a call is made.
+    for bad in (-1, 4, True):
+        with pytest.raises(ValidationError):
+            SearchInput(query="q", read=bad)
+
+
 def test_run_fetch_maps_args(mock_client):
     out = _core.run_fetch(
         mock_client, "https://example.com", render_js=True, section="Install"

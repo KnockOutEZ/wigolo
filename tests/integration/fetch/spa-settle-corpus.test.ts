@@ -1,4 +1,8 @@
-import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach } from 'vitest';
+import { ownBrowserProcesses, requireBrowser } from '../browser-process.js';
+import { vi, inject, describe, it, expect, beforeAll, afterAll, beforeEach, afterEach } from 'vitest';
+import * as settle from '../../../src/fetch/settle.js';
+import type { Page } from 'playwright';
+import { CONTENT_METRICS_SOURCE, DOM_VERDICT_SOURCE, HYDRATION_PROBE_SOURCE } from '../../../src/fetch/hydration-probe.js';
 import { BrowserPool } from '../../../src/fetch/browser-pool.js';
 import { SmartRouter, type BrowserPoolInterface, type HttpClient } from '../../../src/fetch/router.js';
 import { httpFetch } from '../../../src/fetch/http-client.js';
@@ -8,19 +12,19 @@ import { resetConfig } from '../../../src/config.js';
 import { startCorpusServer, type CorpusServer } from './spa-settle-corpus/server.js';
 import { ARTICLE_MARKER, NAV_MARKER } from './spa-settle-corpus/fixtures.js';
 
-// Wall-clock bounds: tight locally, generous on CI (loaded runners).
-// Module-scope on purpose: tests/setup.ts deletes CI inside each test's beforeEach, so this must read the real CI env at import time.
-const SLACK_MS = process.env.CI ? 6000 : 1500;
+ownBrowserProcesses();
 
 let srv: CorpusServer;
 let pool: BrowserPool;
 
 beforeAll(async () => {
+  if (inject('browserSkipReason')) return;
   srv = await startCorpusServer();
 });
 afterAll(async () => {
-  await srv.close();
+  await srv?.close();
 });
+beforeEach(requireBrowser);
 beforeEach(() => {
   process.env.PLAYWRIGHT_NAV_TIMEOUT_MS = '10000';
   process.env.PLAYWRIGHT_LOAD_TIMEOUT_MS = '5000';
@@ -28,61 +32,136 @@ beforeEach(() => {
   pool = new BrowserPool();
 });
 afterEach(async () => {
-  await pool.shutdown();
+  await pool?.shutdown();
 });
 
+function observeCapture(page: Page, route: string, probeAt: number) {
+  const navigate = page.goto.bind(page);
+  let ready!: () => void;
+  const navigated = new Promise<void>(resolve => { ready = resolve; });
+  const goto = vi.spyOn(page, 'goto').mockImplementation(async (...args) => {
+    const response = await navigate(...args);
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+    ready();
+    return response;
+  });
+
+  // Network idle is measured outside the page clock. Keep the real request
+  // and charge its slice (or the delayed mount) to the shared deadline.
+  const network = vi.fn(page.waitForLoadState.bind(page));
+  const idle = vi.spyOn(page, 'waitForLoadState');
+  if (route !== 'never-idle') {
+    idle.mockImplementationOnce((...args) =>
+      network(...args).finally(() => new Promise<void>(resolve => setTimeout(resolve, probeAt))),
+    );
+  }
+  const probe = vi.spyOn(page, 'waitForFunction');
+  // The remote browser times polling in real seconds. At a controlled mount
+  // the actual predicate must already be true before any more time passes.
+  if (route !== 'nav-shell') {
+    probe.mockImplementationOnce(async source => {
+      const result = await page.evaluateHandle(source);
+      if (await result.jsonValue() !== true) throw new Error('Not hydrated at the controlled deadline');
+      return result;
+    });
+  }
+  const sleep = vi.spyOn(page, 'waitForTimeout').mockImplementation(ms =>
+    new Promise(resolve => setTimeout(resolve, ms)),
+  );
+  const capture = vi.spyOn(page, 'content');
+  const evaluate = vi.spyOn(page, 'evaluate');
+  const close = vi.spyOn(page, 'close');
+
+  // Drain only real protocol reads and cleanup. A shell's probe stays
+  // pending until the budget wins. Never await the fetch or an extra wait.
+  const io = [network, capture, close, ...(route === 'nav-shell' ? [] : [probe])];
+  async function drain() {
+    let count = 0;
+    for (;;) {
+      await new Promise<void>(resolve => setImmediate(resolve));
+      const calls: unknown[] = io.flatMap(spy => spy.mock.results.map(result => result.value));
+      evaluate.mock.calls.forEach(([source], i) => {
+        if (source === DOM_VERDICT_SOURCE || source === CONTENT_METRICS_SOURCE) {
+          calls.push(evaluate.mock.results[i].value);
+        }
+      });
+      if (calls.length === count) return;
+      count = calls.length;
+      await Promise.allSettled(calls);
+    }
+  }
+  return { page, navigated, goto, idle, probe, sleep, capture, drain };
+}
+
 describe('SPA settle corpus (real browser)', () => {
-  it('captures article on fast delayed-mount SPA (300ms)', async () => {
-    const r = await pool.fetchWithBrowser(`${srv.baseUrl}/delayed?ms=300`);
-    expect(r.html).toContain(ARTICLE_MARKER);
-  }, 30000);
+  it.each([
+    { route: 'delayed?ms=300', mount: 300 },
+    { route: 'delayed?ms=1500', mount: 1500 },
+    { route: 'delayed?ms=5000', mount: 5000 },
+    { route: 'nav-shell', mount: 0 },
+    { route: 'never-idle', mount: 0 },
+    { route: 'instant', mount: 0 },
+    { route: 'ticker', mount: 0 },
+  ])('captures $route after one settle without extra waits', async ({ route, mount }) => {
+    const shell = route === 'nav-shell';
+    const idleMs = route === 'never-idle' ? 2000 : 500;
+    const probeAt = mount || idleMs;
+    const ctx = await pool.acquire();
+    await ctx.clock.install({ time: 0 });
+    await ctx.clock.pauseAt(60_000);
+    const settling = vi.spyOn(settle, 'settlePage');
+    const observed = ctx.waitForEvent('page').then(page => observeCapture(page, route, probeAt));
 
-  it('captures article on medium delayed-mount SPA (1500ms)', async () => {
-    const r = await pool.fetchWithBrowser(`${srv.baseUrl}/delayed?ms=1500`);
-    expect(r.html).toContain(ARTICLE_MARKER);
-  }, 30000);
+    pool.release(ctx);
 
-  // CURRENT BUG: with PLAYWRIGHT_NAV_TIMEOUT_MS=10000 the current hydration
-  // budget is min(8000, max(1500, 10000/4)) = 2500ms — probe gives up at ~3s
-  // while the article mounts at 5s. After settle.ts the 6s shared cap covers it.
-  it('captures article on slow delayed-mount SPA (5000ms) within budget', async () => {
-    const r = await pool.fetchWithBrowser(`${srv.baseUrl}/delayed?ms=5000`);
-    expect(r.html).toContain(ARTICLE_MARKER);
-  }, 30000);
+    try {
+      const fetch = pool.fetchWithBrowser(`${srv.baseUrl}/${route}`);
+      const { page, navigated, goto, idle, probe, sleep, capture, drain } = await observed;
+      await Promise.race([navigated, fetch]);
+      await drain();
+      async function advance(ms: number) {
+        await ctx.clock.runFor(ms);
+        await vi.advanceTimersByTimeAsync(ms);
+        await drain();
+      }
+      if (mount) {
+        await advance(mount - 1);
+        expect(await page.locator('article').count()).toBe(0);
+        expect(await page.evaluate(HYDRATION_PROBE_SOURCE)).toBe(false);
+        await advance(1);
+      } else {
+        await advance(idleMs);
+      }
+      if (shell) {
+        // An early budget timer returns the same shell and label as a full wait.
+        const beforeWait = capture.mock.calls.length;
+        for (let left = 6000 - idleMs - 1; left > 0; left -= settle.STABILITY_TICK_MS) {
+          await advance(Math.min(left, settle.STABILITY_TICK_MS));
+        }
+        expect(capture).toHaveBeenCalledTimes(beforeWait);
+        await advance(1);
+      }
 
-  it('returns bounded on nav-shell-forever (no hang)', async () => {
-    const t0 = Date.now();
-    const r = await pool.fetchWithBrowser(`${srv.baseUrl}/nav-shell`);
-    const elapsed = Date.now() - t0;
-    expect(r.html).toContain(NAV_MARKER); // best-available capture is fine…
-    // …but the wait must be bounded: nav(≈0 local) + settle cap + slack.
-    expect(elapsed).toBeLessThan(10000 + SLACK_MS);
-  }, 30000);
-
-  // CURRENT BUG (mode B): networkidle never fires → burns the full load timeout.
-  // Current behavior is *bounded* by loadTimeoutMs but wastes it entirely; after
-  // settle.ts, stability exits in ~1s. Tight bound expected to FAIL today.
-  it('never-networkidle page with instant article settles fast', async () => {
-    const t0 = Date.now();
-    const r = await pool.fetchWithBrowser(`${srv.baseUrl}/never-idle`);
-    const elapsed = Date.now() - t0;
-    expect(r.html).toContain(ARTICLE_MARKER);
-    expect(elapsed).toBeLessThan(3500 + SLACK_MS);
-  }, 30000);
-
-  it('instant static page settles fast (latency regression guard)', async () => {
-    const t0 = Date.now();
-    const r = await pool.fetchWithBrowser(`${srv.baseUrl}/instant`);
-    const elapsed = Date.now() - t0;
-    expect(r.html).toContain(ARTICLE_MARKER);
-    expect(elapsed).toBeLessThan(3500 + SLACK_MS);
-  }, 30000);
-
-  it('ticker page settles despite perpetual small mutations', async () => {
-    const t0 = Date.now();
-    const r = await pool.fetchWithBrowser(`${srv.baseUrl}/ticker`);
-    expect(r.html).toContain(ARTICLE_MARKER);
-    expect(Date.now() - t0).toBeLessThan(10000 + SLACK_MS);
+      const pending = Symbol('capture still pending at settle deadline');
+      const r = await Promise.race([fetch, Promise.resolve(pending)]);
+      if (typeof r === 'symbol') throw new Error(String(r));
+      expect(settling).toHaveBeenCalledTimes(1);
+      expect(idle.mock.calls).toEqual([['networkidle', { timeout: 2000 }]]);
+      expect(probe).toHaveBeenCalledTimes(1);
+      expect(probe).toHaveBeenCalledWith(HYDRATION_PROBE_SOURCE, undefined, { timeout: 6000 - probeAt });
+      expect(sleep).not.toHaveBeenCalled();
+      expect(goto).toHaveBeenCalledBefore(settling);
+      expect(settling).toHaveBeenCalledBefore(idle);
+      expect(idle).toHaveBeenCalledBefore(probe);
+      expect(capture.mock.invocationCallOrder.at(-1)).toBeGreaterThan(probe.mock.invocationCallOrder[0]);
+      expect(r.html).toContain(shell ? NAV_MARKER : ARTICLE_MARKER);
+      expect(r.contentCompleteness).toMatchObject(shell
+        ? { level: 'shell', settled_by: 'budget' }
+        : { level: 'full', settled_by: 'probe' });
+    } finally {
+      vi.useRealTimers();
+      settling.mockRestore();
+    }
   }, 30000);
 
   it('code-heavy docs page captures pre/code content', async () => {
@@ -101,10 +180,11 @@ describe('SPA settle corpus → handleFetch content_completeness', () => {
   let router: SmartRouter;
 
   beforeAll(async () => {
+    if (inject('browserSkipReason')) return;
     hfSrv = await startCorpusServer();
   });
   afterAll(async () => {
-    await hfSrv.close();
+    await hfSrv?.close();
   });
   beforeEach(() => {
     process.env.PLAYWRIGHT_NAV_TIMEOUT_MS = '10000';
@@ -119,7 +199,7 @@ describe('SPA settle corpus → handleFetch content_completeness', () => {
     router = new SmartRouter({ httpClient, browserPool, pdfProbe: async () => false });
   });
   afterEach(async () => {
-    await hfPool.shutdown();
+    await hfPool?.shutdown();
     closeDatabase();
   });
 

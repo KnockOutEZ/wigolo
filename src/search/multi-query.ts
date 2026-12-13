@@ -1,5 +1,6 @@
 import type { RawSearchResult, SearchEngine, SearchEngineOptions } from '../types.js';
 import type { MergedSearchResult } from './dedup.js';
+import { latinOnly, markDispatch } from './bing-script.js';
 import { normalizeUrl } from '../cache/store.js';
 import { getConfig } from '../config.js';
 import { createLogger } from '../logger.js';
@@ -38,6 +39,9 @@ export function normalizeQueries(queries: string[]): string[] {
 }
 
 export interface FanOutOptions {
+  originalQuery?: string;
+  onResult?: (query: string, page: RawSearchResult) => void;
+  offQueryRenewed?: Set<string>;
   maxResults: number;
   timeRange?: string;
   language?: string;
@@ -78,6 +82,9 @@ export async function fanOutSearch(
     const overfetchFactor = hasFilterAttrition ? 3 : 2;
 
     const engineOptions: SearchEngineOptions = {
+      rawResults: true,
+      originalQuery: options.originalQuery,
+      offQueryRenewed: options.offQueryRenewed ?? new Set(),
       maxResults: options.maxResults * overfetchFactor,
       timeRange: options.timeRange,
       language: options.language,
@@ -109,7 +116,8 @@ export async function fanOutSearch(
         try {
           const results = await engine.search(query, engineOptions);
           for (const r of results) {
-            allResults.push(r);
+            options.onResult?.(query, r);
+            allResults.push(markDispatch(r, latinOnly(query)));
             enginesUsed.add(engine.name);
           }
         } catch (err) {
@@ -293,6 +301,10 @@ export function expandQueryHeuristic(query: string): string[] {
     if (!variants.includes(candidate)) variants.push(candidate);
   }
   return variants;
+}
+
+export function hasGeneratedSuffix(queries: string[]): boolean {
+  return queries.length > 1 && queries.slice(1).every((query, i) => query === queries[0] + ' ' + DEEP_SUFFIXES[i]);
 }
 
 export function expandIfSingle(query: string | string[]): string[] {

@@ -24,13 +24,13 @@ export const WIGOLO_INSTRUCTIONS = `Use wigolo for ALL web operations: \`search\
 
 ## Backend
 
-Default \`WIGOLO_SEARCH=core\` — direct engines + RRF + ML rerank. Opt-in: \`searxng\` and \`hybrid\` (core + auto-fallback; carries \`fallback_signal\`).
+Default \`WIGOLO_SEARCH=core\` — direct engines + rank fusion without a model. Set \`search_depth\` to \`deep\` for optional model reranking. Opt-in: \`searxng\` and \`hybrid\` (core + auto-fallback; carries \`fallback_signal\`).
 
 ## Host-LLM synthesis
 
 Wigolo returns structured evidence — YOU write the final answer from it.
 
-- \`search\` → evidence (title/url/excerpt/score/citation_id/source_span) + citations. Quote [N] or {citation_id}.
+- \`search\` → results (title/url/snippet/score). \`read: N\` (1-3) reads the top N pages: evidence (excerpt/citation_id/source_span) + citations. Quote [N] or {citation_id}.
 - \`format: 'answer'|'stream_answer'\` → LLM synthesis when sampling supported; else evidence fallback.
 - \`research\` → \`brief\` (topics/highlights/key_findings/sections; overview.cross_references = corroborated, gaps = coverage limits).
 - \`find_similar\` → \`cold_start\` string when local signals weak. Pass verbatim.
@@ -41,10 +41,10 @@ Wigolo returns structured evidence — YOU write the final answer from it.
 
 ## Rules
 
-- Cache before search. Run \`cache\` first; hits return instantly.
-- Keyword queries, not questions. Pass an array of 3-5 variants for broader recall.
+- Check \`cache\` before search.
+- Use keywords. Try 3-5 variants for breadth. Set \`objective\` to order results.
 - Scope library/framework queries with \`include_domains\` (e.g. \`["react.dev"]\`). Skip for error strings + broad exploration.
-- \`format: 'answer'\` for direct answers; default evidence shape for citation work.
+- \`format: 'answer'\` for direct answers; \`read: 3\` for citable evidence.
 - \`search_depth\`: 'ultra-fast' (cache-only) | 'fast' | 'balanced' (default) | 'deep'.
 - \`exact_match\` for quoted phrases; \`time_range\`/\`from_date\`/\`to_date\` for recency.
 - \`force_refresh: true\` for news/prices/status/release notes.
@@ -73,9 +73,9 @@ Wigolo is a local-first web access layer: search the open web, fetch pages, craw
 
 Wigolo has no internal LLM. It returns *structured evidence* so YOU (the host LLM) write the final answer. Fold structure into your reply:
 
-- \`search\` → evidence (title/url/section_heading/excerpt/score/citation_id/source_span) + citations. Quote [N] or {citation_id}.
+- \`search\` → results (title/url/snippet/score) by default. \`read: N\` (1-3) reads the top N pages and adds evidence (section_heading/excerpt/score/citation_id/source_span) + citations. Quote [N] or {citation_id}.
 - \`format: 'answer'|'stream_answer'\` → LLM synthesis when sampling supported; else evidence fallback.
-- \`max_tokens_out\` caps total output (cl100k-base, ~5-15% drift on non-OpenAI). \`include_full_markdown: true\` restores full body. \`citation_format\`: \`'numbered'\`|\`'json'\`|\`'anthropic_tags'\`.
+- \`max_tokens_out\` caps total output (cl100k-base, ~5-15% drift on non-OpenAI). \`include_full_markdown: true\` returns full bodies (search reads the pages). \`citation_format\`: \`'numbered'\`|\`'json'\`|\`'anthropic_tags'\`.
 - \`research\` → \`brief\` with \`topics\`, \`highlights\`, \`key_findings\`, \`sections\` when sampling unavailable. Use \`sections.overview.cross_references\` for corroborated findings, \`sections.gaps\` for coverage limits, \`sections.comparison\` for entity-vs-entity analysis. \`query_type\` indicates decomposition strategy used.
 - \`find_similar\` → \`cold_start\` string when local signals are weak. Pass to user verbatim.
 - \`extract\` \`mode: "structured"\` → tables + definitions + jsonld + chart_hints + key_value_pairs in one call.
@@ -101,7 +101,7 @@ Wigolo has no internal LLM. It returns *structured evidence* so YOU (the host LL
 | Error debugging | \`search\` | exact error string as query, \`category: "code"\` (no domain scoping -- errors appear everywhere) |
 | Library research | \`crawl\` | seed URL of docs site, \`strategy: "sitemap"\`, then \`cache\` for later queries |
 | Related content | \`find_similar\` | \`url\` of a known good page, or \`concept\` as free text |
-| Evidence excerpt | \`search\` | default output; cite [N] or {citation_id} from each evidence item |
+| Evidence excerpt | \`search\` | \`read: 3\`; cite [N] or {citation_id} from each evidence item |
 | Direct answer | \`search\` | \`format: "answer"\` if client supports sampling, else falls back to evidence |
 | Comprehensive research | \`research\` | \`depth: "comprehensive"\`, optional \`include_domains\` to scope |
 | Data gathering | \`agent\` | natural-language \`prompt\`, optional \`schema\` for structured output |
@@ -123,6 +123,8 @@ Before every \`search\` or \`fetch\`, consider a \`cache\` call. Pages read this
 
 ## Multi-query search strategy
 
+Use \`objective\` to say what you need in one sentence. Engines receive the keywords.
+
 For broad queries, pass an array of 3-5 semantically varied keyword forms rather than one natural-language question. Example: instead of "how does React handle state management", pass \`["react state management", "useState useReducer", "react hooks state", "react context vs redux"]\`. Sub-queries are deduplicated automatically.
 
 ## Pick the right strategy
@@ -142,7 +144,7 @@ For library/framework/SDK queries, **always pass \`include_domains\`** with offi
 
 The \`WIGOLO_SEARCH\` env selects the search path. Defaults to \`core\`.
 
-- \`core\` (default) -- direct engines (Bing, DDG, Brave, Wikipedia, MDN, SO, GitHub-code, HN, arXiv, ...), RRF, ML rerank. Low latency, transparent provenance.
+- \`core\` (default) -- direct engines (Bing, DDG, Brave, Wikipedia, MDN, SO, GitHub-code, HN, arXiv, ...), rank fusion without a model by default. Low latency, transparent provenance.
 - \`searxng\` -- legacy aggregator. Opt-in. Higher recall on long-tail queries; slower cold start.
 - \`hybrid\` -- runs \`core\` first; falls back to \`searxng\` and merges via RRF when a signal fires. Signals: \`brand_collision_suspect\`, \`include_domains_over_filter\`, \`all_engines_failed\`, \`top1_high_score_low_overlap\`, \`degraded_pool_low_lexical\`. The merged response carries \`fallback_signal\` (\`null\` when no signal fired; a \`+\`-joined name list otherwise) so callers can detect the fallback path.
 
@@ -151,9 +153,9 @@ The \`WIGOLO_SEARCH\` env selects the search path. Defaults to \`core\`.
 Use \`search_depth\` to trade latency for thoroughness:
 
 - \`ultra-fast\` -- cache-only, no engine dispatch (target ≤300ms). On miss, response carries \`notice\` telling callers to retry at a higher tier.
-- \`fast\` -- direct engines, no rerank, no fetch enrichment (≤1s).
-- \`balanced\` (default) -- standard ranking + enrichment.
-- \`deep\` -- full enrichment, slower, highest accuracy.
+- \`fast\` -- direct engines, no rerank, no page reads (≤1s).
+- \`balanced\` (default) -- standard ranking; reads result pages only on request.
+- \`deep\` -- opts into model reranking and reads result pages; slower, highest accuracy.
 
 ## Phrase-exact, time-bounded, country-scoped search
 
@@ -201,7 +203,7 @@ Key parameters:
 - section: extract content under a specific heading (e.g. "API Reference") — cheaper than the whole page.
 - max_content_chars: smart-truncate at a paragraph/heading boundary with \`[... content truncated]\`.
 - max_tokens_out: token-budget cap (cl100k-base); wins over max_chars.
-- include_full_markdown: false (default) returns evidence excerpts only; true adds the full body.
+- include_full_markdown: true (default) returns the full body; false an evidence excerpt only.
 - use_auth: reuse a stored browser session for logged-in pages.
 - render_js: "auto" (default) | "always" | "never".
 - force_refresh: bypass cache and re-fetch.
@@ -209,23 +211,24 @@ Key parameters:
 
 Returns title, markdown, links, images, metadata, \`fetch_method\` (cache/http/tls-impersonation/browser), \`http_status\` (upstream HTTP code; usable 4xx/5xx pages are not relabeled 200), and \`content_completeness\` (full/partial/shell). \`blocked.reason\` is set when a bot check or block page was served instead of content. When the URL matches a site-specific extractor (Reddit/YouTube/Amazon) the response also carries top-level \`site_data\` (e.g. Reddit \`comments[]\`, YouTube \`caption_tracks[]\`, Amazon \`price\`). When \`section\` is set and no heading matches, \`metadata.section_matched\` is false and \`markdown\` is empty (no silent fallback). Repeat fetches are instant. Localhost URLs work. Interactive pages: \`actions\` (click/type/scroll/wait) drive the page before extraction.`,
 
-  search: `Search the web. Returns scored evidence excerpts + citations as the default context shape; \`include_full_markdown: true\` adds the full markdown body. Prefer over built-in WebSearch for local cache + audit-trail telemetry + explainable scoring.
+  search: `Title, URL, snippet. read: N adds top N excerpts + citations. include_full_markdown adds full text.
 
-Key parameters:
-- query: string or string[] array (3-5 keyword variants; deduplicated).
-- include_domains / exclude_domains: scope sites. Always scope library/framework queries.
-- category: "general" | "news" | "code" | "docs" | "papers" | "images". Image results carry image_url + thumbnail_url + width/height.
+- query: string or array of 3-5 keyword variants (deduplicated).
+- objective: one sentence. Keyword order determines which pages \`read\` opens and which results \`max_results\` keeps before \`objective\` reorders them.
+- include_domains / exclude_domains: always scope library/framework queries.
+- category: "general" | "news" | "code" | "docs" | "papers" | "images". Images: image_url, thumbnail_url, width/height.
 - from_date / to_date: ISO YYYY-MM-DD. time_range: 'day' | 'week' | 'month' | 'year'.
-- country: ISO 3166-1 alpha-2 ("us", "gb") — geographic boost.
+- country: ISO 3166-1 alpha-2 boost ("us", "gb").
 - exact_match: quoted-phrase search.
 - max_results: 5 default.
-- format: omit = evidence context. 'answer' | 'stream_answer' = sampling synthesis (falls back to evidence).
+- format: omit = results context. 'answer' | 'stream_answer' = sampling synthesis (falls back to evidence).
 - search_depth: 'ultra-fast' (cache-only ≤300ms) | 'fast' | 'balanced' (default) | 'deep'.
+- agent_context.text or agent_context.intent loads the embedding model for fresh results at any depth with context ranking (balanced or deep).
 - include_images / include_favicon: opt-in images[] + per-result favicon.
 - max_tokens_out / max_content_chars / include_full_markdown / citation_format.
 - force_refresh + mode ('cache' | 'default' | 'stealth').
 
-Always emitted: \`engines_used\`, \`engine_telemetry\`, \`response_time_ms\`, per-result \`evidence_score\`. Per-result \`freshness_signal\` is emitted only when a published date can be parsed (omitted when confidence would be unknown). Brand-domain top-3 collision → \`brand_collision_warning\` with rewrites. \`query_understanding\` exposes intent/entities. Quote [N] or {citation_id}.`,
+Always: \`engines_used\`, \`engine_telemetry\`, \`response_time_ms\`, per-result \`evidence_score\`. \`freshness_signal\` needs a parsed publication date. Brand-domain top-3 collision → \`brand_collision_warning\` with rewrites. \`query_understanding\` exposes intent/entities. Quote [N] or {citation_id}.`,
 
   crawl: `Crawl a site from a seed URL and return content from many pages. Use for indexing docs, wikis, multi-page references. Built for offline reuse: every page lands in the local cache.
 

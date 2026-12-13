@@ -13,6 +13,8 @@
 //      breaking the search response shape (S11c will consume it).
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { _setTlsBackendForTests } from '../../src/fetch/tls-tier.js';
+import { _resetEngineTransports } from '../../src/fetch/tls-session.js';
 import {
   _resetSearchProviderForTest,
 } from '../../src/providers/search-provider.js';
@@ -64,14 +66,21 @@ function installFetch(routes: MockRoute[]): { calls: FetchCall[]; restore: () =>
     return {
       ok: route.ok ?? true,
       status: route.status ?? 200,
+      headers: new Headers(),
       json: async () => route.body ?? {},
       text: async () => route.text ?? JSON.stringify(route.body ?? {}),
+      arrayBuffer: async () => new TextEncoder().encode(route.text ?? JSON.stringify(route.body ?? {})).buffer,
     } as Response;
   });
   return { calls, restore: () => spy.mockRestore() };
 }
 
 function fullReset(): void {
+  // Engines with a browser session (Bing) would otherwise reach the network
+  // through the native impersonation module, around the stubbed fetch below.
+  // With the tier unavailable they send plain requests through that stub.
+  _setTlsBackendForTests({ fetch: vi.fn() });
+  _resetEngineTransports();
   _resetSearchProviderForTest();
   _resetOrchestratorVerticalsForTest();
   _resetBreakersForTest();

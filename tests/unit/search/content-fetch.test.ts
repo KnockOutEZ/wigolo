@@ -847,3 +847,191 @@ describe('fetchContentForResults — narrow-set browser-render escalation', () =
     expect(results[0].content_from_snippet).toBe(true);
   });
 });
+
+describe('fetchContentForResults — router error result', () => {
+  const ctx = () => ({
+    contentMaxChars: 1000,
+    maxTotalChars: 10000,
+    fetchTimeoutMs: 5000,
+    totalDeadline: Date.now() + 60000,
+    forceRefresh: false,
+    snippetFallback: true,
+  });
+
+  it('marks a page blocked by a bot check as fetch_failed instead of an empty read', async () => {
+    // WHY: an empty-text page counts as read and is served from the search
+    // cache for its full lifetime. A blocked page handed to the extractor came
+    // back as empty text with no failure marker, so the caller could not tell
+    // the page was blocked and the block was cached as the page's content.
+    const router = {
+      fetch: vi.fn(async () => ({
+        error: 'blocked_by_challenge',
+        error_reason: 'bot check',
+        stage: 'fetch',
+        solve_method: null,
+      })),
+    } as unknown as SmartRouter;
+    extractMock.mockImplementation(async () => ({
+      title: '', markdown: '', metadata: {}, links: [], images: [], extractor: 'defuddle' as const,
+    }));
+    const { cacheContent } = await import('../../../src/cache/store.js');
+    const results = [makeResult('https://blocked.example.com/page')];
+
+    await fetchContentForResults(results, router, ctx());
+
+    expect(results[0].fetch_failed).toBe('blocked_by_challenge');
+    expect(results[0].markdown_content).toBeUndefined();
+    expect(results[0].content_from_snippet).toBeUndefined();
+    expect(extractMock).not.toHaveBeenCalled();
+    expect(cacheContent).not.toHaveBeenCalled();
+  });
+
+  it('lets a lower result fill the slot of a blocked page when backups are on', async () => {
+    // WHY: a blocked page was never read, so it must not use up one of the
+    // max_fetches page reads. Counted as an empty read, it left the caller with
+    // one page of text fewer than asked for.
+    const router = {
+      fetch: vi.fn(async (url: string) =>
+        url.endsWith('/1')
+          ? { error: 'blocked_by_challenge', error_reason: 'bot check', stage: 'fetch', solve_method: null }
+          : makeRaw(url),
+      ),
+    } as unknown as SmartRouter;
+    const results = [makeResult('https://a.com/1'), makeResult('https://a.com/2'), makeResult('https://a.com/3')];
+
+    await fetchContentForResults(results, router, { ...ctx(), maxFetches: 2 });
+
+    expect(results[0].fetch_failed).toBe('blocked_by_challenge');
+    expect(results[1].markdown_content).toContain('Body for https://a.com/2');
+    expect(results[2].markdown_content).toContain('Body for https://a.com/3');
+  });
+
+  it('still records a page that loaded with nothing to extract as read with empty text', async () => {
+    // WHY: a page that really loaded but holds no text the extractor keeps was
+    // read; reading it again gives the same empty text, so it must stay a read.
+    const router = {
+      fetch: vi.fn(async (url: string) => makeRaw(url, '<html><body></body></html>')),
+    } as unknown as SmartRouter;
+    extractMock.mockImplementation(async () => ({
+      title: '', markdown: '', metadata: {}, links: [], images: [], extractor: 'defuddle' as const,
+    }));
+    const results = [makeResult('https://empty.example.com/page')];
+
+    await fetchContentForResults(results, router, ctx());
+
+    expect(results[0].fetch_failed).toBeUndefined();
+    expect(results[0].markdown_content).toBe('');
+    expect(extractMock).toHaveBeenCalledTimes(1);
+  });
+});
+
+// WHY: a browser start that fails on a path the router does not map (the
+// proxy-free retry after a bot check runs a fresh browser start) reaches the
+// read as a thrown error. Its text would be cached as a fault of the page for a
+// day; the machine-side code makes the next search read the page again.
+describe('fetchContentForResults — thrown browser start failure', () => {
+  it('records the machine-side code, not the launch text', async () => {
+    const { BrowserLaunchError } = await import('../../../src/fetch/machine-failure.js');
+    const router = {
+      fetch: vi.fn(async () => {
+        throw new BrowserLaunchError(new Error('browserType.launch: spawn EPERM'));
+      }),
+    } as unknown as SmartRouter;
+    const results = [makeResult('https://a.com/1')];
+
+    await fetchContentForResults(results, router, {
+      contentMaxChars: 1000,
+      maxTotalChars: 10000,
+      fetchTimeoutMs: 5000,
+      totalDeadline: Date.now() + 60000,
+      forceRefresh: false,
+      maxFetches: 1,
+    });
+
+    expect(results[0].fetch_failed).toBe('browser_engine_unavailable');
+  });
+});
+
+// WHY: a page read cut short by a server stop says nothing about the page. The
+// search cache keeps a failed read for a day, so the stop must be recorded as
+// its own code, never as whatever error the cancelled fetch threw.
+describe('fetchContentForResults — server shutdown', () => {
+  it('records shutting_down when the stop cancels the read', async () => {
+    const { beginShutdown, _resetShutdownForTest } = await import('../../../src/util/shutdown.js');
+    const router = {
+      fetch: vi.fn(async () => {
+        beginShutdown();
+        throw new Error('browser pool is shut down');
+      }),
+    } as unknown as SmartRouter;
+    const results = [makeResult('https://a.com/1')];
+
+    try {
+      await fetchContentForResults(results, router, {
+        contentMaxChars: 1000,
+        maxTotalChars: 10000,
+        fetchTimeoutMs: 5000,
+        totalDeadline: Date.now() + 60000,
+        forceRefresh: false,
+        maxFetches: 1,
+      });
+    } finally {
+      _resetShutdownForTest();
+    }
+
+    expect(results[0].fetch_failed).toBe('shutting_down');
+  });
+
+  // A page that was read in full is kept, even though the stop began meanwhile.
+  it('keeps a page read in full while the stop began', async () => {
+    const { beginShutdown, _resetShutdownForTest } = await import('../../../src/util/shutdown.js');
+    const router = {
+      fetch: vi.fn(async (url: string) => {
+        beginShutdown();
+        return makeRaw(url);
+      }),
+    } as unknown as SmartRouter;
+    const results = [makeResult('https://a.com/1')];
+    try {
+      await fetchContentForResults(results, router, {
+        contentMaxChars: 1000,
+        maxTotalChars: 10000,
+        fetchTimeoutMs: 5000,
+        totalDeadline: Date.now() + 60000,
+        forceRefresh: false,
+        maxFetches: 1,
+      });
+    } finally {
+      _resetShutdownForTest();
+    }
+
+    expect(results[0].fetch_failed).toBeUndefined();
+    expect(results[0].markdown_content).toBe('# Body for https://a.com/1');
+  });
+
+  // A timeout the stop did not cause keeps its own code, so the snippet
+  // fallback still applies to it.
+  it('keeps a total_timeout reached before the stop', async () => {
+    const { beginShutdown, _resetShutdownForTest } = await import('../../../src/util/shutdown.js');
+    const router = { fetch: vi.fn() } as unknown as SmartRouter;
+    const results = [{ ...makeResult('https://a.com/1'), snippet: 'A real snippet about the page.' }];
+    beginShutdown();
+    try {
+      await fetchContentForResults(results, router, {
+        contentMaxChars: 1000,
+        maxTotalChars: 10000,
+        fetchTimeoutMs: 5000,
+        totalDeadline: Date.now() - 1,
+        forceRefresh: false,
+        maxFetches: 1,
+        snippetFallback: true,
+      });
+    } finally {
+      _resetShutdownForTest();
+    }
+
+    expect(router.fetch).not.toHaveBeenCalled();
+    expect(results[0].fetch_failed).toBe('total_timeout');
+    expect(results[0].markdown_content).toBe('A real snippet about the page.');
+  });
+});

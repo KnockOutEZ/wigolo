@@ -93,9 +93,9 @@ function makeMockEngine(cfg: MockEngineConfig): {
       if (cfg.shouldFail) {
         throw new Error(cfg.failError ?? 'engine failed');
       }
-      // A real engine's hits relate to the query; the off-query set check
-      // would otherwise (correctly) drop these synthetic placeholder sets.
-      return (cfg.results ?? []).map((r) => ({ ...r, snippet: `${r.snippet} ${q}` }));
+      // A real engine's hits carry the query in their titles; the off-query set
+      // check would otherwise (correctly) drop these synthetic placeholder sets.
+      return (cfg.results ?? []).map((r) => ({ ...r, title: `${r.title} ${q}`, snippet: `${r.snippet} ${q}` }));
     },
   );
   return {
@@ -739,23 +739,20 @@ describe('runV1Search — degraded paths', () => {
     expect(out.enginesUsed).toEqual(['ok']);
   });
 
-  it('reports skipped engines (breaker tripped) in outcomes but not enginesUsed', async () => {
-    // Use the real breaker wrapper with threshold=1 to deterministically
-    // trip and then return a skipped outcome on the next dispatch.
+  it('reports skipped engines (resting) in outcomes but not enginesUsed', async () => {
+    // Use the real wrapper: a challenge rests the engine at once, so the next
+    // dispatch is a skipped outcome.
     const { wrapWithRetryAndBreaker, _resetBreakersForTest } = await import(
       '../../../../src/search/core/engine-base.js'
     );
     _resetBreakersForTest();
 
     const flakySpy = vi.fn(async () => {
-      throw new Error('boom');
+      throw new Error('flaky returned captcha challenge');
     });
-    const flaky = wrapWithRetryAndBreaker(
-      { name: 'flaky', search: flakySpy },
-      { failureThreshold: 1, cooldownMs: 60_000 },
-    );
+    const flaky = wrapWithRetryAndBreaker({ name: 'flaky', search: flakySpy });
 
-    // First call trips the breaker.
+    // First call is challenged and starts a rest.
     verticalState.general = [{ engine: flaky }];
     const first = await runV1Search({ query: 'general query' });
     expect(first.enginesUsed).toEqual([]);
@@ -775,6 +772,7 @@ describe('runV1Search — degraded paths', () => {
     const flakyOutcome = out.outcomes.find((o) => o.engine === 'flaky');
     expect(flakyOutcome?.ok).toBe(false);
     expect(flakyOutcome?.skipped).toBe(true);
+    expect(flakyOutcome?.restReason).toBe('challenge');
 
     _resetBreakersForTest();
   });
@@ -893,8 +891,8 @@ describe('runV1Search — output shape & misc', () => {
     const out = await runV1Search({ query: 'general query' });
     const urls = out.results.map((r) => r.url);
     expect(urls).toEqual(['https://same.test/1', 'https://other.test/2']);
-    // First occurrence wins.
-    expect(out.results[0].title).toBe('first');
+    // First occurrence wins (the mock engine appends the query to each title).
+    expect(out.results[0].title).toBe('first general query');
   });
 
   it('returns degraded=true when fusion yields zero results after filters', async () => {
@@ -1165,13 +1163,11 @@ describe('runV1Search — per-result starvation re-dispatch', () => {
     expect(out.pool_degraded).toBeUndefined();
   });
 
-  it('does not double-count a URL a shared engine returns in both waves', async () => {
+  it('does not ask a shared engine again when a thin vertical starts the general pool', async () => {
     // code + general share an engine name (duckduckgo). A thin code vertical
-    // triggers the starvation re-dispatch to general, where the SAME engine
-    // returns the SAME URL again. WHY: without per-(engine,url) dedupe across
-    // waves the shared URL's RRF contribution + engine_consensus would be
-    // summed twice, inflating its rank on a wasted duplicate. Consensus for a
-    // URL only that one engine returned must stay 1.
+    // starts the general pool, which holds the SAME engine. WHY: the same
+    // query to the same engine returns the same URL; asking again spends a
+    // request and, counted twice, would inflate that URL's consensus.
     const sharedUrl = 'https://shared.test/doc';
     const codeDdg = makeEntry({
       name: 'duckduckgo',
@@ -1189,11 +1185,11 @@ describe('runV1Search — per-result starvation re-dispatch', () => {
     verticalState.general = [generalDdg.entry];
 
     const out = await runV1Search({ query: 'fix typescript error', maxResults: 10 });
-    // Starvation fired (thin code vertical).
-    expect(generalDdg.spy).toHaveBeenCalled();
+    expect(codeDdg.spy).toHaveBeenCalledOnce();
+    expect(generalDdg.spy).not.toHaveBeenCalled();
     const shared = out.results.find((r) => r.url === sharedUrl);
     expect(shared).toBeDefined();
-    // Only duckduckgo returned this URL, across two waves — counted once.
+    // Only duckduckgo returned this URL — counted once.
     expect(shared!.evidence_score?.components.engine_consensus).toBe(1);
     // The URL appears exactly once (dedup intact).
     expect(out.results.filter((r) => r.url === sharedUrl)).toHaveLength(1);
@@ -1684,11 +1680,11 @@ describe('runV1Search — engineFilter (search_engines parameter)', () => {
     expect(ddgSpy).toHaveBeenCalledOnce();
   });
 
-  it('does not re-dispatch a zero-result opt-in engine selected as the primary wave', async () => {
-    // Selecting an opt-in engine dispatches it as the primary wave. If it
-    // returns zero results, the pool is below the health floor and the
-    // recovery wave fires — but it must NOT re-dispatch the same engine
-    // (second external request + recovery wait without probing a new one).
+
+  it('asks a named opt-in engine that returns nothing only once', async () => {
+    // Naming an opt-in engine dispatches it first. An empty answer leaves the
+    // pool failing, but a second ask of the same engine with the same query
+    // is a second external request that cannot find anything new.
     const { entry: bing, spy: bingSpy } = makeEntry({
       name: 'bing',
       results: [makeResult('bing', 'https://bing.test/x')],
@@ -1708,8 +1704,6 @@ describe('runV1Search — engineFilter (search_engines parameter)', () => {
       query: 'test query',
       engineFilter: ['mojeek'],
     });
-    // Exactly one dispatch: the primary attempt. The recovery wave (which
-    // triggers on 0 healthy < floor 1) retries only breaker-skipped engines.
     expect(mojeekSpy).toHaveBeenCalledOnce();
     expect(bingSpy).not.toHaveBeenCalled();
     expect(ddgSpy).not.toHaveBeenCalled();

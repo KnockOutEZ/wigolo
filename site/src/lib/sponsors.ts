@@ -63,6 +63,34 @@ export const SPONSORS: readonly Sponsor[] = [
     },
     since: "2026",
   },
+  {
+    slug: "agentapigate",
+    name: "AgentAPIGate",
+    description:
+      "Real-time X/Twitter, LinkedIn and TikTok data over MCP: 300+ APIs for platforms that need a login. $5 free credit with code WIGOLO.",
+    url: "https://agentapigate.ai/?utm_source=wigolo&utm_medium=sponsor&utm_campaign=strat029",
+    logo: {
+      light: "/sponsors/agentapigate.svg",
+      dark: "/sponsors/agentapigate-dark.svg",
+      width: 212,
+      height: 38,
+    },
+    since: "2026",
+  },
+  {
+    slug: "byteful",
+    name: "Byteful",
+    description:
+      "Byteful supplies ethical residential, mobile, ISP, and datacenter proxies, plus scraping and AI automation tools. Use code WIGOLO10: 10% off residential proxies.",
+    url: "https://byteful.com/?utm_source=github&utm_medium=github-sponsor&utm_campaign=wigolo_github_sponsorship",
+    logo: {
+      light: "/sponsors/byteful.svg",
+      dark: "/sponsors/byteful-dark.svg",
+      width: 712,
+      height: 172,
+    },
+    since: "2026",
+  },
 ];
 
 export const getSponsor = (slug: string): Sponsor | undefined =>

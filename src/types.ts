@@ -425,7 +425,11 @@ export interface AgentContext {
 
 export interface SearchInput {
   query: string | string[];
+  objective?: string;
   max_results?: number;
+  /** Read the top N result pages (0-3). */
+  read?: number;
+  /** @deprecated Use `read`. true reads as read: 3, false as read: 0. */
   include_content?: boolean;
   content_max_chars?: number;
   max_content_chars?: number;
@@ -468,7 +472,7 @@ export interface SearchInput {
    *  - 'ultra-fast': cache-only, no engine dispatch (targets ≤ 300ms)
    *  - 'fast': direct engines, no fetch / no rerank / no enrichment (≤ 1s)
    *  - 'balanced' (default): current core behaviour
-   *  - 'deep': balanced + full enrichment (slower, more accurate) */
+   *  - 'deep': balanced + deeper rerank, and reads result pages (slower) */
   search_depth?: 'ultra-fast' | 'fast' | 'balanced' | 'deep';
 }
 
@@ -516,6 +520,8 @@ export interface EngineOutcomeSummary {
 }
 
 export interface EngineTelemetry {
+  /** Browser attempts in dispatch order, including automatic rewrites. */
+  variants?: Array<Pick<EngineTelemetry, 'outcome' | 'result_count' | 'error'> & { query: string }>;
   name: string;
   latency_ms: number;
   result_count: number;
@@ -524,11 +530,19 @@ export interface EngineTelemetry {
    * landed in the final fused list. */
   dedup_kept: number;
   error?: string;
-  /** Why the engine was skipped. Only emitted when the circuit breaker
-   * rejected dispatch. */
-  reason?: 'breaker_open';
-  /** Remaining breaker cooldown in ms when reason === 'breaker_open'. */
+  /** Why the engine was skipped: the engine health ledger's reason for its
+   * rest ('challenge' | 'rate-limit' | 'timeout' | 'error'), 'paced' when a
+   * request was not sent because the engine's next paced slot came too late
+   * in the search's time budget (the engine did not fail), 'not_needed' when
+   * the search stopped waiting for it because engines from two index families
+   * already agreed (the engine did not fail), or 'breaker_open' for a rest with
+   * no recorded reason. Only set when skipped. */
+  reason?: 'breaker_open' | 'paced' | 'not_needed' | 'challenge' | 'rate-limit' | 'timeout' | 'error';
+  /** Rest (or time until the next paced slot) in ms. Only set when skipped. */
   cooldown_remaining_ms?: number;
+  /** 'degraded' when the engine's browser-identity session was unavailable
+   * and its request went out as a plain request. */
+  transport?: 'degraded';
 }
 
 /**
@@ -541,6 +555,8 @@ export interface EngineTelemetry {
  * `hint` field names the var so users can fix the gap quickly.
  */
 export interface EngineWarning {
+  /** The top-level warning already explains this failure. */
+  in_warning?: boolean;
   engine: string;
   /** Stable failure code: 'http_4xx' / 'http_5xx' / 'http_<code>' / generic
    * 'error' for non-HTTP failures (DNS, abort, timeout). */
@@ -619,6 +635,7 @@ export type SearchStatus = 'ok' | 'partial' | 'empty' | 'failed';
 export type SearchStatusReason = 'some_engines_failed' | 'no_results' | 'all_engines_failed' | 'off_query';
 
 export interface SearchOutput {
+  ranking_path?: 'standard' | 'ml' | 'cache';
   /** Outcome of the search. `partial` = some engines failed but results
    * remain (a success); `empty` = every engine that ran answered with
    * nothing; `failed` = no results and at least one engine failed. Set by
@@ -678,8 +695,8 @@ export interface SearchOutput {
    * `"include_domains_over_filter+top1_high_score_low_overlap"`); the
    * result merges core + searxng via RRF. Absent on `core`/`searxng` paths. */
   fallback_signal?: string | null;
-  /** Set by search_depth=ultra-fast on a cache miss; tells the caller to
-   * retry with a higher depth. */
+  /** Advice for the caller: an ultra-fast cache miss, page text missing
+   * from the cache, or a deprecated parameter. */
   notice?: string;
   /** Emitted only when the query collides with a brand domain in the
    * top-3 results. Carries reason + disambiguation suggestions so callers
@@ -1001,6 +1018,12 @@ export interface RawSearchResult {
 }
 
 export interface SearchEngineOptions {
+  /** Caller text before automatic rewrites and search operators. */
+  originalQuery?: string;
+  /** The enclosing search applies presentation filters after ranking. */
+  rawResults?: boolean;
+  /** Shared by all dispatches of one search, including rewrites and fallbacks. */
+  offQueryRenewed?: Set<string>;
   maxResults?: number;
   timeRange?: string;
   language?: string;
@@ -1014,11 +1037,21 @@ export interface SearchEngineOptions {
   /** ISO 3166-1 alpha-2 country code. Passed to engines that support a
    * geographic boost (Bing `cc=`, DDG `kl=`, Brave `country=`). Lower-case. */
   country?: string;
+  /** Epoch ms by which a request must start. Set by the engine pool from its
+   * soft deadline, less a margin for the answer; a paced request whose slot
+   * falls later is skipped. */
+  deadlineAt?: number;
+  /** Aborted once the engine pool stops waiting for this engine. A request
+   * still waiting for its paced slot is then not sent and the slot is freed. */
+  signal?: AbortSignal;
 }
 
 export interface SearchEngine {
   name: string;
   search(query: string, options?: SearchEngineOptions): Promise<RawSearchResult[]>;
+  /** Receives the dropped array from search(). Return true when the state
+   * that produced it was discarded, consuming this search's one renewal. */
+  onOffQuery?(answer: RawSearchResult[]): boolean;
 }
 
 // --- Crawl layer types ---

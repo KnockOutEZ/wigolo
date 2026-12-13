@@ -107,7 +107,7 @@ describe('search_depth (sub-ticket 3.10)', () => {
     ];
     const provider = new CoreSearchProvider();
     const out = await provider.search(
-      { query: 'q', include_content: false },
+      { query: 'q', read: 0 },
       { router: undefined as never, samplingServer: undefined as never, engines: [], backendStatus: undefined as never },
     );
     expect(out.ok).toBe(true);

@@ -15,7 +15,7 @@
 #
 # The warmup path is the authoritative lazy-browser proof: `runWarmup` runs the
 # browser install + linux-deps strategy + launch smoke-test unconditionally, and
-# `--json` reports playwright:"ok"|"failed". A CLI fetch cannot force the browser
+# `--json` reports browserEngine:"ok"|"failed". A CLI fetch cannot force the browser
 # tier (no --render flag; the router escalates on page signals), so warmup is the
 # deterministic check and the fetch is the UX capture.
 #
@@ -132,10 +132,10 @@ if [[ "$(status_of build:arm64:default)" == "PASS" ]]; then
   head -c 2500 "$WARM_LOG"
   echo
   echo "--- (exit ${WARM_CODE}) ---"
-  # Success: ran as node (uid != 0), playwright installed ok, no missing-libs error.
+  # Success: ran as node (uid != 0), browser engine installed ok, no missing-libs error.
   if [[ $WARM_CODE -eq 0 ]] \
      && grep -q 'whoami=node' "$WARM_LOG" \
-     && grep -q '"playwright":"ok"' "$WARM_LOG" \
+     && grep -q '"browserEngine":"ok"' "$WARM_LOG" \
      && ! grep -qi 'system libraries missing' "$WARM_LOG" ; then
     pass "warmup:arm64:default"
   else
@@ -151,7 +151,7 @@ fi
 #     the deps-strategy probe hits a raw spawn ENOENT — which the warmup code
 #     must swallow as the 'skip' strategy (never crash). Two assertions:
 #       (a) sudo really is absent and a raw spawn surfaces ENOENT;
-#       (b) despite that, step 3's warmup already exited 0 with playwright ok.
+#       (b) despite that, step 3's warmup already exited 0 with browserEngine ok.
 # ---------------------------------------------------------------------------
 section "arm64 default: sudo-absent graceful handling (as node)"
 if [[ "$(status_of build:arm64:default)" == "PASS" ]]; then

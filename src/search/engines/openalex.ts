@@ -1,5 +1,6 @@
 import type { SearchEngine, SearchEngineOptions, RawSearchResult } from '../../types.js';
 import { createLogger } from '../../logger.js';
+import { engineHttpError, engineJson } from '../core/engine-base.js';
 
 const log = createLogger('search');
 
@@ -71,9 +72,9 @@ export class OpenAlexEngine implements SearchEngine {
       headers: { Accept: 'application/json' },
     });
 
-    if (!response.ok) throw new Error(`OpenAlex returned ${response.status}`);
+    if (!response.ok) throw engineHttpError('OpenAlex', response);
 
-    const data = (await response.json()) as OaResponse;
+    const data = (await engineJson(response)) as OaResponse;
     return this.parseWorks(data.results ?? []);
   }
 

@@ -25,6 +25,11 @@ describe('WIGOLO_INSTRUCTIONS (per-session)', () => {
 });
 
 describe('WIGOLO_INSTRUCTIONS_FULL (resource)', () => {
+  it('distinguishes the default from deep so readers know when a model may load', () => {
+    expect(WIGOLO_INSTRUCTIONS_FULL).toMatch(/`core` .*rank fusion without a model by default/);
+    expect(WIGOLO_INSTRUCTIONS_FULL).toMatch(/`deep` .*opts into model reranking/);
+  });
+
   it('keeps the long-form usage detail (performance, extras, intent routing)', () => {
     expect(WIGOLO_INSTRUCTIONS_FULL).toContain('Routing by intent');
     expect(WIGOLO_INSTRUCTIONS_FULL).toContain('Performance');

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from unittest.mock import AsyncMock, MagicMock
 
@@ -93,6 +94,122 @@ class TestWigoloSearchToolRun:
         assert params["max_results"] == 3
         assert params["include_domains"] == ["react.dev"]
         assert params["category"] == "docs"
+
+    @pytest.mark.asyncio
+    async def test_arun_sends_read_three_by_default_and_never_include_content(self):
+        mock_client = AsyncMock(spec=WigoloMcpClient)
+        mock_client.call_tool = AsyncMock(return_value=_make_search_output())
+
+        await WigoloSearchTool(client=mock_client).ainvoke({"query": "q"})
+
+        params = mock_client.call_tool.call_args[0][1]
+        # WHY: the tool returns page evidence, and wigolo search reads no
+        # pages unless asked. include_content is deprecated and goes away.
+        assert params["read"] == 3
+        assert "include_content" not in params
+
+    @pytest.mark.asyncio
+    async def test_direct_run_and_arun_calls_also_default_to_read_three(self):
+        # WHY: invoke fills the schema default, but _run/_arun called directly
+        # use their own signature defaults; both must ask for the pages.
+        mock_client = AsyncMock(spec=WigoloMcpClient)
+        mock_client.call_tool = AsyncMock(return_value=_make_search_output())
+        tool = WigoloSearchTool(client=mock_client)
+
+        await tool._arun(query="q")
+        assert mock_client.call_tool.call_args[0][1]["read"] == 3
+        await asyncio.to_thread(tool._run, query="q")
+        assert mock_client.call_tool.call_args[0][1]["read"] == 3
+
+    @pytest.mark.parametrize("read", [0, 1, 2, 3])
+    def test_run_sends_the_read_value_it_is_given(self, read):
+        mock_client = AsyncMock(spec=WigoloMcpClient)
+        mock_client.call_tool = AsyncMock(return_value=_make_search_output())
+
+        WigoloSearchTool(client=mock_client).invoke({"query": "q", "read": read})
+
+        params = mock_client.call_tool.call_args[0][1]
+        # WHY: the sync path builds its own params; read: 0 must reach wigolo as 0.
+        assert params["read"] == read
+
+    @pytest.mark.asyncio
+    async def test_arun_sends_the_read_value_it_is_given(self):
+        mock_client = AsyncMock(spec=WigoloMcpClient)
+        mock_client.call_tool = AsyncMock(return_value=_make_search_output())
+
+        await WigoloSearchTool(client=mock_client).ainvoke({"query": "q", "read": 0})
+
+        params = mock_client.call_tool.call_args[0][1]
+        assert params["read"] == 0
+
+    @pytest.mark.parametrize("value", [False, True])
+    def test_invoke_refuses_include_content_with_an_error_that_names_read(self, value):
+        from pydantic import ValidationError
+
+        mock_client = AsyncMock(spec=WigoloMcpClient)
+        mock_client.call_tool = AsyncMock(return_value=_make_search_output())
+
+        # WHY: the schema used to drop the unknown key, so include_content=False
+        # (asking for snippets) read three pages. The caller must hear the rename.
+        with pytest.raises(ValidationError, match="use read"):
+            WigoloSearchTool(client=mock_client).invoke({"query": "q", "include_content": value})
+        mock_client.call_tool.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_ainvoke_refuses_include_content_with_an_error_that_names_read(self):
+        from pydantic import ValidationError
+
+        mock_client = AsyncMock(spec=WigoloMcpClient)
+        mock_client.call_tool = AsyncMock(return_value=_make_search_output())
+
+        with pytest.raises(ValidationError, match="use read"):
+            await WigoloSearchTool(client=mock_client).ainvoke({"query": "q", "include_content": False})
+        mock_client.call_tool.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_direct_run_and_arun_refuse_include_content_instead_of_dropping_it(self):
+        mock_client = AsyncMock(spec=WigoloMcpClient)
+        mock_client.call_tool = AsyncMock(return_value=_make_search_output())
+        tool = WigoloSearchTool(client=mock_client)
+
+        # WHY: _run/_arun take **kwargs, which swallowed include_content silently.
+        with pytest.raises(TypeError, match="use read"):
+            await tool._arun(query="q", include_content=False)
+        with pytest.raises(TypeError, match="use read"):
+            tool._run(query="q", include_content=False)
+        mock_client.call_tool.assert_not_called()
+
+    def test_include_content_refusal_points_at_the_field_so_agent_runtimes_relay_it(self):
+        from pydantic import ValidationError
+
+        mock_client = AsyncMock(spec=WigoloMcpClient)
+        mock_client.call_tool = AsyncMock(return_value=_make_search_output())
+
+        # WHY: LangGraph's ToolNode keeps only validation errors that carry a
+        # location. A model-level error has loc=(), so the model saw an empty
+        # error and never learned to use read.
+        tool = WigoloSearchTool(client=mock_client)
+        with pytest.raises(ValidationError) as exc:
+            tool.invoke({"query": "q", "include_content": False})
+        errors = exc.value.errors()
+        assert len(errors) == 1
+        assert errors[0]["loc"] == ("include_content",)
+        assert "use read" in errors[0]["msg"]
+        mock_client.call_tool.assert_not_called()
+        # The model is never offered the removed key.
+        assert "include_content" not in tool.tool_call_schema.model_json_schema()["properties"]
+
+    def test_search_input_read_defaults_to_three_and_rejects_out_of_range(self):
+        from pydantic import ValidationError
+
+        assert SearchInput(query="q").read == 3
+        assert "include_content" not in SearchInput.model_json_schema()["properties"]
+        assert "include_content" not in SearchInput(query="q").model_dump()
+        # WHY: wigolo refuses read outside 0..3; the model should hear it at the
+        # schema, before a call is made.
+        for bad in (-1, 4, True):
+            with pytest.raises(ValidationError):
+                SearchInput(query="q", read=bad)
 
     @pytest.mark.asyncio
     async def test_arun_with_error_returns_error_json(self):

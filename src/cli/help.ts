@@ -171,7 +171,7 @@ const TOOL_ALIAS_ROWS: Partial<Record<ToolCommand, string[]>> = {
     '  --exclude-domains=a,b      Drop these domains',
     '  --from=YYYY-MM-DD          Earliest publish date',
     '  --to=YYYY-MM-DD            Latest publish date',
-    '  --no-content               Skip full-content enrichment',
+    '  --no-content               Do not read result pages (the default)',
   ],
   'find-similar': [
     '  --limit=N                  Max results',

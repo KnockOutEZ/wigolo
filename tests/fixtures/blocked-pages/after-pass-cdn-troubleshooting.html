@@ -1,0 +1,19 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Troubleshooting blocked visitors</title>
+</head>
+<body>
+  <article>
+    <h1>Why have I been blocked?</h1>
+    <p>If a visitor sees Sorry, you have been blocked, a firewall rule on your zone matched their request. The page tells them they are unable to access your site and shows a Ray ID at the bottom.</p>
+    <h2>Find the rule</h2>
+    <p>Ask the visitor for the Ray ID printed under Sorry, you have been blocked.</p>
+    <p>Then search for the Ray ID in the security events log. The event shows which rule matched and which action ran.</p>
+    <h2>Fix it</h2>
+    <p>Change the rule's expression, lower its sensitivity, or add a skip rule for trusted addresses. Changes apply within a minute.</p>
+    <p>If many visitors report the same page, check whether a managed rule set was updated recently, and roll the update back while you investigate.</p>
+  </article>
+</body>
+</html>

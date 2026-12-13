@@ -1,4 +1,6 @@
-import { Agent, type buildConnector } from 'undici';
+import { Agent, type buildConnector, type Dispatcher } from 'undici';
+import { keepBodiesFlowing } from './body-flow.js';
+import { maxWireBytes } from './read-capped.js';
 
 /**
  * Pin a connection to the addresses SSRF validation already cleared.
@@ -92,11 +94,13 @@ export function createPinnedLookup(hostname: string, addresses: ValidatedAddress
  * has been consumed — an Agent holds a connection pool, so one per request that is never closed is
  * a socket leak.
  */
-export function createPinnedAgent(hostname: string, addresses: ValidatedAddress[]): Agent {
+export function createPinnedAgent(hostname: string, addresses: ValidatedAddress[]): Dispatcher {
   // `BuildOptions` is a union whose TCP member carries `lookup`; one cast at the boundary keeps
   // that from leaking into the rest of the module, where the hook stays fully typed.
   const connect = {
     lookup: createPinnedLookup(hostname, addresses),
   } as unknown as buildConnector.BuildOptions;
-  return new Agent({ connect });
+  // Bodies flow without backpressure, so the cap has to count wire bytes: `readCapped` counts
+  // decoded ones, and compressed bytes would queue unread until those reached the cap.
+  return keepBodiesFlowing(new Agent({ connect }), maxWireBytes());
 }

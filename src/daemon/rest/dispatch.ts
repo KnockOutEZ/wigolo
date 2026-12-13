@@ -33,6 +33,7 @@ import {
   searchFailedSentence,
   statusForCrawlCacheError,
 } from './errors.js';
+import { isShuttingDown, trackInFlight } from '../../util/shutdown.js';
 
 export interface DispatchContext {
   subsystems: Subsystems;
@@ -233,7 +234,16 @@ async function dispatchWatch(input: WatchJobInput, ctx: DispatchContext): Promis
  * plain JSON tool output on success; StageResult failures + crawl/cache in-band
  * errors + search data.error map through errors.ts.
  */
-export async function dispatchTool(tool: string, input: unknown, ctx: DispatchContext): Promise<DispatchResult> {
+export function dispatchTool(tool: string, input: unknown, ctx: DispatchContext): Promise<DispatchResult> {
+  // Same gate as the MCP dispatch: a stop in progress refuses new calls and
+  // waits for the running ones before it closes the database.
+  if (isShuttingDown()) {
+    return Promise.resolve({ status: 503, body: errorEnvelope('shutting_down', 'Server is shutting down') });
+  }
+  return trackInFlight(routeTool(tool, input, ctx));
+}
+
+async function routeTool(tool: string, input: unknown, ctx: DispatchContext): Promise<DispatchResult> {
   // Lazy watch-scheduler hook — same semantics as the MCP dispatch. Fires for
   // every non-watch call.
   if (tool !== 'watch') {

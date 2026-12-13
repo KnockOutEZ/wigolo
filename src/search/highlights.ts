@@ -1,14 +1,20 @@
+import { isUsefulEvidenceExcerpt } from './evidence-quality.js';
 import type { SearchResultItem, Citation, Highlight } from '../types.js';
-import { getRerankProvider } from '../providers/rerank-provider.js';
 import { getConfig } from '../config.js';
 import { createLogger } from '../logger.js';
 import { parseHeadings, lineStartCharOffsets } from '../extraction/markdown.js';
+import { tokenizeRankingText } from './core/text-tokenizer.js';
 
 const log = createLogger('search');
 
 const MAX_PASSAGE_LENGTH = 500;
 const MIN_PASSAGE_LENGTH = 50;
 const DEFAULT_MAX_HIGHLIGHTS = 10;
+// The cross-encoder costs 10 to 25 ms a passage; a long reference page yields over 1,000.
+// Past this many, a lexical first pass picks which passages of a page reach the model.
+export const MAX_RERANK_PASSAGES_PER_PAGE = 64;
+const BM25_K1 = 1.2;
+const BM25_B = 0.75;
 
 export interface HighlightSynthesisResult {
   highlights: Highlight[];
@@ -105,17 +111,69 @@ export function mapPassageHeadings(
   });
 }
 
+const WORD_RE = /[\p{L}\p{M}\p{N}]+/gu;
+const CJK_RE = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
+
+// Words in any script. CJK runs, written without spaces, become the ranking tokenizer's bigrams
+// plus one term per character, so a one-character query such as 猫 still matches 猫が.
+function lexicalTerms(text: string): string[] {
+  const out: string[] = [];
+  for (const word of text.toLowerCase().match(WORD_RE) ?? []) {
+    if (!CJK_RE.test(word)) {
+      out.push(word);
+      continue;
+    }
+    out.push(...tokenizeRankingText(word));
+    for (const ch of word) if (CJK_RE.test(ch)) out.push(ch);
+  }
+  return out;
+}
+
+// Keep the `max` passages with the highest BM25 score against the query. The sort is stable,
+// so ties (including a query that shares no word with the page) keep the earlier passage.
+function keepLexicalTop<T extends Passage>(query: string, passages: T[], max: number): T[] {
+  if (passages.length <= max) return passages;
+  const terms = new Set(lexicalTerms(query));
+  const docs = passages.map((p) => lexicalTerms(p.text));
+  const avgLen = docs.reduce((sum, d) => sum + d.length, 0) / docs.length;
+  const tfs = docs.map((d) => {
+    const tf = new Map<string, number>();
+    for (const t of d) if (terms.has(t)) tf.set(t, (tf.get(t) ?? 0) + 1);
+    return tf;
+  });
+  const df = new Map<string, number>();
+  for (const tf of tfs) for (const t of tf.keys()) df.set(t, (df.get(t) ?? 0) + 1);
+  const n = passages.length;
+  const scores = tfs.map((tf, i) => {
+    let s = 0;
+    for (const [t, f] of tf) {
+      const d = df.get(t) ?? 0;
+      const idf = Math.log(1 + (n - d + 0.5) / (d + 0.5));
+      s += (idf * f * (BM25_K1 + 1)) / (f + BM25_K1 * (1 - BM25_B + (BM25_B * docs[i].length) / avgLen));
+    }
+    return s;
+  });
+  return passages
+    .map((_, i) => i)
+    .sort((a, b) => scores[b] - scores[a])
+    .slice(0, max)
+    .map((i) => passages[i]);
+}
+
 // Score passages across all results and return the top N using the
-// cross-encoder rerank provider, with a graceful first-paragraph fallback
+// cross-encoder rerank provider, with a lexical fallback
 // when reranking is disabled or fails. Each Highlight carries a
 // source_index suitable for citing.
 export async function extractHighlights(
   query: string,
   results: SearchResultItem[],
   maxHighlights: number = DEFAULT_MAX_HIGHLIGHTS,
+  useReranker = true,
 ): Promise<HighlightSynthesisResult> {
   const citations: Citation[] = [];
   const candidates: PassageCandidate[] = [];
+  const cfg = getConfig();
+  const scoreWithModel = useReranker && (cfg.reranker === 'onnx' || cfg.reranker === 'remote');
 
   for (let i = 0; i < results.length; i++) {
     const r = results[i];
@@ -126,10 +184,11 @@ export async function extractHighlights(
       snippet: r.snippet,
     });
 
+    if (!scoreWithModel) continue;
     const source = r.markdown_content ?? r.snippet ?? '';
     const passages = splitIntoPassages(source);
     const annotated = mapPassageHeadings(source, passages);
-    for (const p of annotated) {
+    for (const p of keepLexicalTop(query, annotated, MAX_RERANK_PASSAGES_PER_PAGE)) {
       candidates.push({
         text: p.text,
         sourceIndex: i + 1,
@@ -142,17 +201,9 @@ export async function extractHighlights(
     }
   }
 
-  if (candidates.length === 0) {
-    return {
-      highlights: fallbackHighlights(results, maxHighlights),
-      citations,
-      reranker_used: false,
-    };
-  }
-
-  const cfg = getConfig();
-  if (cfg.reranker === 'onnx' || cfg.reranker === 'remote') {
+  if (candidates.length > 0) {
     try {
+      const { getRerankProvider } = await import('../providers/rerank-provider.js');
       const provider = await getRerankProvider();
       const scored = await provider.rerank(
         query,
@@ -179,24 +230,24 @@ export async function extractHighlights(
     }
   }
 
-  return { highlights: fallbackHighlights(results, maxHighlights), citations, reranker_used: false };
+  return { highlights: fallbackHighlights(results, maxHighlights, query), citations, reranker_used: false };
 }
 
-// Fallback when the cross-encoder reranker is unavailable: take the first substantive paragraph
-// from each source (ordered by engine relevance). Preserves citation indices
-// so host LLMs can still cite [N] correctly.
+// Preserve source order and citation indices while choosing the best passage per page.
 export function fallbackHighlights(
   results: SearchResultItem[],
   maxHighlights: number,
+  query = '',
 ): Highlight[] {
   const out: Highlight[] = [];
   for (let i = 0; i < results.length && out.length < maxHighlights; i++) {
     const r = results[i];
     const source = r.markdown_content ?? '';
-    const passages = source ? splitIntoPassages(source) : [];
-    if (passages.length > 0) {
-      const annotated = mapPassageHeadings(source, [passages[0]])[0];
-      const text = annotated.text.slice(0, MAX_PASSAGE_LENGTH);
+    const passages = splitIntoPassages(source).filter(p => isUsefulEvidenceExcerpt(p.text));
+    const [best] = keepLexicalTop(query, passages, 1);
+    if (best) {
+      const [annotated] = mapPassageHeadings(source, [best]);
+      const text = annotated.text;
       out.push({
         text,
         source_index: i + 1,
@@ -204,7 +255,7 @@ export function fallbackHighlights(
         source_url: r.url,
         source_title: r.title,
         section_heading: annotated.sectionHeading,
-        source_span: { start: annotated.charStart, end: annotated.charStart + text.length },
+        source_span: { start: annotated.charStart, end: annotated.charEnd },
       });
       continue;
     }

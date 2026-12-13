@@ -1,5 +1,6 @@
 import type { SearchEngine, SearchEngineOptions, RawSearchResult } from '../../types.js';
 import { createLogger } from '../../logger.js';
+import { engineHttpError, engineJson } from '../core/engine-base.js';
 
 const log = createLogger('search');
 
@@ -99,9 +100,9 @@ export class DblpEngine implements SearchEngine {
       headers: { Accept: 'application/json' },
     });
 
-    if (!response.ok) throw new Error(`DBLP returned ${response.status}`);
+    if (!response.ok) throw engineHttpError('DBLP', response);
 
-    const data = (await response.json()) as DblpResponse;
+    const data = (await engineJson(response)) as DblpResponse;
     return this.parseHits(data.result?.hits?.hit ?? []);
   }
 

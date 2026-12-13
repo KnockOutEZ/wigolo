@@ -1,3 +1,5 @@
+import { orderByObjective } from '../objective.js';
+import { finishSearch } from '../bing-script.js';
 import type {
   SearchProvider,
   SearchContext,
@@ -9,7 +11,11 @@ import type {
 } from '../../types.js';
 import { createLogger } from '../../logger.js';
 import { evaluateSignals } from './signals.js';
+import { buildStructuredFallback } from '../answer-synthesis.js';
+import { renderCitationsXml } from '../citations.js';
+import { canonicalResultUrl } from '../dedup.js';
 import { mergeResults } from './merge.js';
+import { capMergedPageReads } from '../page-read.js';
 import { withSearchStatus, engineCountsFromTelemetry } from '../status.js';
 import { LEGACY_NO_RESULTS_REASON } from '../legacy/searxng-orchestrator.js';
 
@@ -44,7 +50,47 @@ export class HybridSearchProvider implements SearchProvider {
     input: SearchInput,
     ctx: SearchContext,
   ): Promise<StageResult<SearchOutput>> {
-    const coreResult = await this.core.search(input, ctx);
+    return orderByObjective(await this.searchAndFilter(input, ctx), input.objective);
+  }
+
+  private async searchAndFilter(input: SearchInput, ctx: SearchContext): Promise<StageResult<SearchOutput>> {
+    const sourceUrls: string[] = [];
+    const answerMode = input.format === 'answer' || input.format === 'stream_answer';
+    const scriptFilterStats = { dropped: 0, ...(answerMode && { sourceUrls }) };
+    const result = await this.searchBatch(input, { ...ctx, scriptFilterStats });
+    const key = (url: string) => canonicalResultUrl(url).key;
+    const finished = finishSearch(input.query, result, scriptFilterStats.dropped, key);
+    if (!result.ok || !finished.ok || !result.data.answer) return finished;
+
+    const data = finished.data;
+    if (data.results.length === result.data.results.length) return finished;
+
+    const visible = new Set(data.results);
+    const removed = new Set(result.data.results.filter(row => !visible.has(row)).map(row => key(row.url)));
+    if (!sourceUrls.some(url => removed.has(key(url)))) return finished;
+
+    const fallback = buildStructuredFallback(data.results, data.query);
+    if (fallback.answer) {
+      data.answer = fallback.answer;
+      data.citations = fallback.citations;
+      if (input.citation_format === 'anthropic_tags') data.citations_xml = renderCitationsXml(fallback.citations);
+    } else {
+      delete data.answer;
+      delete data.citations;
+      delete data.citations_xml;
+    }
+    return finished;
+  }
+
+  private async searchBatch(input: SearchInput, ctx: SearchContext): Promise<StageResult<SearchOutput>> {
+    const callContext = {
+      ...ctx,
+      ...(this.searxngAvailable && { skipLastResort: true }),
+      offQueryRenewed: new Set<string>(),
+      deferResultFilter: true,
+      scriptSources: new Map<string, object>(),
+    };
+    const coreResult = await this.core.search(input, callContext);
     if (!coreResult.ok) {
       log.warn('core search failed; not running fallback', {
         error: coreResult.error,
@@ -90,7 +136,7 @@ export class HybridSearchProvider implements SearchProvider {
 
     let searxngResult: StageResult<SearchOutput>;
     try {
-      searxngResult = await this.searxng.search(input, ctx);
+      searxngResult = await this.searxng.search(input, callContext);
     } catch (err) {
       log.warn('searxng fallback threw; returning core result', {
         error: String(err),
@@ -113,6 +159,7 @@ export class HybridSearchProvider implements SearchProvider {
 
     const merged = mergeResults(coreResult.data, searxngResult.data, {
       maxResults: input.max_results,
+      scriptSources: callContext.scriptSources,
     });
 
     const totalTime = Math.max(
@@ -120,9 +167,11 @@ export class HybridSearchProvider implements SearchProvider {
       searxngResult.data.total_time_ms,
     );
 
+    const paths = [coreResult.data.ranking_path, searxngResult.data.ranking_path];
     const data: SearchOutput = {
       ...coreResult.data,
-      results: merged.results,
+      ranking_path: paths.includes('ml') ? 'ml' : 'standard',
+      results: capMergedPageReads(input, merged.results),
       engines_used: merged.engines_used,
       total_time_ms: totalTime,
       fallback_signal: signalLabel,

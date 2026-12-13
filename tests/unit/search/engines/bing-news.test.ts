@@ -1,5 +1,80 @@
-import { describe, it, expect } from 'vitest';
-import { BingNewsEngine } from '../../../../src/search/engines/bing-news.js';
+import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
+import { BingNewsEngine, _resetBingNewsSessionForTests } from '../../../../src/search/engines/bing-news.js';
+import { _setTlsBackendForTests } from '../../../../src/fetch/tls-tier.js';
+import { _resetEngineTransports, getEngineTransport, profileUserAgent } from '../../../../src/fetch/tls-session.js';
+import { makeFakeBackend } from '../../../helpers/fake-tls-session.js';
+
+describe('BingNewsEngine transport', () => {
+  beforeEach(() => _resetBingNewsSessionForTests());
+  afterEach(async () => {
+    await _resetBingNewsSessionForTests();
+    _setTlsBackendForTests(null);
+    _resetEngineTransports();
+    vi.unstubAllGlobals();
+  });
+
+  it('searches through one warmed Windows Chrome session and sets no browser-name header', async () => {
+    // WHY: the news engine used to send a fixed Chrome 131 macOS name by hand
+    // over a plain connection: a browser name the connection contradicts, on
+    // the profile Bing answered off-topic. It now shares Bing's measured identity.
+    const fake = makeFakeBackend(() => ({ status: 200, body: '<html></html>' }));
+    _setTlsBackendForTests(fake.backend);
+
+    await new BingNewsEngine().search('election results');
+    await new BingNewsEngine().search('market news');
+
+    expect(fake.created).toEqual([{ browser: 'chrome_142', os: 'windows' }]);
+    expect(fake.calls.map((c) => [c.sessionNo, new URL(c.url).pathname])).toEqual([
+      [1, '/'],
+      [1, '/search'],
+      [1, '/search'],
+    ]);
+    for (const call of fake.calls) {
+      const names = Object.keys(call.headers).map((h) => h.toLowerCase());
+      expect(names.filter((h) => h === 'user-agent' || h.startsWith('sec-ch-ua'))).toEqual([]);
+    }
+    expect(new URL(fake.calls[1].url).searchParams.get('filters')).toBe('tnews');
+  });
+
+  it('keeps the news request parameters it had before the transport change', async () => {
+    // WHY: this change moved the news engine onto a session and nothing else.
+    // filters=tnews with form=YFNR is what renders the news-card layout the
+    // parser reads; the English market default and the cc override for an
+    // explicit country are the existing regional rules. Changing any of them
+    // is a relevance change that needs its own measurement.
+    const fake = makeFakeBackend(() => ({ status: 200, body: '<html></html>' }));
+    _setTlsBackendForTests(fake.backend);
+
+    await new BingNewsEngine().search('election results');
+    await new BingNewsEngine().search('election results', { country: 'BD' });
+
+    const [plain, regional] = fake.calls
+      .filter((c) => c.url.includes('/search?'))
+      .map((c) => Object.fromEntries(new URL(c.url).searchParams));
+    expect(plain).toEqual({ q: 'election results', filters: 'tnews', form: 'YFNR', mkt: 'en-US', setlang: 'en' });
+    expect(regional).toEqual({ q: 'election results', filters: 'tnews', form: 'YFNR', cc: 'bd' });
+  });
+
+  it('throws on a non-2xx answer so the retry and breaker see a failure', async () => {
+    const fake = makeFakeBackend((url) =>
+      url === 'https://www.bing.com/' ? { status: 200, body: '' } : { status: 429, body: 'slow down' },
+    );
+    _setTlsBackendForTests(fake.backend);
+    await expect(new BingNewsEngine().search('election results')).rejects.toThrow('Bing News returned 429');
+  });
+
+  it('falls back to a plain request naming the same browser, reported as degraded', async () => {
+    _setTlsBackendForTests({ fetch: vi.fn() });
+    const plain = vi.fn(async () => new Response('<html></html>', { status: 200 }));
+    vi.stubGlobal('fetch', plain);
+
+    await new BingNewsEngine().search('election results');
+
+    expect(getEngineTransport('bing_news')).toBe('degraded');
+    const init = (plain.mock.calls[0] as unknown as [string, RequestInit])[1];
+    expect((init.headers as Record<string, string>)['User-Agent']).toBe(profileUserAgent('chrome_142', 'windows'));
+  });
+});
 
 describe('BingNewsEngine.parseResults', () => {
   const engine = new BingNewsEngine();

@@ -1,0 +1,840 @@
+{
+  "runId": "surface-2026-11-30T16-51-22-960Z",
+  "set": "surface",
+  "date": "2026-11-30T16:51:22.961Z",
+  "version": "0.3.5+nogit",
+  "build": "D:\\a\\_temp\\wigolo-published\\node_modules\\wigolo\\dist",
+  "machine": {
+    "os": "win32 10.0.26100",
+    "arch": "x64",
+    "node": "v22.23.5",
+    "cpus": 4
+  },
+  "summary": {
+    "total": 101,
+    "passed": 15,
+    "failed": 86,
+    "durationMs": 202148,
+    "surface.toolsListBytes": 34903,
+    "surface.toolsListTokens": 8726,
+    "surface.toolCount": 10,
+    "surface.search.medianBytes": 21718,
+    "surface.search.p95Bytes": 26570,
+    "surface.search.medianTokens": 5430,
+    "surface.search.p95Tokens": 6643,
+    "surface.search.withResults": 14,
+    "surface.search.engineWarnings": 5,
+    "surface.search.noResults": 0,
+    "surface.search.failed": 86
+  },
+  "tasks": [
+    {
+      "taskId": "tools-list",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 4,
+      "outcome": "ok",
+      "detail": "34903 bytes, ~8726 tokens"
+    },
+    {
+      "taskId": "q001",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 54930,
+      "outcome": "ok",
+      "detail": "20583 bytes, ~5146 tokens; engine warnings"
+    },
+    {
+      "taskId": "q002",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 12548,
+      "outcome": "ok",
+      "detail": "15593 bytes, ~3899 tokens; engine warnings"
+    },
+    {
+      "taskId": "q003",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 15635,
+      "outcome": "ok",
+      "detail": "22861 bytes, ~5716 tokens; engine warnings"
+    },
+    {
+      "taskId": "q004",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 11786,
+      "outcome": "ok",
+      "detail": "26421 bytes, ~6606 tokens"
+    },
+    {
+      "taskId": "q005",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 5666,
+      "outcome": "ok",
+      "detail": "20894 bytes, ~5224 tokens"
+    },
+    {
+      "taskId": "q006",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 8731,
+      "outcome": "ok",
+      "detail": "14561 bytes, ~3641 tokens"
+    },
+    {
+      "taskId": "q007",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 17182,
+      "outcome": "ok",
+      "detail": "24023 bytes, ~6006 tokens"
+    },
+    {
+      "taskId": "q008",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 12061,
+      "outcome": "ok",
+      "detail": "22065 bytes, ~5517 tokens"
+    },
+    {
+      "taskId": "q009",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 9091,
+      "outcome": "ok",
+      "detail": "24185 bytes, ~6047 tokens; engine warnings"
+    },
+    {
+      "taskId": "q010",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 8664,
+      "outcome": "ok",
+      "detail": "21963 bytes, ~5491 tokens"
+    },
+    {
+      "taskId": "q011",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 9530,
+      "outcome": "ok",
+      "detail": "16971 bytes, ~4243 tokens"
+    },
+    {
+      "taskId": "q012",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 10814,
+      "outcome": "ok",
+      "detail": "20501 bytes, ~5126 tokens"
+    },
+    {
+      "taskId": "q013",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 12059,
+      "outcome": "ok",
+      "detail": "21473 bytes, ~5369 tokens"
+    },
+    {
+      "taskId": "q014",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 8773,
+      "outcome": "ok",
+      "detail": "26570 bytes, ~6643 tokens; engine warnings"
+    },
+    {
+      "taskId": "q015",
+      "ok": false,
+      "exitCode": null,
+      "durationMs": 4674,
+      "outcome": "no-response",
+      "detail": "failed: server exited"
+    },
+    {
+      "taskId": "q016",
+      "ok": false,
+      "exitCode": null,
+      "durationMs": 0,
+      "outcome": "no-response",
+      "detail": "failed: server exited"
+    },
+    {
+      "taskId": "q017",
+      "ok": false,
+      "exitCode": null,
+      "durationMs": 0,
+      "outcome": "no-response",
+      "detail": "failed: server exited"
+    },
+    {
+      "taskId": "q018",
+      "ok": false,
+      "exitCode": null,
+      "durationMs": 0,
+      "outcome": "no-response",
+      "detail": "failed: server exited"
+    },
+    {
+      "taskId": "q019",
+      "ok": false,
+      "exitCode": null,
+      "durationMs": 0,
+      "outcome": "no-response",
+      "detail": "failed: server exited"
+    },
+    {
+      "taskId": "q020",
+      "ok": false,
+      "exitCode": null,
+      "durationMs": 0,
+      "outcome": "no-response",
+      "detail": "failed: server exited"
+    },
+    {
+      "taskId": "q021",
+      "ok": false,
+      "exitCode": null,
+      "durationMs": 0,
+      "outcome": "no-response",
+      "detail": "failed: server exited"
+    },
+    {
+      "taskId": "q022",
+      "ok": false,
+      "exitCode": null,
+      "durationMs": 0,
+      "outcome": "no-response",
+      "detail": "failed: server exited"
+    },
+    {
+      "taskId": "q023",
+      "ok": false,
+      "exitCode": null,
+      "durationMs": 0,
+      "outcome": "no-response",
+      "detail": "failed: server exited"
+    },
+    {
+      "taskId": "q024",
+      "ok": false,
+      "exitCode": null,
+      "durationMs": 0,
+      "outcome": "no-response",
+      "detail": "failed: server exited"
+    },
+    {
+      "taskId": "q025",
+      "ok": false,
+      "exitCode": null,
+      "durationMs": 0,
+      "outcome": "no-response",
+      "detail": "failed: server exited"
+    },
+    {
+      "taskId": "q026",
+      "ok": false,
+      "exitCode": null,
+      "durationMs": 0,
+      "outcome": "no-response",
+      "detail": "failed: server exited"
+    },
+    {
+      "taskId": "q027",
+      "ok": false,
+      "exitCode": null,
+      "durationMs": 0,
+      "outcome": "no-response",
+      "detail": "failed: server exited"
+    },
+    {
+      "taskId": "q028",
+      "ok": false,
+      "exitCode": null,
+      "durationMs": 0,
+      "outcome": "no-response",
+      "detail": "failed: server exited"
+    },
+    {
+      "taskId": "q029",
+      "ok": false,
+      "exitCode": null,
+      "durationMs": 0,
+      "outcome": "no-response",
+      "detail": "failed: server exited"
+    },
+    {
+      "taskId": "q030",
+      "ok": false,
+      "exitCode": null,
+      "durationMs": 0,
+      "outcome": "no-response",
+      "detail": "failed: server exited"
+    },
+    {
+      "taskId": "q031",
+      "ok": false,
+      "exitCode": null,
+      "durationMs": 0,
+      "outcome": "no-response",
+      "detail": "failed: server exited"
+    },
+    {
+      "taskId": "q032",
+      "ok": false,
+      "exitCode": null,
+      "durationMs": 0,
+      "outcome": "no-response",
+      "detail": "failed: server exited"
+    },
+    {
+      "taskId": "q033",
+      "ok": false,
+      "exitCode": null,
+      "durationMs": 0,
+      "outcome": "no-response",
+      "detail": "failed: server exited"
+    },
+    {
+      "taskId": "q034",
+      "ok": false,
+      "exitCode": null,
+      "durationMs": 0,
+      "outcome": "no-response",
+      "detail": "failed: server exited"
+    },
+    {
+      "taskId": "q035",
+      "ok": false,
+      "exitCode": null,
+      "durationMs": 0,
+      "outcome": "no-response",
+      "detail": "failed: server exited"
+    },
+    {
+      "taskId": "q036",
+      "ok": false,
+      "exitCode": null,
+      "durationMs": 0,
+      "outcome": "no-response",
+      "detail": "failed: server exited"
+    },
+    {
+      "taskId": "q037",
+      "ok": false,
+      "exitCode": null,
+      "durationMs": 0,
+      "outcome": "no-response",
+      "detail": "failed: server exited"
+    },
+    {
+      "taskId": "q038",
+      "ok": false,
+      "exitCode": null,
+      "durationMs": 0,
+      "outcome": "no-response",
+      "detail": "failed: server exited"
+    },
+    {
+      "taskId": "q039",
+      "ok": false,
+      "exitCode": null,
+      "durationMs": 0,
+      "outcome": "no-response",
+      "detail": "failed: server exited"
+    },
+    {
+      "taskId": "q040",
+      "ok": false,
+      "exitCode": null,
+      "durationMs": 0,
+      "outcome": "no-response",
+      "detail": "failed: server exited"
+    },
+    {
+      "taskId": "q041",
+      "ok": false,
+      "exitCode": null,
+      "durationMs": 0,
+      "outcome": "no-response",
+      "detail": "failed: server exited"
+    },
+    {
+      "taskId": "q042",
+      "ok": false,
+      "exitCode": null,
+      "durationMs": 0,
+      "outcome": "no-response",
+      "detail": "failed: server exited"
+    },
+    {
+      "taskId": "q043",
+      "ok": false,
+      "exitCode": null,
+      "durationMs": 0,
+      "outcome": "no-response",
+      "detail": "failed: server exited"
+    },
+    {
+      "taskId": "q044",
+      "ok": false,
+      "exitCode": null,
+      "durationMs": 0,
+      "outcome": "no-response",
+      "detail": "failed: server exited"
+    },
+    {
+      "taskId": "q045",
+      "ok": false,
+      "exitCode": null,
+      "durationMs": 0,
+      "outcome": "no-response",
+      "detail": "failed: server exited"
+    },
+    {
+      "taskId": "q046",
+      "ok": false,
+      "exitCode": null,
+      "durationMs": 0,
+      "outcome": "no-response",
+      "detail": "failed: server exited"
+    },
+    {
+      "taskId": "q047",
+      "ok": false,
+      "exitCode": null,
+      "durationMs": 0,
+      "outcome": "no-response",
+      "detail": "failed: server exited"
+    },
+    {
+      "taskId": "q048",
+      "ok": false,
+      "exitCode": null,
+      "durationMs": 0,
+      "outcome": "no-response",
+      "detail": "failed: server exited"
+    },
+    {
+      "taskId": "q049",
+      "ok": false,
+      "exitCode": null,
+      "durationMs": 0,
+      "outcome": "no-response",
+      "detail": "failed: server exited"
+    },
+    {
+      "taskId": "q050",
+      "ok": false,
+      "exitCode": null,
+      "durationMs": 0,
+      "outcome": "no-response",
+      "detail": "failed: server exited"
+    },
+    {
+      "taskId": "q051",
+      "ok": false,
+      "exitCode": null,
+      "durationMs": 0,
+      "outcome": "no-response",
+      "detail": "failed: server exited"
+    },
+    {
+      "taskId": "q052",
+      "ok": false,
+      "exitCode": null,
+      "durationMs": 0,
+      "outcome": "no-response",
+      "detail": "failed: server exited"
+    },
+    {
+      "taskId": "q053",
+      "ok": false,
+      "exitCode": null,
+      "durationMs": 0,
+      "outcome": "no-response",
+      "detail": "failed: server exited"
+    },
+    {
+      "taskId": "q054",
+      "ok": false,
+      "exitCode": null,
+      "durationMs": 0,
+      "outcome": "no-response",
+      "detail": "failed: server exited"
+    },
+    {
+      "taskId": "q055",
+      "ok": false,
+      "exitCode": null,
+      "durationMs": 0,
+      "outcome": "no-response",
+      "detail": "failed: server exited"
+    },
+    {
+      "taskId": "q056",
+      "ok": false,
+      "exitCode": null,
+      "durationMs": 0,
+      "outcome": "no-response",
+      "detail": "failed: server exited"
+    },
+    {
+      "taskId": "q057",
+      "ok": false,
+      "exitCode": null,
+      "durationMs": 0,
+      "outcome": "no-response",
+      "detail": "failed: server exited"
+    },
+    {
+      "taskId": "q058",
+      "ok": false,
+      "exitCode": null,
+      "durationMs": 0,
+      "outcome": "no-response",
+      "detail": "failed: server exited"
+    },
+    {
+      "taskId": "q059",
+      "ok": false,
+      "exitCode": null,
+      "durationMs": 0,
+      "outcome": "no-response",
+      "detail": "failed: server exited"
+    },
+    {
+      "taskId": "q060",
+      "ok": false,
+      "exitCode": null,
+      "durationMs": 0,
+      "outcome": "no-response",
+      "detail": "failed: server exited"
+    },
+    {
+      "taskId": "q061",
+      "ok": false,
+      "exitCode": null,
+      "durationMs": 0,
+      "outcome": "no-response",
+      "detail": "failed: server exited"
+    },
+    {
+      "taskId": "q062",
+      "ok": false,
+      "exitCode": null,
+      "durationMs": 0,
+      "outcome": "no-response",
+      "detail": "failed: server exited"
+    },
+    {
+      "taskId": "q063",
+      "ok": false,
+      "exitCode": null,
+      "durationMs": 0,
+      "outcome": "no-response",
+      "detail": "failed: server exited"
+    },
+    {
+      "taskId": "q064",
+      "ok": false,
+      "exitCode": null,
+      "durationMs": 0,
+      "outcome": "no-response",
+      "detail": "failed: server exited"
+    },
+    {
+      "taskId": "q065",
+      "ok": false,
+      "exitCode": null,
+      "durationMs": 0,
+      "outcome": "no-response",
+      "detail": "failed: server exited"
+    },
+    {
+      "taskId": "q066",
+      "ok": false,
+      "exitCode": null,
+      "durationMs": 0,
+      "outcome": "no-response",
+      "detail": "failed: server exited"
+    },
+    {
+      "taskId": "q067",
+      "ok": false,
+      "exitCode": null,
+      "durationMs": 0,
+      "outcome": "no-response",
+      "detail": "failed: server exited"
+    },
+    {
+      "taskId": "q068",
+      "ok": false,
+      "exitCode": null,
+      "durationMs": 0,
+      "outcome": "no-response",
+      "detail": "failed: server exited"
+    },
+    {
+      "taskId": "q069",
+      "ok": false,
+      "exitCode": null,
+      "durationMs": 0,
+      "outcome": "no-response",
+      "detail": "failed: server exited"
+    },
+    {
+      "taskId": "q070",
+      "ok": false,
+      "exitCode": null,
+      "durationMs": 0,
+      "outcome": "no-response",
+      "detail": "failed: server exited"
+    },
+    {
+      "taskId": "q071",
+      "ok": false,
+      "exitCode": null,
+      "durationMs": 0,
+      "outcome": "no-response",
+      "detail": "failed: server exited"
+    },
+    {
+      "taskId": "q072",
+      "ok": false,
+      "exitCode": null,
+      "durationMs": 0,
+      "outcome": "no-response",
+      "detail": "failed: server exited"
+    },
+    {
+      "taskId": "q073",
+      "ok": false,
+      "exitCode": null,
+      "durationMs": 0,
+      "outcome": "no-response",
+      "detail": "failed: server exited"
+    },
+    {
+      "taskId": "q074",
+      "ok": false,
+      "exitCode": null,
+      "durationMs": 0,
+      "outcome": "no-response",
+      "detail": "failed: server exited"
+    },
+    {
+      "taskId": "q075",
+      "ok": false,
+      "exitCode": null,
+      "durationMs": 0,
+      "outcome": "no-response",
+      "detail": "failed: server exited"
+    },
+    {
+      "taskId": "q076",
+      "ok": false,
+      "exitCode": null,
+      "durationMs": 0,
+      "outcome": "no-response",
+      "detail": "failed: server exited"
+    },
+    {
+      "taskId": "q077",
+      "ok": false,
+      "exitCode": null,
+      "durationMs": 0,
+      "outcome": "no-response",
+      "detail": "failed: server exited"
+    },
+    {
+      "taskId": "q078",
+      "ok": false,
+      "exitCode": null,
+      "durationMs": 0,
+      "outcome": "no-response",
+      "detail": "failed: server exited"
+    },
+    {
+      "taskId": "q079",
+      "ok": false,
+      "exitCode": null,
+      "durationMs": 0,
+      "outcome": "no-response",
+      "detail": "failed: server exited"
+    },
+    {
+      "taskId": "q080",
+      "ok": false,
+      "exitCode": null,
+      "durationMs": 0,
+      "outcome": "no-response",
+      "detail": "failed: server exited"
+    },
+    {
+      "taskId": "q081",
+      "ok": false,
+      "exitCode": null,
+      "durationMs": 0,
+      "outcome": "no-response",
+      "detail": "failed: server exited"
+    },
+    {
+      "taskId": "q082",
+      "ok": false,
+      "exitCode": null,
+      "durationMs": 0,
+      "outcome": "no-response",
+      "detail": "failed: server exited"
+    },
+    {
+      "taskId": "q083",
+      "ok": false,
+      "exitCode": null,
+      "durationMs": 0,
+      "outcome": "no-response",
+      "detail": "failed: server exited"
+    },
+    {
+      "taskId": "q084",
+      "ok": false,
+      "exitCode": null,
+      "durationMs": 0,
+      "outcome": "no-response",
+      "detail": "failed: server exited"
+    },
+    {
+      "taskId": "q085",
+      "ok": false,
+      "exitCode": null,
+      "durationMs": 0,
+      "outcome": "no-response",
+      "detail": "failed: server exited"
+    },
+    {
+      "taskId": "q086",
+      "ok": false,
+      "exitCode": null,
+      "durationMs": 0,
+      "outcome": "no-response",
+      "detail": "failed: server exited"
+    },
+    {
+      "taskId": "q087",
+      "ok": false,
+      "exitCode": null,
+      "durationMs": 0,
+      "outcome": "no-response",
+      "detail": "failed: server exited"
+    },
+    {
+      "taskId": "q088",
+      "ok": false,
+      "exitCode": null,
+      "durationMs": 0,
+      "outcome": "no-response",
+      "detail": "failed: server exited"
+    },
+    {
+      "taskId": "q089",
+      "ok": false,
+      "exitCode": null,
+      "durationMs": 0,
+      "outcome": "no-response",
+      "detail": "failed: server exited"
+    },
+    {
+      "taskId": "q090",
+      "ok": false,
+      "exitCode": null,
+      "durationMs": 0,
+      "outcome": "no-response",
+      "detail": "failed: server exited"
+    },
+    {
+      "taskId": "q091",
+      "ok": false,
+      "exitCode": null,
+      "durationMs": 0,
+      "outcome": "no-response",
+      "detail": "failed: server exited"
+    },
+    {
+      "taskId": "q092",
+      "ok": false,
+      "exitCode": null,
+      "durationMs": 0,
+      "outcome": "no-response",
+      "detail": "failed: server exited"
+    },
+    {
+      "taskId": "q093",
+      "ok": false,
+      "exitCode": null,
+      "durationMs": 0,
+      "outcome": "no-response",
+      "detail": "failed: server exited"
+    },
+    {
+      "taskId": "q094",
+      "ok": false,
+      "exitCode": null,
+      "durationMs": 0,
+      "outcome": "no-response",
+      "detail": "failed: server exited"
+    },
+    {
+      "taskId": "q095",
+      "ok": false,
+      "exitCode": null,
+      "durationMs": 0,
+      "outcome": "no-response",
+      "detail": "failed: server exited"
+    },
+    {
+      "taskId": "q096",
+      "ok": false,
+      "exitCode": null,
+      "durationMs": 0,
+      "outcome": "no-response",
+      "detail": "failed: server exited"
+    },
+    {
+      "taskId": "q097",
+      "ok": false,
+      "exitCode": null,
+      "durationMs": 0,
+      "outcome": "no-response",
+      "detail": "failed: server exited"
+    },
+    {
+      "taskId": "q098",
+      "ok": false,
+      "exitCode": null,
+      "durationMs": 0,
+      "outcome": "no-response",
+      "detail": "failed: server exited"
+    },
+    {
+      "taskId": "q099",
+      "ok": false,
+      "exitCode": null,
+      "durationMs": 0,
+      "outcome": "no-response",
+      "detail": "failed: server exited"
+    },
+    {
+      "taskId": "q100",
+      "ok": false,
+      "exitCode": null,
+      "durationMs": 0,
+      "outcome": "no-response",
+      "detail": "failed: server exited"
+    }
+  ]
+}
