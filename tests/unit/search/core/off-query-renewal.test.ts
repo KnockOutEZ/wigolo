@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { getDatabase, initDatabase, closeDatabase } from '../../../../src/cache/db.js';
+import type { SamplingCapableServer } from '../../../../src/search/sampling.js';
 import type { EngineEntry } from '../../../../src/search/core/engine-base.js';
 import { makeFakeBackend } from '../../../helpers/fake-tls-session.js';
 
@@ -15,13 +16,15 @@ vi.mock('../../../../src/search/core/verticals/docs.js', () => ({
   getDocsEngines: () => rosters.docs,
   _resetDocsEnginesForTest: () => {},
 }));
+vi.mock('../../../../src/integrations/cloud/llm/run.js', () => ({ isLlmConfiguredWithKeyStore: async () => false }));
 vi.mock('../../../../src/search/content-fetch.js', () => ({ fetchContentForResults: vi.fn(async () => {}) }));
 vi.mock('../../../../src/search/validator.js', () => ({ validateLinks: async (results: unknown[]) => results }));
 
 // Every logger's info line, so a test can see whether a renewal was announced.
+const logDebug = vi.hoisted(() => vi.fn());
 const logInfo = vi.hoisted(() => vi.fn());
 vi.mock('../../../../src/logger.js', () => ({
-  createLogger: () => ({ debug: vi.fn(), info: logInfo, warn: vi.fn(), error: vi.fn() }),
+  createLogger: () => ({ debug: logDebug, info: logInfo, warn: vi.fn(), error: vi.fn() }),
 }));
 
 const { runV1Search } = await import('../../../../src/search/core/orchestrator.js');
@@ -75,6 +78,21 @@ describe('a Bing session that served an off-topic set is renewed', () => {
     await _resetBingSessionForTests();
     _setTlsBackendForTests(null);
     _resetEngineTransports();
+  });
+
+  it.each(['cache', 'default'] as const)('logs zero drops so an empty fresh legacy search is counted in %s mode', async mode => {
+    const engine = new BingEngine();
+    const search = vi.spyOn(engine, 'search').mockResolvedValue([]);
+    logDebug.mockClear();
+    const out = await new LegacySearxngProvider().search(
+      { query: QUERY, mode, force_refresh: true, search_engines: ['bing'] },
+      { engines: [engine], router: {} as never },
+    );
+    expect(search).toHaveBeenCalled();
+    expect(out).toMatchObject({ ok: false, error: 'no_results' });
+    expect(logDebug.mock.calls.filter(([msg]) => msg === 'Bing script filter')).toEqual([
+      ['Bing script filter', { dropped: 0 }],
+    ]);
   });
 
   for (const path of ['legacy', 'hybrid']) {
@@ -229,13 +247,288 @@ describe('a Bing session that served an off-topic set is renewed', () => {
     expect(out.ok && out.data.results.map((r) => r.title)).toEqual([shared]);
   });
 
-  function datedBing() {
-    const titles = [...guides, 'Chocolate birthday cake recipe'];
+  function datedBing(rows = guides) {
+    const titles = [...rows, 'Chocolate birthday cake recipe'];
     return bing(() => {
       let i = 0;
       return bingPage(titles).replace(/<p>/g, () => '<p>' + (i++ < 2 ? 'Dec 1, 2026' : 'Jan 1, 2019') + ' · ');
     });
   }
+
+  const samplingWarning = 'Client does not support MCP sampling; returning heuristic key-point summary instead of synthesized answer | ' +
+    'WIGOLO_LLM_PROVIDER not set and no provider API key detected (ANTHROPIC_API_KEY / OPENAI_API_KEY / GEMINI_API_KEY / GROQ_API_KEY, or WIGOLO_LLM_API_KEY with WIGOLO_LLM_PROVIDER set)';
+
+  async function readGuides(
+    rows: string[], mode?: 'core' | 'hybrid' | 'legacy',
+    fallback?: 'hidden' | 'real' | 'same' | 'different' | 'unavailable',
+    format: 'answer' | 'stream_answer' = 'answer',
+    warning?: string,
+    samplingServer?: SamplingCapableServer,
+    maxResults = 1,
+    includeXml = true,
+  ) {
+    const core = new CoreSearchProvider();
+    const legacy = new LegacySearxngProvider();
+    const provider = mode === 'hybrid' ? new HybridSearchProvider(core, legacy, fallback !== 'unavailable') : mode === 'legacy' ? legacy : core;
+    if (fallback && fallback !== 'unavailable' && fallback !== 'real') {
+      const { markDispatch } = await import('../../../../src/search/bing-script.js');
+      vi.spyOn(legacy, 'search').mockResolvedValue({
+        ok: true,
+        data: {
+          query: 'sqlalchemy session', warning, engines_used: ['duckduckgo'], total_time_ms: 1,
+          results: [markDispatch({ url: fallback === 'same' ? page : page + '/different', title: guides[0],
+            snippet: guides[0], engine: fallback === 'hidden' ? 'bing' : 'duckduckgo', relevance_score: 0.5 }, true)],
+        },
+      });
+    }
+    datedBing(rows);
+    const engine = new BingEngine();
+    if (fallback === 'real') {
+      vi.spyOn(engine, 'search').mockResolvedValue([{
+        url: page, title: rows[0], engine: 'bing', relevance_score: 1, published_date: '2026-12-01',
+        snippet: 'Learn how to use a SQLAlchemy session to save changes to the database.',
+      }]);
+    }
+    const { fetchContentForResults } = await import('../../../../src/search/content-fetch.js');
+    vi.mocked(fetchContentForResults).mockImplementationOnce(async items => {
+      for (const item of items) {
+        item.markdown_content = 'SQLAlchemy session management uses a transaction to commit changes to the database.';
+      }
+    });
+    const out = await provider.search(
+      { query: 'sqlalchemy session', from_date: '2026-11-12', search_engines: ['bing'],
+        ...(fallback && { include_domains: rows.slice(0, maxResults).map((_, i) => `site${i}.example`), max_results: maxResults }),
+        search_depth: 'balanced', read: 2, format: mode ? format : undefined, citation_format: includeXml ? 'anthropic_tags' : undefined, force_refresh: true },
+      { engines: [engine], router: {} as never, samplingServer },
+    );
+    if (!out.ok) throw new Error(out.error);
+    return out.data;
+  }
+
+  it('reports failure when the last visible row disappears because a fallback failure is absent from core telemetry', async () => {
+    const { markDispatch, finishSearch } = await import('../../../../src/search/bing-script.js');
+    const row = markDispatch({ engine: 'bing', title: shared, snippet: '', url: page, relevance_score: 1 }, true);
+    const out = finishSearch('port 3000', { ok: true, data: {
+      query: 'port 3000', results: [row], status: 'partial', reason: 'some_engines_failed',
+      total_time_ms: 1, engines_used: ['bing'],
+    } });
+    expect(out.ok && out.data).toMatchObject({ results: [], status: 'failed', reason: 'some_engines_failed' });
+  });
+
+  it('reports an empty search because neither dated guide is visible to the reader', async () => {
+    const data = await readGuides(guides);
+    expect(data).toMatchObject({ results: [], status: 'empty', reason: 'no_results' });
+    expect(data.evidence).toBeUndefined();
+    expect(data.citations).toBeUndefined();
+    expect(data.citations_xml).toBeUndefined();
+  });
+
+  it('keeps only the visible guide in passages and XML so readers can follow every citation', async () => {
+    const data = await readGuides([guides[0], 'SQLAlchemy session tutorial']);
+    const url = 'https://site1.example/page';
+    expect(data.results.map(r => r.url)).toEqual([url]);
+    expect(data.status).toBe('ok');
+    expect(data.evidence?.map(e => e.url)).toEqual([url]);
+    expect(data.citations?.map(c => c.url)).toEqual([url]);
+    expect(data.citations_xml).toContain(url);
+    expect(data.citations_xml).not.toContain('site0.example');
+  });
+
+  function sampler(budget: number, citation: number | string = 1) {
+    const reference = typeof citation === 'number' ? `[${citation}]` : citation;
+    let calls = 0;
+    return {
+      getClientCapabilities: () => ({ sampling: {} }),
+      createMessage: vi.fn(async () => {
+        if (++calls > budget) throw new Error('Sampling budget exhausted');
+        return { model: 'test', content: { type: 'text', text: `Sample ${calls} ${reference}` } };
+      }),
+    };
+  }
+
+  it('replaces a sampled answer citing a hidden guide without spending another request', async () => {
+    const server = sampler(2);
+    const data = await readGuides([guides[0], 'SQLAlchemy session tutorial'], 'hybrid', undefined, 'answer', undefined, server);
+    expect(server.createMessage).toHaveBeenCalledTimes(1);
+    expect(data.answer).toContain('[1] SQLAlchemy session tutorial — https://site1.example/page');
+    expect(data.answer).not.toContain(guides[0]);
+    expect(data.citations).toMatchObject([{ index: 1, url: 'https://site1.example/page' }]);
+    expect(data.citations_xml).not.toContain('site0.example');
+  });
+
+  it('rebuilds because even an uncited guide contributed to synthesis', async () => {
+    const server = sampler(2, 2);
+    const data = await readGuides([guides[0], 'SQLAlchemy session tutorial'], 'hybrid', undefined, 'answer', undefined, server);
+    expect(server.createMessage).toHaveBeenCalledTimes(1);
+    expect(data.answer).toContain('[1] SQLAlchemy session tutorial');
+    expect(data.citations).toMatchObject([{ index: 1, url: 'https://site1.example/page' }]);
+  });
+
+  it('rebuilds despite a valid numbered citation because a second link points to a hidden guide', async () => {
+    const server = sampler(1, `[2] and [tutorial](${page})`);
+    const data = await readGuides([guides[0], 'SQLAlchemy session tutorial'], 'hybrid', undefined, 'answer', undefined, server);
+    expect(server.createMessage).toHaveBeenCalledTimes(1);
+    expect(data.answer).toContain('[1] SQLAlchemy session tutorial — https://site1.example/page');
+    expect(data.answer).not.toContain(page);
+    expect(data.citations_xml).not.toContain(page);
+  });
+
+  const hiddenGuides = guides.map(title => title + ' guide to using transactions in Python 数据库事务管理会话配置详细教程与使用示例数据库事务管理会话配置详细教程');
+  const caps = [
+    ['answer', 2],
+    ['stream_answer', 2],
+    ['answer', 3],
+    ['stream_answer', 3],
+  ] as const;
+
+  describe.each(caps)('%s at cap %i', (format, cap) => {
+    const rows = ['guide', 'tutorial'].map(kind => `SQLAlchemy session ${kind} for managing database transactions in Python`);
+    const answers = [
+      `**${page}**`, `${page}/amp`, `__${page}__`, `${page}_(book).`,
+      `<a href='${page}'>guide</a>`, `${page}?lang=en&part=2`, `${page}/指南`,
+      'mysite0.example/page', 'Plain prose without references',
+    ];
+
+    it.each(answers)('replaces %s because the sampler saw a hidden guide', async answer => {
+      const server = sampler(1, answer);
+      const data = await readGuides(hiddenGuides, 'hybrid', 'different', format, undefined, server, cap, false);
+      expect(server.createMessage).toHaveBeenCalledTimes(1);
+      expect(data.answer).toContain('[1] ' + guides[0] + ' — ' + page + '/different');
+      expect(data.citations).toMatchObject([{ index: 1, url: page + '/different' }]);
+    });
+
+    it.each(answers)('keeps %s byte for byte because filtering removed nothing', async answer => {
+      const server = sampler(1, answer);
+      const data = await readGuides(rows, 'hybrid', 'different', format, undefined, server, cap, false);
+      expect(server.createMessage).toHaveBeenCalledTimes(1);
+      expect(data.answer).toBe('Sample 1 ' + answer);
+    });
+
+    it('keeps the sample because only the fallback row was hidden after core synthesis', async () => {
+      const server = sampler(1, '[1] ' + page + '/different');
+      logDebug.mockClear();
+      const data = await readGuides(rows, 'hybrid', 'hidden', format, undefined, server, cap);
+      expect(logDebug).toHaveBeenCalledWith('Bing script filter', { dropped: 1 });
+      expect(server.createMessage).toHaveBeenCalledTimes(1);
+      expect(JSON.stringify(server.createMessage.mock.calls)).not.toContain(page + '/different');
+      expect(data.answer).toBe('Sample 1 [1] ' + page + '/different');
+    });
+  });
+
+  it.each(caps)('rebuilds %s at cap %i because a script drop makes displaced citations unsafe', async (format, cap) => {
+    const server = sampler(1, 2);
+    logDebug.mockClear();
+    const data = await readGuides(hiddenGuides, 'hybrid', 'different', format, undefined, server, cap);
+    const visible = page + '/different';
+    expect(data.results.map(r => r.url)).toEqual([visible]);
+    expect(logDebug).toHaveBeenCalledWith('Bing script filter', { dropped: cap - 1 });
+    expect(server.createMessage).toHaveBeenCalledTimes(1);
+    expect(data.answer).toContain('[1] ' + guides[0] + ' — ' + visible);
+    expect(data.answer).not.toContain('[2]');
+    expect(data.citations).toMatchObject([{ index: 1, url: visible }]);
+    expect(data.citations_xml).toContain(visible);
+    expect(data.citations_xml).not.toContain('site1.example');
+    expect(data.streaming).toBe(format === 'stream_answer' ? true : undefined);
+  });
+
+  describe.each(['answer', 'stream_answer'] as const)('zero-drop hybrid %s', format => {
+    it('keeps inline links when only the cap displaced a guide', async () => {
+      const link = 'https://site1.example/page';
+      const server = sampler(1, link);
+      const rows = ['guide', 'tutorial'].map(kind => `SQLAlchemy session ${kind} for managing database transactions in Python`);
+      const data = await readGuides(rows, 'hybrid', 'different', format, undefined, server, 2, false);
+      expect(data.answer).toBe('Sample 1 ' + link);
+      expect(server.createMessage).toHaveBeenCalledTimes(1);
+    });
+
+    it('keeps the sample because the result cap alone displaced its cited guide', async () => {
+      const server = sampler(1, 2);
+      const rows = ['guide', 'tutorial'].map(kind => `SQLAlchemy session ${kind} for managing database transactions in Python`);
+      logDebug.mockClear();
+      const data = await readGuides(rows, 'hybrid', 'different', format, undefined, server, 2);
+      expect(data.results.map(r => r.url)).toEqual([page, page + '/different']);
+      expect(logDebug).toHaveBeenCalledWith('Bing script filter', { dropped: 0 });
+      expect(data.answer).toBe('Sample 1 [2]');
+      expect(data.citations).toMatchObject([{ index: 2, url: 'https://site1.example/page' }]);
+      expect(data.streaming).toBe(format === 'stream_answer' ? true : undefined);
+    });
+
+    it.each([1, 2])('keeps the first sample because core gets priority with a budget of %i', async budget => {
+      const server = sampler(budget);
+      const data = await readGuides(['SQLAlchemy session guide', 'SQLAlchemy session tutorial'], 'hybrid', 'real', format, undefined, server);
+      expect(server.createMessage).toHaveBeenCalledTimes(2);
+      expect(data.answer).toBe('Sample 1 [1]');
+      expect(data.citations).toMatchObject([{ index: 1, url: page }]);
+      expect(data.warning).toBe(budget === 1 ? samplingWarning : undefined);
+      expect(data.streaming).toBe(format === 'stream_answer' ? true : undefined);
+    });
+
+    it.each([
+      ['identical', 'same', samplingWarning],
+      ['different', 'same', 'Fallback service degraded'],
+      ['unavailable', 'unavailable', undefined],
+    ] as const)('ignores %s fallback warning because synthesis takes precedence', async (_, fallback, warning) => {
+      const data = await readGuides(['SQLAlchemy session guide', 'SQLAlchemy session tutorial'], 'hybrid', fallback, format, warning);
+      expect(data.results.map(r => r.url)).toEqual([page]);
+      expect(data.fallback_signal).toBe('include_domains_over_filter');
+      expect(data.warning).toBe(samplingWarning);
+      expect(data.engine_warnings).toEqual([]);
+      expect(data.brand_collision_warning).toBeUndefined();
+      expect(data.notice).toBeUndefined();
+      expect(data.streaming).toBe(format === 'stream_answer' ? true : undefined);
+    });
+  });
+
+  it('keeps the dated guide in the answer because fallback independently found the same page', async () => {
+    const data = await readGuides(guides, 'hybrid', 'same');
+    expect(data.engines_used).toContain('duckduckgo');
+    expect(data.results.map(r => r.url)).toEqual([page]);
+    expect(data.answer).toContain('[1] ' + guides[0] + ' — ' + page);
+    expect(data.citations).toMatchObject([{ index: 1, url: page }]);
+    expect(data.citations_xml).toContain(page);
+  });
+
+  it('omits the dated guide from the answer because fallback found a different page', async () => {
+    const data = await readGuides(guides, 'hybrid', 'different');
+    expect(data.engines_used).toContain('duckduckgo');
+    expect(data.results.map(r => r.url)).not.toContain(page);
+    expect(data.answer).toBeUndefined();
+    expect(data.citations).toBeUndefined();
+    expect(data.citations_xml).toBeUndefined();
+  });
+
+  describe.each(['core', 'hybrid', 'legacy'] as const)('%s answer sources', mode => {
+    it('leaves the answer absent when no dated guide can be shown', async () => {
+      const data = await readGuides(guides, mode);
+      expect(data).toMatchObject({ results: [], status: 'empty', reason: 'no_results' });
+      expect(data.answer).toBeUndefined();
+      expect(data.citations).toBeUndefined();
+      expect(data.citations_xml).toBeUndefined();
+    });
+
+    it('numbers the surviving guide from one so the answer and citations agree', async () => {
+      const data = await readGuides([guides[0], 'SQLAlchemy session tutorial'], mode);
+      const url = 'https://site1.example/page';
+      expect(data.results.map(r => r.url)).toEqual([url]);
+      expect(data.answer).toContain('[1] SQLAlchemy session tutorial — ' + url);
+      expect(data.answer).not.toContain('[2]');
+      expect(data.answer).not.toContain('site0.example');
+      expect(data.answer).not.toContain(guides[0]);
+      expect(data.citations).toMatchObject([{ index: 1, url }]);
+      if (mode !== 'legacy') {
+        expect(data.citations_xml).toContain(url);
+        expect(data.citations_xml).not.toContain('site0.example');
+      }
+    });
+
+    it('keeps both source numbers when both guides are visible', async () => {
+      const data = await readGuides(['SQLAlchemy session basics', 'SQLAlchemy session tutorial'], mode);
+      expect(data.citations?.map(c => c.url)).toEqual(data.results.map(r => r.url));
+      expect(data.citations?.map(c => c.index)).toEqual([1, 2]);
+      expect(data.answer).toContain('[1]');
+      expect(data.answer).toContain('[2]');
+    });
+  });
 
   async function datedSearch() {
     datedBing();
@@ -275,7 +568,7 @@ describe('a Bing session that served an off-topic set is renewed', () => {
       const cold = await provider.search(input, ctx);
       const calls = fake.calls.length;
       const warm = await provider.search(input, ctx);
-      expect(cold.ok && cold.data).toMatchObject({ results: [], fallback_signal: null, status: 'ok' });
+      expect(cold.ok && cold.data).toMatchObject({ results: [], fallback_signal: null, status: 'empty', reason: 'no_results' });
       expect(warm.ok && warm.data).toMatchObject({
         results: guides.map(title => ({ title, cached: true })), fallback_signal: null, status: 'ok',
       });
@@ -696,6 +989,19 @@ describe('a Bing session that served an off-topic set is renewed', () => {
     const out = await runV1Search({ query: QUERY });
     expect(out.outcomes.find((o) => o.engine === 'bing')?.results).toHaveLength(2);
     expect(fake.closed).toEqual([]);
+  });
+
+  it('counts hidden pages once because engine outcomes repeat the same search results', async () => {
+    const english = Array.from({ length: 7 }, (_, i) => 'Python asyncio TaskGroup tutorial ' + i);
+    const han = ['基础', '进阶', '实例'].map(level => level + '异步编程入门教程');
+    bing(() => bingPage([...english, ...han]));
+    logDebug.mockClear();
+    const out = await runV1Search({ query: QUERY });
+    expect(out.results).toHaveLength(7);
+    expect(out.outcomes.find(o => o.engine === 'bing')?.results).toHaveLength(7);
+    expect(logDebug.mock.calls.filter(([msg]) => msg === 'Bing script filter')).toEqual([
+      ['Bing script filter', { dropped: 3 }],
+    ]);
   });
 
   it('a set that loses only a few results to the script filter keeps the session', async () => {

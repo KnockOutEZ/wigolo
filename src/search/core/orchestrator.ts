@@ -1,4 +1,4 @@
-import { filterBingResults, isBingEngine, noteMixedEngines } from '../bing-script.js';
+import { filterBingOutcome, filterBingResults, isBingEngine, noteMixedEngines } from '../bing-script.js';
 import type {
   EnginePoolHealth,
   EvidenceScore,
@@ -396,11 +396,11 @@ export async function runV1Search(
 ): Promise<OrchestratorOutput> {
   const out = await runBatch(input, opts);
   if (opts.rawResults) return out;
-  const filter = (rows: RawSearchResult[]) => filterBingResults(input.originalQuery ?? input.query, rows);
+  const query = input.originalQuery ?? input.query;
   return {
     ...out,
-    results: filter(out.results),
-    outcomes: out.outcomes.map((o) => isBingEngine(o.engine) ? { ...o, results: filter(o.results) } : o),
+    results: filterBingResults(query, out.results),
+    outcomes: out.outcomes.map((o) => isBingEngine(o.engine) ? { ...o, results: filterBingOutcome(query, o.results) } : o),
   };
 }
 
