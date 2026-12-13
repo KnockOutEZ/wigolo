@@ -1,3 +1,4 @@
+import { ownBrowserProcesses } from './browser-process.js';
 import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach } from 'vitest';
 import * as http from 'node:http';
 import * as fs from 'node:fs';
@@ -9,6 +10,8 @@ import { SmartRouter, type HttpClient } from '../../src/fetch/router.js';
 import { handleFetch } from '../../src/tools/fetch.js';
 import { initDatabase, closeDatabase } from '../../src/cache/db.js';
 import type { FetchInput } from '../../src/types.js';
+
+ownBrowserProcesses();
 
 const FIXTURES_DIR = join(import.meta.dirname, '..', 'fixtures');
 
@@ -52,6 +55,13 @@ describe('Browser Actions Integration', () => {
   let pool: BrowserPool;
   let router: SmartRouter;
 
+  async function fetchPage(input: FetchInput) {
+    const response = await handleFetch(input, router);
+    if (!response.ok) throw new Error(JSON.stringify(response));
+    expect(Reflect.get(response.data, 'error')).toBeUndefined();
+    return response.data;
+  }
+
   beforeAll(async () => {
     fixtureMap['cookie-banner.html'] = readFixture('cookie-banner.html');
     fixtureMap['form-page.html'] = readFixture('form-page.html');
@@ -87,14 +97,12 @@ describe('Browser Actions Integration', () => {
       actions: [
         { type: 'wait_for', selector: '.cookie-accept', timeout: 5000 },
         { type: 'click', selector: '.cookie-accept' },
-        { type: 'wait', ms: 300 },
+        { type: 'wait_for', selector: '#cookie-overlay.hidden + .main-content' },
       ],
     };
 
-    const __r_result = await handleFetch(input, router);;
-    const result = __r_result.ok ? __r_result.data : ({ ...__r_result } as any);
+    const result = await fetchPage(input);
 
-    expect(result.error).toBeUndefined();
     expect(result.cached).toBe(false);
     expect(result.markdown).toContain('Article Title');
     expect(result.markdown).toContain('main article content');
@@ -112,14 +120,12 @@ describe('Browser Actions Integration', () => {
         { type: 'type', selector: '#username', text: 'testuser' },
         { type: 'type', selector: '#password', text: 'secret123' },
         { type: 'click', selector: '#submit-btn' },
-        { type: 'wait', ms: 300 },
+        { type: 'wait_for', selector: '#result.visible' },
       ],
     };
 
-    const __r_result = await handleFetch(input, router);;
-    const result = __r_result.ok ? __r_result.data : ({ ...__r_result } as any);
+    const result = await fetchPage(input);
 
-    expect(result.error).toBeUndefined();
     expect(result.markdown).toContain('Welcome');
     expect(result.markdown).toContain('testuser');
     expect(result.action_results).toBeDefined();
@@ -134,14 +140,12 @@ describe('Browser Actions Integration', () => {
       actions: [
         { type: 'wait_for', selector: '#load-more', timeout: 5000 },
         { type: 'click', selector: '#load-more' },
-        { type: 'wait', ms: 300 },
+        { type: 'wait_for', selector: '.item[data-id="6"]' },
       ],
     };
 
-    const __r_result = await handleFetch(input, router);;
-    const result = __r_result.ok ? __r_result.data : ({ ...__r_result } as any);
+    const result = await fetchPage(input);
 
-    expect(result.error).toBeUndefined();
     expect(result.markdown).toContain('Item 4');
     expect(result.markdown).toContain('Item 5');
     expect(result.markdown).toContain('Item 6');
@@ -154,16 +158,15 @@ describe('Browser Actions Integration', () => {
       actions: [
         { type: 'screenshot' },
         { type: 'click', selector: '.cookie-accept' },
-        { type: 'wait', ms: 200 },
+        { type: 'wait_for', selector: '#cookie-overlay.hidden + .main-content' },
         { type: 'screenshot' },
       ],
     };
 
-    const __r_result = await handleFetch(input, router);;
-    const result = __r_result.ok ? __r_result.data : ({ ...__r_result } as any);
+    const result = await fetchPage(input);
 
-    expect(result.error).toBeUndefined();
     expect(result.action_results).toHaveLength(4);
+    expect(result.action_results!.every(r => r.success)).toBe(true);
     const screenshots = result.action_results!.filter(r => r.type === 'screenshot' && r.screenshot);
     expect(screenshots).toHaveLength(2);
     expect(screenshots[0].screenshot!.length).toBeGreaterThan(0);
@@ -175,12 +178,11 @@ describe('Browser Actions Integration', () => {
       url: `http://127.0.0.1:${port}/cookie-banner.html`,
       actions: [
         { type: 'click', selector: '.nonexistent-element' },
-        { type: 'wait', ms: 100 },
+        { type: 'wait_for', selector: '.cookie-accept' },
       ],
     };
 
-    const __r_result = await handleFetch(input, router);;
-    const result = __r_result.ok ? __r_result.data : ({ ...__r_result } as any);
+    const result = await fetchPage(input);
 
     expect(result.action_results).toBeDefined();
     expect(result.action_results![0].success).toBe(false);
@@ -194,16 +196,12 @@ describe('Browser Actions Integration', () => {
       url: `http://127.0.0.1:${port}/load-more.html`,
       actions: [
         { type: 'scroll', direction: 'down', amount: 500 },
-        { type: 'wait', ms: 200 },
       ],
     };
 
-    const __r_result = await handleFetch(input, router);;
-    const result = __r_result.ok ? __r_result.data : ({ ...__r_result } as any);
+    const result = await fetchPage(input);
 
-    expect(result.error).toBeUndefined();
-    expect(result.action_results).toBeDefined();
-    expect(result.action_results!.every(r => r.success)).toBe(true);
+    expect(result.action_results).toMatchObject([{ type: 'scroll', success: true }]);
   }, 30000);
 
   it('handles empty actions array identically to no actions', async () => {
@@ -214,10 +212,8 @@ describe('Browser Actions Integration', () => {
       actions: [],
     };
 
-    const __r_result = await handleFetch(input, router);;
-    const result = __r_result.ok ? __r_result.data : ({ ...__r_result } as any);
+    const result = await fetchPage(input);
 
-    expect(result.error).toBeUndefined();
     expect(result.action_results).toBeUndefined();
     expect(result.markdown).toContain('Item List');
   }, 30000);
@@ -231,16 +227,14 @@ describe('Browser Actions Integration', () => {
         { type: 'type', selector: '#username', text: 'admin' },
         { type: 'type', selector: '#password', text: 'pass' },
         { type: 'click', selector: '#submit-btn' },
-        { type: 'wait', ms: 300 },
+        { type: 'wait_for', selector: '#result.visible' },
         { type: 'scroll', direction: 'down', amount: 200 },
         { type: 'screenshot' },
       ],
     };
 
-    const __r_result = await handleFetch(input, router);;
-    const result = __r_result.ok ? __r_result.data : ({ ...__r_result } as any);
+    const result = await fetchPage(input);
 
-    expect(result.error).toBeUndefined();
     expect(result.action_results).toHaveLength(7);
     expect(result.action_results!.filter(r => !r.success)).toHaveLength(0);
     expect(result.markdown).toContain('admin');

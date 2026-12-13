@@ -1,3 +1,5 @@
+import { ownBrowserProcesses } from '../browser-process.js';
+import { chromium } from 'playwright';
 import { createServer, type Server } from 'node:http';
 import { describe, it, expect, vi, beforeAll, afterAll } from 'vitest';
 import {
@@ -6,6 +8,8 @@ import {
   fetchWithPlaywright,
   closeDaemonBrowser,
 } from '../../../src/fetch/playwright-tier.js';
+
+ownBrowserProcesses('suite');
 
 describe('shouldEscalate', () => {
   it('escalates when body is shorter than 500 chars', () => {
@@ -238,15 +242,16 @@ describe('getDaemonBrowser race safety', () => {
   it('coalesces concurrent calls into a single launch', async () => {
     const { getDaemonBrowser, closeDaemonBrowser } = await import('../../../src/fetch/playwright-tier.js');
     await closeDaemonBrowser();
-    const [a, b] = await Promise.allSettled([getDaemonBrowser(), getDaemonBrowser()]);
-    if (a.status === 'fulfilled' && b.status === 'fulfilled') {
-      expect(a.value).toBe(b.value);
-    } else if (a.status === 'rejected' && b.status === 'rejected') {
-      expect((a.reason as Error).message).toBe('playwright_not_installed');
-      expect((b.reason as Error).message).toBe('playwright_not_installed');
-    } else {
-      throw new Error('inconsistent settlement: one fulfilled, one rejected — race not coalesced');
+    const launch = vi.mocked(chromium.launch).mockClear();
+    try {
+      const [a, b] = await Promise.all([getDaemonBrowser(), getDaemonBrowser()]);
+      expect(launch).toHaveBeenCalledTimes(1);
+      expect(a).toBe(b);
+      expect(a.browser).toBe(b.browser);
+      expect(a.context).toBe(b.context);
+      expect(a.browser.isConnected()).toBe(true);
+    } finally {
+      await closeDaemonBrowser();
     }
-    await closeDaemonBrowser();
   });
 });

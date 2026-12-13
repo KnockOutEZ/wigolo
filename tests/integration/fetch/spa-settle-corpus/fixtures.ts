@@ -44,13 +44,13 @@ export function navShellForever(): string {
 <script>/* app bundle that never mounts the article */</script></body></html>`;
 }
 
-// 3. Never-networkidle: article present immediately, but a beacon loop keeps
+// 3. Never-networkidle: article present immediately, but an open request keeps
 //    the network busy so 'networkidle' never fires.
 export function neverNetworkidle(): string {
   return `<!doctype html><html><head><title>Beacons</title></head><body>
 <main>${ARTICLE_HTML}</main>
 <script>
-  setInterval(() => { fetch('/beacon?t=' + Date.now()).catch(() => {}); }, 250);
+  fetch('/beacon').catch(() => {});
 </script></body></html>`;
 }
 
