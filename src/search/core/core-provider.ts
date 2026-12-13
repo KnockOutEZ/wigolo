@@ -239,8 +239,12 @@ function skipReason(o: EngineOutcome): NonNullable<EngineTelemetry['reason']> {
   return o.restReason ?? 'breaker_open';
 }
 
-function isRankedOffQuery(queries: string[], pages: RawSearchResult[], candidates: RawSearchResult[]): boolean {
-  return isOffQuerySet(queries, ownSnippets(pages, candidates).map(withRankedSnippet)) &&
+function isRankedOffQuery(
+  queries: string[], pages: RawSearchResult[], candidates: RawSearchResult[], dispatched: string[],
+): boolean {
+  // Blanked echoes still show which scripts the set uses.
+  const shown = pages.map(withRankedSnippet);
+  return isOffQuerySet(queries, ownSnippets(pages, dispatched).map(withRankedSnippet), shown) &&
     !queries.some(query => namesSpecies(query, pages, candidates));
 }
 
@@ -741,7 +745,7 @@ export class CoreSearchProvider implements SearchProvider {
       insufficientBrowserResults = unverified && candidates.length > 0 && candidates.length < MIN_SET_SIZE;
       const ranked = defaultRanking ? capPerSite(candidates, MAX_RESULTS_PER_SITE, queries) : candidates;
       let selected = unverified ? [] : ranked.slice(0, maxResults);
-      if (!ctx.deferResultFilter && !input.exact_match && isRankedOffQuery(queries, selected, candidates) &&
+      if (!ctx.deferResultFilter && !input.exact_match && isRankedOffQuery(queries, selected, candidates, dispatchQueries) &&
           (!excludedRecent || isOffQuerySet(queries, fused))) {
         selected = [];
         poolReasons.add(OFF_QUERY_REASON);
@@ -843,7 +847,7 @@ export class CoreSearchProvider implements SearchProvider {
       // Dispatch provenance belongs to this response only. Cache the full ranked set above.
       if (rewrite && !ctx.deferResultFilter && !input.exact_match && selected.length) {
         const direct = new Set(lists[0].map(page => page.url));
-        const evidence = ownSnippets(selected, candidates);
+        const evidence = ownSnippets(selected, dispatchQueries);
         const remaining = selected.filter((page, i) => direct.has(page.url) || matchesCaller(queries[0], evidence[i]));
         if (!remaining.length || (remaining.length < selected.length && unverifiedBrowserSet(remaining))) {
           items = [];

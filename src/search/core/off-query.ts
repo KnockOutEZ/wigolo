@@ -281,24 +281,38 @@ function snippetKey(snippet: string | undefined): string {
   return normalise(snippet ?? '').split(SPLIT_RE).filter(Boolean).join(' ');
 }
 
-// A snippet counts as ranked evidence only when it is the page's own text. A
-// query echo repeats the query plus wording that says nothing about the page,
-// so it is recognised by where it comes from, not by its words: a search-results
-// or tag page, or text that also appears on another page (a template). Such
-// snippets are blanked; titles and URLs are left as they are.
-export function ownSnippets<T extends PageEvidence>(pages: T[], pool: readonly PageEvidence[] = pages): T[] {
-  const urlsBySnippet = new Map<string, Set<string>>();
-  for (const page of pool) {
-    const key = snippetKey(page.snippet);
-    if (!key) continue;
-    const urls = urlsBySnippet.get(key) ?? new Set<string>();
-    urls.add(page.url ?? '');
-    urlsBySnippet.set(key, urls);
-  }
+// Words a results page wraps around the query, and the suffixes a generated
+// query adds ("rust guide"). Only consulted for a snippet that already sits on
+// a results page or repeats on another top page.
+const RESULTS_PAGE_WORDS = new Set([
+  'search', 'searched', 'searching', 'results', 'result', 'showing', 'show', 'shown', 'matches', 'match',
+  'matching', 'found', 'page', 'pages', 'next', 'previous', 'prev', 'first', 'last', 'more', 'posts',
+  'tagged', 'tag', 'tags', 'items', 'entries', 'sort', 'sorted', 'relevance', 'filter', 'query',
+  'guide', 'tutorial', 'examples', 'best', 'practices',
+]);
+
+// True when nothing is left of the snippet once the queries' own words,
+// stopwords, numbers and results-page wording are removed: it adds no
+// information beyond the query.
+function onlyEchoes(snippet: string, queries: readonly string[]): boolean {
+  const own = new Set(queries.flatMap(q => normalise(q).split(SPLIT_RE)));
+  return snippetKey(snippet).split(' ').every(w =>
+    own.has(w) || STOPWORDS.has(w) || RESULTS_PAGE_WORDS.has(w) || /^\p{N}+$/u.test(w) || w.length < 2);
+}
+
+// A snippet counts as ranked evidence unless it is a query echo: it sits on a
+// search-results or tag page, or repeats on another of the top pages the check
+// reads, AND it holds nothing beyond the query. Mirrors, wire copies and real
+// pages under /search or /results carry content of their own and keep it.
+// Titles and URLs are left as they are.
+export function ownSnippets<T extends PageEvidence>(pages: T[], queries: readonly string[]): T[] {
+  const top = pages.slice(0, MIN_SET_SIZE);
   return pages.map(page => {
     const key = snippetKey(page.snippet);
-    const shared = (urlsBySnippet.get(key)?.size ?? 0) > 1;
-    return key && (shared || isListingPage(page.url)) ? { ...page, snippet: '' } : page;
+    if (!key) return page;
+    const repeated = top.some(other => other.url !== page.url && snippetKey(other.snippet) === key);
+    const echo = (repeated || isListingPage(page.url)) && onlyEchoes(page.snippet ?? '', queries);
+    return echo ? { ...page, snippet: '' } : page;
   });
 }
 
@@ -320,12 +334,16 @@ export function namesSpecies(query: string, pages: RawSearchResult[], candidates
   });
 }
 
-export function isOffQuerySet(query: string | readonly string[], results: PageEvidence[]): boolean {
+export function isOffQuerySet(
+  query: string | readonly string[],
+  results: PageEvidence[],
+  shown: PageEvidence[] = results,
+): boolean {
   if (results.length < MIN_SET_SIZE) return false;
   // A token in a script the set's titles and snippets never use cannot be
   // judged (cross-language results), so it is not counted against the set.
   // URLs are ignored here: Latin URLs say nothing about the language.
-  const visible = results.map(visibleText).join(' ');
+  const visible = shown.map(visibleText).join(' ');
   const queries = typeof query === 'string' ? [query] : query;
   const matches = queries.map(q => carrierFor(q, visible));
   return results.slice(0, 3).filter(page => matches.some(carries => carries(page))).length < MIN_CARRIERS;
