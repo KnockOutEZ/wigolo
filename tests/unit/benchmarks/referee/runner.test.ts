@@ -84,6 +84,19 @@ describe('referee runner', () => {
     }
   });
 
+  // On Windows an installed browser's first start in a never-used home opens no debugging port for over 40 s, so a
+  // fresh home per task made every task's browser search time out. Wigolo's own state must still not carry over.
+  it('shares one home across the run but gives each task its own data and config, outside that home', async () => {
+    const { runDir } = await runSet({ set, buildDir, runsDir });
+    const results = ['a', 'b', 'c'].map((id) => JSON.parse(readFileSync(join(runDir, 'traces', `${id}.json`), 'utf8')).result);
+    expect(new Set(results.map((r) => r.home)).size).toBe(1);
+    expect(new Set(results.map((r) => r.dataDir)).size).toBe(3);
+    for (const r of results) {
+      expect(r.dataDir.startsWith(r.home)).toBe(false);
+      expect(r.config.startsWith(r.dataDir)).toBe(true);
+    }
+  });
+
   it('resumes: finished tasks are not re-run, so a crash loses at most one task', async () => {
     // Simulate a crash after task a: its trace exists, plus a half-written temp file for b.
     const runDir = join(runsDir, 'unit-crashed');
