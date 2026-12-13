@@ -561,6 +561,7 @@ describe('single-engine named subjects', () => {
     ['rust borrow checker lifetimes', 'Best Buy deals', 'Save on electronics'],
     ['TypeError: Cannot read properties of undefined (reading \'map\')', "Cannot use 'in' operator"],
     ['city country', 'city country'],
+    ['Windows Installation guide for python packages', ad],
     ['The Year', 'The Year'],
     ['University of Michigan', 'University Michigan'],
     ['Jordan City Council', 'Jordan City'],

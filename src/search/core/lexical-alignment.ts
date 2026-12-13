@@ -66,7 +66,11 @@ export function namedSubject(query: string): string[] {
       span = [start, i + 1];
     }
   }
-  return span ? wholeTokens(query.toLowerCase()).slice(...span) : [];
+  if (!span) return [];
+  // Outside a question, a capitalized prefix can just be part of a task.
+  const question = /\?$|^(?:in )?(?:who|what|where|when|which|how|why)\b/i.test(query);
+  if (!question && (span[0] !== 0 || span[1] !== words.length)) return [];
+  return wholeTokens(query.toLowerCase()).slice(...span);
 }
 
 export function carriesSubject(subject: string[], page: { title: string; snippet: string }): boolean {
