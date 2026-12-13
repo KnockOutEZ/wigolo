@@ -1,5 +1,5 @@
 import { ownBrowserProcesses } from './browser-process.js';
-import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach } from 'vitest';
+import { vi, describe, it, expect, beforeAll, afterAll, beforeEach, afterEach } from 'vitest';
 import * as http from 'node:http';
 import * as fs from 'node:fs';
 import { join } from 'node:path';
@@ -99,6 +99,20 @@ describe('Browser Actions Integration', () => {
   });
 
   it('dismisses cookie banner then extracts content', async () => {
+    // The static button must already be visible when the action starts. Resolve
+    // its real handle before the timed wait so cold renderer setup is separate.
+    const context = await pool.acquire();
+    let visible = false;
+    context.once('page', page => {
+      const wait = page.waitForSelector.bind(page);
+      vi.spyOn(page, 'waitForSelector').mockImplementationOnce(async (selector, options) => {
+        const button = await page.$(selector);
+        visible = await button?.isVisible() ?? false;
+        await button?.dispose();
+        return wait(selector, options);
+      });
+    });
+    pool.release(context);
     const input: FetchInput = {
       url: `http://127.0.0.1:${port}/cookie-banner.html`,
       include_full_markdown: true,
@@ -111,6 +125,7 @@ describe('Browser Actions Integration', () => {
 
     const result = await fetchPage(input);
 
+    expect(visible).toBe(true);
     expect(result.cached).toBe(false);
     expect(result.markdown).toContain('Article Title');
     expect(result.markdown).toContain('main article content');
