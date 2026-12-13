@@ -103,7 +103,7 @@ function harness(cfg: {
       const name = path === edge ? 'edge' : 'chrome';
       launched.push({ browser: name, opts });
       if (name === 'edge' && cfg.edgeStarts === false) {
-        return { ok: false, reason: 'launch-failed', detail: 'exited during start (code null, signal SIGABRT)' };
+        return { ok: false, reason: 'launch-failed', detail: 'exited during start (code null, signal SIGABRT)', cause: 'exited', facts: { exitCode: null, signal: 'SIGABRT' } };
       }
       const b: FakeBrowser = { name, closed: false };
       browsers.push(b);
@@ -939,7 +939,7 @@ describe('the browser lane remembers browsers that could not start', () => {
   // As measured on CI: Edge aborts under the sandbox; Chrome's debugging port never opens in the full start time.
   const abort = (name: string): LaunchResult =>
     name === 'edge'
-      ? { ok: false, reason: 'launch-failed', detail: 'Edge exited during start (code null, signal SIGABRT)', cause: 'exited' }
+      ? { ok: false, reason: 'launch-failed', detail: 'Edge exited during start (code null, signal SIGABRT)', cause: 'exited', facts: { exitCode: null, signal: 'SIGABRT' } }
       : { ok: false, reason: 'launch-failed', detail: 'timed out after 8000 ms waiting for the debugging port', cause: 'timeout' };
   const slow = (opts: LaunchOptions): LaunchResult => ({
     ok: false, reason: 'launch-failed', detail: `timed out after ${opts.timeoutMs} ms waiting for the debugging port`, cause: 'timeout',
@@ -1038,18 +1038,38 @@ describe('the browser lane remembers browsers that could not start', () => {
     const err = await new BingBrowserEngine(later.deps).search('rust borrowing').catch((e: unknown) => e as Error);
     expect(Date.now() - t0).toBeLessThan(100);
     expect(later.launched).toEqual([]);
-    expect(err.message).toMatch(/installed browser could not start \(Edge: Edge exited during start \(code null, signal SIGABRT\); next try in 30 min/);
+    expect(err.message).toMatch(/installed browser could not start \(Edge: Edge exited during start \(code none, signal SIGABRT\); next try in 30 min/);
   });
 
-  // The ledger is shared and shown by doctor: a start error naming the browser's location must not carry it.
-  it('keeps a short start error with no local path in the record', async () => {
+  // The ledger is shared and shown by doctor, and the reason reaches the caller: a start error naming the browser's
+  // location must carry no part of it, a user name with a space or a share name included.
+  it.each([
+    'C:\\Users\\Jane Doe\\AppData\\Local\\Microsoft\\Edge\\Application\\msedge.exe',
+    'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
+    '/home/jane doe/.local/opt/msedge/msedge',
+    '\\\\share\\tools\\msedge.exe',
+  ])('keeps no part of the browser location in the record or the reason (%s)', async (path) => {
     const { deps } = failing(async () => ({
-      ok: false, reason: 'launch-failed', detail: 'Edge could not be started: Error: spawn /opt/microsoft/msedge/msedge EACCES', cause: 'error',
+      ok: false, reason: 'launch-failed', detail: `Edge could not be started: Error: spawn ${path} EACCES`, cause: 'error', facts: { errorCode: 'EACCES' },
+    }), harness({ chrome: null }));
+    const err = await new BingBrowserEngine(deps).search('rust ownership').catch((e: unknown) => e as Error);
+    const later = await new BingBrowserEngine(deps).search('rust borrowing').catch((e: unknown) => e as Error);
+    const detail = readEngineRecord('bing_browser-edge')?.detail ?? '';
+    expect(detail).toBe('Edge could not be run (EACCES)');
+    for (const text of [detail, err.message, later.message]) {
+      for (const piece of ['Jane', 'Doe', 'jane', 'doe', 'Users', 'Program', 'x86', 'home', 'share', 'tools', 'AppData', '.exe', '\\', '/']) {
+        expect(text).not.toContain(piece);
+      }
+    }
+    expect(restRemainingMs('bing_browser-edge')).toBeGreaterThan(29 * 60_000);
+  });
+
+  it('gives no system error code it cannot vouch for', async () => {
+    const { deps } = failing(async () => ({
+      ok: false, reason: 'launch-failed', detail: 'Edge could not be started: odd', cause: 'error', facts: { errorCode: 'C:\\Users\\Jane Doe' },
     }), harness({ chrome: null }));
     await new BingBrowserEngine(deps).search('rust ownership').catch(() => {});
-    const detail = readEngineRecord('bing_browser-edge')?.detail ?? '';
-    expect(detail).toBe('Edge could not be started: Error: spawn <path> EACCES');
-    expect(restRemainingMs('bing_browser-edge')).toBeGreaterThan(29 * 60_000);
+    expect(readEngineRecord('bing_browser-edge')?.detail).toBe('Edge could not be run (unknown error)');
   });
 
   it('tries a failed browser again after thirty minutes', async () => {

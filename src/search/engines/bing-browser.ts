@@ -47,10 +47,33 @@ const START_FAILURE_REST_MS = 30 * 60_000;
 export const LANE_BROWSER_RECORD_PREFIX = 'bing_browser-';
 const browserRecord = (name: string): string => `${LANE_BROWSER_RECORD_PREFIX}${name.toLowerCase()}`;
 
-/** A start error as kept in the shared ledger: short, and with no local paths. */
-function recordedDetail(detail: string): string {
-  return detail.replace(/(?:[A-Za-z]:[\\/]|\/)[^\s'"(),;]*/g, '<path>').slice(0, 160);
+/**
+ * Why a browser did not start, built only from structured facts: the browser's
+ * name, how the start failed, its exit code and signal, and a system error code.
+ * The launcher's own message can hold the browser's location, and with it a
+ * user name, so it never reaches the shared ledger or the reason given.
+ */
+function startFailureReason(name: string, res: Extract<LaunchResult, { ok: false }>): string {
+  const facts = res.facts ?? {};
+  switch (res.cause) {
+    case 'exited': {
+      const code = Number.isInteger(facts.exitCode) ? String(facts.exitCode) : 'none';
+      const signal = typeof facts.signal === 'string' && /^SIG[A-Z0-9]{1,12}$/.test(facts.signal) ? facts.signal : 'none';
+      return `${name} exited during start (code ${code}, signal ${signal})`;
+    }
+    case 'error': {
+      const code = typeof facts.errorCode === 'string' && /^E[A-Z0-9_]{1,20}$/.test(facts.errorCode) ? facts.errorCode : 'unknown error';
+      return `${name} could not be run (${code})`;
+    }
+    case 'timeout':
+      return `${name} did not open its debugging port in time`;
+    case 'aborted':
+      return `${name} start was cancelled`;
+    default:
+      return `${name} did not start`;
+  }
 }
+
 const POLL_MS = 300;
 /** Give sparse pages time to reach the three results needed by #788. */
 const SETTLE_AFTER_LOAD_MS = 1_500;
@@ -287,11 +310,12 @@ export class BingBrowserEngine implements SearchEngine {
       }
       throwIfShuttingDown();
       if (res.reason === 'launch-failed') {
-        log.warn('browser lane: browser did not start', { browser: name, detail: res.detail });
-        failures.push(`${name}: ${res.detail}`);
-        if (res.cause === 'exited' || res.cause === 'error') this.rememberStartFailure(name, res.detail, 'crash');
+        const why = startFailureReason(name, res);
+        log.warn('browser lane: browser did not start', { browser: name, detail: why });
+        failures.push(`${name}: ${why}`);
+        if (res.cause === 'exited' || res.cause === 'error') this.rememberStartFailure(name, why, 'crash');
         // A port timeout counts only when the start had its full time: one cut short by the search's deadline says nothing about the browser.
-        else if (res.cause === 'timeout' && timeoutMs === LAUNCH_TIMEOUT_MS && !scope.signal.aborted) this.rememberStartFailure(name, res.detail, 'timeout');
+        else if (res.cause === 'timeout' && timeoutMs === LAUNCH_TIMEOUT_MS && !scope.signal.aborted) this.rememberStartFailure(name, why, 'timeout');
       }
     }
     if (failures.length > 0) throw new Error(`browser lane: the installed browser could not start (${failures.join('; ')})`);
@@ -308,7 +332,7 @@ export class BingBrowserEngine implements SearchEngine {
       recordEngineFailure(key, {
         reason: kind === 'crash' ? 'error' : 'timeout',
         retryAfterMs: rest ? START_FAILURE_REST_MS : 0,
-        detail: recordedDetail(detail),
+        detail,
       });
     } catch (err) {
       log.warn('browser lane: start failure not recorded', { browser: name, error: String(err) });

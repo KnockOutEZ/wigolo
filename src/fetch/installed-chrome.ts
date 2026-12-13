@@ -80,7 +80,15 @@ export interface InstalledChrome {
 
 export type LaunchResult =
   | { ok: true; chrome: InstalledChrome }
-  | { ok: false; reason: 'not-installed' | 'launch-failed'; detail: string; cause?: StartFailureCause };
+  | { ok: false; reason: 'not-installed' | 'launch-failed'; detail: string; cause?: StartFailureCause; facts?: StartFailureFacts };
+
+/** What is known about a failed start beyond its cause, with no paths or free text. */
+export interface StartFailureFacts {
+  exitCode?: number | null;
+  signal?: string | null;
+  /** The system error code of a start that could not run, such as ENOENT or EACCES. */
+  errorCode?: string;
+}
 
 /** How a start failed: the browser exited or could not be run, its debugging port never opened, or the caller cancelled. */
 export type StartFailureCause = 'exited' | 'error' | 'timeout' | 'aborted';
@@ -366,7 +374,10 @@ async function readDevToolsPort(profileDir: string): Promise<{ port: number; pat
   return { port, path: pathLine };
 }
 
-type PortWait = { ok: true; port: number; path: string } | { ok: false; detail: string; cause: StartFailureCause };
+type PortWait = { ok: true; port: number; path: string } | { ok: false; detail: string; cause: StartFailureCause; facts?: StartFailureFacts };
+
+const errnoCode = (err: unknown): StartFailureFacts =>
+  typeof (err as NodeJS.ErrnoException | null)?.code === 'string' ? { errorCode: (err as NodeJS.ErrnoException).code } : {};
 
 function waitForDevToolsPort(
   child: ChildProcess,
@@ -389,8 +400,9 @@ function waitForDevToolsPort(
       resolve(result);
     };
     const onExit = (code: number | null, sig: NodeJS.Signals | null) =>
-      finish({ ok: false, detail: `${browserName} exited during start (code ${code}, signal ${sig})`, cause: 'exited' });
-    const onError = (err: Error) => finish({ ok: false, detail: `${browserName} could not be started: ${err.message}`, cause: 'error' });
+      finish({ ok: false, detail: `${browserName} exited during start (code ${code}, signal ${sig})`, cause: 'exited', facts: { exitCode: code, signal: sig } });
+    const onError = (err: Error) =>
+      finish({ ok: false, detail: `${browserName} could not be started: ${err.message}`, cause: 'error', facts: errnoCode(err) });
     const onAbort = () => finish({ ok: false, detail: 'aborted during start', cause: 'aborted' });
     const timer = setTimeout(
       () => finish({ ok: false, detail: `timed out after ${timeoutMs} ms waiting for the debugging port`, cause: 'timeout' }),
@@ -461,7 +473,7 @@ export async function launchInstalledChrome(
     });
   } catch (err) {
     await removeProfile(profileDir);
-    return { ok: false, reason: 'launch-failed', detail: `${browserName} could not be started: ${String(err)}`, cause: 'error' };
+    return { ok: false, reason: 'launch-failed', detail: `${browserName} could not be started: ${String(err)}`, cause: 'error', facts: errnoCode(err) };
   }
   // Kept for the child's whole life: a failed kill also emits 'error', and an
   // unhandled one would crash the server.
@@ -484,7 +496,7 @@ export async function launchInstalledChrome(
   if (!ready.ok || child.pid === undefined) {
     await close();
     if (ready.ok) return { ok: false, reason: 'launch-failed', detail: `${browserName} has no process id` };
-    return { ok: false, reason: 'launch-failed', detail: ready.detail, cause: ready.cause };
+    return { ok: false, reason: 'launch-failed', detail: ready.detail, cause: ready.cause, ...(ready.facts ? { facts: ready.facts } : {}) };
   }
 
   return {
