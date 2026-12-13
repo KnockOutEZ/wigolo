@@ -385,8 +385,13 @@ describe('BingBrowserEngine', () => {
     });
 
     it('keeps the direct answer but cannot verify a single browser survivor', async () => {
-      const direct = await titles(mixed, true);
-      expect(direct).toEqual([answers[0][0]]);
+      const excludedDomains = ['stackoverflow.com', 'java.com'];
+      expect(await titles(mixed, true, excludedDomains)).toEqual([answers[0][0]]);
+      expect(await titles(mixed, false, excludedDomains)).toEqual([]);
+    });
+
+    it('rejects the mixed page when generic links survive normalization and dilute the answers', async () => {
+      expect(await titles(mixed, true)).toEqual([]);
       expect(await titles(mixed, false)).toEqual([]);
     });
 
