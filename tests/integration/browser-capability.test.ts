@@ -12,9 +12,17 @@ it.each(['EPERM', 'EACCES'])('reports %s when the local browser server cannot li
   expect(browserSkipReason(new Error(`listen ${code} 127.0.0.1`))).toContain(code);
 });
 
-it('keeps unexpected launch and executable permission failures visible', () => {
-  for (const error of [new Error('browser crashed'), Object.assign(new Error('spawn failed'), {
-    code: 'EACCES', syscall: 'spawn',
+it.each(['EPERM', 'EACCES'])('explains why a denied browser launch skips the suite (%s)', code => {
+  const reason = `Cannot launch the headless browser engine (${code})`;
+  for (const syscall of ['spawn', 'spawn /browser engine/chrome']) {
+    expect(browserSkipReason(Object.assign(new Error('launch failed'), { code, syscall }))).toBe(reason);
+    expect(browserSkipReason(new Error(`Failed to launch: Error: ${syscall} ${code}`))).toBe(reason);
+  }
+});
+
+it('keeps crashes and unrelated permission failures visible', () => {
+  for (const error of [new Error('browser crashed'), new Error('spawn EIO'), Object.assign(new Error('open failed'), {
+    code: 'EACCES', syscall: 'open',
   })]) {
     expect(() => browserSkipReason(error)).toThrow(error);
   }
