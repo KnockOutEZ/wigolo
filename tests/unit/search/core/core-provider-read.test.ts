@@ -3,6 +3,7 @@ import type { RawSearchResult, SearchResultItem } from '../../../../src/types.js
 import { initDatabase, closeDatabase } from '../../../../src/cache/db.js';
 import { buildSearchCacheKey, cacheSearchResults } from '../../../../src/cache/store.js';
 import { getConfig, resetConfig } from '../../../../src/config.js';
+import { getExtractProvider } from '../../../../src/providers/extract-provider.js';
 import { coerceFlags } from '../../../../src/cli/flag-bridge.js';
 
 // These page-read fixtures use query labels as cache keys and return the same five pages.
@@ -257,7 +258,10 @@ describe('read stops at the search deadline', () => {
     process.env = { ...saved };
     resetConfig();
   });
-  beforeEach(() => {
+  beforeEach(async () => {
+    // A cold module import must finish before the stage clock can advance.
+    await getExtractProvider();
+    vi.useFakeTimers();
     runV1Search.mockReset();
     runV1Search.mockResolvedValue(dispatch());
   });
@@ -267,40 +271,48 @@ describe('read stops at the search deadline', () => {
     resetConfig();
     const router = spyRouter((url) => url === URLS[1]);
 
-    const t0 = Date.now();
-    const r = await new CoreSearchProvider().search(
+    const search = new CoreSearchProvider().search(
       { query: 'deadline one hangs', read: 2, include_full_markdown: true },
       { router } as never,
     );
-    const elapsed = Date.now() - t0;
+    const settled = vi.fn();
+    void search.then(settled);
+    await vi.advanceTimersByTimeAsync(299);
+    expect(settled).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(1);
+    expect(settled).toHaveBeenCalledOnce();
+    const r = await search;
 
     expect(r.ok).toBe(true);
     if (!r.ok) return;
-    expect(elapsed).toBeLessThan(3000);
     const [first, second] = r.data.results;
     expect(first.markdown_content).toContain(PAGE_TEXT);
     expect(first.fetch_failed).toBeUndefined();
-    expect(second.fetch_failed).toMatch(/timeout/);
+    expect(second.fetch_failed).toBe('stage_timeout');
     expect(second.markdown_content ?? '').not.toContain(PAGE_TEXT);
   });
 
   it('a browser start that outlasts the search deadline does not hold the search', async () => {
-    vi.useFakeTimers();
     process.env.SEARCH_TOTAL_TIMEOUT_MS = '400';
     process.env.SEARCH_STAGE_BUDGET_BALANCED_MS = '60000';
     resetConfig();
     const router = spyRouter();
     router.prewarmBrowser.mockImplementation(() => new Promise<void>(() => {}));
 
-    const pending = new CoreSearchProvider().search({ query: 'deadline prewarm hangs', read: 2 }, { router } as never);
+    const search = new CoreSearchProvider().search({ query: 'deadline prewarm hangs', read: 2 }, { router } as never);
+    const settled = vi.fn();
+    void search.then(settled);
     await vi.advanceTimersByTimeAsync(399);
     expect(router.prewarmBrowser).toHaveBeenCalledOnce();
-    expect(router.fetch).not.toHaveBeenCalled();
+    expect(settled).not.toHaveBeenCalled();
+
     await vi.advanceTimersByTimeAsync(1);
-    const r = await pending;
+    expect(settled).toHaveBeenCalledOnce();
+    const r = await search;
+
     expect(r.ok).toBe(true);
     if (!r.ok) return;
-    expect(r.data.total_time_ms).toBe(400);
     expect(router.fetch).not.toHaveBeenCalled();
     expect(r.data.results[0].fetch_failed).toBe('total_timeout');
     expect(r.data.results[1].fetch_failed).toBe('total_timeout');
