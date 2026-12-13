@@ -20,6 +20,8 @@ The response reports the result ordering in `ranking_path`. A value of `ml` mean
 
 ### Parameters
 
+For queries written entirely in Latin script, fresh searches hide results supplied only by Bing when most letters in the title and snippet use another script. A cached response matches what was stored. It can include pages that a fresh search would hide because the cache does not record which engines supplied each result. Use `force_refresh: true` to search again.
+
 | Param | Type | Notes |
 | --- | --- | --- |
 | `query` | string \| string[] | Array form runs variants in parallel, dedupes and ranks the combined results. |

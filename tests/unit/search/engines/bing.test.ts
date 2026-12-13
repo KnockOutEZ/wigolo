@@ -11,6 +11,11 @@ import { resetConfig } from '../../../../src/config.js';
 import type { SearchEngineOptions } from '../../../../src/types.js';
 import { makeFakeBackend } from '../../../helpers/fake-tls-session.js';
 
+const debug = vi.hoisted(() => vi.fn());
+vi.mock('../../../../src/logger.js', () => ({
+  createLogger: () => ({ debug, info: vi.fn(), warn: vi.fn(), error: vi.fn() }),
+}));
+
 const fixtureHtml = readFileSync('tests/fixtures/search/bing-results.html', 'utf-8');
 
 async function cleanup(): Promise<void> {
@@ -296,6 +301,24 @@ describe('BingEngine', () => {
     it('keeps all 7 English results and drops all 3 Han results for an English query', async () => {
       const out = await searchPage('sqlalchemy 2.0 session.execute select scalars', page([...english, ...han]));
       expect(out.map((r) => r.title)).toEqual(english.map(([t]) => t));
+    });
+
+    it('logs one drop count so a mixed page can be distinguished from a short response', async () => {
+      debug.mockClear();
+      await searchPage('sqlalchemy', page([...english, ...han]));
+      expect(debug.mock.calls.filter(([msg]) => msg === 'Bing script filter')).toEqual([
+        ['Bing script filter', { dropped: 3 }],
+      ]);
+    });
+
+    it.each(['2 минуты назад', '3 小时前', '5 分鐘前'])('keeps short Latin text because %s before a hyphen is metadata', async prefix => {
+      const out = await searchPage('api', page([['1', prefix + ' - Go']]));
+      expect(out.map(r => r.snippet)).toEqual([prefix + ' - Go']);
+    });
+
+    it('drops short Han text because the English relative date before a hyphen is metadata', async () => {
+      const out = await searchPage('api', page([['1', '2 hours ago - 指南']]));
+      expect(out).toEqual([]);
     });
 
     it('drops the Han and Cyrillic results of an English query and keeps the 7 English ones', async () => {

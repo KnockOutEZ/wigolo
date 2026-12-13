@@ -77,6 +77,15 @@ function makeNormaliser(values: number[]): (v: number) => number {
   return (v: number) => (v - min) / range;
 }
 
+function blendScore(composite: number, rerank: number): number {
+  return RERANK_BLEND_COMPOSITE * composite + RERANK_BLEND_RERANK * rerank;
+}
+
+export function neutralFoldScore(scores: number[]): (score: number) => number {
+  const normalize = makeNormaliser(scores);
+  return score => 0.5 * blendScore(normalize(score), 0.5);
+}
+
 export async function foldRerankIntoOrdering(
   results: RawSearchResult[],
   opts: FoldOptions,
@@ -187,9 +196,7 @@ export async function foldRerankIntoOrdering(
     const lexicalMiss = queryHasContentToken && maxLexical === 0 && singleEngine;
     const tier = rareMiss || lexicalMiss ? 0 : logitTier;
     const nr = normRerank(logits[i]);
-    const blend =
-      RERANK_BLEND_COMPOSITE * normComposite(res.relevance_score) +
-      RERANK_BLEND_RERANK * nr;
+    const blend = blendScore(normComposite(res.relevance_score), nr);
     return { res, tier, blend, nr };
   });
 

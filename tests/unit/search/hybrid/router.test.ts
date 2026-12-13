@@ -1,4 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { markDispatch } from '../../../../src/search/bing-script.js';
+import { buildEvidenceItem, renderCitationsXml } from '../../../../src/search/evidence.js';
 import { HybridSearchProvider } from '../../../../src/search/hybrid/router.js';
 import { LEGACY_NO_RESULTS_REASON } from '../../../../src/search/legacy/searxng-orchestrator.js';
 import { MAX_READ } from '../../../../src/search/page-read.js';
@@ -76,6 +78,48 @@ describe('HybridSearchProvider', () => {
     const sx = mockProvider('searxng', () => ok({ results: [] }));
     const hybrid = new HybridSearchProvider(core, sx);
     expect(hybrid.name).toBe('hybrid');
+  });
+
+  it('keeps the read passage because the fallback changed only the spelling of the surviving URL', async () => {
+    const page = makeResult('Guide', 'https://www.example.com/guide/');
+    const url = 'https://example.com/guide';
+    const evidence = buildEvidenceItem({ ...page, sectionHeading: null, excerpt: 'Guide text',
+      score: 1, sourceSpan: { start: 0, end: 10 } });
+    const citations = [{ ...page, index: 1, citation_id: evidence.citation_id }];
+    const core = mockProvider('core', () => ok({
+      results: [page], evidence: [evidence], citations, citations_xml: renderCitationsXml(citations),
+    }));
+    const fallback = mockProvider('searxng', () => ok({ results: [
+      markDispatch({ ...makeResult('Guide', url, 1), engine: 'bing' }, true),
+      markDispatch({ ...makeResult('隐藏指南', 'https://example.com/hidden'), engine: 'bing' }, true),
+    ] }));
+    const hybrid = new HybridSearchProvider(core, fallback);
+    const out = await hybrid.search({ query: 'guide', include_domains: ['example.com'], read: 1 }, ctx);
+    if (!out.ok) throw new Error(out.error);
+    expect(out.data.results.map(r => r.url)).toEqual([url]);
+    expect(out.data.evidence).toEqual([{ ...evidence, url }]);
+    expect(out.data.citations).toEqual([{ ...citations[0], url }]);
+    expect(out.data.citations_xml).toContain(url);
+  });
+
+  it('keeps the sample despite a missing citation because the script drop preceded synthesis', async () => {
+    const guide = { ...makeResult('Guide', 'https://example.com/guide'), snippet: 'Visible text' };
+    const core = mockProvider('core', () => ok({}));
+    core.search.mockImplementation(async (_input: SearchInput, context: SearchContext) => {
+      if (context.scriptFilterStats) {
+        context.scriptFilterStats.dropped++;
+        context.scriptFilterStats.sourceUrls?.push(guide.url);
+      }
+      return ok({
+        results: [guide], answer: 'Sample [1] [2]',
+        citations: [{ ...guide, index: 1 }, { ...guide, index: 2, url: 'https://example.com/hidden' }],
+      });
+    });
+    const hybrid = new HybridSearchProvider(core, mockProvider('searxng', () => ok({})));
+    const out = await hybrid.search({ query: 'guide', format: 'answer' }, ctx);
+    if (!out.ok) throw new Error(out.error);
+    expect(out.data.answer).toBe('Sample [1] [2]');
+    expect(out.data.citations).toMatchObject([{ index: 1, url: guide.url }]);
   });
 
   it('returns core results unchanged when no signal fires', async () => {
@@ -657,7 +701,7 @@ describe('HybridSearchProvider', () => {
     await hybrid.search({ query: 'q', include_domains: ['example.com'] }, ctx);
 
     const callContext = core.search.mock.calls[0][1];
-    expect(callContext).toEqual({ ...ctx, skipLastResort: true, offQueryRenewed: new Set(), deferResultFilter: true, scriptSources: expect.any(Map) });
+    expect(callContext).toEqual({ ...ctx, skipLastResort: true, offQueryRenewed: new Set(), deferResultFilter: true, scriptSources: expect.any(Map), scriptFilterStats: { dropped: 0 } });
     expect(sx.search.mock.calls[0][1]).toBe(callContext);
 
     await hybrid.search({ query: 'q', include_domains: ['example.com'] }, ctx);

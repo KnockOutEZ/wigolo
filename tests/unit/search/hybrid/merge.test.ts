@@ -33,6 +33,17 @@ describe('mergeResults', () => {
     expect(finalResults('port 3000', merged.results).map(row => row.url)).toEqual([guide.url]);
   });
 
+  it('keeps the higher-ranked Bing copy because core found the same page under a different URL spelling', () => {
+    const guide = makeResult('3000 端口冲突的排查方法', 'https://www.site0.example/page/');
+    const fallback = markDispatch({ ...guide, url: 'https://site0.example/page', engine: 'bing', relevance_score: 1 }, true);
+    const merged = mergeResults(
+      makeOutput({ results: [guide], engines_used: ['duckduckgo'] }),
+      makeOutput({ results: [fallback], engines_used: ['bing'] }),
+    );
+    expect(merged.results).toHaveLength(1);
+    expect(finalResults('port 3000', merged.results).map(row => row.url)).toEqual([fallback.url]);
+  });
+
   it('merges two non-overlapping lists ranked by RRF', () => {
     const core = makeOutput({
       results: [
