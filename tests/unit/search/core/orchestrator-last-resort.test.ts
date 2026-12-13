@@ -317,10 +317,10 @@ describe('last-resort lane', () => {
     return result.data;
   }
 
-  async function searchPage(query: string, titles: readonly string[], suffix = '', search_depth?: 'balanced' | 'deep') {
+  async function searchPage(query: string, titles: readonly string[], suffix = '', search_depth?: 'balanced' | 'deep', snippet?: string) {
     const browser = lane();
     browser.spy.mockResolvedValue(titles.map((title, i) => ({
-      title, snippet: title, engine: 'bing_browser', relevance_score: 1,
+      title, snippet: snippet ?? title, engine: 'bing_browser', relevance_score: 1,
       url: `https://guide${i}.example/article${suffix}`,
     })));
     return (await browserSearch(browser, { query, search_depth })).results;
@@ -361,9 +361,40 @@ describe('last-resort lane', () => {
     },
   );
 
-  it('accepts a numeronym expansion without confusing it with a different product', async () => {
+  it.each([
+    ['rust ownership transfer rules', 'Car ownership transfer rules', 'Rust inspection is mandatory'],
+    ['rust ownership', 'Car ownership', 'Rust paint'],
+    ['rust ownership', 'Rust paint', 'Car ownership'],
+    ['mercury planet surface temperature', 'Mars planet surface temperature', 'Mercury thermometer'],
+    ['python list sort descending', 'Python list sort ascending', 'Descending a mountain'],
+    ['how to use rust', 'How to use Java', 'Rust removal'],
+    ['rust ownership', 'Rust paint removal for car ownership', ''],
+    ['rust ownership', 'Ownership in Rust', ''],
+    ['C programming tutorial', 'Objective-C programming tutorial', ''],
+    ['C programming tutorial', 'Objective/C programming tutorial', ''],
+    ['python 3 tutorial', 'Python 3 tutorial', 'Python version 2 only'],
+    ['python 3 tutorial', 'Python 3 tutorial', 'versions 2.6–2.7 only'],
+    ['python v3 tutorial', 'Python v3 tutorial', 'Only for version 2'],
+    ['python 3.x tutorial', 'Python 3.x tutorial', 'Python version 2'],
+    ['HTTP 404 error fix', 'HTTP 404 error fix', 'HTTP403'],
+    ['Rust E0502 error fix', 'Rust E0502 error fix', 'E-0308'],
+  ])('refuses recovery for %s when title %s or snippet %s misleads', async (query, title, snippet) => {
+    expect(await searchPage(query, Array(3).fill(title), '', 'deep', snippet)).toEqual([]);
+  });
+
+  it.each([
+    ['C programming tutorial', 'Objective-C programming tutorial'],
+    ['Rust E0502 error fix', 'Rust E0502 error fix E-0308'],
+  ])('checks the fourth result for %s even after three matches', async (query, decoy) => {
+    const titles = [query, `${query} guide`, `${query} examples`];
+    const results = await searchPage(query, [...titles, decoy], '', 'deep');
+    expect(results.map(r => r.title)).toEqual(titles);
+  });
+
+  it('requires the literal product name during deep recovery', async () => {
     const query = 'k8s deployment';
-    expect(await searchPage(query, Array(3).fill('Kubernetes deployment guide'))).toHaveLength(3);
+    expect(await searchPage(query, Array(3).fill('k8s deployment guide'), '', 'deep')).toHaveLength(3);
+    expect(await searchPage(query, Array(3).fill('Kubernetes deployment guide'), '', 'deep')).toEqual([]);
     expect(await searchPage(query, Array(3).fill('k3s deployment guide'), '', 'deep')).toEqual([]);
   });
 
@@ -391,12 +422,19 @@ describe('last-resort lane', () => {
     expect(await searchPage(query, titles, suffix, 'deep')).toEqual([]);
   });
 
-  it.each([
+  const recallPages = [
     ['rust ownership', 3], ['rust ownership', 10], ['java CompletableFuture thenCompose vs thenApply', 10],
-  ] as const)('keeps enough matching answers to verify one %s search with %i links', async (query, count) => {
+  ] as const;
+
+  it.each(recallPages)('refuses unrelated guide numbers for %s with %i links', async (query, count) => {
+    const titles = Array.from({ length: count }, (_, i) => `${query} guide ${i}`);
+    expect(await searchPage(query, [...titles, 'Rust paint'], '', 'deep', query)).toEqual([]);
+  });
+
+  it.each(recallPages)('keeps enough matching answers to verify one %s search with %i links', async (query, count) => {
     const browser = lane();
     const rows = Array.from({ length: count }, (_, i) => ({
-      title: `${query} guide ${i}`, snippet: query, engine: 'bing_browser',
+      title: `${query} guide`, snippet: query, engine: 'bing_browser',
       url: `https://guide${i}.example/article`, relevance_score: 1,
     }));
     browser.spy.mockResolvedValue([...rows, { ...offTopic('bing_browser')[0], title: 'Rust paint' }]);

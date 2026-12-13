@@ -57,6 +57,28 @@ it.each([
   expect(coversBrowserQuery(query, r(query, query, ''))).toBe(true);
 });
 
+it.each([
+  ['python 3.x tutorial', 'Python v3.12 tutorial', 'version 3'],
+  ['python v3 tutorial', 'Python 3 tutorial', 'v3'],
+  ['python 2 tutorial', 'Python 2 tutorial', 'versions 2.6–2.7 only'],
+  ['HTTP 404 error fix', 'HTTP404 error fix', 'HTTP-404'],
+  ['Rust E0502 error fix', 'Rust E-0502 error fix', 'E0502'],
+])('recognizes equivalent identifiers for %s in both fields', (query, title, snippet) => {
+  expect(coversBrowserQuery(query, r(title, snippet, ''))).toBe(true);
+});
+
+it.each([
+  ['rust ownership', 'guide 1'],
+  ['rust ownership', 'E-0308'],
+  ['python 3.x tutorial', 'version 30'],
+  ['python 3.12 tutorial', 'v3.11'],
+  ['HTTP 404 error fix', 'HTTP403'],
+  ['Rust E0502 error fix', 'E-0308'],
+])('rejects foreign identifiers for %s even without nearby context (%s)', (query, conflict) => {
+  expect(coversBrowserQuery(query, r(query, conflict, ''))).toBe(false);
+  expect(coversBrowserQuery(query, r(`${query} — ${conflict}`, '', ''))).toBe(false);
+});
+
 const JUNK = [
   r('Best lasagna recipe', 'Layer pasta, ricotta and sauce.', 'https://food.test/lasagna'),
   r('Cheap flights to Lisbon', 'Compare fares and book today.', 'https://travel.test/lisbon'),

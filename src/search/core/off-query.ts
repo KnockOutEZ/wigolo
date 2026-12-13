@@ -279,43 +279,36 @@ export function namesSpecies(query: string, pages: RawSearchResult[], candidates
   });
 }
 
-function strictTokens(text: string): string[] {
-  return text.normalize('NFKC').match(/[\p{L}\p{N}\p{M}_]+(?:\.\d+)*(?:\+\+|#)?/gu) ?? [];
+function recoveryTokens(text: string): string[] {
+  const normalized = normalise(text)
+    .replace(/[‐‑]/g, '-')
+    .replace(/\b([a-z]+)-(?=\d)/g, '$1')
+    .replace(/\bhttp(?=\d{3}\b)/g, 'http ')
+    .replace(/\bv(?=\d+\b)/g, '')
+    .replace(/\b(\d+)\.\d+[–-]\1\.\d+\b/g, '$1');
+  return normalized.match(/[\p{L}\p{N}\p{M}_]+(?:\.(?:\d+|x)\b)*(?:\+\+|#)?(?:[-/][\p{L}\p{N}\p{M}_+#]+)*/gu) ?? [];
 }
 
-function conflictsWithIdentifier(query: string[], index: number, visible: string[]): boolean {
-  const id = query[index];
-  const shape = (token: string) => token.replace(/[a-z]/g, 'a').replace(/\d/g, '0');
-  const code = /[a-z]/.test(id) || /^\d{3}$/.test(id);
-  const version = /^v?\d+(?:\.\d+)*$/;
-  const neighbours = [query[index - 1], query[index + 1]].filter(Boolean);
-  return visible.some((token, i) => {
-    if (!/\d/.test(token) || query.includes(token)) return false;
-    if (code && shape(token) === shape(id)) return true;
-    return version.test(id) && version.test(token) &&
-      (neighbours.includes(visible[i - 1]) || neighbours.includes(visible[i + 1]));
-  });
+function matchesRecoveryTerm(term: string, token: string | undefined): boolean {
+  if (!token) return false;
+  return term === token || (/^\d+\.x$/.test(term) && /^\d+(?:\.\d+)*$/.test(token) &&
+    term.split('.')[0] === token.split('.')[0]);
 }
 
-// Below the normal floor, the title must bind each identifier to its query context.
+// Require one uninterrupted subject after dropping stopwords. Scattered words
+// can describe different things even when they appear in the right order.
 export function coversBrowserQuery(query: string, result: PageEvidence): boolean {
   const text = visibleText(result);
   if (/\b(?:not|never|no|without|except|neither|nor|cannot|none)\b|n['’]t\b/.test(text)) return false;
-  const words = new Set(text.split(SPLIT_RE));
-  const raw = strictTokens(query);
-  const terms = raw.map(normalise);
-  const title = strictTokens(normalise(result.title ?? ''));
-  const visible = strictTokens(text);
-  return terms.every((term, i) => {
-    if (!/[\d_+#]|^\p{L}{1,2}$/u.test(term) && !/[a-z][A-Z]/.test(raw[i])) return true;
-    if (/\d/.test(term) && conflictsWithIdentifier(terms, i, visible)) return false;
-    const context = terms.slice(Math.max(0, i - 1), i + 2);
-    return title.some((_, start) => context.every((expected, offset) => {
-      const actual = title[start + offset];
-      return actual === expected || (actual !== undefined && NUMERONYM_RE.test(expected) &&
-        tokenPresent(expected, actual, new Set([actual])));
-    }));
-  }) && queryTokens(query).every(t => tokenPresent(t, text, words));
+  const meaningful = (word: string) => word === 'http' || !STOPWORDS.has(word);
+  const terms = recoveryTokens(query).filter(meaningful);
+  if (!terms.length) return false;
+  const title = recoveryTokens(result.title ?? '').filter(meaningful);
+  if (!title.some((_, start) => terms.every((term, i) => matchesRecoveryTerm(term, title[start + i])))) {
+    return false;
+  }
+  return recoveryTokens(text).every(token =>
+    !/\p{N}/u.test(token) || terms.some(term => matchesRecoveryTerm(term, token)));
 }
 
 export function isOffQuerySet(query: string | readonly string[], results: PageEvidence[]): boolean {
