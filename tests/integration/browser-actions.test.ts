@@ -1,4 +1,5 @@
 import { ownBrowserProcesses } from './browser-process.js';
+import { chromium } from 'playwright';
 import { vi, describe, it, expect, beforeAll, afterAll, beforeEach, afterEach } from 'vitest';
 import * as http from 'node:http';
 import * as fs from 'node:fs';
@@ -72,6 +73,15 @@ describe('Browser Actions Integration', () => {
   beforeAll(async () => {
     if (!(await detectPlaywrightInstall()).installed) {
       skipReason = 'Browser engine is not installed';
+      return;
+    }
+    // A partial installation can omit the separate headless executable.
+    try {
+      const browser = await chromium.launch({ headless: true });
+      await browser.close();
+    } catch (error) {
+      if (!(error instanceof Error) || !error.message.includes("Executable doesn't exist")) throw error;
+      skipReason = 'Headless browser engine is not installed';
       return;
     }
 
