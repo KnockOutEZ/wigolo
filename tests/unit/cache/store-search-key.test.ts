@@ -16,12 +16,6 @@ describe('buildSearchCacheKey', () => {
     expect(buildSearchCacheKey('react tutorial')).toBe('react tutorial');
   });
 
-  it('isolates objective-only rankings from bare queries and other goals', () => {
-    const key = buildSearchCacheKey('jaguar', { objective: 'Find habitat facts.' });
-    expect(key).not.toBe(buildSearchCacheKey('jaguar'));
-    expect(key).not.toBe(buildSearchCacheKey('jaguar', { objective: 'Find car prices.' }));
-  });
-
   it('produces the same key when include_domains is reordered', () => {
     const a = buildSearchCacheKey('q', { include_domains: ['a.com', 'b.com'] });
     const b = buildSearchCacheKey('q', { include_domains: ['b.com', 'a.com'] });

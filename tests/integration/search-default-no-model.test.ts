@@ -223,20 +223,30 @@ describe('search objective', () => {
     );
   });
 
-  it('uses snippet matches to disambiguate cached keywords without sending the goal to engines', async () => {
+  const keywords = { query };
+  const guided = { query, objective: 'Find rainforest habitat and diet.' };
+  const keywordOrder = [[cars, 0.375], [cats, 0.125]];
+  const guidedOrder = [...keywordOrder].reverse();
+
+  it.each([
+    { first: keywords, second: guided, fresh: keywordOrder, cached: guidedOrder, order: 'keywords first' },
+    { first: guided, second: keywords, fresh: guidedOrder, cached: keywordOrder, order: 'objective first' },
+  ])('shares keyword results because only response order depends on the objective ($order)', async ({ first, second, fresh, cached }) => {
     const { initDatabase, closeDatabase } = await import('../../src/cache/db.js');
     initDatabase(':memory:');
     try {
       const provider = new CoreSearchProvider();
-      const plain = await provider.search({ query }, ctx);
-      if (!plain.ok) throw new Error(plain.error_reason);
-      expect(plain.data.results.map(r => r.url)).toEqual([cars, cats]);
-      const out = await provider.search({ query, objective: 'Find rainforest habitat and diet.' }, ctx);
-      if (!out.ok) throw new Error(out.error_reason);
-      expect(out.data.results.map(r => [r.url, r.relevance_score])).toEqual([
-        [cats, 0.125], [cars, 0.375],
-      ]);
-      expect(vi.mocked(verticalState.general[0].engine.search).mock.calls.map(([q]) => q)).toEqual([query, query]);
+      const search = vi.mocked(verticalState.general[0].engine.search);
+      const initial = await provider.search(first, ctx);
+      if (!initial.ok) throw new Error(initial.error_reason);
+      expect(initial.data.results.map(r => [r.url, r.relevance_score])).toEqual(fresh);
+
+      search.mockResolvedValue([]);
+      const hit = await provider.search(second, ctx);
+      if (!hit.ok) throw new Error(hit.error_reason);
+      expect(hit.data.results.map(r => [r.url, r.relevance_score])).toEqual(cached);
+      expect(hit.data.ranking_path).toBe('cache');
+      expect(search.mock.calls.map(([q]) => q)).toEqual([query]);
       expect(getRerankProvider).not.toHaveBeenCalled();
       expect(getEmbedProvider).not.toHaveBeenCalled();
     } finally {

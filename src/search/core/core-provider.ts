@@ -293,9 +293,7 @@ export class CoreSearchProvider implements SearchProvider {
     // Cache key includes filter params (sub-ticket 2.3) — without this,
     // include_domains / max_results / exclude_domains are silently ignored
     // on cache hits.
-    const objective = typeof input.objective === 'string' ? input.objective.trim() || undefined : undefined;
     const cacheKey = buildSearchCacheKey(queries.join(' | '), {
-      objective,
       category: input.category,
       include_domains: input.include_domains,
       exclude_domains: input.exclude_domains,
@@ -1045,6 +1043,6 @@ export class CoreSearchProvider implements SearchProvider {
     }
     const result = withSearchStatus({ ok: true, data });
     if (ctx.deferResultFilter) return result;
-    return orderByObjective(finishSearch(input.query, result, scriptFilterStats.dropped), objective);
+    return orderByObjective(finishSearch(input.query, result, scriptFilterStats.dropped), input.objective);
   }
 }

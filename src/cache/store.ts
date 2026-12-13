@@ -343,7 +343,6 @@ export interface CachedSearchResult {
  * of these must force a cache miss because the cached payload is filter-
  * dependent (sub-ticket 2.3). */
 export interface SearchCacheFilters {
-  objective?: string;
   category?: string | null;
   include_domains?: string[] | null;
   exclude_domains?: string[] | null;
@@ -379,7 +378,6 @@ export { normaliseEngineList } from '../util/engine-list.js';
 function hasAnyFilter(filters?: SearchCacheFilters): boolean {
   if (!filters) return false;
   return (
-    filters.objective != null ||
     filters.category != null ||
     (filters.include_domains?.length ?? 0) > 0 ||
     (filters.exclude_domains?.length ?? 0) > 0 ||
@@ -409,7 +407,6 @@ export function buildSearchCacheKey(
   const q = query.toLowerCase().trim();
   if (!hasAnyFilter(filters)) return q;
   const fingerprint = {
-    ...(filters!.objective != null ? { objective: filters!.objective } : {}),
     category: filters!.category ?? null,
     include_domains: normaliseDomainList(filters!.include_domains),
     exclude_domains: normaliseDomainList(filters!.exclude_domains),
