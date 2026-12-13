@@ -1,4 +1,4 @@
-import { rerankCacheDir } from '../../providers/rerank-cache.js';
+import { rerankCacheDir, RERANK_MODEL_ID } from '../../providers/rerank-cache.js';
 import {
   AutoTokenizer,
   AutoModelForSequenceClassification,
@@ -64,7 +64,7 @@ export class TransformersRerankProvider implements RerankProvider {
   private readonly maxLength: number;
 
   constructor() {
-    this.modelId = 'Xenova/ms-marco-MiniLM-L-6-v2';
+    this.modelId = RERANK_MODEL_ID;
     // A fractional value from settings would make the tokenizer throw.
     this.maxLength = Math.floor(Number(getConfig().rerankerMaxLength));
   }

@@ -1,0 +1,237 @@
+// Single-engine search pools from the #848 replay harness, shared by the
+// neutral-ranking replay and the single-engine relevance check.
+// Titles and snippets were reconstructed from Referee runs; the shopping pages
+// and decoy controls are synthetic. Logits the local cross-encoder gives these
+// rows are recorded in cross-encoder-logits.json (see record-cross-encoder-logits.mts).
+import benchmark from '../../../benchmarks/referee/sets/search-qa/questions.json';
+
+export type Row = [url: string, title: string, snippet: string];
+
+export const installationQueries = [
+  'python package installation guide windows troubleshooting',
+  'python package installation windows',
+  'python installation guide windows',
+  'python package installation guide windows',
+  'python package installation windows pip/venv/conda',
+  'python installation windows pip/venv/conda',
+];
+export const urlCodes = ['ERR_MODULE_NOT_FOUND', 'ERR_MODULE_NOT_FOUND_EXTRA'];
+export const identifiers = [
+  ['ERR_MODULE_NOT_FOUND', 'ERR_MODULE_NOT_FOUND_EXTRA'],
+  ['ERR_MODULE_NOT_FOUND', 'ERR_MODULE_NOT_FOUNDATION'],
+  ['error ENOENT', 'ENOENT_EXTRA'],
+  ['error TS2345', 'TS23450'],
+  ['error[E0502]', 'E05020'],
+];
+export const paths = [
+  ['full path alone', 'rust-borrow-checker-lifetimes', false],
+  ['full path alongside relevant pages', 'rust-borrow-checker-lifetimes', true],
+  ['partial path', 'rust-borrow', false],
+  ['neutral path', 'offers', false],
+] as const;
+
+export const installationRows: Row[] = [
+  ['https://docs.python.org/guide', 'Python package installation guide', 'Windows troubleshooting'],
+  ['https://packaging.python.org/tutorial', 'Python package installation', 'Windows guide'],
+  ['https://home.example/services', 'Windows installation services for your home', ''],
+];
+export const relevant: Row[] = [
+  ['https://docs.example/1', 'Rust borrow checker', 'Lifetimes'],
+  ['https://guide.example/2', 'Rust lifetimes', 'Borrow checker'],
+];
+
+export type Control = { query: string; rows: Row[]; limit: number; decoy: number; expected: number[] };
+export const controls: Control[] = [
+  ...installationQueries.flatMap(query => [3, 4, 5, 6].map(limit => ({
+    query, rows: installationRows, limit, decoy: 2, expected: [0, 1, 2],
+  }))),
+  ...identifiers.map(([code, title]): Control => ({
+    query: `${code} package import resolution`, limit: 5, decoy: 1, expected: code === 'ERR_MODULE_NOT_FOUND' ? [1] : [1, 0],
+    rows: [
+      ['https://docs.example/guide', 'Package import resolution', ''],
+      ['https://shop.example/deals', title, ''],
+    ],
+  })),
+  ...urlCodes.map((path): Control => ({
+    query: 'ERR_MODULE_NOT_FOUND node import package', limit: 5, decoy: 1, expected: [1, 0],
+    rows: [
+      ['https://nodejs.org/api/esm.html', 'Node import package resolution', ''],
+      [`https://shop.example/${path}`, 'Best Buy deals', ''],
+    ],
+  })),
+  ...paths.map(([, path, mixed]): Control => ({
+    query: 'rust borrow checker lifetimes', limit: 5, decoy: 0, expected: mixed ? [1, 2, 0] : [],
+    rows: [
+      [`https://shop.example/${path}/0`, 'Best Buy deals', 'Save on electronics'],
+      ...(mixed ? relevant : []),
+    ],
+  })),
+];
+
+// Reconstructed titles and snippets for the Ubuntu search results from run 49054670806.
+export const questions: [string, string, Row[]][] = [
+  ['q004', 'What was the original name of the village of Berrien Springs, Michigan?', [
+    ['https://reference.org/facts/berrien_springs_michigan/7Eu4fmcB', 'Berrien Springs, Michigan', 'History of the village and its original name'],
+    ['https://quod.lib.umich.edu/m/micounty/BAD0855.0001.001/234', 'History of Berrien County, Michigan', 'Berrien Springs'],
+    ['https://en.wikipedia.org/wiki/Berrien_Springs,_Michigan', 'Berrien Springs, Michigan', 'A village in Berrien County'],
+    ['https://migenweb.org/berrien/history.htm', 'Berrien County history', 'Berrien Springs, Michigan'],
+    ['https://grokipedia.com/page/Berrien_Springs,_Michigan', 'Berrien Springs, Michigan', 'History and geography'],
+  ]],
+  ['q017', 'Which scientist received the Gregori Aminoff Prize in 1981?', [
+    ['https://www.apsnet.org/search/Pages/results.aspx?k=Gregori+Aminoff+Prize+1981+recipient', 'Gregori Aminoff Prize 1981 recipient', 'Which scientist received the prize?'],
+    ['https://www.rockefeller.edu/news/31300-seth-a-darst-honored-with-gregori-aminoff-prize/', 'Seth A. Darst honored with Gregori Aminoff Prize', 'Rockefeller University'],
+    ['https://en.wikipedia.org/wiki/Gregori_Aminoff_Prize', 'Gregori Aminoff Prize', 'Prize recipients since 1979'],
+    ['https://de.wikipedia.org/wiki/Gregori-Aminoff-Preis', 'Gregori-Aminoff-Preis', 'Gregori Aminoff 1981'],
+    ['https://www.eli-beams.eu/news-and-events/prof-janos-hajdu-was-rewarded-with-the-gregori-a', 'Prof Janos Hajdu was rewarded with the Gregori Aminoff Prize', 'News and events'],
+  ]],
+  ['q040', 'How many cards are in the "Moonology Messages Oracle" card deck created by Yasmin Boland?', [
+    ['https://elvitarot.com/blog/moonology-oracle-card-meanings/', 'Moonology Oracle card meanings', 'How many cards are in the Moonology Messages Oracle deck created by Yasmin Boland?'],
+    ['https://www.spiritualityinhand.co.uk/product/moonology-messages-oracle-card-deck', 'Moonology Messages Oracle card deck', '48 cards'],
+    ['https://elvitarot.com/decks/oracle/moonology-messages-oracle/', 'Moonology Messages Oracle', 'Oracle deck'],
+    ['https://rockandrealm.com/products/moonology-messages-oracle', 'Moonology Messages Oracle', 'Yasmin Boland'],
+    ['https://www.tarot.nl/en/product/moonology-messages-oracle', 'Moonology Messages Oracle', 'Oracle cards'],
+  ]],
+  ['q041', 'Between which years was Valery Matveevich Panov the artistic director of the Royal Ballet of Flanders?', [
+    ['https://en.wikipedia.org/wiki/Valery_Panov', 'Valery Panov', 'Ballet dancer'],
+    ['https://everything.explained.today/Valery_Panov/', 'Valery Panov explained', 'Ballet dancer and choreographer'],
+    ['https://www.pressreader.com/uk/the-daily-telegraph/20250708/282381225556779', 'Valery Panov', 'Ballet dancer'],
+    ['https://nanna.lib.umanitoba.ca/valery-panov-fonds', 'Valery Panov fonds', 'Valery Matveevich Panov was artistic director of the Royal Ballet of Flanders from 1984 to 1986'],
+    ['https://www.imdb.com/name/nm0659716/bio/', 'Valery Panov biography', 'Ballet'],
+  ]],
+  ['q067', "How much Half Moon Grass does the Royalty class start with in Demon's Souls (2009)?", [
+    ['https://demonssouls.wikidot.com/grass-farming', 'Grass farming', "Demon's Souls Half Moon Grass"],
+    ['https://demonssouls.wiki.fextralife.com/Half_Moon_Grass', 'Half Moon Grass', "Demon's Souls"],
+    ['https://www.demonssouls.com/Grass_Farming', 'Grass Farming', 'Half Moon Grass'],
+    ['https://www.demonssouls.com/Half_Moon_Grass', 'Half Moon Grass', 'Consumables'],
+    ['https://demonssouls.wikidot.com/half-moon-grass', 'Half Moon Grass', "Royalty class starting item in Demon's Souls (2009)"],
+  ]],
+  ['q099', "From which university did the chemist Allene Rosalind Jeanes obtain a Master's degree in organic chemistry in 1929?", [
+    ['https://cardinal.lib.iastate.edu/repositories/2/resources/314', 'Allene Rosalind Jeanes papers', "Chemist, master's degree in organic chemistry, 1929"],
+    ['https://science.interactiveatlas.org/scientist-chemistry/organic-chemists/allene-jeanes', 'Allene Jeanes', 'Organic chemist'],
+    ['https://findingaids.lib.iastate.edu/spcl/manuscripts/MS335.html', 'Allene Jeanes papers', 'Iowa State University'],
+    ['https://en.wikipedia.org/wiki/Allene_Jeanes', 'Allene Jeanes', 'American chemist'],
+    ['https://www2.baylor.edu/baylorproud/2017/06/baylor-alumna-inducted-into-national-inventors', 'Baylor alumna inducted into National Inventors', 'Allene Jeanes'],
+  ]],
+  ['q070', 'What is the surname of the individual who was awarded the Francis P. Garvan–John M. Olin Medal in 1947?', [
+    ['https://en.wikipedia.org/wiki/Garvan%E2%80%93Olin_Medal', 'Garvan–Olin Medal', 'Francis P. Garvan'],
+    ['https://www.acs.org/funding/awards/francis-p-garvan-john-m-olin-medal/recipients.html', 'Francis P. Garvan–John M. Olin Medal recipients', 'Awarded in 1947'],
+    ['https://cen.acs.org/articles/96/i2/Francis-P-Garvan-John-M.html', 'Francis P. Garvan–John M. Olin Medal', '2018'],
+    ['https://cen.acs.org/articles/95/i1/Francis-P-Garvan-John-M.html', 'Francis P. Garvan–John M. Olin Medal', '2017'],
+    ['https://www.wikidata.org/wiki/Q11203265', 'Garvan–Olin Medal', 'Francis P. Garvan'],
+  ]],
+  ['q074', 'What advanced reservoir simulation technology did Aramco unveil in 2010?', [
+    ['https://www.aramco.com/en/about-us/our-history', 'Our history | Aramco technology', 'Advanced reservoir simulation technology in 2010'],
+    ['https://japan.aramco.com/en/about-us/aramco-overview/history-of-aramco', 'History of Aramco reservoir simulation', 'Reservoir simulation'],
+    ['https://www.gulfoilandgas.com/webpro1/main/mainnews.asp?id=10328', 'Aramco reservoir simulation', 'Oil and gas news'],
+    ['https://www.aramco.com/en/news-media/news/2016/saudi-aramco-scientists-achieve-new-world-record', 'Saudi Aramco scientists achieve new world record', 'Reservoir simulation'],
+    ['https://oilandgasnewsonline.com/Article/33779/GigaPowers_delves_deep_into_reservoirs', 'GigaPowers delves deep into reservoirs', 'Aramco simulation technology'],
+  ]],
+];
+
+// Source indices are fixed before scoring. Some reconstructed snippets omit the answer.
+export const targets: Record<string, number> = {
+  q004: 1, q017: 2, q040: 1, q041: 3, q067: 4, q099: 0, q070: 1, q074: 4,
+};
+
+export const synthetic: [string, string, string, string][] = [
+  ['q010', 'Venecia Antioquia travel guide', 'Colombia municipality directory', 'Venecia, Antioquia, Colombia was founded in 1898'],
+  ['q013', 'Severance cast and characters', 'Optics and Design department', 'Burt worked in Optics and Design for 7 years'],
+  ['q002', 'Ana Figueroa biography', 'Political activist and government official', 'Ana Figueroa graduated from the University of Chile'],
+  ['q061', 'José Figueres Ferrer biography', 'Henrietta Boggs memoirs', 'Henrietta Boggs and José Figueres Ferrer had two children'],
+  ['q068', 'Tarazá Antioquia regional guide', 'Colombia municipality directory', 'Tarazá, Antioquia was founded on February 24th, 1953'],
+  ['q008', 'Puerto Rico geography', 'Lakes of Puerto Rico', 'Puerto Rico has no natural lakes'],
+];
+
+export const ads: Row[] = [
+  'Royal Ballet shoes sale', 'Half Moon Bay vacation rentals',
+  'Organic chemistry laboratory supplies', 'John Francis Plumbing Services',
+  'Advanced simulation racing wheels', 'Berrien Springs homes for sale',
+  'Prize recipient gift baskets', 'Oracle card deck storage boxes',
+  'Artistic director job listings', 'Antioquia Colombia vacation rentals',
+  'Optics and Design software deals', 'Government official stationery shop',
+  'First wife anniversary gifts', 'Puerto Rico flights', 'Natural lakes cabin rentals',
+].map((title, i) => [`https://store${i}.example/offers`, title, '']);
+
+
+/** Each harness pool: the question, its rows and the index of the page that carries the answer. */
+export function answerPools(): Array<{ id: string; query: string; rows: Row[]; target: number }> {
+  const pools = questions.map(([id, query, rows]) => ({ id, query, rows, target: targets[id] }));
+  for (const [id, ...titles] of synthetic) {
+    const { question } = benchmark.questions.find(q => q.id === id)!;
+    pools.push({ id, query: question, rows: titles.map((title, i): Row => [`https://source${i}.example/`, title, '']), target: 2 });
+  }
+  return pools;
+}
+
+const yasir = 'In which city and country was Yasir Naqvi, a Canadian politician, born?';
+const motavita = 'In which year was the municipality of Motavita, Boyacá, Colombia, founded?';
+
+/**
+ * #962: a named subject whose answer page sits behind pages that share only the
+ * question's generic words. `answer` is the page that carries the whole name.
+ */
+export const namedSubjectPools: Array<{ id: string; query: string; rows: Row[]; answer: number }> = [
+  { id: 'yasir-naqvi', query: yasir, answer: 5, rows: [
+    ['https://rentals.example/canada', 'Canadian city and country vacation rentals', 'Born to travel? Book a city break in Canada'],
+    ['https://homes.example/country', 'City and country homes for sale in Canada', 'Find a home in the city where you were born'],
+    ['https://shop.example/politician', 'Canadian politician bobblehead gifts', 'Born leaders deserve gifts. Free shipping in Canada'],
+    ['https://flights.example/karachi', 'Cheap flights from Canada to any city in the country', 'Compare fares for every Canadian city'],
+    ['https://cricket.example/yasir-abbas-naqvi', 'Yasir Abbas Naqvi', 'Pakistani cricketer'],
+    ['https://reference.org/facts/Yasir_Naqvi', 'Yasir Naqvi', 'Born and raised in Karachi, Pakistan'],
+  ] },
+  { id: 'motavita', query: motavita, answer: 3, rows: [
+    ['https://hotels.example/boyaca', 'Boyacá, Colombia hotels: deals this year', 'Book cheap hotels in any municipality of Boyacá'],
+    ['https://jobs.example/colombia', 'Municipality jobs in Colombia', 'Apply this year for public sector jobs in Boyacá'],
+    ['https://tours.example/colombia', 'Colombia year-round tours founded on trust', 'Visit every municipality in Boyacá'],
+    ['https://history.example/motavita', 'Motavita', 'Modern Motavita was founded in 1816'],
+  ] },
+];
+
+/**
+ * Review decoys from #848 and #984, each beside a page that answers the question.
+ * `generic` pages share only generic or task words with the question and must
+ * never hold a slot the answer needs. `named` pages carry part of the name, a
+ * split name or the name in another form; they must never move ahead of where
+ * model-free ranking places them.
+ */
+export const decoyPairs: Array<{ query: string; answer: Row; decoy: Row; kind: 'generic' | 'named' }> = [
+  // Capitalized task phrases (#984 review rounds 1 and 3).
+  ...([
+    ['Windows Installation guide for python packages', 'Installing packages on Windows - Python Packaging User Guide', 'Use py -m pip install to install packages on Windows inside a virtual environment.', 'Windows installation services for your home', 'Professional window installation and replacement. Call today.'],
+    ['How does Windows Installation work for python packages?', 'Installing packages on Windows - Python Packaging User Guide', 'Use py -m pip install to install packages on Windows inside a virtual environment.', 'Windows installation services for your home', ''],
+    ['How does Cloud Storage work for encrypted backups?', 'How cloud backup encryption works', 'Client-side encryption encrypts backup data before it reaches the cloud storage provider.', 'Cloud storage deals', 'Save 50% on 2TB plans'],
+    ['How does Screen Repair work for cracked phone displays?', 'How a cracked phone display is repaired', 'Technicians separate the glass, replace the digitizer and reseal the phone display.', 'Screen repair near me', 'Book a screen repair today, 20% off'],
+    ['How does Battery Repair work for solar charge controllers?', 'How solar charge controllers protect batteries', 'A charge controller regulates voltage to prevent overcharging and repair sulfated batteries.', 'Car battery repair', 'Mobile battery replacement near you'],
+    ['How does Home Loan interest affect income tax?', 'Home loan interest and income tax deductions', 'Interest paid on a home loan can be deducted from taxable income up to a yearly limit.', 'Home loan offers', 'Lowest rates, apply now'],
+  ] as const).map(([query, at, as, dt, ds], i) => ({
+    query, kind: 'generic' as const,
+    answer: [`https://guide${i}.example/`, at, as] as Row,
+    decoy: [`https://shop${i}.example/offers`, dt, ds] as Row,
+  })),
+  // Pages that share two or three generic words with the question (#848, #984).
+  ...([
+    [yasir, 'City and country', ''],
+    [yasir, 'Canadian politician born', ''],
+    [motavita, 'Year - Wikipedia', 'A year is the time a planet takes to orbit its star.'],
+  ] as const).map(([query, dt, ds], i) => ({
+    query, kind: 'generic' as const,
+    answer: (query === yasir
+      ? ['https://reference.org/facts/Yasir_Naqvi', 'Yasir Naqvi - Reference.org', 'Canadian politician, born and raised in Karachi, Pakistan']
+      : ['https://history.example/motavita', 'History of Motavita, Boyacá', 'The municipality of Motavita, Boyacá, Colombia was founded in 1816.']) as Row,
+    decoy: [`https://generic${i}.example/`, dt, ds] as Row,
+  })),
+  // Partial names, including names with several lowercase connectors (#984 review round 3).
+  ...([
+    ['What is the latest biography of Johannes Diderik van der Waals?', 'Johannes Diderik van der Waals - Biography', 'Dutch physicist, Nobel Prize in Physics 1910', 'Johannes Diderik', 'Biography by van der Meer'],
+    ['Where was Oscar de la Renta born?', 'Oscar de la Renta - Biography', 'Born in Santo Domingo, Dominican Republic', 'Oscar de la Hoya biography', 'Born in East Los Angeles'],
+    ['Where was Jean Claude van Damme born?', 'Jean-Claude Van Damme', 'Born in Berchem-Sainte-Agathe, Brussels, Belgium', 'Jean Claude', 'Born in Paris'],
+    [yasir, 'Yasir Naqvi - Reference.org', 'Canadian politician, born and raised in Karachi, Pakistan', 'Yasir Abbas Naqvi', 'Pakistani cricketer'],
+    [yasir, 'Yasir Naqvi - Reference.org', 'Canadian politician, born and raised in Karachi, Pakistan', 'Yasir/Naqvi', ''],
+    [yasir, 'Yasir Naqvi - Reference.org', 'Canadian politician, born and raised in Karachi, Pakistan', 'Yasir Naqvian', ''],
+    ['Where was Ada Lovelace born?', 'Ada Lovelace - Biography', 'Born in London, England, in 1815', 'Ada/Lovelace', 'Born here'],
+  ] as const).map(([query, at, as, dt, ds], i) => ({
+    query, kind: 'named' as const,
+    answer: [`https://bio${i}.example/`, at, as] as Row,
+    decoy: [`https://name${i}.example/`, dt, ds] as Row,
+  })),
+];
