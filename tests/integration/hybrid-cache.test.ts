@@ -281,6 +281,8 @@ it.each(['auto', 'explicit'])('preserves all cached rows after a fresh %s query 
   const fresh = await payload(provider, { query: write, force_refresh: true }, [], context);
   search.mockClear();
   const hit = await payload(provider, { query: read }, [], context);
+  const repeat = await payload(provider, { query: write }, [], context);
+  expect(repeat.results).toEqual(hit.results);
   expect(search).not.toHaveBeenCalled();
   expect(hit.results).toMatchObject(pages.map(({ title, url }) => ({ title, url, cached: true })));
   expect(fresh.results.map(page => page.title)).toEqual(first === 'auto' ? [titles[1]] : titles);
