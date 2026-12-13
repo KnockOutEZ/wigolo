@@ -53,7 +53,7 @@ import { getConfig } from '../../config.js';
 import { normaliseEngineList } from '../../util/engine-list.js';
 import { createLogger } from '../../logger.js';
 import type { Citation } from '../../types.js';
-import { isOffQuerySet, matchesCaller, namesSpecies, withRankedSnippet, MIN_SET_SIZE, OFF_QUERY_REASON } from './off-query.js';
+import { isOffQuerySet, matchesCaller, namesSpecies, ownSnippets, withRankedSnippet, MIN_SET_SIZE, OFF_QUERY_REASON } from './off-query.js';
 import { withSearchStatus } from '../status.js';
 
 const log = createLogger('search');
@@ -240,7 +240,7 @@ function skipReason(o: EngineOutcome): NonNullable<EngineTelemetry['reason']> {
 }
 
 function isRankedOffQuery(queries: string[], pages: RawSearchResult[], candidates: RawSearchResult[]): boolean {
-  return isOffQuerySet(queries, pages.map(withRankedSnippet)) &&
+  return isOffQuerySet(queries, ownSnippets(pages, candidates).map(withRankedSnippet)) &&
     !queries.some(query => namesSpecies(query, pages, candidates));
 }
 
@@ -843,7 +843,8 @@ export class CoreSearchProvider implements SearchProvider {
       // Dispatch provenance belongs to this response only. Cache the full ranked set above.
       if (rewrite && !ctx.deferResultFilter && !input.exact_match && selected.length) {
         const direct = new Set(lists[0].map(page => page.url));
-        const remaining = selected.filter(page => direct.has(page.url) || matchesCaller(queries[0], page));
+        const evidence = ownSnippets(selected, candidates);
+        const remaining = selected.filter((page, i) => direct.has(page.url) || matchesCaller(queries[0], evidence[i]));
         if (!remaining.length || (remaining.length < selected.length && unverifiedBrowserSet(remaining))) {
           items = [];
           poolReasons.add(OFF_QUERY_REASON);

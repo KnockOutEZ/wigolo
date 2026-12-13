@@ -261,6 +261,47 @@ export function withRankedSnippet(page: PageEvidence): PageEvidence {
   return { ...page, title: `${page.title ?? ''} ${page.snippet ?? ''}` };
 }
 
+const LISTING_SEGMENT_RE = /^(?:search|results|tags?)(?:\.[a-z]+)?$/i;
+const LISTING_PARAMS = ['q', 'query', 's', 'search', 'keyword', 'keywords', 'term'];
+
+// A search-results or tag page: its snippet describes the search, not a page.
+function isListingPage(url: string | undefined): boolean {
+  let parsed: URL;
+  try {
+    parsed = new URL(url ?? '');
+  } catch {
+    return false;
+  }
+  return parsed.pathname.split('/').some(segment => LISTING_SEGMENT_RE.test(segment)) ||
+    LISTING_PARAMS.some(key => parsed.searchParams.has(key));
+}
+
+// Punctuation, spacing and case differences do not make two snippets different.
+function snippetKey(snippet: string | undefined): string {
+  return normalise(snippet ?? '').split(SPLIT_RE).filter(Boolean).join(' ');
+}
+
+// A snippet counts as ranked evidence only when it is the page's own text. A
+// query echo repeats the query plus wording that says nothing about the page,
+// so it is recognised by where it comes from, not by its words: a search-results
+// or tag page, or text that also appears on another page (a template). Such
+// snippets are blanked; titles and URLs are left as they are.
+export function ownSnippets<T extends PageEvidence>(pages: T[], pool: readonly PageEvidence[] = pages): T[] {
+  const urlsBySnippet = new Map<string, Set<string>>();
+  for (const page of pool) {
+    const key = snippetKey(page.snippet);
+    if (!key) continue;
+    const urls = urlsBySnippet.get(key) ?? new Set<string>();
+    urls.add(page.url ?? '');
+    urlsBySnippet.set(key, urls);
+  }
+  return pages.map(page => {
+    const key = snippetKey(page.snippet);
+    const shared = (urlsBySnippet.get(key)?.size ?? 0) > 1;
+    return key && (shared || isListingPage(page.url)) ? { ...page, snippet: '' } : page;
+  });
+}
+
 export function matchesCaller(query: string, page: PageEvidence): boolean {
   const evidence = withRankedSnippet(page);
   return carrierFor(query, visibleText(evidence))(evidence);

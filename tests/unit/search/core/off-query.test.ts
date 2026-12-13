@@ -7,6 +7,7 @@ import type { EngineOutcome } from '../../../../src/search/core/engine-base.js';
 import {
   isOffQuerySet,
   guardOffQuery,
+  ownSnippets,
   queryTokens,
 } from '../../../../src/search/core/off-query.js';
 import { buildEngineWarnings } from '../../../../src/search/core/engine-warnings.js';
@@ -718,6 +719,61 @@ describe('ranked results', () => {
     expect(isOffQuerySet('cougar', pages)).toBe(true);
     expect(isOffQuerySet('puma', pages)).toBe(true);
     expect(isOffQuerySet(['cougar', 'puma'], pages)).toBe(false);
+  });
+});
+
+describe('ownSnippets (#947)', () => {
+  it.each([
+    'https://forum.test/search?page=2',
+    'https://docs.test/search.html',
+    'https://shop.test/results/42',
+    'https://blog.test/tag/frontend',
+    'https://blog.test/tags/javascript/',
+    'https://site.test/?s=frontend',
+    'https://site.test/find?q=anything',
+    'https://site.test/list?query=x&page=3',
+  ])('blanks the snippet of %s because a search or tag page describes the search', url => {
+    const [page] = ownSnippets([r('Listing', 'Results 1-10 of 200 for vue', url)]);
+    expect(page).toMatchObject({ title: 'Listing', url, snippet: '' });
+  });
+
+  it.each([
+    'https://docs.test/research/methods',
+    'https://docs.test/elasticsearch/searching-tips',
+    'https://docs.test/search-engine-optimization',
+    'https://docs.test/api?sq=1&qs=2',
+    'not a url',
+  ])('keeps the snippet of %s because it is not a search or tag page', url => {
+    const page = r('Article', 'Rust: ownership prevents data races.', url);
+    expect(ownSnippets([page])).toEqual([page]);
+  });
+
+  it('blanks a snippet another page repeats, ignoring case, spacing and punctuation, because it is a template', () => {
+    const pages = [
+      r('A', 'Search results for: Rust', 'https://a.test/1'),
+      r('B', 'search  results for "rust"', 'https://b.test/2'),
+      r('C', 'Rust: ownership prevents data races.', 'https://c.test/3'),
+    ];
+    expect(ownSnippets(pages).map(p => p.snippet)).toEqual(['', '', 'Rust: ownership prevents data races.']);
+  });
+
+  it('counts a repeat anywhere in the pool because the template can sit below the ranked pages', () => {
+    const top = r('A', 'About 1,230 results for rust', 'https://a.test/1');
+    const below = r('Z', 'about 1,230 results for Rust', 'https://z.test/9');
+    expect(ownSnippets([top], [top, below])[0].snippet).toBe('');
+    expect(ownSnippets([top])[0].snippet).toBe(top.snippet);
+  });
+
+  it('keeps one page seen twice under the same URL because it is still that page\'s text', () => {
+    const page = r('A', 'Rust 1.80', 'https://a.test/1');
+    expect(ownSnippets([page], [page, { ...page }])[0].snippet).toBe('Rust 1.80');
+  });
+
+  it('keeps titles and URLs, so a search URL that names the query still carries it', () => {
+    const pages = ['bread', 'pizza', 'bagels'].map((title, i) =>
+      r(title, 'Search results for rust', `https://s${i}.test/search?q=rust`),
+    );
+    expect(isOffQuerySet('rust', ownSnippets(pages))).toBe(false);
   });
 });
 
