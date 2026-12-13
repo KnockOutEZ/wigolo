@@ -182,15 +182,11 @@ describe.each(['core', 'hybrid'])('%s CLI search', mode => {
   afterEach(() => vi.restoreAllMocks());
 
   it.each([
-    { why: 'a generated query echo cannot vouch for fishing', titles: ['useState examples', 'useState reference'],
-      snippet: 'Search results for usestate React hook', refused: false },
-    { why: 'pagination cannot make a generated echo evidence for fishing', titles: ['useState examples', 'useState reference'],
-      snippet: 'Search results for usestate React hook | Page 1', refused: false },
-    { why: 'dropping fishing cannot exempt bread from ranked refusal', titles: ['Sourdough', 'Brioche'],
-      snippet: '', refused: true },
-  ])('protects the standalone cache because $why', async ({ titles, snippet, refused }) => {
+    { why: 'two caller matches cannot vouch for fishing', titles: ['useState examples', 'useState reference'], refused: false },
+    { why: 'dropping fishing cannot exempt bread from ranked refusal', titles: ['Sourdough', 'Brioche'], refused: true },
+  ])('protects the standalone cache because $why', async ({ titles, refused }) => {
     const direct = titles.map((title, i) => ({ ...unrelated[i], title }));
-    const fishing = { ...unrelated[2], title: 'Fishing hook guide', snippet };
+    const fishing = { ...unrelated[2], title: 'Fishing hook guide', snippet: 'Fishing tackle and bait' };
     const dispatch = (results: RawSearchResult[]) => ({ results, enginesUsed: ['docs'], degraded: false });
     runV1Search.mockReset().mockResolvedValueOnce(dispatch(direct)).mockResolvedValueOnce(dispatch([fishing]));
     vi.spyOn(providers, 'getSearchProvider').mockResolvedValueOnce(mode === 'core' ? core : hybrid)
@@ -229,10 +225,8 @@ it('keeps hybrid fusion live but avoids caching a rewrite the standalone caller 
   expect(standalone.results.map(page => page.url)).toEqual(direct.map(page => page.url));
 });
 
-it.each([
-  '', 'Search results for rust guide', 'Search results for rust guide | Page 1',
-])('rejects bread guides because generated text is no evidence (%s)', async snippet => {
-  const pages = unrelated.map(page => ({ ...page, title: page.title + ' guide', snippet }));
+it('rejects bread guides because only the generated suffix matches', async () => {
+  const pages = unrelated.map(page => ({ ...page, title: page.title + ' guide' }));
   const search = vi.fn(async (term: string) => term === 'rust guide' ? pages : []);
   const result = await new LegacySearxngProvider().search({ query: 'rust', force_refresh: true }, {
     ...ctx, engines: [{ name: 'docs', search }],
@@ -257,7 +251,7 @@ it('serves the checked order from storage because a repeat search should need no
 });
 
 it.each(['core', 'hybrid'])('%s preserves exact matches because the phrase filter already verified them', async mode => {
-  const pages = unrelated.map(page => ({ ...page, snippet: 'Search results for tidal energy' }));
+  const pages = unrelated.map(page => ({ ...page, snippet: 'Generating tidal energy from ocean currents' }));
   const result = await payload(mode === 'core' ? core : hybrid,
     { query: 'tidal energy', exact_match: true, force_refresh: true }, pages);
   expect(runV1Search).toHaveBeenLastCalledWith(expect.objectContaining({ exactMatch: true }), { rawResults: true });

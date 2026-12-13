@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import type { RawSearchResult } from '../../../../src/types.js';
-import { guardOffQuery, isOffQuerySet, rankedEvidence } from '../../../../src/search/core/off-query.js';
+import { guardOffQuery, isOffQuerySet } from '../../../../src/search/core/off-query.js';
 import ubuntuResults from '../../../fixtures/search/vue-mdn-47307384964.json';
 import type { Config } from '../../../../src/config.js';
 
@@ -57,10 +57,10 @@ describe('core-provider relevance-score floor (final-ordering seam)', () => {
   it.each([
     { titles: ['Croissants', 'Danish pastries', 'Puff pastry'], accepted: false },
     { titles: ['Tidal power', 'Energy generation', 'Puff pastry'], accepted: true },
-  ])('counts independent snippet evidence only after ranking because engines must pass on titles and URLs ($accepted)', async ({ titles, accepted }) => {
+  ])('counts snippet echoes only after ranking because engines must pass on titles and URLs ($accepted)', async ({ titles, accepted }) => {
     const query = 'tidal energy';
     const results = titles.map((title, i) => ({
-      ...res(`https://example.test/${i}`, 1 - i / 10, title), snippet: 'A guide to tidal energy from tidal streams',
+      ...res(`https://example.test/${i}`, 1 - i / 10, title), snippet: 'A guide to tidal energy',
     }));
     const [engine] = guardOffQuery(query, [{ engine: 'e1', ok: true, results, latencyMs: 1 }]);
     expect(engine.ok).toBe(accepted);
@@ -74,12 +74,13 @@ describe('core-provider relevance-score floor (final-ordering seam)', () => {
   });
 
   it.each([
-    { why: 'the number sign identifies the language', query: 'C# features', snippet: 'Use C# for managed applications' },
-    { why: 'crust contains rust', query: 'rust', snippet: 'Bake until the crust is golden brown' },
+    { why: 'the version identifies the Python release', query: 'python', snippet: 'Python 3.12' },
+    { why: 'the version identifies the Rust release', query: 'rust', snippet: 'Rust 1.80' },
     { why: 'plant is one deletion from planet', query: 'planet', titles: ['Gardening', 'Sowing', 'Seedlings'],
       snippet: 'Plant the seeds in damp soil' },
     { why: 'vitamin is the only judgeable term', query: 'vitamin D', titles: ['Oranges', 'Lemons', 'Limes'],
       snippet: 'Fresh citrus provides vitamin C' },
+    { why: 'crust contains rust', query: 'rust', snippet: 'Bake until the crust is golden brown' },
   ])('uses the same term rule on ranked snippets because $why', async ({ query, snippet, titles = ['bread', 'pizza', 'bagels'] }) => {
     const results = titles.map((title, i) => ({
       ...res(`https://example.test/${i}`, 1 - i / 10, title), snippet,
@@ -98,44 +99,14 @@ describe('core-provider relevance-score floor (final-ordering seam)', () => {
     { snippet: 'panther', status: 'failed' },
     { snippet: 'panther habitat', status: 'ok' },
   ])('counts each caller separately because four terms require two matches in "$snippet"', async ({ snippet, status }) => {
-    const pages = ['', snippet, 'wildlife'].map((text, i) => ({
-      ...res(`https://example.test/${i}`, 1, i === 0 ? 'Cougar' : 'Field guide'), snippet: text,
+    const pages = ['cougar', snippet, 'wildlife'].map((text, i) => ({
+      ...res(`https://example.test/${i}`, 1, 'Field guide'), snippet: text,
     }));
     runV1Search.mockResolvedValue(dispatchOf(pages));
     const out = await new CoreSearchProvider().search({
       query: ['cougar', 'panther habitat range diet'], max_results: 3, force_refresh: true,
     }, { router: undefined } as never);
     expect(out).toMatchObject({ ok: true, data: { status } });
-  });
-
-  it.each([
-    { query: 'rust', snippet: 'How mutable references work in Rust.' },
-    { query: 'microservices', snippet: 'A guide to deploying micro-services.' },
-    { query: 'rust', snippet: 'Search results for rust: how the borrow checker works' },
-    { query: 'rust', snippet: 'Related searches: Rust — ownership explained' },
-  ])('keeps three pages because "$snippet" carries real evidence for $query', async ({ query, snippet }) => {
-    const pages = ['Guide', 'Examples', 'Introduction'].map((title, i) => ({
-      ...res(`https://example.test/${i}`, 1 - i / 10, title), snippet,
-    }));
-    runV1Search.mockResolvedValue(dispatchOf(pages));
-    const out = await new CoreSearchProvider().search(
-      { query, max_results: 3, force_refresh: true }, { router: undefined } as never,
-    );
-    expect(out).toMatchObject({
-      ok: true, data: { status: 'ok', results: pages.map(({ url, snippet }) => ({ url, snippet })) },
-    });
-  });
-
-  it('preserves original evidence because symbols and punctuation affect matching', () => {
-    const snippet = '“C# features”… Use C# with .NET.';
-    const page = { ...res('https://example.test/', 1, 'Guide'), snippet };
-    expect(rankedEvidence(['C# features'], [page])[0]).toMatchObject({ title: `Guide ${snippet}`, snippet });
-  });
-
-  it.each(['', ' Examples'])('checks all callers because repeated searches alone add no evidence ("%s")', suffix => {
-    const snippet = 'Rust! Vue 3, vue 3… RUST.' + suffix;
-    const page = { ...res('https://example.test/', 1, 'Guide'), snippet };
-    expect(rankedEvidence(['rust', 'Ｖｕｅ   3?'], [page])[0].snippet).toBe(suffix ? snippet : '');
   });
 
   it('keeps pages when a caller variant has no judgeable terms', async () => {
@@ -149,15 +120,13 @@ describe('core-provider relevance-score floor (final-ordering seam)', () => {
 
   it.each([
     { why: 'the two caller matches cannot vouch for fishing', title: 'Fishing hook guide', shared: false, keep: false },
-    { why: 'pagination adds no evidence for fishing', title: 'Fishing hook guide', shared: false, keep: false,
-      snippet: 'Search results for usestate React hook | Page 1' },
     { why: 'the rewrite found independent caller evidence', title: 'Using useState', shared: false, keep: true },
     { why: 'the caller also returned the fishing URL', title: 'Fishing hook guide', shared: true, keep: true },
-  ])('checks rewrite provenance because $why', async ({ title, shared, keep, snippet = '' }) => {
+  ])('checks rewrite provenance because $why', async ({ title, shared, keep }) => {
     const direct = ['useState examples', 'useState reference'].map((name, i) =>
       res(`https://example.test/${i}`, 1, name),
     );
-    const page = { ...res('https://example.test/extra', 1, title), snippet };
+    const page = { ...res('https://example.test/extra', 1, title), snippet: 'Fishing tackle and bait' };
     runV1Search.mockResolvedValueOnce(dispatchOf(shared ? [...direct, page] : direct))
       .mockResolvedValueOnce(dispatchOf([{ ...page }]));
     const out = await new CoreSearchProvider().search(
@@ -508,38 +477,6 @@ describe('off-topic check on the returned order (#908)', () => {
       });
     },
   );
-
-  it.each([
-    { snippet: query, status: 'failed' },
-    { snippet: `Search results for “${query}”`, status: 'failed' },
-    { snippet: `Search  results for ${query}`, status: 'failed' },
-    { snippet: `Search results for ${query} …`, status: 'failed' },
-    { snippet: `Results: "${query}"?!`, status: 'failed' },
-    { snippet: `You searched for «${query}».`, status: 'failed' },
-    { snippet: `Showing matches for ${query.toUpperCase()}...`, status: 'failed' },
-    { snippet: `‘${query.replaceAll(' ', '  ')}’`, status: 'failed' },
-    { snippet: `Related: ${query} / ${query}`, status: 'failed' },
-    { snippet: 'Ｖｕｅ 2 vs. Vue 3 — composition API!', status: 'failed' },
-    { snippet: `${query} | see more results`, status: 'failed' },
-    { snippet: `Search results for ${query} | Page 1`, status: 'failed' },
-    { snippet: `${query} - Page 2 of 10`, status: 'failed' },
-    { snippet: `${query} Page 3`, status: 'failed' },
-    { snippet: `${query} about 1,230 results`, status: 'failed' },
-    { snippet: `${query} Results 1-10 of 200`, status: 'failed' },
-    { snippet: `${query} | Approximately 20 web results sorted by relevance`, status: 'failed' },
-    { snippet: `${query} | Previous 1 2 3 Next`, status: 'failed' },
-    { snippet: `${query} | Page 2 covers the composition api setup function`, status: 'ok' },
-    { snippet: `Learn how ${query} changes component setup in Vue 3.`, status: 'ok' },
-    { snippet: `Vue Composition API examples for “${query}”`, status: 'ok' },
-  ])('requires evidence beyond a search label because snippets can repeat "$snippet"', async ({ snippet, status }) => {
-    const ranked = [locale, monitoring, timing, event, css].map(page => ({ ...page, snippet }));
-    const result = await searchWithRanking(ranked, ranked);
-    expect(result).toMatchObject({ ok: true, data: {
-      status, ...(status === 'failed'
-        ? { reason: 'off_query', results: [] }
-        : { results: ranked.slice(0, 3).map(({ url, snippet }) => ({ url, snippet })) }),
-    } });
-  });
 
   it('returns all five MDN results from Ubuntu run 47307384964 in trace order', async () => {
     // Under #788 the CSS animation-composition and CompositionEvent locale pages

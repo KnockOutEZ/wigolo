@@ -257,48 +257,12 @@ function tokenPresent(tok: string, text: string, words: Set<string>): boolean {
   return false;
 }
 
-const SYMBOL_OR_PUNCTUATION = new RegExp(String.raw`(${SYMBOL_RE.source})|[\p{P}|]`, 'gu');
-
-function normalizeEcho(text: string): string {
-  return normalise(text)
-    .replace(SYMBOL_OR_PUNCTUATION, (_, symbol: string | undefined) => symbol ?? ' ')
-    .replace(/\s+/gu, ' ').trim();
+export function withRankedSnippet(page: PageEvidence): PageEvidence {
+  return { ...page, title: `${page.title ?? ''} ${page.snippet ?? ''}` };
 }
 
-const SEARCH_LABELS = new Set([
-  'search', 'results', 'result', 'for', 'showing', 'about', 'related', 'searches',
-  'query', 'top', 'page', 'images', 'videos', 'news',
-  'pages', 'of', 'next', 'previous', 'prev', 'more', 'all', 'web', 'everything',
-  'sorted', 'by', 'relevance', 'date', 'approximately',
-]);
-
-function isPureEcho(snippet: string, echoes: string[]): boolean {
-  const normalized = normalizeEcho(snippet);
-  let rest = normalized;
-  for (const echo of echoes) {
-    rest = rest.replaceAll(echo, (match, start: number) => {
-      const end = start + match.length;
-      const whole = (!start || rest[start - 1] === ' ') && (end === rest.length || rest[end] === ' ');
-      return whole || UNSPACED_TEST_RE.test(match) ? ' ' : match;
-    });
-  }
-  if (rest === normalized) return false;
-  return rest.replace(/ +/g, ' ')
-    .replace(/\b(?:you searched for|showing matches for|see more results)\b/g, ' ')
-    .split(' ').every(word => !word || SEARCH_LABELS.has(word) || /^\d+$/.test(word));
-}
-
-export function rankedEvidence(queries: string[], pages: PageEvidence[]): PageEvidence[] {
-  const echoes = queries.map(normalizeEcho).filter(Boolean).sort((a, b) => b.length - a.length);
-  return pages.map(page => {
-    const original = page.snippet ?? '';
-    const snippet = isPureEcho(original, echoes) ? '' : original;
-    return { ...page, snippet, title: `${page.title ?? ''} ${snippet}` };
-  });
-}
-
-export function matchesCaller(query: string, page: PageEvidence, echoes = [query]): boolean {
-  const [evidence] = rankedEvidence(echoes, [page]);
+export function matchesCaller(query: string, page: PageEvidence): boolean {
+  const evidence = withRankedSnippet(page);
   return carrierFor(query, visibleText(evidence))(evidence);
 }
 

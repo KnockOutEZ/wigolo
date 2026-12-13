@@ -51,7 +51,7 @@ import { getConfig } from '../../config.js';
 import { normaliseEngineList } from '../../util/engine-list.js';
 import { createLogger } from '../../logger.js';
 import type { Citation } from '../../types.js';
-import { isOffQuerySet, matchesCaller, namesSpecies, rankedEvidence, MIN_SET_SIZE, OFF_QUERY_REASON } from './off-query.js';
+import { isOffQuerySet, matchesCaller, namesSpecies, withRankedSnippet, MIN_SET_SIZE, OFF_QUERY_REASON } from './off-query.js';
 import { withSearchStatus } from '../status.js';
 
 const log = createLogger('search');
@@ -160,7 +160,7 @@ function normalizeArrayQueries(queries: string[]): string[] {
   return out;
 }
 
-function fuseRankedLists(lists: RawSearchResult[][], queries: string[], dispatchQueries: string[]) {
+function fuseRankedLists(lists: RawSearchResult[][], queries: string[]) {
   const entries = new Map<string, { page: RawSearchResult; score: number; dispatches: Set<number> }>();
   for (const [index, list] of lists.entries()) {
     for (const [rank, page] of list.entries()) {
@@ -175,7 +175,7 @@ function fuseRankedLists(lists: RawSearchResult[][], queries: string[], dispatch
   const rejected = new Set<string>();
   const results = ranked.map(({ page, score, dispatches }) => {
     // Caller dispatches precede automatic rewrites. Keep provenance out of public rows.
-    if (!queries.some((_, i) => dispatches.has(i)) && !queries.some(q => matchesCaller(q, page, dispatchQueries))) {
+    if (!queries.some((_, i) => dispatches.has(i)) && !queries.some(q => matchesCaller(q, page))) {
       rejected.add(page.url);
     }
     return { ...page, relevance_score: maxScore > 0 ? score / maxScore : 0 };
@@ -236,7 +236,7 @@ function skipReason(o: EngineOutcome): NonNullable<EngineTelemetry['reason']> {
 }
 
 function isRankedOffQuery(queries: string[], pages: RawSearchResult[], candidates: RawSearchResult[]): boolean {
-  return isOffQuerySet(queries, rankedEvidence(queries, pages)) &&
+  return isOffQuerySet(queries, pages.map(withRankedSnippet)) &&
     !queries.some(query => namesSpecies(query, pages, candidates));
 }
 
@@ -464,7 +464,7 @@ export class CoreSearchProvider implements SearchProvider {
       });
       const { results: fused, rejected } = lists.length === 1
         ? { results: lists[0], rejected: new Set<string>() }
-        : fuseRankedLists(lists, queries, dispatchQueries);
+        : fuseRankedLists(lists, queries);
       const restoreScript = scriptByUrl(lists.flat(), sources);
 
       const enginesUsedSet = new Set<string>();
