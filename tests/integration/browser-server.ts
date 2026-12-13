@@ -1,9 +1,11 @@
+import { browserSkipReason } from './browser-capability.js';
 import type { TestProject } from 'vitest/node';
 import { sanitizedChildEnv } from '../../src/util/child-env.js';
 
 declare module 'vitest' {
   interface ProvidedContext {
     browserEndpoint?: string;
+    browserSkipReason?: string;
   }
 }
 
@@ -20,15 +22,18 @@ export default async function setup(project: TestProject) {
   const files = project.vitest.state.getPaths();
   if (!files.some(file => suites.some(name => file.endsWith(`/tests/integration/${name}.test.ts`)))) return;
 
-  const { detectPlaywrightInstall } = await import('../../src/fetch/playwright-tier.js');
-  if (!(await detectPlaywrightInstall()).installed) return;
-
   const { chromium } = await import('playwright');
-  const server = await chromium.launchServer({
-    host: '127.0.0.1',
-    headless: true,
-    env: sanitizedChildEnv({ stripProxy: true }),
-  });
+  let server;
+  try {
+    server = await chromium.launchServer({
+      host: '127.0.0.1',
+      headless: true,
+      env: sanitizedChildEnv({ stripProxy: true }),
+    });
+  } catch (error) {
+    project.provide('browserSkipReason', browserSkipReason(error));
+    return;
+  }
   project.provide('browserEndpoint', server.wsEndpoint());
   return () => server.close();
 }

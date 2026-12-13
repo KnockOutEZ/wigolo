@@ -1,6 +1,6 @@
 import { ownBrowserProcesses } from './browser-process.js';
 import { chromium } from 'playwright';
-import { vi, describe, it, expect, beforeAll, afterAll, beforeEach, afterEach } from 'vitest';
+import { vi, inject, describe, it, expect, beforeAll, afterAll, beforeEach, afterEach } from 'vitest';
 import * as http from 'node:http';
 import * as fs from 'node:fs';
 import { join } from 'node:path';
@@ -8,7 +8,7 @@ import type { AddressInfo } from 'node:net';
 import { resetConfig } from '../../src/config.js';
 import { BrowserPool } from '../../src/fetch/browser-pool.js';
 import { BrowserAcquirer } from '../../src/fetch/browser-acquire.js';
-import { detectPlaywrightInstall } from '../../src/fetch/playwright-tier.js';
+import { browserSkipReason } from './browser-capability.js';
 import { SmartRouter, type HttpClient } from '../../src/fetch/router.js';
 import { handleFetch } from '../../src/tools/fetch.js';
 import { initDatabase, closeDatabase } from '../../src/cache/db.js';
@@ -71,19 +71,17 @@ describe('Browser Actions Integration', () => {
   }
 
   beforeAll(async () => {
-    if (!(await detectPlaywrightInstall()).installed) {
-      skipReason = 'Browser engine is not installed';
-      return;
-    }
-    // A partial installation can omit the separate headless executable.
+    skipReason = inject('browserSkipReason');
+    if (skipReason) return;
+
+    let browser;
     try {
-      const browser = await chromium.launch({ headless: true });
-      await browser.close();
+      browser = await chromium.launch({ headless: true });
     } catch (error) {
-      if (!(error instanceof Error) || !error.message.includes("Executable doesn't exist")) throw error;
-      skipReason = 'Headless browser engine is not installed';
+      skipReason = browserSkipReason(error);
       return;
     }
+    await browser.close();
 
     fixtureMap['cookie-banner.html'] = readFixture('cookie-banner.html');
     fixtureMap['form-page.html'] = readFixture('form-page.html');

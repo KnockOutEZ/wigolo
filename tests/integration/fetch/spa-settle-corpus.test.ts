@@ -1,5 +1,5 @@
-import { ownBrowserProcesses } from '../browser-process.js';
-import { vi, describe, it, expect, beforeAll, afterAll, beforeEach, afterEach } from 'vitest';
+import { ownBrowserProcesses, requireBrowser } from '../browser-process.js';
+import { vi, inject, describe, it, expect, beforeAll, afterAll, beforeEach, afterEach } from 'vitest';
 import * as settle from '../../../src/fetch/settle.js';
 import type { Page } from 'playwright';
 import { CONTENT_METRICS_SOURCE, DOM_VERDICT_SOURCE, HYDRATION_PROBE_SOURCE } from '../../../src/fetch/hydration-probe.js';
@@ -18,11 +18,13 @@ let srv: CorpusServer;
 let pool: BrowserPool;
 
 beforeAll(async () => {
+  if (inject('browserSkipReason')) return;
   srv = await startCorpusServer();
 });
 afterAll(async () => {
-  await srv.close();
+  await srv?.close();
 });
+beforeEach(requireBrowser);
 beforeEach(() => {
   process.env.PLAYWRIGHT_NAV_TIMEOUT_MS = '10000';
   process.env.PLAYWRIGHT_LOAD_TIMEOUT_MS = '5000';
@@ -30,7 +32,7 @@ beforeEach(() => {
   pool = new BrowserPool();
 });
 afterEach(async () => {
-  await pool.shutdown();
+  await pool?.shutdown();
 });
 
 function observeCapture(page: Page, route: string, probeAt: number) {
@@ -178,10 +180,11 @@ describe('SPA settle corpus → handleFetch content_completeness', () => {
   let router: SmartRouter;
 
   beforeAll(async () => {
+    if (inject('browserSkipReason')) return;
     hfSrv = await startCorpusServer();
   });
   afterAll(async () => {
-    await hfSrv.close();
+    await hfSrv?.close();
   });
   beforeEach(() => {
     process.env.PLAYWRIGHT_NAV_TIMEOUT_MS = '10000';
@@ -196,7 +199,7 @@ describe('SPA settle corpus → handleFetch content_completeness', () => {
     router = new SmartRouter({ httpClient, browserPool, pdfProbe: async () => false });
   });
   afterEach(async () => {
-    await hfPool.shutdown();
+    await hfPool?.shutdown();
     closeDatabase();
   });
 

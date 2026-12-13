@@ -9,7 +9,7 @@
  *  - The lightpanda_routing DB table must NOT exist after schema init.
  *  - BrowserType must not include 'lightpanda'.
  */
-import { ownBrowserProcesses } from '../browser-process.js';
+import { ownBrowserProcesses, requireBrowser } from '../browser-process.js';
 import { describe, it, expect, afterEach, beforeEach } from 'vitest';
 import * as http from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -75,7 +75,8 @@ describe('SP1 — Lightpanda removed, Chromium-only fetch path', () => {
     expect(tables).toHaveLength(0);
   });
 
-  it('BrowserPool.fetchWithBrowser routes to Chromium even when WIGOLO_LIGHTPANDA_ENABLED is set', async () => {
+  it('BrowserPool.fetchWithBrowser routes to Chromium even when WIGOLO_LIGHTPANDA_ENABLED is set', async ctx => {
+    requireBrowser(ctx);
     process.env.WIGOLO_LIGHTPANDA_ENABLED = 'true';
     process.env.WIGOLO_LIGHTPANDA_URL = 'http://localhost:9222';
     process.env.MAX_BROWSERS = '3';
@@ -101,7 +102,8 @@ describe('SP1 — Lightpanda removed, Chromium-only fetch path', () => {
     delete process.env.WIGOLO_LIGHTPANDA_URL;
   }, 30000);
 
-  it('concurrent fetchWithBrowser calls all resolve via Chromium without deadlock', async () => {
+  it('concurrent fetchWithBrowser calls all resolve via Chromium without deadlock', async ctx => {
+    requireBrowser(ctx);
     process.env.MAX_BROWSERS = '3';
     process.env.PLAYWRIGHT_NAV_TIMEOUT_MS = '10000';
     process.env.PLAYWRIGHT_LOAD_TIMEOUT_MS = '15000';
