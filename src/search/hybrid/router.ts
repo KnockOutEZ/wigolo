@@ -32,19 +32,27 @@ const SIDECAR_UNAVAILABLE_WARNING =
   'To enable it, set WIGOLO_SEARXNG_URL to an external instance, or run `wigolo warmup --searxng` to install it.';
 
 function linksRemovedSource(answer: string, sourceUrls: string[], visible: SearchOutput['results']): boolean {
-  const removed = new Set(sourceUrls.map(canonicalizeUrl));
-  for (const row of visible) removed.delete(canonicalizeUrl(row.url));
-
-  const text = answer.toLowerCase();
-  for (const url of removed) {
-    const parsed = URL.parse(url);
-    if (!parsed?.host) continue;
-    const key = (parsed.host + parsed.pathname.replace(/\/$/, '')).toLowerCase();
-    for (let at = text.indexOf(key); at !== -1; at = text.indexOf(key, at + 1)) {
-      // Allow a trailing slash and sentence punctuation, but not a longer path.
-      const suffix = text.slice(at + key.length).replace(/^\//, '');
-      if (!/^\.?[\p{L}\p{N}_~%/-]/u.test(suffix)) return true;
+  const kept = new Set(visible.map(row => canonicalizeUrl(row.url)));
+  const removed = new Set<string>();
+  for (const original of sourceUrls) {
+    const canonical = canonicalizeUrl(original);
+    if (kept.has(canonical)) continue;
+    for (const url of [original, canonical]) {
+      const parsed = URL.parse(url);
+      if (!parsed?.host) continue;
+      const host = parsed.host.replace(/^www\./i, '');
+      removed.add((host + parsed.pathname.replace(/\/+$/, '')).toLowerCase());
     }
+  }
+
+  for (const [run] of answer.toLowerCase().matchAll(/[a-z0-9.\-_~%/:@!$&'()*+,;=?#]+/g)) {
+    const candidate = run.replace(/^[([{*_~'"]+/, '')
+      .replace(/^(?:https?:\/\/|\/\/)/, '')
+      .replace(/^www\./, '')
+      .split(/[?#]/, 1)[0];
+    let end = candidate.length;
+    while (end && /[.,;:!?)\]}*_~'"/]/.test(candidate[end - 1])) end--;
+    if (removed.has(candidate.slice(0, end))) return true;
   }
   return false;
 }

@@ -247,11 +247,11 @@ describe('a Bing session that served an off-topic set is renewed', () => {
     expect(out.ok && out.data.results.map((r) => r.title)).toEqual([shared]);
   });
 
-  function datedBing(rows = guides) {
+  function datedBing(rows = guides, secondUrl = 'https://site1.example/page') {
     const titles = [...rows, 'Chocolate birthday cake recipe'];
     return bing(() => {
       let i = 0;
-      return bingPage(titles).replace(/<p>/g, () => '<p>' + (i++ < 2 ? 'Dec 1, 2026' : 'Jan 1, 2019') + ' · ');
+      return bingPage(titles).replace('https://site1.example/page', secondUrl).replace(/<p>/g, () => '<p>' + (i++ < 2 ? 'Dec 1, 2026' : 'Jan 1, 2019') + ' · ');
     });
   }
 
@@ -266,6 +266,7 @@ describe('a Bing session that served an off-topic set is renewed', () => {
     samplingServer?: SamplingCapableServer,
     maxResults = 1,
     includeXml = true,
+    urls: { second?: string; fallback?: string } = {},
   ) {
     const core = new CoreSearchProvider();
     const legacy = new LegacySearxngProvider();
@@ -275,12 +276,12 @@ describe('a Bing session that served an off-topic set is renewed', () => {
         ok: true,
         data: {
           query: 'sqlalchemy session', warning, engines_used: ['duckduckgo'], total_time_ms: 1,
-          results: [{ url: fallback === 'same' ? page : page + '/different', title: guides[0],
+          results: [{ url: urls.fallback ?? (fallback === 'same' ? page : page + '/different'), title: guides[0],
             snippet: guides[0], engine: 'duckduckgo', relevance_score: 0.5 }],
         },
       });
     }
-    datedBing(rows);
+    datedBing(rows, urls.second);
     const engine = new BingEngine();
     if (fallback === 'real') {
       vi.spyOn(engine, 'search').mockResolvedValue([{
@@ -383,6 +384,12 @@ describe('a Bing session that served an off-topic set is renewed', () => {
   describe.each(caps)('%s at cap %i', (format, cap) => {
     const hidden = 'https://site1.example/page';
     it.each([
+      `**${hidden}**`,
+      `*${hidden}*`,
+      `_${hidden}_`,
+      `__${hidden}__`,
+      `'${hidden}'`,
+      `(~//www.site1.example/page///~)!;`,
       `[the tutorial](${hidden})`,
       `**[guide](${hidden})**`,
       `*[guide](${hidden})*`,
@@ -409,6 +416,29 @@ describe('a Bing session that served an off-topic set is renewed', () => {
       expect(data.answer).not.toContain(hidden);
       expect(data.streaming).toBe(format === 'stream_answer' ? true : undefined);
     });
+
+    it.each([
+      ['/amp', hidden + '/amp'],
+      ['.amp', hidden + '.amp'],
+      ['/amp', hidden],
+    ])('rebuilds because the removed %s guide can be cited as %s', async (suffix, link) => {
+      const server = sampler(1, link);
+      const data = await readGuides(hiddenGuides, 'hybrid', 'different', format, undefined, server, cap, false,
+        { second: hidden + suffix });
+      expect(server.createMessage).toHaveBeenCalledTimes(1);
+      expect(data.answer).toContain('[1] ' + guides[0] + ' — ' + page + '/different');
+    });
+
+    it.each(['mysite0.example/page', 'site0.example/pages', 'site0.example/page/extra', 'never.example/page'])(
+      'keeps %s because only a complete removed host and path invalidate the answer', async link => {
+        const visible = 'https://mysite0.example/page';
+        const server = sampler(1, link);
+        const data = await readGuides(hiddenGuides, 'hybrid', 'different', format, undefined, server, cap, false,
+          { fallback: visible });
+        expect(data.results.map(row => row.url)).toEqual([visible]);
+        expect(data.answer).toBe('Sample 1 ' + link);
+      },
+    );
 
     it('keeps links to visible and unrelated pages because neither was removed', async () => {
       const links = `${page}/different, ${hidden}-other, ${hidden}s, ${hidden}/child and https://never.example/page`;
