@@ -98,6 +98,7 @@ async function runAndStop(
     const child = spawn(process.execPath, args, {
       env: {
         ...process.env,
+        WIGOLO_TUI_MODE: 'false',
         WIGOLO_DATA_DIR: dataDir,
         LOG_LEVEL: 'warn',
         WIGOLO_API_TOKEN: 'signal-exit-test',
@@ -219,6 +220,7 @@ async function crawlAndStop(dataDir: string): Promise<CrawlStopResult> {
       const proc = spawn(process.execPath, [fixture, distDir, 'mcp', '0', 'crawl'], {
         env: {
           ...process.env,
+          WIGOLO_TUI_MODE: 'false',
           WIGOLO_DATA_DIR: dataDir,
           LOG_LEVEL: 'warn',
           WIGOLO_FETCH_ALLOW_PRIVATE: 'true',
@@ -341,6 +343,7 @@ async function modelExtractAndStop(dataDir: string): Promise<ModelStopResult> {
       const proc = spawn(process.execPath, [fixture, distDir, 'mcp', '0', 'rerank'], {
         env: {
           ...process.env,
+          WIGOLO_TUI_MODE: 'false',
           WIGOLO_DATA_DIR: dataDir,
           LOG_LEVEL: 'warn',
           WIGOLO_FETCH_ALLOW_PRIVATE: 'true',
@@ -453,6 +456,7 @@ async function pageCallAndStop(
       const proc = spawn(process.execPath, [fixture, distDir, 'mcp', '0', 'crawl'], {
         env: {
           ...process.env,
+          WIGOLO_TUI_MODE: 'false',
           WIGOLO_DATA_DIR: dataDir,
           LOG_LEVEL: 'warn',
           WIGOLO_FETCH_ALLOW_PRIVATE: 'true',
