@@ -37,7 +37,7 @@ import { detectRareTerms } from './rare-terms.js';
 import { extractErrorTokens, resultMatchesErrorToken } from './error-intent.js';
 import { buildEngineWarnings } from './engine-warnings.js';
 import { faviconUrlFor } from './favicon.js';
-import { runSynthesis } from '../answer-synthesis.js';
+import { runSynthesis, synthesisContent } from '../answer-synthesis.js';
 import { applyEvidenceDefault, renderCitationsXml } from '../evidence.js';
 import { fetchContentForResults, SHUTDOWN_FLAG, TIMEOUT_FLAGS } from '../content-fetch.js';
 import { MACHINE_FAILURE_CODES } from '../../fetch/machine-failure.js';
@@ -721,12 +721,6 @@ export class CoreSearchProvider implements SearchProvider {
       const candidates = hasBrowser
         ? finalResults(input.query, floored.kept.map(r => restoreScript({ ...r })))
         : floored.kept;
-      if (candidates.length < floored.kept.length && scriptFilterStats.sourceUrls) {
-        const kept = new Set(candidates.map(row => row.url));
-        for (const row of floored.kept) {
-          if (!kept.has(row.url)) scriptFilterStats.sourceUrls.push(row.url);
-        }
-      }
       scriptFilterStats.dropped += floored.kept.length - candidates.length;
       const browserOnly = hasBrowser && candidates.every(r => r.engine === 'bing_browser');
       const unverified = browserOnly && (
@@ -960,6 +954,13 @@ export class CoreSearchProvider implements SearchProvider {
       });
 
       if (synthResult.ok) {
+        if (scriptFilterStats.sourceUrls) {
+          for (const row of sources) {
+            if (synthResult.data.fallback_level !== 1 || synthesisContent(row).trim()) {
+              scriptFilterStats.sourceUrls.push(row.url);
+            }
+          }
+        }
         data.answer = synthResult.data.answer;
         if (synthResult.data.citations.length > 0) {
           data.citations = synthResult.data.citations;

@@ -247,11 +247,11 @@ describe('a Bing session that served an off-topic set is renewed', () => {
     expect(out.ok && out.data.results.map((r) => r.title)).toEqual([shared]);
   });
 
-  function datedBing(rows = guides, secondUrl = 'https://site1.example/page') {
+  function datedBing(rows = guides) {
     const titles = [...rows, 'Chocolate birthday cake recipe'];
     return bing(() => {
       let i = 0;
-      return bingPage(titles).replace('https://site1.example/page', secondUrl).replace(/<p>/g, () => '<p>' + (i++ < 2 ? 'Dec 1, 2026' : 'Jan 1, 2019') + ' · ');
+      return bingPage(titles).replace(/<p>/g, () => '<p>' + (i++ < 2 ? 'Dec 1, 2026' : 'Jan 1, 2019') + ' · ');
     });
   }
 
@@ -260,28 +260,28 @@ describe('a Bing session that served an off-topic set is renewed', () => {
 
   async function readGuides(
     rows: string[], mode?: 'core' | 'hybrid' | 'legacy',
-    fallback?: 'real' | 'same' | 'different' | 'unavailable',
+    fallback?: 'hidden' | 'real' | 'same' | 'different' | 'unavailable',
     format: 'answer' | 'stream_answer' = 'answer',
     warning?: string,
     samplingServer?: SamplingCapableServer,
     maxResults = 1,
     includeXml = true,
-    urls: { second?: string; fallback?: string } = {},
   ) {
     const core = new CoreSearchProvider();
     const legacy = new LegacySearxngProvider();
     const provider = mode === 'hybrid' ? new HybridSearchProvider(core, legacy, fallback !== 'unavailable') : mode === 'legacy' ? legacy : core;
     if (fallback && fallback !== 'unavailable' && fallback !== 'real') {
+      const { markDispatch } = await import('../../../../src/search/bing-script.js');
       vi.spyOn(legacy, 'search').mockResolvedValue({
         ok: true,
         data: {
           query: 'sqlalchemy session', warning, engines_used: ['duckduckgo'], total_time_ms: 1,
-          results: [{ url: urls.fallback ?? (fallback === 'same' ? page : page + '/different'), title: guides[0],
-            snippet: guides[0], engine: 'duckduckgo', relevance_score: 0.5 }],
+          results: [markDispatch({ url: fallback === 'same' ? page : page + '/different', title: guides[0],
+            snippet: guides[0], engine: fallback === 'hidden' ? 'bing' : 'duckduckgo', relevance_score: 0.5 }, true)],
         },
       });
     }
-    datedBing(rows, urls.second);
+    datedBing(rows);
     const engine = new BingEngine();
     if (fallback === 'real') {
       vi.spyOn(engine, 'search').mockResolvedValue([{
@@ -356,12 +356,12 @@ describe('a Bing session that served an off-topic set is renewed', () => {
     expect(data.citations_xml).not.toContain('site0.example');
   });
 
-  it('preserves the sampled source number when only an uncited guide is hidden', async () => {
+  it('rebuilds because even an uncited guide contributed to synthesis', async () => {
     const server = sampler(2, 2);
     const data = await readGuides([guides[0], 'SQLAlchemy session tutorial'], 'hybrid', undefined, 'answer', undefined, server);
     expect(server.createMessage).toHaveBeenCalledTimes(1);
-    expect(data.answer).toBe('Sample 1 [2]');
-    expect(data.citations).toMatchObject([{ index: 2, url: 'https://site1.example/page' }]);
+    expect(data.answer).toContain('[1] SQLAlchemy session tutorial');
+    expect(data.citations).toMatchObject([{ index: 1, url: 'https://site1.example/page' }]);
   });
 
   it('rebuilds despite a valid numbered citation because a second link points to a hidden guide', async () => {
@@ -382,89 +382,36 @@ describe('a Bing session that served an off-topic set is renewed', () => {
   ] as const;
 
   describe.each(caps)('%s at cap %i', (format, cap) => {
-    const hidden = 'https://site1.example/page';
-    it.each([
-      `**${hidden}**`,
-      `*${hidden}*`,
-      `_${hidden}_`,
-      `__${hidden}__`,
-      `'${hidden}'`,
-      `(~//www.site1.example/page///~)!;`,
-      `[the tutorial](${hidden})`,
-      `**[guide](${hidden})**`,
-      `*[guide](${hidden})*`,
-      `\`${hidden}\``,
-      `(${hidden})`,
-      `"${hidden}"`,
-      `See ${hidden}.`,
-      `See ${hidden}, please.`,
-      `<${hidden}>`,
-      `<a href="${hidden}">tutorial</a>`,
-      `${hidden}/?utm_source=sample`,
-      `${hidden}?edition=2`,
-      `${hidden}#examples`,
-      'http://site1.example/page',
-      'https://www.site1.example/page',
-      'SITE1.EXAMPLE/Page',
-      `${hidden}s and ${hidden}`,
-    ])('rebuilds because %s links a hidden source even without a numbered citation', async link => {
-      const server = sampler(1, link);
+    const rows = ['guide', 'tutorial'].map(kind => `SQLAlchemy session ${kind} for managing database transactions in Python`);
+    const answers = [
+      `**${page}**`, `${page}/amp`, `__${page}__`, `${page}_(book).`,
+      `<a href='${page}'>guide</a>`, `${page}?lang=en&part=2`, `${page}/指南`,
+      'mysite0.example/page', 'Plain prose without references',
+    ];
+
+    it.each(answers)('replaces %s because the sampler saw a hidden guide', async answer => {
+      const server = sampler(1, answer);
       const data = await readGuides(hiddenGuides, 'hybrid', 'different', format, undefined, server, cap, false);
       expect(server.createMessage).toHaveBeenCalledTimes(1);
       expect(data.answer).toContain('[1] ' + guides[0] + ' — ' + page + '/different');
       expect(data.citations).toMatchObject([{ index: 1, url: page + '/different' }]);
-      expect(data.answer).not.toContain(hidden);
-      expect(data.streaming).toBe(format === 'stream_answer' ? true : undefined);
     });
 
-    it.each([
-      ['_', hidden + '_'],
-      ['_(book)', hidden + '_(book)'],
-      ['_(book)', '[guide](' + hidden + '_(book)).'],
-      ['/amp', hidden + '/amp'],
-      ['.amp', hidden + '.amp'],
-      ['/amp', hidden],
-    ])('rebuilds because the removed %s guide can be cited as %s', async (suffix, link) => {
-      const server = sampler(1, link);
-      const data = await readGuides(hiddenGuides, 'hybrid', 'different', format, undefined, server, cap, false,
-        { second: hidden + suffix });
+    it.each(answers)('keeps %s byte for byte because filtering removed nothing', async answer => {
+      const server = sampler(1, answer);
+      const data = await readGuides(rows, 'hybrid', 'different', format, undefined, server, cap, false);
       expect(server.createMessage).toHaveBeenCalledTimes(1);
-      expect(data.answer).toContain('[1] ' + guides[0] + ' — ' + page + '/different');
+      expect(data.answer).toBe('Sample 1 ' + answer);
     });
 
-    it.each(['_', '~', '!', 's'])('keeps /page%s because the visible path wins over removed /page', async suffix => {
-      const visible = page + suffix;
-      const server = sampler(1, visible);
-      const data = await readGuides(hiddenGuides, 'hybrid', 'different', format, undefined, server, cap, false,
-        { fallback: visible });
-      expect(data.results.map(row => row.url)).toEqual([visible]);
-      expect(data.answer).toBe('Sample 1 ' + visible);
-    });
-
-    it('keeps balanced parentheses because they belong to the path', async () => {
-      const link = hidden + '_(book)';
-      const data = await readGuides(hiddenGuides, 'hybrid', 'different', format, undefined, sampler(1, link), cap, false,
-        { second: hidden + '_(book' });
-      expect(data.answer).toBe('Sample 1 ' + link);
-    });
-
-    it.each(['mysite0.example/page', 'site0.example/pages', 'site0.example/page/extra', 'never.example/page'])(
-      'keeps %s because only a complete removed host and path invalidate the answer', async link => {
-        const visible = 'https://mysite0.example/page';
-        const server = sampler(1, link);
-        const data = await readGuides(hiddenGuides, 'hybrid', 'different', format, undefined, server, cap, false,
-          { fallback: visible });
-        expect(data.results.map(row => row.url)).toEqual([visible]);
-        expect(data.answer).toBe('Sample 1 ' + link);
-      },
-    );
-
-    it('keeps links to visible and unrelated pages because neither was removed', async () => {
-      const links = `${page}/different, ${hidden}-other, ${hidden}s, ${hidden}/child and https://never.example/page`;
-      const server = sampler(1, links);
-      const data = await readGuides(hiddenGuides, 'hybrid', 'different', format, undefined, server, cap);
-      expect(data.answer).toBe('Sample 1 ' + links);
+    it('keeps the sample because only the fallback row was hidden after core synthesis', async () => {
+      const server = sampler(1, '[1] ' + page + '/different');
+      logDebug.mockClear();
+      const data = await readGuides(rows, 'hybrid', 'hidden', format, undefined, server, cap);
+      expect(logDebug).toHaveBeenCalledWith('Bing script filter', { dropped: 1 });
       expect(server.createMessage).toHaveBeenCalledTimes(1);
+      expect(JSON.stringify(server.createMessage.mock.calls)).not.toContain(page + '/different');
+      expect(data.answer).toBe('Sample 1 [1] ' + page + '/different');
     });
   });
 

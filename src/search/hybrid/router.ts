@@ -12,7 +12,6 @@ import { createLogger } from '../../logger.js';
 import { evaluateSignals } from './signals.js';
 import { buildStructuredFallback } from '../answer-synthesis.js';
 import { renderCitationsXml } from '../citations.js';
-import { canonicalizeUrl } from '../core/canonical-url.js';
 import { canonicalResultUrl } from '../dedup.js';
 import { mergeResults } from './merge.js';
 import { capMergedPageReads } from '../page-read.js';
@@ -30,50 +29,6 @@ const log = createLogger('hybrid');
 const SIDECAR_UNAVAILABLE_WARNING =
   'A stronger fallback search was wanted but the search engine sidecar is not available. ' +
   'To enable it, set WIGOLO_SEARXNG_URL to an external instance, or run `wigolo warmup --searxng` to install it.';
-
-function lastBalancedClose(path: string): number {
-  let depth = 0;
-  let last = -1;
-  for (let i = 0; i < path.length; i++) {
-    if (path[i] === '(') depth++;
-    if (path[i] === ')' && depth > 0) {
-      depth--;
-      last = i;
-    }
-  }
-  return last;
-}
-
-function linksRemovedSource(answer: string, sourceUrls: string[], visible: SearchOutput['results']): boolean {
-  const kept = new Set(visible.map(row => canonicalizeUrl(row.url)));
-  const visibleKeys = new Set<string>();
-  const removed = new Set<string>();
-  for (const original of sourceUrls) {
-    const canonical = canonicalizeUrl(original);
-    const keys = kept.has(canonical) ? visibleKeys : removed;
-    for (const url of [original, canonical]) {
-      const parsed = URL.parse(url);
-      if (!parsed?.host) continue;
-      const host = parsed.host.replace(/^www\./i, '');
-      keys.add((host + parsed.pathname.replace(/\/+$/, '')).toLowerCase());
-    }
-  }
-
-  for (const [run] of answer.toLowerCase().matchAll(/[a-z0-9.\-_~%/:@!$&'()*+,;=?#]+/g)) {
-    const candidate = run.replace(/^[([{*_~'"]+/, '')
-      .replace(/^(?:https?:\/\/|\/\/)/, '')
-      .replace(/^www\./, '')
-      .split(/[?#]/, 1)[0];
-    const lastClose = lastBalancedClose(candidate);
-    for (let end = candidate.length; end > 0; end--) {
-      const key = candidate.slice(0, end);
-      if (visibleKeys.has(key)) break;
-      if (removed.has(key)) return true;
-      if (end - 1 === lastClose || !/[.,;:!?)\]}*_~'"/]/.test(candidate[end - 1])) break;
-    }
-  }
-  return false;
-}
 
 export class HybridSearchProvider implements SearchProvider {
   readonly name = 'hybrid' as const;
@@ -103,15 +58,11 @@ export class HybridSearchProvider implements SearchProvider {
     if (!result.ok || !finished.ok || !result.data.answer) return finished;
 
     const data = finished.data;
-    if (!scriptFilterStats.dropped && data.results.length === result.data.results.length) return finished;
+    if (data.results.length === result.data.results.length) return finished;
 
-    // XML output can supply citations even when the sample has no numbered references.
-    const lostCitation = (data.citations?.length ?? 0) < (result.data.citations?.length ?? 0)
-      && /\[\d+\]/.test(result.data.answer);
-    if (!lostCitation) {
-      for (const row of result.data.results) sourceUrls.push(row.url);
-      if (!linksRemovedSource(result.data.answer, sourceUrls, data.results)) return finished;
-    }
+    const visible = new Set(data.results);
+    const removed = new Set(result.data.results.filter(row => !visible.has(row)).map(row => key(row.url)));
+    if (!sourceUrls.some(url => removed.has(key(url)))) return finished;
 
     const fallback = buildStructuredFallback(data.results, data.query);
     if (fallback.answer) {
@@ -201,10 +152,6 @@ export class HybridSearchProvider implements SearchProvider {
       return withFallback({ ...coreResult.data, fallback_signal: signalLabel }, !answeredEmpty);
     }
 
-    // A sampled source can fall outside the merged cap before the script filter runs.
-    if (coreResult.data.answer) {
-      for (const row of coreResult.data.results) ctx.scriptFilterStats?.sourceUrls?.push(row.url);
-    }
     const merged = mergeResults(coreResult.data, searxngResult.data, {
       maxResults: input.max_results,
       scriptSources: callContext.scriptSources,
