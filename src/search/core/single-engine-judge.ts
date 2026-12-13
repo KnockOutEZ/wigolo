@@ -12,6 +12,7 @@ import { existsSync } from 'node:fs';
 import type { RawSearchResult } from '../../types.js';
 import { getConfig } from '../../config.js';
 import { createLogger } from '../../logger.js';
+import { STOPWORDS } from './lexical-alignment.js';
 import {
   rerankInputText,
   RERANK_RELEVANCE_THRESHOLD,
@@ -26,57 +27,118 @@ const log = createLogger('search');
 // back at least one page before its rejections are trusted.
 const CONFIDENT_LOGIT = RERANK_RELEVANCE_THRESHOLD + RERANK_TIER_MARGIN;
 
+// A page is removed only below this logit. Measured with the shipped model:
+// shopping pages and generic-word decoys in the replay fixtures score -2.08 or
+// lower (one shopping page that names the subject scores -1.44), while docs,
+// download and tutorial pages with generic snippets score -1.33 or higher.
+// The cut sits halfway between those two bands.
+export const REJECT_LOGIT = -1.7;
+
+// The model reads English. Words that mark a query as written in another
+// language skip the check, so such a search ranks as it does without a model.
+// Name particles ("de la", "van der") and words that also occur in English
+// queries ("Los Angeles", "Lake Como", "per", "sin") are left out.
+const NON_ENGLISH_WORDS: ReadonlySet<string> = new Set([
+  'para', 'por', 'cómo', 'qué', 'una', 'sur', 'pour', 'avec', 'dans', 'une', 'quel', 'quelle',
+  'wie', 'ich', 'und', 'mit', 'für', 'unter', 'nicht', 'ist', 'ein', 'eine', 'oder', 'auf',
+  'não', 'uma', 'della', 'hoe', 'het', 'een', 'voor', 'niet',
+]);
+const LATIN_TEXT = /^[\p{Script=Latin}\p{N}\p{P}\p{S}\s]*$/u;
+
+let unavailable = false;
+
+/** Clears the process-wide record of a failed model load. */
+export function _resetSingleEngineJudgeForTest(): void {
+  unavailable = false;
+}
+
+export function looksEnglish(query: string): boolean {
+  if (!LATIN_TEXT.test(query)) return false;
+  return !query.toLowerCase().split(/[\s,;:!?¿¡()]+/u).some((w) => NON_ENGLISH_WORDS.has(w));
+}
+
+function contentTokens(query: string): Set<string> {
+  const tokens = new Set<string>();
+  for (const word of query.toLowerCase().normalize('NFKC').split(/\s+/u)) {
+    const joined = word.replace(/[^\p{L}\p{N}]+/gu, '');
+    for (const t of [joined, ...word.split(/[^\p{L}\p{N}]+/u)]) {
+      if (t.length >= 3 && !STOPWORDS.has(t)) tokens.add(t);
+    }
+  }
+  return tokens;
+}
+
+// A host named after a query word (requests.readthedocs.io for a requests
+// question, nodejs.org, python.org) is the subject's own site, never a page
+// that shares only generic words.
+function hostCarries(url: string, tokens: Set<string>): boolean {
+  let host: string;
+  try {
+    host = new URL(url).hostname.toLowerCase();
+  } catch {
+    return false;
+  }
+  const labels = host.split('.').slice(0, -1);
+  return labels.some((label) => tokens.has(label) || label.split('-').some((part) => tokens.has(part)));
+}
+
 /**
  * True when the local reranker can run without a download: it is the configured
- * reranker and warmup has put its weights on disk. The cache module is imported
- * here, not at load, so a search that never asks keeps away from model files.
+ * reranker, every file its loader reads is on disk, and no earlier load in this
+ * process failed. The cache module is imported here, not at load, so a search
+ * that never asks keeps away from model files.
  */
 export async function rerankerReady(): Promise<boolean> {
   const config = getConfig();
-  if (config.reranker !== 'onnx') return false;
-  const { rerankModelFile } = await import('../../providers/rerank-cache.js');
-  return existsSync(rerankModelFile(config.dataDir));
+  if (unavailable || config.reranker !== 'onnx') return false;
+  const { rerankModelFiles } = await import('../../providers/rerank-cache.js');
+  return rerankModelFiles(config.dataDir).every((file) => existsSync(file));
+}
+
+/** Whether a pool's query qualifies: one English query. Array callers supply their own phrasings. */
+export function judgeableQuery(queries: string[]): boolean {
+  return queries.length === 1 && looksEnglish(queries[0]);
 }
 
 function providerRerank(): RerankFn {
   return async (query, candidates) => {
     const { getRerankProvider } = await import('../../providers/rerank-provider.js');
-    const provider = await getRerankProvider();
+    const provider = await getRerankProvider({ localOnly: true });
     const scored = await provider.rerank(query, candidates, candidates.length);
     return new Map(scored.map((s) => [s.id, s.score]));
   };
 }
 
 /**
- * Drops pages the cross-encoder scores below its decision boundary, provided it
- * scores some page in the same window as clearly relevant. Order and scores of
- * the kept pages are unchanged; pages past the ranking window are left to the
- * score floor. Any model failure returns the pool as it came in.
+ * Drops pages the cross-encoder scores below {@link REJECT_LOGIT}, provided it
+ * scores some page in the same window as clearly relevant. A page whose host
+ * carries a query word is never dropped. Order and scores of the kept pages are
+ * unchanged; pages past the ranking window are left to the score floor. A model
+ * failure returns the pool as it came in and turns the check off for the process.
  */
 export async function dropRejectedPages(
   results: RawSearchResult[],
-  queries: string[],
+  query: string,
   opts: { maxResults?: number; rerank?: RerankFn } = {},
 ): Promise<RawSearchResult[]> {
-  if (results.length <= 1 || queries.length === 0) return results;
+  if (results.length <= 1 || !query.trim()) return results;
   const size = Math.min(results.length, Math.max(opts.maxResults ?? 0, RERANK_WINDOW));
   const window = results.slice(0, size);
   const candidates = window.map((r, i) => ({ id: String(i), text: rerankInputText(r.title, r.snippet, r.url) }));
-  const rerank = opts.rerank ?? providerRerank();
-  const logits = new Array<number>(size).fill(-Infinity);
+  let scores: Map<string, number>;
   try {
-    for (const query of queries) {
-      const scores = await rerank(query, candidates);
-      for (let i = 0; i < size; i++) {
-        const s = scores.get(String(i));
-        if (typeof s === 'number' && s > logits[i]) logits[i] = s;
-      }
-    }
+    scores = await (opts.rerank ?? providerRerank())(query, candidates);
   } catch (err) {
+    unavailable = true;
     log.debug('single-engine relevance check failed, keeping the pool', { error: String(err) });
     return results;
   }
-  if (!(Math.max(...logits) > CONFIDENT_LOGIT)) return results;
-  const rejected = (i: number) => Number.isFinite(logits[i]) && logits[i] < RERANK_RELEVANCE_THRESHOLD;
-  return results.filter((_, i) => i >= size || !rejected(i));
+  const logits = window.map((_, i) => scores.get(String(i)));
+  if (!logits.some((s) => typeof s === 'number' && s > CONFIDENT_LOGIT)) return results;
+  const tokens = contentTokens(query);
+  return results.filter((r, i) => {
+    if (i >= size) return true;
+    const s = logits[i];
+    return typeof s !== 'number' || s >= REJECT_LOGIT || hostCarries(r.url, tokens);
+  });
 }

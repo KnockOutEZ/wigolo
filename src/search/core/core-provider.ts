@@ -22,7 +22,7 @@ import { healthyOutcome, SEARCH_ENGINE_DEADLINE_MS, type EngineOutcome } from '.
 import { applyContextRank } from './context-rank.js';
 import { dedupAgainstRecentUrls } from './recent-cache-dedup.js';
 import { foldRerankIntoOrdering } from './rerank-fold.js';
-import { dropRejectedPages, rerankerReady } from './single-engine-judge.js';
+import { dropRejectedPages, judgeableQuery, rerankerReady } from './single-engine-judge.js';
 import { orderByObjective } from '../objective.js';
 import { applyScoreFloor, DEFAULT_SEARCH_SCORE_FLOOR } from './score-floor.js';
 import { capPerSite, MAX_RESULTS_PER_SITE } from './site-cap.js';
@@ -686,9 +686,11 @@ export class CoreSearchProvider implements SearchProvider {
 
       // With one engine there is no cross-engine agreement to separate an answer
       // from pages sharing only generic words, so the local reranker, when it is
-      // already on disk, rejects those. Error queries keep the token damp above.
-      if (defaultRanking && enginesUsed.length === 1 && errorIntentTokens.length === 0 && await rerankerReady()) {
-        processed = await dropRejectedPages(processed, queries, { maxResults: input.max_results });
+      // already on disk, rejects those. Error queries keep the token damp above;
+      // non-English queries and arrays of phrasings rank as before.
+      if (defaultRanking && enginesUsed.length === 1 && errorIntentTokens.length === 0 &&
+          judgeableQuery(queries) && await rerankerReady()) {
+        processed = await dropRejectedPages(processed, queries[0], { maxResults: input.max_results });
       }
 
       // Relevance-score floor: the LAST trim before the slice, so

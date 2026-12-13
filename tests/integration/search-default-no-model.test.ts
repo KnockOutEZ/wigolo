@@ -95,8 +95,8 @@ beforeEach(async () => {
   rerankCacheDir.mockClear();
   vi.doMock('../../src/providers/rerank-cache.js', async (importOriginal) => {
     modelImports.push('rerank-cache');
-    const { rerankModelFile } = await importOriginal<typeof import('../../src/providers/rerank-cache.js')>();
-    return { rerankCacheDir, rerankModelFile };
+    const { rerankModelFiles } = await importOriginal<typeof import('../../src/providers/rerank-cache.js')>();
+    return { rerankCacheDir, rerankModelFiles };
   });
   vi.doMock('../../src/providers/rerank-provider.js', () => {
     modelImports.push('rerank-provider');

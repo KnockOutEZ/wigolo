@@ -5,7 +5,7 @@ import type { SearchEngine, RawSearchResult } from '../../src/types.js';
 import type { EngineEntry } from '../../src/search/core/engine-base.js';
 import logits from '../fixtures/search/cross-encoder-logits.json';
 import {
-  ads, answerPools, controls, decoyPairs, namedSubjectPools, type Row,
+  ads, answerPools, controls, decoyPairs, namedSubjectPools, reviewProbes, type Row,
 } from '../fixtures/search/single-engine-pools.js';
 
 // Why: with one engine answering, default ranking has no cross-engine agreement
@@ -42,14 +42,20 @@ vi.mock('../../src/providers/rerank-provider.js', () => ({ getRerankProvider }))
 const floor = await import('../../src/search/core/score-floor.js');
 const { CoreSearchProvider } = await import('../../src/search/core/core-provider.js');
 const { _resetBreakersForTest } = await import('../../src/search/core/engine-base.js');
-const { rerankModelFile } = await import('../../src/providers/rerank-cache.js');
+const { rerankModelFiles } = await import('../../src/providers/rerank-cache.js');
+const { _resetSingleEngineJudgeForTest, REJECT_LOGIT } = await import('../../src/search/core/single-engine-judge.js');
+const { rerankInputText } = await import('../../src/search/core/rerank-fold.js');
 const { getConfig } = await import('../../src/config.js');
 
-const modelFile = rerankModelFile(getConfig().dataDir);
-const installModel = () => {
-  mkdirSync(dirname(modelFile), { recursive: true });
-  writeFileSync(modelFile, 'weights');
+const modelFiles = rerankModelFiles(getConfig().dataDir);
+const installModel = (files = modelFiles) => {
+  for (const file of files) {
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, 'weights');
+  }
 };
+const removeModel = () => { for (const file of modelFiles) rmSync(file, { force: true }); };
+const logitOf = (query: string, [url, title, snippet]: Row) => recorded[query][rerankInputText(title, snippet, url)];
 
 function engine(name: string, rows: Row[]): SearchEngine {
   return {
@@ -90,20 +96,23 @@ const urls = (data: { results: Array<{ url: string }> }) => data.results.map(r =
 beforeEach(() => {
   reranker = 'onnx';
   providerFails = false;
+  _resetSingleEngineJudgeForTest();
   installModel();
   replay.mockClear();
   getRerankProvider.mockClear();
   _resetBreakersForTest();
 });
-afterEach(() => rmSync(modelFile, { force: true }));
+afterEach(removeModel);
 
 describe('named subjects in single-engine pools (#962)', () => {
-  it.each(namedSubjectPools)('keeps only the page that carries the whole name for $id', async ({ query, rows, answer }) => {
+  it.each(namedSubjectPools)('keeps the page that carries the whole name and drops the shopping pages for $id', async ({ query, rows, answer }) => {
+    const rejected = rows.filter(row => logitOf(query, row) < REJECT_LOGIT).map(([url]) => url);
     const before = urls(await main(query, rows, 3));
     const after = urls(await search(query, rows, 3));
     // Model-free ranking gives slots to pages that share only generic words.
-    expect(before.filter(url => url !== rows[answer][0]).length).toBeGreaterThan(0);
-    expect(after).toEqual([rows[answer][0]]);
+    expect(before.filter(url => rejected.includes(url))).not.toEqual([]);
+    expect(after).toContain(rows[answer][0]);
+    expect(after.filter(url => rejected.includes(url))).toEqual([]);
   });
 
   it('recovers the Motavita answer that model-free ranking ranks below three shopping pages', async () => {
@@ -164,7 +173,8 @@ describe('commercial pages in single-engine pools (#966)', () => {
     }
     expect(counts.total).toEqual({ answers: 14, ads: 210, decoys: 35 });
     expect(counts.answers).toEqual([14, 14]);
-    expect(counts.ads).toEqual([210, 0]);
+    // The one left, "Berrien Springs homes for sale" (logit -1.44), names the question's subject.
+    expect(counts.ads).toEqual([210, 1]);
     // The seven left are the error-code controls, which stay with the error-token damp.
     expect(counts.decoys).toEqual([32, 7]);
   });
@@ -175,7 +185,30 @@ describe('commercial pages in single-engine pools (#966)', () => {
     const after = urls(await search(query, rows));
     expect(before).toContain(rows[answer][0]);
     expect(before.filter(url => url.includes('rentals') || url.includes('homes') || url.includes('shop'))).not.toEqual([]);
-    expect(after).toEqual([rows[answer][0]]);
+    expect(after).toContain(rows[answer][0]);
+    expect(after.filter(url => /rentals|homes|shop|flights/.test(url))).toEqual([]);
+  });
+});
+
+describe('review probes: canonical docs, downloads and forums stay as model-free ranking returns them', () => {
+  it.each(reviewProbes)('$id', async ({ query, rows }) => {
+    const before = urls(await main(query, rows));
+    expect(before).toHaveLength(rows.length);
+    expect(urls(await search(query, rows))).toEqual(before);
+  });
+
+  it('keeps the docs page although the model scores it as low as a shopping page, because its host names the subject', async () => {
+    const { query, rows } = reviewProbes.find(p => p.id === 'requests-timeout')!;
+    expect(logitOf(query, rows[1])).toBeLessThan(-9);
+    expect(urls(await search(query, rows))).toContain(rows[1][0]);
+  });
+
+  it('skips non-English queries without calling the model', async () => {
+    for (const id of ['node-download-es', 'python-install-fr']) {
+      const { query, rows } = reviewProbes.find(p => p.id === id)!;
+      await search(query, rows);
+    }
+    expect(getRerankProvider).not.toHaveBeenCalled();
   });
 });
 
@@ -189,10 +222,18 @@ describe('when the check runs', () => {
     expect(urls(data)).toEqual(urls(await main(query, rows, 3, engines)));
   });
 
-  it('behaves as model-free ranking when the model is not on disk, without starting a download', async () => {
-    rmSync(modelFile, { force: true });
-    expect(urls(await search(query, rows, 3))).toEqual(urls(await main(query, rows, 3)));
+  it('behaves as model-free ranking when any model file is missing, without starting a download', async () => {
+    for (const missing of modelFiles) {
+      removeModel();
+      installModel(modelFiles.filter(f => f !== missing));
+      expect(urls(await search(query, rows, 3))).toEqual(urls(await main(query, rows, 3)));
+    }
     expect(getRerankProvider).not.toHaveBeenCalled();
+  });
+
+  it('loads the model from local files only', async () => {
+    await search(query, rows, 3);
+    expect(getRerankProvider).toHaveBeenCalledWith({ localOnly: true });
   });
 
   it('behaves as model-free ranking when the reranker is switched off', async () => {
@@ -202,10 +243,19 @@ describe('when the check runs', () => {
     expect(urls(data)).not.toContain(rows[3][0]);
   });
 
-  it('behaves as model-free ranking when the model fails to load', async () => {
+  it('behaves as model-free ranking when the model fails to load, and does not retry it on later searches', async () => {
     providerFails = true;
     expect(urls(await search(query, rows, 3))).toEqual(urls(await main(query, rows, 3)));
-    expect(getRerankProvider).toHaveBeenCalled();
+    expect(getRerankProvider).toHaveBeenCalledTimes(1);
+    providerFails = false;
+    await search(query, rows, 3);
+    expect(getRerankProvider).toHaveBeenCalledTimes(1);
+  });
+
+  it('leaves an array of phrasings to model-free ranking', async () => {
+    verticalState.general = singleEngine(rows);
+    await new CoreSearchProvider().search({ query: [query, 'Yasir Naqvi birthplace'], max_results: 3, force_refresh: true }, ctx);
+    expect(getRerankProvider).not.toHaveBeenCalled();
   });
 
   it('leaves error queries to the error-token damp, which already handles them', async () => {

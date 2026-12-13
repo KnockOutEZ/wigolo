@@ -235,3 +235,41 @@ export const decoyPairs: Array<{ query: string; answer: Row; decoy: Row; kind: '
     decoy: [`https://name${i}.example/`, dt, ds] as Row,
   })),
 ];
+
+/**
+ * Review probes on #1015: a canonical docs, download or forum page beside one
+ * strong answer. Model-free ranking keeps every page here, and so must the
+ * single-engine check. Rows rebuilt from the review's description.
+ */
+export const reviewProbes: Array<{ id: string; query: string; rows: Row[] }> = [
+  { id: 'requests-timeout', query: 'python requests timeout', rows: [
+    ['https://stackoverflow.com/questions/21965484/timeout-for-python-requests-get-entire-response', 'python - Timeout for python requests.get entire response - Stack Overflow', 'Set the timeout parameter: requests.get(url, timeout=5) raises a Timeout exception after 5 seconds without a response.'],
+    ['https://requests.readthedocs.io/en/latest/user/advanced/#timeouts', 'Advanced Usage — Requests 2.32.3 documentation', 'This document covers some of Requests more advanced features.'],
+    ['https://realpython.com/python-requests/', "Python's Requests Library (Guide) – Real Python", "In this tutorial, you'll learn how to use the Requests library to make HTTP requests in Python."],
+  ] },
+  { id: 'node-download-es', query: 'descargar node.js para windows', rows: [
+    ['https://www.tutoriales.example/instalar-node-windows', 'Cómo instalar Node.js en Windows paso a paso', 'Descarga el instalador de Node.js para Windows desde la web oficial y sigue el asistente de instalación.'],
+    ['https://nodejs.org/en/download', 'Node.js — Download Node.js®', 'Get Node.js® for free. Download prebuilt installer and binaries for Windows, macOS and Linux.'],
+  ] },
+  { id: 'python-install-fr', query: 'comment installer python sur windows', rows: [
+    ['https://www.tutos.example/installer-python-windows', 'Installer Python sur Windows : le guide complet', "Téléchargez l'installateur depuis python.org, cochez Add Python to PATH et lancez l'installation."],
+    ['https://www.python.org/downloads/windows/', 'Python Releases for Windows', 'Stable Releases. Python 3.13.1 - Dec. 3, 2024. Download Windows installer (64-bit)'],
+  ] },
+  { id: 'laptop-fan-forums', query: 'laptop fan noise fix', rows: [
+    ['https://www.howto.example/fix-noisy-laptop-fan', 'How to Fix a Noisy Laptop Fan: 8 Ways', 'Clean the vents with compressed air, update the BIOS, and check which processes keep the CPU busy to quiet a loud laptop fan.'],
+    ['https://www.reddit.com/r/techsupport/comments/abc/laptop_fan_always_loud/', 'r/techsupport on Reddit: Laptop fan always loud', ''],
+    ['https://forums.tomshardware.com/threads/laptop-fan-very-loud.123/', "Laptop fan very loud | Tom's Hardware Forum", ''],
+  ] },
+  { id: 'nginx-docs', query: 'nginx reverse proxy websocket', rows: [
+    ['https://blog.example/nginx-websocket', 'How to configure nginx as a reverse proxy for WebSockets', 'Add proxy_http_version 1.1 and set the Upgrade and Connection headers in the location block to proxy WebSocket connections.'],
+    ['https://docs.nginx.com/nginx/admin-guide/web-server/websocket/', 'NGINX Documentation', ''],
+  ] },
+  { id: 'keyboard-forum', query: 'mechanical keyboard switch lubing', rows: [
+    ['https://www.keyboards.example/lube-switches', 'How to Lube Mechanical Keyboard Switches', 'Open each switch, brush a thin layer of Krytox 205g0 on the stem and housing rails, then reassemble.'],
+    ['https://www.reddit.com/r/MechanicalKeyboards/comments/xyz/lubing_switches/', 'r/MechanicalKeyboards on Reddit: Lubing switches - worth it?', ''],
+  ] },
+  { id: 'strudel-recipe', query: 'apfelstrudel rezept', rows: [
+    ['https://www.chefkoch.de/rezepte/123/Apfelstrudel.html', 'Apfelstrudel - Rezept', 'Klassischer Wiener Apfelstrudel mit selbstgemachtem Strudelteig, Äpfeln, Rosinen und Zimt.'],
+    ['https://www.recipes.example/apfelstrudel', 'Apfelstrudel recipe (Austrian apple strudel)', 'An authentic Austrian apple strudel with a paper-thin stretched dough, apples, raisins and cinnamon.'],
+  ] },
+];

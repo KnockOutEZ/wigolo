@@ -97,7 +97,11 @@ function withIdleUnload(provider: RerankProvider, clock: IdleUnload): RerankProv
   return withIdleTracking(provider, clock, 'rerank');
 }
 
-export function getRerankProvider(): Promise<RerankProvider> {
+/**
+ * `localOnly` builds a local provider that never downloads: a model missing from
+ * the cache fails the lookup. It only applies when no provider is cached yet.
+ */
+export function getRerankProvider(opts: { localOnly?: boolean } = {}): Promise<RerankProvider> {
   if (cached) return cached;
   const config = getConfig();
   const startedAt = generation;
@@ -108,8 +112,9 @@ export function getRerankProvider(): Promise<RerankProvider> {
       provider = new RemoteRerankProvider(config);
     } else {
       const { TransformersRerankProvider } = await import('../search/reranker/transformers-rerank-provider.js');
-      provider = new TransformersRerankProvider();
-      await withFetchRetry(() => (provider as unknown as { warmup(): Promise<void> }).warmup());
+      provider = new TransformersRerankProvider({ localOnly: opts.localOnly });
+      const warm = () => (provider as unknown as { warmup(): Promise<void> }).warmup();
+      await (opts.localOnly ? warm() : withFetchRetry(warm));
       log.info('rerank provider ready', {
         provider: 'rerank',
         impl: 'transformers',

@@ -6,7 +6,8 @@ export function rerankCacheDir(dataDir: string): string {
   return join(dataDir, 'transformers');
 }
 
-/** The weights file the local reranker loads; present once warmup has downloaded the model. */
-export function rerankModelFile(dataDir: string): string {
-  return join(rerankCacheDir(dataDir), ...RERANK_MODEL_ID.split('/'), 'onnx', 'model.onnx');
+/** Every file the local reranker reads at load; all present once warmup has downloaded the model. */
+export function rerankModelFiles(dataDir: string): string[] {
+  const root = join(rerankCacheDir(dataDir), ...RERANK_MODEL_ID.split('/'));
+  return ['config.json', 'tokenizer.json', 'tokenizer_config.json', join('onnx', 'model.onnx')].map((f) => join(root, f));
 }

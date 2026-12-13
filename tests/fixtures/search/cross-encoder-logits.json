@@ -1,4 +1,8 @@
 {
+ "apfelstrudel rezept": {
+  "Apfelstrudel - Rezept\nKlassischer Wiener Apfelstrudel mit selbstgemachtem Strudelteig, Äpfeln, Rosinen und Zimt.\nchefkoch.de": 7.765,
+  "Apfelstrudel recipe (Austrian apple strudel)\nAn authentic Austrian apple strudel with a paper-thin stretched dough, apples, raisins and cinnamon.\nrecipes.example": 1.743
+ },
  "Between which years was Valery Matveevich Panov the artistic director of the Royal Ballet of Flanders?": {
   "Advanced simulation racing wheels\n\nstore4.example": -11.101,
   "Antioquia Colombia vacation rentals\n\nstore9.example": -11.22,
@@ -20,6 +24,14 @@
   "Valery Panov biography\nBallet\nimdb.com": -0.497,
   "Valery Panov explained\nBallet dancer and choreographer\neverything.explained.today": -0.716,
   "Valery Panov fonds\nValery Matveevich Panov was artistic director of the Royal Ballet of Flanders from 1984 to 1986\nnanna.lib.umanitoba.ca": 9.42
+ },
+ "comment installer python sur windows": {
+  "Installer Python sur Windows : le guide complet\nTéléchargez l'installateur depuis python.org, cochez Add Python to PATH et lancez l'installation.\ntutos.example": 5.507,
+  "Python Releases for Windows\nStable Releases. Python 3.13.1 - Dec. 3, 2024. Download Windows installer (64-bit)\npython.org": -0.44
+ },
+ "descargar node.js para windows": {
+  "Cómo instalar Node.js en Windows paso a paso\nDescarga el instalador de Node.js para Windows desde la web oficial y sigue el asistente de instalación.\ntutoriales.example": 7.564,
+  "Node.js — Download Node.js®\nGet Node.js® for free. Download prebuilt installer and binaries for Windows, macOS and Linux.\nnodejs.org": -1.048
  },
  "ERR_MODULE_NOT_FOUND node import package": {
   "Best Buy deals\n\nshop.example": -11.385,
@@ -213,6 +225,19 @@
   "Municipality jobs in Colombia\nApply this year for public sector jobs in Boyacá\njobs.example": -2.736,
   "Year - Wikipedia\nA year is the time a planet takes to orbit its star.\ngeneric2.example": -11.057
  },
+ "laptop fan noise fix": {
+  "How to Fix a Noisy Laptop Fan: 8 Ways\nClean the vents with compressed air, update the BIOS, and check which processes keep the CPU busy to quiet a loud laptop fan.\nhowto.example": 7.501,
+  "Laptop fan very loud | Tom's Hardware Forum\n\nforums.tomshardware.com": 2.024,
+  "r/techsupport on Reddit: Laptop fan always loud\n\nreddit.com": 1.073
+ },
+ "mechanical keyboard switch lubing": {
+  "How to Lube Mechanical Keyboard Switches\nOpen each switch, brush a thin layer of Krytox 205g0 on the stem and housing rails, then reassemble.\nkeyboards.example": 5.551,
+  "r/MechanicalKeyboards on Reddit: Lubing switches - worth it?\n\nreddit.com": 5.256
+ },
+ "nginx reverse proxy websocket": {
+  "How to configure nginx as a reverse proxy for WebSockets\nAdd proxy_http_version 1.1 and set the Upgrade and Connection headers in the location block to proxy WebSocket connections.\nblog.example": 8.304,
+  "NGINX Documentation\n\ndocs.nginx.com": -4.607
+ },
  "python installation guide windows": {
   "Python package installation\nWindows guide\npackaging.python.org": 7.479,
   "Python package installation guide\nWindows troubleshooting\ndocs.python.org": 7.934,
@@ -242,6 +267,11 @@
   "Python package installation\nWindows guide\npackaging.python.org": 3.403,
   "Python package installation guide\nWindows troubleshooting\ndocs.python.org": 2.781,
   "Windows installation services for your home\n\nhome.example": -8.666
+ },
+ "python requests timeout": {
+  "Advanced Usage — Requests 2.32.3 documentation\nThis document covers some of Requests more advanced features.\nrequests.readthedocs.io": -9.284,
+  "python - Timeout for python requests.get entire response - Stack Overflow\nSet the timeout parameter: requests.get(url, timeout=5) raises a Timeout exception after 5 seconds without a response.\nstackoverflow.com": 9.064,
+  "Python's Requests Library (Guide) – Real Python\nIn this tutorial, you'll learn how to use the Requests library to make HTTP requests in Python.\nrealpython.com": -0.338
  },
  "rust borrow checker lifetimes": {
   "Best Buy deals\nSave on electronics\nshop.example": -11.318,
