@@ -1,7 +1,7 @@
 import { resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import type { SearchEngine, RawSearchResult } from '../../src/types.js';
+import type { SearchEngine, RawSearchResult, SearchOutput } from '../../src/types.js';
 import type { EngineEntry } from '../../src/search/core/engine-base.js';
 
 // Why: the default search must rank without a model. Loading the reranker or
@@ -157,6 +157,23 @@ describe('default search ranks without a model', () => {
     );
     expect(getRerankProvider).toHaveBeenCalled();
     expect(out.ok && out.data.ranking_path).toBe('standard');
+  });
+
+  it.each([undefined, 'balanced'] as const)('navigation must not hide the only evidence when depth is %s', async (search_depth) => {
+    const query = 'rank fusion';
+    const nav = '[Rank fusion](https://example.com/rank/fusion) [Fusion](https://example.com/fusion)';
+    const excerpt = 'Reciprocal rank fusion combines several ordered lists using the position of each result.';
+    const markdown_content = [nav, '## Method', excerpt].join('\n\n');
+    const results = [{ ...result('bing', 'https://a.example', query), markdown_content }];
+    const output: SearchOutput = { results, query, engines_used: ['bing'], total_time_ms: 1 };
+    const { applyEvidenceDefault } = await import('../../src/search/evidence.js');
+    await applyEvidenceDefault({ query, read: 1, search_depth }, output, results, query);
+    expect(output.evidence).toMatchObject([{
+      excerpt,
+      section_heading: 'Method',
+      source_span: { start: markdown_content.indexOf(excerpt), end: markdown_content.length },
+    }]);
+    expectNoModelAccess();
   });
 
   it('reading pages must not silently opt into passage reranking', async () => {
