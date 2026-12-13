@@ -59,6 +59,9 @@ describe('Browser Actions Integration', () => {
     const response = await handleFetch(input, router);
     if (!response.ok) throw new Error(JSON.stringify(response));
     expect(Reflect.get(response.data, 'error')).toBeUndefined();
+    for (const action of response.data.action_results ?? []) {
+      if (action.success) expect(action.error, `Action ${action.action_index} (${action.type})`).toBeUndefined();
+    }
     return response.data;
   }
 
@@ -169,6 +172,8 @@ describe('Browser Actions Integration', () => {
 
     const result = await fetchPage(input);
 
+    expect(result.action_results).toHaveLength(3);
+    expect(result.action_results!.every(r => r.success)).toBe(true);
     expect(result.markdown).toContain('Item 4');
     expect(result.markdown).toContain('Item 5');
     expect(result.markdown).toContain('Item 6');
@@ -208,7 +213,7 @@ describe('Browser Actions Integration', () => {
 
     const result = await fetchPage(input);
 
-    expect(result.action_results).toBeDefined();
+    expect(result.action_results).toHaveLength(2);
     expect(result.action_results![0].success).toBe(false);
     expect(result.action_results![0].error).toBeDefined();
     expect(result.action_results![1].success).toBe(true);
