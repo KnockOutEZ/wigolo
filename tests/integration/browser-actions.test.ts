@@ -58,6 +58,7 @@ describe('Browser Actions Integration', () => {
   async function fetchPage(input: FetchInput) {
     const response = await handleFetch(input, router);
     if (!response.ok) throw new Error(JSON.stringify(response));
+    expect(Reflect.get(response.data, 'error')).toBeUndefined();
     return response.data;
   }
 

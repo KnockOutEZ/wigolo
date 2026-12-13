@@ -1,5 +1,6 @@
 import { ownBrowserProcesses } from '../browser-process.js';
 import { vi, describe, it, expect, beforeAll, afterAll, beforeEach, afterEach } from 'vitest';
+import * as settle from '../../../src/fetch/settle.js';
 import { HYDRATION_PROBE_SOURCE } from '../../../src/fetch/hydration-probe.js';
 import { BrowserPool } from '../../../src/fetch/browser-pool.js';
 import { SmartRouter, type BrowserPoolInterface, type HttpClient } from '../../../src/fetch/router.js';
@@ -67,28 +68,51 @@ describe('SPA settle corpus (real browser)', () => {
     expect(r.contentCompleteness?.settled_by).toBe('probe');
   }, 30000);
 
-  it('returns the best available shell when the settle budget expires', async () => {
-    const r = await pool.fetchWithBrowser(`${srv.baseUrl}/nav-shell`);
-    expect(r.html).toContain(NAV_MARKER);
-    expect(r.contentCompleteness).toMatchObject({ level: 'shell', settled_by: 'budget' });
-  }, 30000);
+  it.each(['nav-shell', 'never-idle', 'instant', 'ticker'])(
+    'captures %s after one settle without extra waits',
+    async (route) => {
+      const ctx = await pool.acquire();
+      const observed = ctx.waitForEvent('page').then(page => ({
+        goto: vi.spyOn(page, 'goto'),
+        idle: vi.spyOn(page, 'waitForLoadState'),
+        probe: vi.spyOn(page, 'waitForFunction'),
+        sleep: vi.spyOn(page, 'waitForTimeout'),
+        capture: vi.spyOn(page, 'content'),
+      }));
+      pool.release(ctx);
 
-  it('limits a never-idle page to one bounded network wait before capture', async () => {
-    const ctx = await pool.acquire();
-    const waits = ctx.waitForEvent('page').then(page => vi.spyOn(page, 'waitForLoadState'));
-    pool.release(ctx);
+      // A correct verdict can still be followed by a redundant wait before capture.
+      const settling = vi.spyOn(settle, 'settlePage');
+      try {
+        const r = await pool.fetchWithBrowser(`${srv.baseUrl}/${route}`);
+        const { goto, idle, probe, sleep, capture } = await observed;
+        expect(settling).toHaveBeenCalledTimes(1);
+        expect(idle.mock.calls).toEqual([['networkidle', { timeout: 2000 }]]);
+        expect(probe).toHaveBeenCalledTimes(1);
+        expect(probe).toHaveBeenCalledWith(HYDRATION_PROBE_SOURCE, undefined, {
+          timeout: expect.any(Number),
+        });
+        const timeout = probe.mock.calls[0][2]?.timeout;
+        expect(timeout).toBeGreaterThan(0);
+        expect(timeout).toBeLessThanOrEqual(6000);
+        expect(sleep).not.toHaveBeenCalled();
+        expect(goto).toHaveBeenCalledBefore(settling);
+        expect(settling).toHaveBeenCalledBefore(idle);
+        expect(idle).toHaveBeenCalledBefore(probe);
+        // The pool also reads HTML before settling to check for a challenge.
+        expect(capture.mock.invocationCallOrder.at(-1)).toBeGreaterThan(probe.mock.invocationCallOrder[0]);
 
-    const r = await pool.fetchWithBrowser(`${srv.baseUrl}/never-idle`);
-    expect((await waits).mock.calls).toEqual([['networkidle', { timeout: 2000 }]]);
-    expect(r.html).toContain(ARTICLE_MARKER);
-    expect(r.contentCompleteness).toMatchObject({ level: 'full', settled_by: 'probe' });
-  }, 30000);
-
-  it.each(['instant', 'ticker'])('captures %s via the probe before budget exhaustion', async (route) => {
-    const r = await pool.fetchWithBrowser(`${srv.baseUrl}/${route}`);
-    expect(r.html).toContain(ARTICLE_MARKER);
-    expect(r.contentCompleteness).toMatchObject({ level: 'full', settled_by: 'probe' });
-  }, 30000);
+        const shell = route === 'nav-shell';
+        expect(r.html).toContain(shell ? NAV_MARKER : ARTICLE_MARKER);
+        expect(r.contentCompleteness).toMatchObject(shell
+          ? { level: 'shell', settled_by: 'budget' }
+          : { level: 'full', settled_by: 'probe' });
+      } finally {
+        settling.mockRestore();
+      }
+    },
+    30000,
+  );
 
   it('code-heavy docs page captures pre/code content', async () => {
     const r = await pool.fetchWithBrowser(`${srv.baseUrl}/code-docs`);

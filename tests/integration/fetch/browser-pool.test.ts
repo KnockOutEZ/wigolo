@@ -94,11 +94,20 @@ describe('BrowserPool', () => {
       const ctx1 = await pool.acquire();
       const ctx2 = await pool.acquire();
 
-      const pending = pool.acquire();
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      const resolved = vi.fn();
+      const pending = pool.acquire().then(ctx => {
+        resolved(ctx);
+        return ctx;
+      });
+      await vi.advanceTimersByTimeAsync(200);
+      vi.useRealTimers();
+      expect(resolved).not.toHaveBeenCalled();
       // The third request must already be queued before we free a slot.
       expect(pool['pools'].get('chromium')!.waitQueue).toHaveLength(1);
       pool.release(ctx1);
       const ctx3 = await pending;
+      expect(resolved).toHaveBeenCalledTimes(1);
       expect(ctx3).toBe(ctx1);
 
       pool.release(ctx2);
@@ -122,6 +131,7 @@ describe('BrowserPool', () => {
       vi.advanceTimersByTime(1);
       vi.useRealTimers();
       await closed;
+      expect(ctx.browser()).toBeDefined();
       expect(pool.getStats()[0]).toMatchObject({ activeCount: 0, pooledCount: 0 });
     }, 30000);
   });

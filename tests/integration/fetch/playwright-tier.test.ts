@@ -246,6 +246,7 @@ describe('getDaemonBrowser race safety', () => {
     try {
       const [a, b] = await Promise.all([getDaemonBrowser(), getDaemonBrowser()]);
       expect(launch).toHaveBeenCalledTimes(1);
+      expect(a).toBe(b);
       expect(a.browser).toBe(b.browser);
       expect(a.context).toBe(b.context);
       expect(a.browser.isConnected()).toBe(true);
