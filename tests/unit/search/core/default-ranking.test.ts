@@ -83,15 +83,15 @@ describe('fusion counts a shared-index family as one vote', () => {
   });
 });
 
-describe('the lexical score reads the URL', () => {
-  it('a result whose address names the query outranks one that does not, other signals equal', async () => {
+describe('visible lexical evidence', () => {
+  it('a matching path cannot lift an unrelated page above an equal earlier result', async () => {
     const page = (url: string): RawSearchResult => ({ title: 'Overview', url, snippet: 'project page', relevance_score: 1, engine: 'bing' });
     verticalState.general = [
       { engine: { name: 'bing', search: vi.fn(async () => [page('https://example.dev/home'), page('https://example.dev/sqlite-vec')]) } },
     ];
     const out = await runV1Search({ query: 'sqlite vec' });
-    expect(out.results[0].url).toBe('https://example.dev/sqlite-vec');
-    expect(out.results[0].evidence_score?.components.lexical_alignment).toBe(1);
+    expect(out.results[0].url).toBe('https://example.dev/home');
+    expect(out.results.map(r => r.evidence_score?.components.lexical_alignment)).toEqual([0, 0]);
   });
 });
 

@@ -71,7 +71,7 @@ describe('capPerSite', () => {
   });
 
   it('MUST-NOT-FIRE: a list with no site over the cap keeps its order', () => {
-    const input = [u('https://a.com/1'), u('https://b.com/1'), u('https://a.com/2'), u('https://c.com/1'), u('https://b.com/2')];
+    const input = [u('https://a.com/1'), u('https://b.com/1'), u('https://a.com/2'), { ...u('https://c.com/1'), title: 'page' }, u('https://b.com/2')];
     expect(capPerSite(input, 2, ['page'])).toEqual(input);
   });
 

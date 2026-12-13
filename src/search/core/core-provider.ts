@@ -239,12 +239,6 @@ function skipReason(o: EngineOutcome): NonNullable<EngineTelemetry['reason']> {
   return o.restReason ?? 'breaker_open';
 }
 
-function isRankedOffQuery(queries: string[], results: RawSearchResult[]): boolean {
-  return isOffQuerySet(queries, results.map(page => ({
-    ...page, title: `${page.title ?? ''} ${page.snippet ?? ''}`,
-  })));
-}
-
 export class CoreSearchProvider implements SearchProvider {
   readonly name = 'core' as const;
 
@@ -718,7 +712,7 @@ export class CoreSearchProvider implements SearchProvider {
         ? processed.filter((r) => !errorTokenMisses.has(r.url))
         : processed;
       const sharedWordsOf = (r: RawSearchResult): number =>
-        Math.max(...queries.map((q) => sharedQueryWords(q, r.title, r.snippet, r.url)));
+        Math.max(...queries.map((q) => sharedQueryWords(q, r.title, r.snippet)));
       // Browser fallback verifies a set after score filtering. Removing weak
       // pages individually first can leave too few pages to verify the set.
       const browserFallback = processed.some(r => r.engine === 'bing_browser');
@@ -748,14 +742,16 @@ export class CoreSearchProvider implements SearchProvider {
         ? finalResults(input.query, floored.kept.map(r => restoreScript({ ...r })))
         : floored.kept;
       const browserOnly = hasBrowser && candidates.every(r => r.engine === 'bing_browser');
+      const poolEvidence = defaultRanking ? 'visible' : 'title-url';
       const unverified = browserOnly && (
-        candidates.length < MIN_SET_SIZE || queries.every(q => isOffQuerySet(q, candidates))
+        candidates.length < MIN_SET_SIZE || queries.every(q => isOffQuerySet(q, candidates, poolEvidence))
       );
       const ranked = defaultRanking ? capPerSite(candidates, MAX_RESULTS_PER_SITE, queries) : candidates;
       let selected = unverified ? [] : ranked.slice(0, maxResults);
       // Hybrid defers filtering until after fusion and must see the original ranked pages.
-      if (!ctx.deferResultFilter && !input.exact_match && isRankedOffQuery(queries, selected) &&
-          (!excludedRecent || isOffQuerySet(queries, fused))) {
+      if (!ctx.deferResultFilter && !input.exact_match &&
+          isOffQuerySet(queries, selected, defaultRanking ? 'visible' : 'all') &&
+          (!excludedRecent || isOffQuerySet(queries, fused, poolEvidence))) {
         selected = [];
         poolReasons.add(OFF_QUERY_REASON);
         allDegraded = true;

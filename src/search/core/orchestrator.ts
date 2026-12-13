@@ -766,7 +766,7 @@ async function runBatch(input: OrchestratorInput, opts: RunV1SearchOptions): Pro
       const key = canonKey(r.url);
       const base = r.relevance_score;
       const dq = domainQualityScore(r.url, vertical, query);
-      const la = lexicalAlignment(query, r.title, r.snippet, useDefaultRanking ? r.url : undefined);
+      const la = lexicalAlignment(query, r.title, r.snippet);
       const primaryCount = urlPrimaryCount.get(key) ?? 0;
       const secondaryCount = urlSecondaryCount.get(key) ?? 0;
       const isSecondaryOnly = primaryCount === 0 && secondaryCount > 0;

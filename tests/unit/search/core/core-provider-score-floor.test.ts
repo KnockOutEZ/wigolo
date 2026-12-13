@@ -107,6 +107,15 @@ describe('core-provider relevance-score floor (final-ordering seam)', () => {
     expect(out).toMatchObject({ ok: true, data: { status } });
   });
 
+  it('rejects a ranked set when only the paths support the caller query', async () => {
+    const pages = [1, 2, 3].map(i => res(`https://shop.example/rust-borrow-checker-lifetimes/${i}`, 1, 'Best Buy deals'));
+    runV1Search.mockResolvedValue(dispatchOf(pages));
+    const out = await new CoreSearchProvider().search(
+      { query: 'rust borrow checker lifetimes', force_refresh: true }, { router: undefined } as never,
+    );
+    expect(out).toMatchObject({ ok: true, data: { status: 'failed', reason: 'off_query', results: [] } });
+  });
+
   it('keeps pages when a caller variant has no judgeable terms', async () => {
     const titles = ['Bread', 'Pizza', 'Bagels'];
     runV1Search.mockResolvedValue(dispatchOf(titles.map((title, i) => res(`https://example.test/${i}`, 1, title))));
