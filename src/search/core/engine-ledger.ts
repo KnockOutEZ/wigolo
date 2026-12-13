@@ -43,6 +43,8 @@ export interface EngineRecord {
   restingUntil: number;
   /** Epoch ms the rest in force began. Unset when not resting. */
   restingSince?: number;
+  /** Short reason given with the last failure, for diagnosis. */
+  detail?: string;
 }
 
 export interface EngineFailure {
@@ -52,9 +54,12 @@ export interface EngineFailure {
   /** Epoch ms the failed call started. A call already out when the rest in force
    * began failed in the outage that earned it: it adds nothing to the record. */
   startedAt?: number;
+  /** Short reason, kept on the record. Must hold no local paths. */
+  detail?: string;
 }
 
 const CHALLENGE_REST_MS = 10 * 60_000;
+const MAX_DETAIL = 200;
 /** Failures in a row below this count are blips and earn no rest. */
 export const REST_FAILURE_THRESHOLD = 3;
 const BACKOFF_BASE_MS = 60_000;
@@ -98,7 +103,8 @@ export function readEngineRecord(engine: string): EngineRecord | undefined {
     (r.lastSuccessAt !== undefined && !isTime(r.lastSuccessAt)) ||
     (r.lastFailureAt !== undefined && !isTime(r.lastFailureAt)) ||
     (r.restingSince !== undefined && !isTime(r.restingSince)) ||
-    (r.reason !== undefined && !REASONS.includes(r.reason))
+    (r.reason !== undefined && !REASONS.includes(r.reason)) ||
+    (r.detail !== undefined && (typeof r.detail !== 'string' || r.detail.length > MAX_DETAIL))
   ) {
     return undefined;
   }
@@ -405,6 +411,7 @@ export function recordEngineFailure(engine: string, failure: EngineFailure, at?:
       consecutiveFailures,
       restingUntil,
       ...(restingSince !== undefined ? { restingSince } : {}),
+      ...(failure.detail ? { detail: failure.detail.slice(0, MAX_DETAIL) } : {}),
     };
   });
 }

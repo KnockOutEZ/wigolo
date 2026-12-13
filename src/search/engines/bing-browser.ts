@@ -11,6 +11,7 @@ import {
 } from '../../fetch/installed-chrome.js';
 import { defaultConnectTransport, proxyArgFor, type CdpTransport } from '../../fetch/cdp-direct.js';
 import { EngineChallengeError, wrapWithRetryAndBreaker } from '../core/engine-base.js';
+import { readEngineRecord, recordEngineFailure, recordEngineSuccess, restRemainingMs } from '../core/engine-ledger.js';
 import { filterBingResults } from '../bing-script.js';
 import { bingResult, bingSearchUrl, type BingItem } from './bing.js';
 import { isCaptchaHtml } from './challenge-page.js';
@@ -34,6 +35,45 @@ const LANE_BUDGET_MS = 15_000;
 /** Too little time left to start a browser and load a page. */
 const MIN_START_MS = 3_000;
 const LAUNCH_TIMEOUT_MS = 8_000;
+/** A browser that failed to start is not tried again for this long, by this
+ * or any later process: each attempt costs up to the full start timeout, and
+ * the causes measured (the system refusing the browser's sandbox) do not
+ * clear between searches. A browser that exits during start rests at once; one
+ * whose debugging port does not open in the full start time rests only on the
+ * second time in a row, because a single slow start (a cold disk) is followed
+ * by normal ones. */
+const START_FAILURE_REST_MS = 30 * 60_000;
+/** Prefix of each lane browser's own record in the engine health ledger. */
+export const LANE_BROWSER_RECORD_PREFIX = 'bing_browser-';
+const browserRecord = (name: string): string => `${LANE_BROWSER_RECORD_PREFIX}${name.toLowerCase()}`;
+
+/**
+ * Why a browser did not start, built only from structured facts: the browser's
+ * name, how the start failed, its exit code and signal, and a system error code.
+ * The launcher's own message can hold the browser's location, and with it a
+ * user name, so it never reaches the shared ledger or the reason given.
+ */
+function startFailureReason(name: string, res: Extract<LaunchResult, { ok: false }>): string {
+  const facts = res.facts ?? {};
+  switch (res.cause) {
+    case 'exited': {
+      const code = Number.isInteger(facts.exitCode) ? String(facts.exitCode) : 'none';
+      const signal = typeof facts.signal === 'string' && /^SIG[A-Z0-9]{1,12}$/.test(facts.signal) ? facts.signal : 'none';
+      return `${name} exited during start (code ${code}, signal ${signal})`;
+    }
+    case 'error': {
+      const code = typeof facts.errorCode === 'string' && /^E[A-Z0-9_]{1,20}$/.test(facts.errorCode) ? facts.errorCode : 'unknown error';
+      return `${name} could not be run (${code})`;
+    }
+    case 'timeout':
+      return `${name} did not open its debugging port in time`;
+    case 'aborted':
+      return `${name} start was cancelled`;
+    default:
+      return `${name} did not start`;
+  }
+}
+
 const POLL_MS = 300;
 /** Give sparse pages time to reach the three results needed by #788. */
 const SETTLE_AFTER_LOAD_MS = 1_500;
@@ -246,29 +286,67 @@ export class BingBrowserEngine implements SearchEngine {
       ['Edge', this.deps.locateEdge],
       ['Chrome', this.deps.locateChrome],
     ] as const) {
+      const restMs = restRemainingMs(browserRecord(name));
+      if (restMs > 0) {
+        const why = readEngineRecord(browserRecord(name))?.detail ?? 'did not start in an earlier search';
+        failures.push(`${name}: ${why}; next try in ${Math.ceil(restMs / 60_000)} min`);
+        continue;
+      }
       const left = deadline - Date.now();
       if (left < MIN_START_MS) break;
       // A server stop cancels the start like the deadline does.
       const scope = anySignal([AbortSignal.timeout(left), shutdownSignal()]);
+      const timeoutMs = Math.min(LAUNCH_TIMEOUT_MS, left);
       const res = await this.deps
-        .launch({ args, browserName: name, timeoutMs: Math.min(LAUNCH_TIMEOUT_MS, left), signal: scope.signal }, locate)
+        .launch({ args, browserName: name, timeoutMs, signal: scope.signal }, locate)
         .finally(() => scope.cleanup());
       if (res.ok) {
         if (shutdownSignal().aborted) {
           await res.chrome.close();
           throwIfShuttingDown();
         }
+        this.clearStartFailures(name);
         return res.chrome;
       }
       throwIfShuttingDown();
       if (res.reason === 'launch-failed') {
-        log.warn('browser lane: browser did not start', { browser: name, detail: res.detail });
-        failures.push(`${name}: ${res.detail}`);
+        const why = startFailureReason(name, res);
+        log.warn('browser lane: browser did not start', { browser: name, detail: why });
+        failures.push(`${name}: ${why}`);
+        if (res.cause === 'exited' || res.cause === 'error') this.rememberStartFailure(name, why, 'crash');
+        // A port timeout counts only when the start had its full time: one cut short by the search's deadline says nothing about the browser.
+        else if (res.cause === 'timeout' && timeoutMs === LAUNCH_TIMEOUT_MS && !scope.signal.aborted) this.rememberStartFailure(name, why, 'timeout');
       }
     }
-    if (failures.length > 0) throw new Error(`browser lane: no installed browser started (${failures.join('; ')})`);
+    if (failures.length > 0) throw new Error(`browser lane: the installed browser could not start (${failures.join('; ')})`);
     if (deadline - Date.now() < MIN_START_MS) throw new Error('browser lane: timed out waiting to start a browser');
     throw new Error(NOT_INSTALLED);
+  }
+
+  private rememberStartFailure(name: string, detail: string, kind: 'crash' | 'timeout'): void {
+    const key = browserRecord(name);
+    try {
+      const prev = readEngineRecord(key);
+      const again = prev?.reason === 'timeout' && prev.consecutiveFailures > 0;
+      const rest = kind === 'crash' || again;
+      recordEngineFailure(key, {
+        reason: kind === 'crash' ? 'error' : 'timeout',
+        retryAfterMs: rest ? START_FAILURE_REST_MS : 0,
+        detail,
+      });
+    } catch (err) {
+      log.warn('browser lane: start failure not recorded', { browser: name, error: String(err) });
+    }
+  }
+
+  /** A start clears the browser's failure streak, so one later slow start is not its second in a row. */
+  private clearStartFailures(name: string): void {
+    const key = browserRecord(name);
+    try {
+      if ((readEngineRecord(key)?.consecutiveFailures ?? 0) > 0) recordEngineSuccess(key);
+    } catch (err) {
+      log.debug('browser lane: start not recorded', { browser: name, error: String(err) });
+    }
   }
 
   async installed(): Promise<boolean> {

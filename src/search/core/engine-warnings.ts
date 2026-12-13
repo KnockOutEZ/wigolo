@@ -93,7 +93,7 @@ function classifyError(message: string | undefined): { code: string; httpStatus:
 
 function browserWarning(error = ''): string {
   if (/no installed Edge or Chrome/i.test(error)) return 'Browser search found no installed Edge or Chrome. No browser was downloaded.';
-  if (/no installed browser started/i.test(error)) return 'Browser search could not start an installed browser.';
+  if (/installed browser could not start/i.test(error)) return 'Browser search could not start an installed browser.';
   if (/proxy/i.test(error)) return 'Browser search could not use the configured proxy.';
   if (/could not connect/i.test(error)) return 'Browser search could not connect to the browser.';
   if (/lost its connection/i.test(error)) return 'Browser search lost its connection.';
