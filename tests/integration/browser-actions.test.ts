@@ -67,6 +67,14 @@ describe('Browser Actions Integration', () => {
     fixtureMap['form-page.html'] = readFixture('form-page.html');
     fixtureMap['load-more.html'] = readFixture('load-more.html');
 
+    fixtureMap['scroll.html'] = `<!doctype html>
+      <main style="height: calc(100vh + 1000px)">Scroll target</main>
+      <script>
+        addEventListener('scroll', () => {
+          document.body.dataset.offset = String(window.scrollY);
+        });
+      </script>`;
+
     server = await startFixtureServer();
     port = getPort(server);
   });
@@ -165,8 +173,9 @@ describe('Browser Actions Integration', () => {
 
     const result = await fetchPage(input);
 
-    expect(result.action_results).toHaveLength(4);
-    expect(result.action_results!.every(r => r.success)).toBe(true);
+    expect(result.action_results).toMatchObject(
+      input.actions!.map(({ type }, action_index) => ({ type, action_index, success: true })),
+    );
     const screenshots = result.action_results!.filter(r => r.type === 'screenshot' && r.screenshot);
     expect(screenshots).toHaveLength(2);
     expect(screenshots[0].screenshot!.length).toBeGreaterThan(0);
@@ -191,17 +200,21 @@ describe('Browser Actions Integration', () => {
     expect(result.markdown).toBeDefined();
   }, 30000);
 
-  it('performs scroll action', async () => {
+  it('moves the viewport by the requested distance before reporting success', async () => {
     const input: FetchInput = {
-      url: `http://127.0.0.1:${port}/load-more.html`,
+      url: `http://127.0.0.1:${port}/scroll.html`,
       actions: [
         { type: 'scroll', direction: 'down', amount: 500 },
+        { type: 'wait_for', selector: 'body[data-offset="500"]' },
       ],
     };
 
     const result = await fetchPage(input);
 
-    expect(result.action_results).toMatchObject([{ type: 'scroll', success: true }]);
+    expect(result.action_results).toMatchObject([
+      { type: 'scroll', success: true },
+      { type: 'wait_for', success: true },
+    ]);
   }, 30000);
 
   it('handles empty actions array identically to no actions', async () => {
@@ -235,8 +248,9 @@ describe('Browser Actions Integration', () => {
 
     const result = await fetchPage(input);
 
-    expect(result.action_results).toHaveLength(7);
-    expect(result.action_results!.filter(r => !r.success)).toHaveLength(0);
+    expect(result.action_results).toMatchObject(
+      input.actions!.map(({ type }, action_index) => ({ type, action_index, success: true })),
+    );
     expect(result.markdown).toContain('admin');
     const screenshotResults = result.action_results!.filter(r => r.type === 'screenshot');
     expect(screenshotResults).toHaveLength(1);

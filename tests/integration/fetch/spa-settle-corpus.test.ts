@@ -122,9 +122,13 @@ describe('SPA settle corpus (real browser)', () => {
         await advance(idleMs);
       }
       if (shell) {
-        for (let left = 6000 - idleMs; left > 0; left -= settle.STABILITY_TICK_MS) {
+        // An early budget timer returns the same shell and label as a full wait.
+        const beforeWait = capture.mock.calls.length;
+        for (let left = 6000 - idleMs - 1; left > 0; left -= settle.STABILITY_TICK_MS) {
           await advance(Math.min(left, settle.STABILITY_TICK_MS));
         }
+        expect(capture).toHaveBeenCalledTimes(beforeWait);
+        await advance(1);
       }
 
       const pending = Symbol('capture still pending at settle deadline');
