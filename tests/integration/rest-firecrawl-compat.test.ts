@@ -1,3 +1,4 @@
+import { restOrigin } from './rest-origin.js';
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import * as http from 'node:http';
 import { DaemonHttpServer } from '../../src/daemon/http-server.js';
@@ -59,23 +60,7 @@ function post(port: number, path: string, body: unknown, headers: Record<string,
 const PREFIX = '/compat/firecrawl';
 
 // Deterministic local origin so scrape has real content without the live web.
-let originServer: http.Server;
-let originPort: number;
-
-beforeAll(async () => {
-  delete process.env.WIGOLO_API_TOKEN;
-  delete process.env.WIGOLO_API_TOKEN_FILE;
-  originServer = http.createServer((_req, res) => {
-    res.writeHead(200, { 'Content-Type': 'text/html' });
-    res.end('<html><head><title>Compat Origin</title></head><body><h1>Hi</h1><p>Firecrawl compat body.</p></body></html>');
-  });
-  await new Promise<void>((r) => originServer.listen(0, '127.0.0.1', () => r()));
-  originPort = (originServer.address() as { port: number }).port;
-});
-
-afterAll(async () => {
-  await new Promise<void>((r) => originServer.close(() => r()));
-});
+const origin = restOrigin('/a', '/b');
 
 describe('Firecrawl-compat — flag OFF', () => {
   let daemon: DaemonHttpServer;
@@ -92,7 +77,7 @@ describe('Firecrawl-compat — flag OFF', () => {
   afterAll(async () => { await daemon.stop(); }, 30000);
 
   it('scrape → 404 when the flag is off', async () => {
-    const r = await post(port, `${PREFIX}/v1/scrape`, { url: `http://127.0.0.1:${originPort}/` });
+    const r = await post(port, `${PREFIX}/v1/scrape`, { url: `http://127.0.0.1:${origin.port}/` });
     expect(r.status).toBe(404);
   });
 
@@ -130,7 +115,7 @@ describe('Firecrawl-compat — flag ON, open loopback mode', () => {
   }, 30000);
 
   it('scrape → {success:true, data:{markdown, metadata:{sourceURL}}}', async () => {
-    const r = await post(port, `${PREFIX}/v1/scrape`, { url: `http://127.0.0.1:${originPort}/`, formats: ['markdown'] }, {}, 30000);
+    const r = await post(port, `${PREFIX}/v1/scrape`, { url: `http://127.0.0.1:${origin.port}/`, formats: ['markdown'] }, {}, 30000);
     expect(r.status).toBe(200);
     const body = r.body as { success: boolean; data: { markdown: string; metadata: { sourceURL: string } } };
     expect(body.success).toBe(true);
@@ -149,7 +134,7 @@ describe('Firecrawl-compat — flag ON, open loopback mode', () => {
   });
 
   it('crawl lifecycle: POST → id, GET → status', async () => {
-    const start = await post(port, `${PREFIX}/v1/crawl`, { url: `http://127.0.0.1:${originPort}/`, limit: 2 }, {}, 30000);
+    const start = await post(port, `${PREFIX}/v1/crawl`, { url: `http://127.0.0.1:${origin.port}/`, limit: 2 }, {}, 30000);
     expect(start.status).toBe(200);
     const startBody = start.body as { success: boolean; id: string };
     expect(startBody.success).toBe(true);
@@ -204,7 +189,7 @@ describe('Firecrawl-compat — auth applies (token mode)', () => {
   });
 
   it('valid bearer → shim reachable', async () => {
-    const r = await post(port, `${PREFIX}/v1/scrape`, { url: `http://127.0.0.1:${originPort}/` }, { Authorization: `Bearer ${TOKEN}`, Host: 'my.remote.host' }, 30000);
+    const r = await post(port, `${PREFIX}/v1/scrape`, { url: `http://127.0.0.1:${origin.port}/` }, { Authorization: `Bearer ${TOKEN}`, Host: 'my.remote.host' }, 30000);
     expect(r.status).toBe(200);
     expect((r.body as { success: boolean }).success).toBe(true);
   }, 30000);
@@ -218,27 +203,10 @@ describe('Firecrawl-compat — shim shares the /v1 concurrency cap + deadline (D
   // removed (asserts 429 / 504, not merely 200).
   let daemon: DaemonHttpServer;
   let port: number;
-  // A slow origin the shim's scrape blocks on for ~2s, so the two in-flight
-  // scrapes reliably hold both slots while a third arrives. The delay stays
-  // under the 10s fetch timeout so the HTTP tier completes normally (no
-  // browser-engine escalation) and each scrape returns 200.
-  let slowServer: http.Server;
-  let slowPort: number;
-  const SLOW_MS = 2000;
-
   beforeAll(async () => {
     process.env.WIGOLO_FIRECRAWL_COMPAT = '1';
     process.env.WIGOLO_SERVE_MAX_CONCURRENCY = '2';
     delete process.env.WIGOLO_API_TOKEN;
-    slowServer = http.createServer((_req, res) => {
-      setTimeout(() => {
-        if (res.writableEnded) return;
-        res.writeHead(200, { 'Content-Type': 'text/html' });
-        res.end('<html><body><p>slow body with enough words to extract cleanly here</p></body></html>');
-      }, SLOW_MS);
-    });
-    await new Promise<void>((r) => slowServer.listen(0, '127.0.0.1', () => r()));
-    slowPort = (slowServer.address() as { port: number }).port;
     daemon = new DaemonHttpServer({ port: 0, host: '127.0.0.1', apiToken: null });
     const url = await daemon.start();
     port = parseInt(new URL(url).port, 10);
@@ -246,31 +214,22 @@ describe('Firecrawl-compat — shim shares the /v1 concurrency cap + deadline (D
 
   afterAll(async () => {
     await daemon.stop();
-    await new Promise<void>((r) => slowServer.close(() => r()));
     delete process.env.WIGOLO_FIRECRAWL_COMPAT;
     delete process.env.WIGOLO_SERVE_MAX_CONCURRENCY;
   }, 30000);
 
   it('over-cap in-flight shim scrapes → 429 with Retry-After; releasing frees capacity', async () => {
-    // Fill both slots with scrapes that block on the slow origin for ~2s.
-    const inflight = [
-      post(port, `${PREFIX}/v1/scrape`, { url: `http://127.0.0.1:${slowPort}/a` }, {}, 30000),
-      post(port, `${PREFIX}/v1/scrape`, { url: `http://127.0.0.1:${slowPort}/b` }, {}, 30000),
-    ];
-    // Give both a moment to acquire slots + reach the blocking origin fetch.
-    await new Promise((r) => setTimeout(r, 400));
-
-    // Third request cannot get a slot → 429 (property that fails without the wrapper).
-    const over = await post(port, `${PREFIX}/v1/scrape`, { url: `http://127.0.0.1:${slowPort}/c` }, {}, 30000);
-    expect(over.status).toBe(429);
-    expect(over.headers['retry-after']).toBe('5');
-
-    // The in-flight scrapes settle once the origin responds, freeing both slots.
-    const settled = await Promise.all(inflight);
-    expect(settled.every((r) => r.status === 200)).toBe(true);
-
+    const inflight = ['/a', '/b'].map(path =>
+      post(port, `${PREFIX}/v1/scrape`, { url: `http://127.0.0.1:${origin.port}${path}` }, {}, 30000),
+    );
+    const settled = await origin.whileHeld(inflight, async () => {
+      const over = await post(port, `${PREFIX}/v1/scrape`, { url: `http://127.0.0.1:${origin.port}/c` }, {}, 30000);
+      expect(over.status).toBe(429);
+      expect(over.headers['retry-after']).toBe('5');
+    });
+    expect(settled.map(r => r.status)).toEqual([200, 200]);
     // Capacity restored — a fresh scrape succeeds (slot was released on settle).
-    const after = await post(port, `${PREFIX}/v1/scrape`, { url: `http://127.0.0.1:${slowPort}/d` }, {}, 30000);
+    const after = await post(port, `${PREFIX}/v1/scrape`, { url: `http://127.0.0.1:${origin.port}/d` }, {}, 30000);
     expect(after.status).toBe(200);
   }, 40000);
 });
@@ -344,7 +303,7 @@ describe('Firecrawl-compat — SSRF escape-hatch closed (override / non-loopback
   }, 30000);
 
   it('loopback-target scrape under a non-loopback bind → 400 {success:false}', async () => {
-    const r = await post(port, `${PREFIX}/v1/scrape`, { url: `http://127.0.0.1:${originPort}/` }, { Host: 'my.remote.host' });
+    const r = await post(port, `${PREFIX}/v1/scrape`, { url: `http://127.0.0.1:${origin.port}/` }, { Host: 'my.remote.host' });
     expect(r.status).toBe(400);
     expect((r.body as { success: boolean }).success).toBe(false);
   });
