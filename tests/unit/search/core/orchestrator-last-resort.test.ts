@@ -395,6 +395,25 @@ describe('last-resort lane', () => {
     expect(data.results.map(r => r.url)).toEqual([onTopic('bing_browser')[0].url]);
   });
 
+  it.each([
+    { selection: 'default', search_engines: undefined },
+    { selection: 'explicit', search_engines: ['bing', 'bing_browser'] },
+  ])('explains both failures once because two relevant browser hits fail final verification ($selection)', async ({ search_engines }) => {
+    const browser = lane();
+    browser.spy.mockResolvedValue(onTopic('bing_browser').slice(0, 2));
+    const data = await browserSearch(browser, { search_engines });
+    expect(data.engine_telemetry?.find(t => t.name === 'bing_browser')).toMatchObject({
+      outcome: 'ok', result_count: 2,
+    });
+    expect(data.results).toEqual([]);
+    expect(data.warning).toBe(
+      'Bing refused the direct search. The last-resort browser search found no results it could verify for your query.',
+    );
+    const text = formatSearchResults(data);
+    expect(text.match(/Bing refused/g)).toHaveLength(1);
+    expect(text.match(/could verify/g)).toHaveLength(1);
+  });
+
   it('requires three distinct answers even when two strong matches survive fusion', async () => {
     const browser = lane();
     browser.spy.mockResolvedValue(onTopic('bing_browser').slice(0, 2));
