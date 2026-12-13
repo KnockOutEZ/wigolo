@@ -28,7 +28,7 @@ Only fresh standalone searches check pages found solely through an automatic rew
 
 | Param | Type | Notes |
 | --- | --- | --- |
-| `objective` | string | Optional. Describe what you need in one sentence to guide ranking. For example, with `query: "jaguar"`, use `objective: "Find rainforest habitat and diet."` The engines receive only the keywords. Keyword order determines which pages `read` opens and which results `max_results` keeps before `objective` reorders them. |
+| `objective` | string | Optional. Describe what you need in one sentence to guide ranking. For example, with `query: "jaguar"`, use `objective: "Find rainforest habitat and diet."` The engines receive only the keywords. It reorders only the results `max_results` keeps by keyword order; `read: N` opens the top N after reordering. |
 | `query` | string \| string[] | Array form runs variants in parallel, dedupes and ranks the combined results. |
 | `max_results` | number | Default 5, max 20. |
 | `read` | number | `0` to `3`; a larger value is refused. Reads the top N result pages and returns `evidence[]` and `citations[]` from their text; a page that fails is not replaced by a lower result. Reading stops at the search deadline; a page among the top N that was not read by then, or failed, carries `fetch_failed`. Results below the top N are not read and carry no marker. `format: "answer"` / `"stream_answer"`, `include_full_markdown: true` and `search_depth: "deep"` read pages unless `read` is `0`, and `read` caps how many. `search_depth: "fast"` and `category: "images"` never read pages. |

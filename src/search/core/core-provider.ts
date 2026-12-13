@@ -41,7 +41,8 @@ import { buildEngineWarnings } from './engine-warnings.js';
 import { faviconUrlFor } from './favicon.js';
 import { runSynthesis, synthesisContent } from '../answer-synthesis.js';
 import { applyEvidenceDefault, renderCitationsXml } from '../evidence.js';
-import { fetchContentForResults, SHUTDOWN_FLAG, TIMEOUT_FLAGS } from '../content-fetch.js';
+import { fetchContentForResults, SHUTDOWN_FLAG, TIMEOUT_FLAGS, type FetchContentContext } from '../content-fetch.js';
+import { readObjectiveTargets, recordPageReads, type ObjectiveReadMemo } from '../objective-reads.js';
 import { MACHINE_FAILURE_CODES } from '../../fetch/machine-failure.js';
 import { noteIncludeContentDeprecated, pageReadPlan, readRefusal } from '../page-read.js';
 import {
@@ -71,6 +72,29 @@ const RRF_K = 60;
 // a multiplier (not a drop) so the set is never emptied when no engine indexed
 // the token.
 const ERROR_TOKEN_MISS_DAMP = 0.15;
+
+// Page-read settings for core search, shared by the keyword-order reads and
+// the objective reads (also the hybrid merge's).
+export function searchReadOptions(input: SearchInput, start: number): FetchContentContext {
+  const config = getConfig();
+  const isDeep = input.search_depth === 'deep';
+  const renderNarrowSet =
+    input.include_domains?.length && config.searchNarrowRenderMaxCandidates > 0
+      ? { maxCandidates: config.searchNarrowRenderMaxCandidates }
+      : undefined;
+  return {
+    contentMaxChars: input.content_max_chars ?? DEFAULT_CONTENT_MAX_CHARS,
+    maxContentChars: input.max_content_chars,
+    maxTotalChars: input.max_total_chars ?? DEFAULT_MAX_TOTAL_CHARS,
+    fetchTimeoutMs: isDeep ? config.searchFetchTimeoutDeepMs : config.searchFetchTimeoutBalancedMs,
+    stageBudgetMs: isDeep ? config.searchStageBudgetDeepMs : config.searchStageBudgetBalancedMs,
+    totalDeadline: start + config.searchTotalTimeoutMs,
+    forceRefresh: input.force_refresh ?? false,
+    narrowSetBudgetMs: config.searchNarrowSetBudgetMs || undefined,
+    snippetFallback: true,
+    ...(renderNarrowSet && { renderNarrowSet }),
+  };
+}
 
 function hostnameOf(url: string): string {
   try {
@@ -382,6 +406,9 @@ export class CoreSearchProvider implements SearchProvider {
         log.debug('cache lookup failed', { error: String(err) });
       }
     }
+
+    const readOptions = () => searchReadOptions(input, start);
+    const objectiveReads: ObjectiveReadMemo = ctx.objectiveReads ?? new Map();
 
     let ultraFastMiss = false;
     if (!servedFromCache && depth === 'ultra-fast') {
@@ -788,7 +815,6 @@ export class CoreSearchProvider implements SearchProvider {
       if (readPages && ctx.router && items.length > 0) {
         const config = getConfig();
         const fetchStart = Date.now();
-        const isDeep = depth === 'deep';
         // Pre-launch the browser engine before enrichment so the first
         // hydration fetch doesn't pay the cold-start inline. Best-effort +
         // idempotent; latency-only. Awaited so the launch overlaps setup rather
@@ -814,23 +840,10 @@ export class CoreSearchProvider implements SearchProvider {
         // yield real content instead of an empty HTTP shell. The narrow bound
         // (candidateCount <= maxCandidates) is enforced inside the fetcher, so
         // even a many-result include_domains search stays on the fast auto path.
-        const renderNarrowSet =
-          input.include_domains?.length && config.searchNarrowRenderMaxCandidates > 0
-            ? { maxCandidates: config.searchNarrowRenderMaxCandidates }
-            : undefined;
         await fetchContentForResults(readPlan.exact ? items.slice(0, readPlan.limit) : items, ctx.router, {
-          contentMaxChars: input.content_max_chars ?? DEFAULT_CONTENT_MAX_CHARS,
-          maxContentChars: input.max_content_chars,
-          maxTotalChars: input.max_total_chars ?? DEFAULT_MAX_TOTAL_CHARS,
-          fetchTimeoutMs: isDeep ? config.searchFetchTimeoutDeepMs : config.searchFetchTimeoutBalancedMs,
-          stageBudgetMs: isDeep ? config.searchStageBudgetDeepMs : config.searchStageBudgetBalancedMs,
-          totalDeadline,
-          forceRefresh: input.force_refresh ?? false,
+          ...readOptions(),
           maxFetches: readPlan.limit,
           candidateCount,
-          narrowSetBudgetMs: config.searchNarrowSetBudgetMs || undefined,
-          snippetFallback: true,
-          ...(renderNarrowSet && { renderNarrowSet }),
         });
         fetchElapsed = Date.now() - fetchStart;
         contentFetched = true;
@@ -860,6 +873,19 @@ export class CoreSearchProvider implements SearchProvider {
       }
     }
     void cachedAt;
+
+    // Objective reads change this response only: the search row above keeps
+    // the keyword-order reads.
+    if (readPages && depth !== 'ultra-fast' && items.length > 0) {
+      const guidedStart = Date.now();
+      const guided = await readObjectiveTargets(input, items, ctx.router, readOptions(), objectiveReads);
+      if (guided.read > 0) {
+        items = guided.items;
+        fetchElapsed += Date.now() - guidedStart;
+        contentFetched = true;
+      }
+      recordPageReads(ctx.pageReads, items);
+    }
 
     // category 'images' is rejected above, so by this point `category` is
     // either undefined or a vertical the orchestrator accepts.
