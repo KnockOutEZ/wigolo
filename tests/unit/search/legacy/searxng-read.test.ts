@@ -61,7 +61,7 @@ describe('legacy search read: N', () => {
     );
     if (!out.ok) throw new Error(out.error_reason);
     expect(out.data.results[0].url).toBe(hits[1].url);
-    expect(router.fetch.mock.calls.map(([url]) => url)).toEqual([hits[1].url]);
+    expect(router.fetch.mock.calls.map(([url]) => url)).toEqual([hits[0].url, hits[1].url]);
   });
 
   it('read: 1 asks the router for one page', async () => {

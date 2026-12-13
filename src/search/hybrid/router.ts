@@ -1,4 +1,4 @@
-import { GuidedReads } from '../guided-reads.js';
+import { readGuidedPages } from '../guided-reads.js';
 import { completeSearch } from '../core/core-provider.js';
 import { hasObjectiveRead, orderByObjective } from '../objective.js';
 import { finishSearch } from '../bing-script.js';
@@ -52,14 +52,15 @@ export class HybridSearchProvider implements SearchProvider {
     input: SearchInput,
     ctx: SearchContext,
   ): Promise<StageResult<SearchOutput>> {
+    const searchStart = Date.now();
     const guidedReads = hasObjectiveRead(input) && input.category !== 'images' &&
-      input.search_depth !== 'fast' && input.search_depth !== 'ultra-fast' ? new GuidedReads(Date.now()) : undefined;
-    const result = orderByObjective(await this.searchAndFilter(input, { ...ctx, guidedReads }), input.objective);
+      input.search_depth !== 'fast' && input.search_depth !== 'ultra-fast';
+    const result = orderByObjective(await this.searchAndFilter(input, guidedReads ? { ...ctx, guidedReads } : ctx), input.objective);
     if (guidedReads && result.ok) {
       const start = Date.now();
-      await guidedReads.read(input, result.data.results, ctx.router);
+      await readGuidedPages(input, result.data.results, ctx.router, searchStart);
       const elapsed = Date.now() - start;
-      result.data.fetch_time_ms = elapsed;
+      result.data.fetch_time_ms = (result.data.fetch_time_ms ?? 0) + elapsed;
       result.data.total_time_ms += elapsed;
       result.data.response_time_ms = result.data.total_time_ms;
       await completeSearch(input, ctx, result.data, true);

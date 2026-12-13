@@ -22,6 +22,7 @@ import { healthyOutcome, SEARCH_ENGINE_DEADLINE_MS, type EngineOutcome } from '.
 import { applyContextRank } from './context-rank.js';
 import { dedupAgainstRecentUrls } from './recent-cache-dedup.js';
 import { foldRerankIntoOrdering } from './rerank-fold.js';
+import { readGuidedPages } from '../guided-reads.js';
 import { hasObjectiveRead, orderByObjective, readTargets } from '../objective.js';
 import { applyScoreFloor, DEFAULT_SEARCH_SCORE_FLOOR } from './score-floor.js';
 import { capPerSite, MAX_RESULTS_PER_SITE } from './site-cap.js';
@@ -41,11 +42,12 @@ import { buildEngineWarnings } from './engine-warnings.js';
 import { faviconUrlFor } from './favicon.js';
 import { runSynthesis, synthesisContent } from '../answer-synthesis.js';
 import { applyEvidenceDefault, renderCitationsXml } from '../evidence.js';
-import { GuidedReads, pageReadSettled, readOptions, saveReadRow, takeGuidedFlag, type ReadRow } from '../guided-reads.js';
-import { fetchContentForResults } from '../content-fetch.js';
+import { fetchContentForResults, SHUTDOWN_FLAG, TIMEOUT_FLAGS } from '../content-fetch.js';
+import { MACHINE_FAILURE_CODES } from '../../fetch/machine-failure.js';
 import { noteIncludeContentDeprecated, pageReadPlan, readRefusal } from '../page-read.js';
 import {
   buildSearchCacheKey,
+  cacheSearchResults,
   getCachedSearchResults,
 } from '../../cache/store.js';
 import { getConfig } from '../../config.js';
@@ -57,6 +59,7 @@ import { withSearchStatus } from '../status.js';
 
 const log = createLogger('search');
 
+const DEFAULT_CONTENT_MAX_CHARS = 30000;
 const DEFAULT_MAX_TOTAL_CHARS = 50000;
 // Results returned when the caller sets no max_results. Bounds a default reply.
 const DEFAULT_MAX_RESULTS = 5;
@@ -90,6 +93,40 @@ function matchesAnyDomain(url: string, domains: string[]): boolean {
 
 function hasPageText(item: SearchResultItem): boolean {
   return typeof item.markdown_content === 'string' && item.markdown_content.length > 0;
+}
+
+// Whether a cached row records a finished read of this page: its text (empty
+// when the page loaded and the extractor found none), a body dropped by the
+// char budget, or a failure of the page itself. A page the fetch router reports
+// as blocked carries that error in fetch_failed, never empty text. A timeout
+// belongs to the call that hit it, and a missing browser engine to this
+// machine, not the page, and a read cut short by a server stop to neither, so
+// in these cases the page counts as unread.
+function pageReadSettled(item: SearchResultItem): boolean {
+  if (item.fetch_failed) {
+    return (
+      !TIMEOUT_FLAGS.has(item.fetch_failed) &&
+      !MACHINE_FAILURE_CODES.has(item.fetch_failed) &&
+      item.fetch_failed !== SHUTDOWN_FLAG
+    );
+  }
+  return typeof item.markdown_content === 'string' || item.content_truncated === true;
+}
+
+// Resolves when `work` settles or the deadline passes, whichever is first.
+async function raceDeadline(work: Promise<unknown>, deadline: number): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const expiry = new Promise<void>((resolve) => {
+    timer = setTimeout(resolve, Math.max(0, deadline - Date.now()));
+  });
+  try {
+    await Promise.race([
+      work.catch((err) => log.debug('browser prewarm failed', { error: String(err) })),
+      expiry,
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 function withoutPageText(item: SearchResultItem): SearchResultItem {
@@ -290,8 +327,7 @@ export class CoreSearchProvider implements SearchProvider {
     let contentFetched = false;
     let servedFromCache = false;
     let rescored = false;
-    let guided = readPages && hasObjectiveRead(input);
-    let row: ReadRow | undefined;
+    let cachedAt: string | undefined;
     let engineOutcomes: EngineOutcomeSummary[] | undefined;
     let engineTelemetry: EngineTelemetry[] | undefined;
     // Reasons any dispatch reported its engine pool degraded (e.g. a thin
@@ -302,16 +338,20 @@ export class CoreSearchProvider implements SearchProvider {
     if (!input.force_refresh) {
       try {
         const cached = getCachedSearchResults(cacheKey);
+        // The cache key ignores the read count, so a row answers a call that
+        // reads pages only when each page that call would read is settled in
+        // the row: the top N for read: N, the top max_fetches (or every
+        // result) for an implied read. Backup bodies sit past that cap.
+        // ultra-fast is cache-only and cannot read pages, so it serves the row
+        // and says the text is missing.
         const rows = cached?.results ?? [];
-        const fromGuidedRead = takeGuidedFlag(rows);
-        guided ||= fromGuidedRead && readPages && readPlan.exact;
-        const targets = guided && depth === 'ultra-fast' && readPlan.exact
+        const cacheOnlyTargets = depth === 'ultra-fast' && hasObjectiveRead(input) && readPlan.exact
           ? readTargets(input, rows, readPlan.limit)
-          : rows.slice(0, readPlan.limit);
-        const textMissing = readPages && targets.some(r => !pageReadSettled(r));
-        if (cached && !cached.stale && (guided || !textMissing || depth === 'ultra-fast')) {
-          if (textMissing && depth === 'ultra-fast') pageTextNotCached = true;
-          if (guided) row = { key: cacheKey, items: rows, engines: cached.engines_used, searchedAt: cached.searched_at };
+          : undefined;
+        const textMissing = readPages &&
+          (cacheOnlyTargets ?? rows.slice(0, readPlan.limit)).some(r => !pageReadSettled(r));
+        if (cached && !cached.stale && (!textMissing || depth === 'ultra-fast')) {
+          if (textMissing) pageTextNotCached = true;
           // Defence-in-depth (sub-ticket 2.3): re-apply caller filters on
           // top of the cached payload before returning, so even if the
           // cache key omits a future filter, that filter still applies.
@@ -327,14 +367,14 @@ export class CoreSearchProvider implements SearchProvider {
             filtered = filtered.slice(0, maxResults);
           }
           // A row can hold text for more pages than a read: N call reads.
-          const textLimit = readPages ? (readPlan.exact ? readPlan.limit : filtered.length) : 0;
+          const textLimit = readPages ? (readPlan.exact ? (readPlan.limit ?? 0) : filtered.length) : 0;
           items = filtered.map((r, i) => {
             const item = { ...r, cached: true, cached_at: cached.searched_at };
-            const keep = guided ? depth !== 'ultra-fast' || targets.includes(r) : i < textLimit;
-            return keep ? item : withoutPageText(item);
+            return (cacheOnlyTargets ? cacheOnlyTargets.includes(r) : i < textLimit) ? item : withoutPageText(item);
           });
           enginesUsed = cached.engines_used;
           servedFromCache = true;
+          cachedAt = cached.searched_at;
           // A row whose read pages are all settled stands in for the read, even
           // when every one of them had empty text.
           contentFetched = items.some(hasPageText) || (readPages && !textMissing);
@@ -746,8 +786,66 @@ export class CoreSearchProvider implements SearchProvider {
 
       searchElapsed = Date.now() - start;
 
-      const cacheItems = items;
-      // Dispatch provenance belongs to this response only. Keep the full ranked set for cache.
+      if (readPages && ctx.router && items.length > 0) {
+        const config = getConfig();
+        const fetchStart = Date.now();
+        const isDeep = depth === 'deep';
+        // Pre-launch the browser engine before enrichment so the first
+        // hydration fetch doesn't pay the cold-start inline. Best-effort +
+        // idempotent; latency-only. Awaited so the launch overlaps setup rather
+        // than the per-fetch critical path.
+        // Bounded by the search deadline: a slow browser start must not hold
+        // the search; pages it could not reach in time are marked not read.
+        const totalDeadline = start + config.searchTotalTimeoutMs;
+        if (
+          config.searchPrewarmBrowser &&
+          typeof ctx.router.prewarmBrowser === 'function' &&
+          Date.now() < totalDeadline
+        ) {
+          await raceDeadline(ctx.router.prewarmBrowser(), totalDeadline);
+        }
+        // Candidate set the fetcher will hydrate: min(maxFetches, items). A
+        // NARROW set grants each URL a proportionally larger per-URL budget.
+        const candidateCount =
+          readPlan.limit !== undefined
+            ? Math.min(readPlan.limit, items.length)
+            : items.length;
+        // A domain-narrowed search (include_domains) whose candidate set is
+        // small forces the browser-render path so JS-heavy documentation SPAs
+        // yield real content instead of an empty HTTP shell. The narrow bound
+        // (candidateCount <= maxCandidates) is enforced inside the fetcher, so
+        // even a many-result include_domains search stays on the fast auto path.
+        const renderNarrowSet =
+          input.include_domains?.length && config.searchNarrowRenderMaxCandidates > 0
+            ? { maxCandidates: config.searchNarrowRenderMaxCandidates }
+            : undefined;
+        await fetchContentForResults(readPlan.exact ? items.slice(0, readPlan.limit) : items, ctx.router, {
+          contentMaxChars: input.content_max_chars ?? DEFAULT_CONTENT_MAX_CHARS,
+          maxContentChars: input.max_content_chars,
+          maxTotalChars: input.max_total_chars ?? DEFAULT_MAX_TOTAL_CHARS,
+          fetchTimeoutMs: isDeep ? config.searchFetchTimeoutDeepMs : config.searchFetchTimeoutBalancedMs,
+          stageBudgetMs: isDeep ? config.searchStageBudgetDeepMs : config.searchStageBudgetBalancedMs,
+          totalDeadline,
+          forceRefresh: input.force_refresh ?? false,
+          maxFetches: readPlan.limit,
+          candidateCount,
+          narrowSetBudgetMs: config.searchNarrowSetBudgetMs || undefined,
+          snippetFallback: true,
+          ...(renderNarrowSet && { renderNarrowSet }),
+        });
+        fetchElapsed = Date.now() - fetchStart;
+        contentFetched = true;
+      }
+
+      if (selected.some(r => r.engine !== 'bing_browser')) {
+        try {
+          cacheSearchResults(cacheKey, items, enginesUsed);
+        } catch (err) {
+          log.debug('search cache write failed', { error: String(err) });
+        }
+      }
+
+      // Dispatch provenance belongs to this response only. Cache the full ranked set above.
       if (rewrite && !ctx.deferResultFilter && !input.exact_match && selected.length) {
         const direct = new Set(lists[0].map(page => page.url));
         const remaining = selected.filter(page => direct.has(page.url) || matchesCaller(queries[0], page));
@@ -760,31 +858,14 @@ export class CoreSearchProvider implements SearchProvider {
           items = items.filter(page => kept.has(page.url));
         }
       }
-
-      if (selected.some(r => r.engine !== 'bing_browser')) {
-        row = { key: cacheKey, items: cacheItems, engines: enginesUsed };
-      }
-      if (!guided) {
-        if (readPages && ctx.router && cacheItems.length) {
-          const fetchStart = Date.now();
-          const options = await readOptions(input, ctx.router, start, cacheItems);
-          await fetchContentForResults(readPlan.exact ? cacheItems.slice(0, readPlan.limit) : cacheItems, ctx.router, options);
-          fetchElapsed = Date.now() - fetchStart;
-          contentFetched = true;
-        }
-        if (row) saveReadRow(row);
-      }
     }
+    void cachedAt;
 
-    if (guided && depth !== 'ultra-fast') {
-      const batch = ctx.guidedReads ?? new GuidedReads(start);
-      if (row) batch.rows.push(row);
-      if (!ctx.guidedReads) {
-        const fetchStart = Date.now();
-        await batch.read(input, items, ctx.router);
-        fetchElapsed = Date.now() - fetchStart;
-        contentFetched = true;
-      }
+    if (readPages && hasObjectiveRead(input) && !ctx.guidedReads && depth !== 'ultra-fast') {
+      const fetchStart = Date.now();
+      await readGuidedPages(input, items, ctx.router, start);
+      fetchElapsed += Date.now() - fetchStart;
+      contentFetched = true;
     }
 
     // category 'images' is rejected above, so by this point `category` is

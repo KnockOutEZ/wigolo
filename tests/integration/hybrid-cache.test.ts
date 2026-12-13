@@ -3,11 +3,10 @@ import * as providers from '../../src/providers/search-provider.js';
 import { executeSearch } from '../../src/repl/commands/search.js';
 import { parseLine } from '../../src/repl/parser.js';
 import { BackendStatus } from '../../src/server/backend-status.js';
-import { GuidedReads } from '../../src/search/guided-reads.js';
-import { cacheSearchResults, getCachedSearchResults } from '../../src/cache/store.js';
+import { cacheSearchResults, getCachedContent } from '../../src/cache/store.js';
 import { legacyCacheKey } from '../../src/search/legacy/searxng-orchestrator.js';
 import { expandIfSingle, normalizeQueries } from '../../src/search/multi-query.js';
-import { closeDatabase, initDatabase } from '../../src/cache/db.js';
+import { closeDatabase, getDatabase, initDatabase } from '../../src/cache/db.js';
 import type { SearchContext, SearchProvider } from '../../src/providers/search-provider.js';
 import * as offQuery from '../../src/search/core/off-query.js';
 import { CoreSearchProvider } from '../../src/search/core/core-provider.js';
@@ -47,7 +46,7 @@ async function payload(provider: SearchProvider, input: SearchInput, corePages: 
 }
 
 beforeEach(() => { initDatabase(':memory:'); });
-afterEach(() => closeDatabase());
+afterEach(() => { vi.useRealTimers(); closeDatabase(); });
 
 const core = new CoreSearchProvider();
 const hybrid = new HybridSearchProvider(core, new LegacySearxngProvider());
@@ -333,12 +332,17 @@ it('keeps the brand fallback and fused cutoff because the objective only orders 
 
   const fetch = vi.fn(async (url: string) => { throw new Error(url); });
   const onProgress = vi.fn();
-  const read = await payload(provider, { ...input, objective, read: 1, format: 'stream_answer' }, pages, {
-    ...context, onProgress, router: { fetch } as unknown as SearchContext['router'],
-  });
+  const stream = { ...input, read: 1, format: 'stream_answer' as const };
+  const streamContext = { ...context, onProgress, router: { fetch } as unknown as SearchContext['router'] };
+  await payload(provider, stream, pages, streamContext);
+  const events = onProgress.mock.calls.slice();
+  onProgress.mockClear();
+  fetch.mockClear();
+  const read = await payload(provider, { ...stream, objective }, pages, streamContext);
+  expect(onProgress.mock.calls).toEqual(events);
   expect(read.results.map(r => r.url)).toEqual([fruit, brand]);
   expect(onProgress.mock.calls.map(([event]) => event.progress)).toEqual([1, 2, 3]);
-  expect(fetch.mock.calls.map(([url]) => url)).toEqual([fruit]);
+  expect(fetch.mock.calls.map(([url]) => url)).toEqual([brand, fruit]);
 
   const promoted = await payload(provider, { ...input, objective: 'Growing trees', read: 1 }, pages, {
     ...context, router: { fetch } as unknown as SearchContext['router'],
@@ -372,11 +376,11 @@ it.each([
   expect(hit.results).toHaveLength(3);
   expect(hit.results[0]).toMatchObject({ cached: true, markdown_content: body });
   expect(hit.results[0].url).toBe(pages[repeat ? 1 : 0].url);
-  expect(fetch.mock.calls.map(([url]) => url)).toEqual(repeat ? [] : [pages[0].url]);
+  expect(fetch.mock.calls.map(([url]) => url)).toEqual([]);
   expect(runV1Search).not.toHaveBeenCalled();
 });
 
-it('reads the shared runner-up because fusion promotes it above both keyword leaders', async () => {
+it.each(['', '?utm_source=docs'])('reads the shared runner-up %s because fusion promotes it above both keyword leaders', async tracking => {
   const [a, b, c] = ['apple.com', 'b.example', 'c.example'].map(host => ({
     ...guides[0], url: `https://${host}/item`, title: 'Apple phones tablets and computers', snippet: 'Apple products',
   }));
@@ -386,29 +390,25 @@ it('reads the shared runner-up because fusion promotes it above both keyword lea
     contentType: 'text/html', statusCode: 200, method: 'http', headers: {},
   }));
   const context = {
-    engines: [{ name: 'docs', search: async () => [b, c] }],
+    engines: [{ name: 'docs', search: async () => [b, { ...c, url: c.url + tracking }] }],
     router: { fetch } as unknown as SearchContext['router'],
   };
   const input = { query: 'apple', read: 1, include_full_markdown: true, force_refresh: true };
+  vi.useFakeTimers({ toFake: ['Date'] });
+  const rows = () => getDatabase().prepare('SELECT * FROM search_cache ORDER BY query_hash').all();
   const plain = await payload(hybrid, input, [a, c], context);
+  const expected = rows();
+  expect(expected).toHaveLength(2);
+  closeDatabase();
+  initDatabase(':memory:');
   expect(fetch.mock.calls.map(([url]) => url)).toEqual([a.url, b.url]);
   fetch.mockClear();
   const guided = await payload(hybrid, { ...input, objective: 'apple' }, [a, c], context);
-  expect(guided.results[0].url).toBe(c.url);
+  expect(rows()).toEqual(expected);
+  expect(guided.results[0].url).toBe(c.url + tracking);
   expect(guided.results[0].markdown_content).toBe(body);
   expect(guided.results.slice(1).every(row => row.markdown_content === undefined)).toBe(true);
-  expect(fetch.mock.calls.map(([url]) => url)).toEqual([c.url]);
-  expect(plain.results[0].url).toBe(c.url);
-});
-
-it('stores the fused read under both URL spellings because tracking parameters do not change the page', async () => {
-  const page = guides[0];
-  const tracked = { ...page, url: page.url + '?utm_source=docs' };
-  const reads = new GuidedReads(Date.now());
-  reads.rows.push({ key: 'tracked', items: [tracked], engines: ['docs'] });
-  const fetch = vi.fn(async (url: string) => { throw new Error(url); });
-  await reads.read({ query, objective: 'setup', read: 1 }, [{ ...page }], { fetch } as unknown as SearchContext['router']);
-  const cached = getCachedSearchResults('tracked')?.results[0];
-  expect(cached?.url).toBe(tracked.url);
-  expect(cached?.fetch_failed).toBeDefined();
+  expect(fetch.mock.calls.map(([url]) => url)).toEqual([a.url, b.url, c.url + tracking]);
+  expect(getCachedContent(c.url + tracking)?.markdown).toBe(body);
+  expect(plain.results[0].url).toBe(c.url + tracking);
 });

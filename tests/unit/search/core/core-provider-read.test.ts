@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import type { RawSearchResult, SearchResultItem } from '../../../../src/types.js';
 import { initDatabase, closeDatabase, getDatabase } from '../../../../src/cache/db.js';
-import { buildSearchCacheKey, cacheSearchResults } from '../../../../src/cache/store.js';
+import { buildSearchCacheKey, cacheSearchResults, getCachedContent } from '../../../../src/cache/store.js';
 import { getConfig, resetConfig } from '../../../../src/config.js';
 import { getExtractProvider } from '../../../../src/providers/extract-provider.js';
 import { coerceFlags } from '../../../../src/cli/flag-bridge.js';
@@ -360,6 +360,79 @@ describe('read on a cached row', () => {
     closeDatabase();
   });
 
+  const rows = () => getDatabase().prepare('SELECT * FROM search_cache ORDER BY query_hash').all();
+  function restart() {
+    closeDatabase();
+    initDatabase(':memory:');
+  }
+  afterEach(() => { vi.useRealTimers(); });
+
+  it.each(['utm_source=docs', 'utm_medium=email', 'id=99'])(
+    'keeps exact outcomes for %s because the second URL ran out of budget',
+    async variant => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      const batch = dispatch();
+      batch.results[1].url = URLS[0] + '?' + variant;
+      runV1Search.mockResolvedValue(batch);
+      const provider = new CoreSearchProvider();
+      const input = { query: 'apple', read: 2, max_total_chars: 250, include_full_markdown: true };
+      async function sequence(objective?: string) {
+        const router = spyRouter();
+        const first = await provider.search({ ...input, objective }, { router } as never);
+        if (!first.ok) throw new Error(first.error_reason);
+        const warm = rows();
+        expect(first.data.results.slice(0, 2).map(r => r.url)).toEqual([URLS[0], batch.results[1].url]);
+        expect(first.data.results[0].markdown_content?.length ?? 0).toBe(250);
+        expect(first.data.results[1].markdown_content).toBeUndefined();
+        expect(first.data.results[1].content_truncated).toBe(true);
+        router.fetch.mockRejectedValue(new Error('offline'));
+        const hit = await provider.search(input, { router } as never);
+        if (!hit.ok) throw new Error(hit.error_reason);
+        expect(hit.data.results[0].markdown_content).toHaveLength(250);
+        return [warm, rows()];
+      }
+      const expected = await sequence();
+      restart();
+      expect(await sequence('apple')).toEqual(expected);
+    },
+  );
+
+  it('keeps a same-second refresh because a late guided cache hit owns only its response', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const batch = dispatch();
+    batch.results[1].snippet = 'habitat';
+    const provider = new CoreSearchProvider();
+    const input = { query: 'result', max_results: 3, read: 1, include_full_markdown: true };
+    async function sequence(guided: boolean) {
+      runV1Search.mockResolvedValue(batch);
+      const router = spyRouter();
+      await provider.search(input, { router } as never);
+      const warm = rows();
+      const refresh = async () => {
+        const reversed = dispatch();
+        reversed.results.forEach((item, i) => { item.url = URLS[2 - i] ?? item.url; });
+        runV1Search.mockResolvedValue(reversed);
+        await provider.search({ ...input, force_refresh: true }, { router: spyRouter() } as never);
+      };
+      if (guided) router.fetch.mockImplementationOnce(async url => {
+        await refresh();
+        return page(url);
+      });
+      const hit = await provider.search({ ...input, objective: guided ? 'habitat' : undefined }, { router } as never);
+      if (!hit.ok) throw new Error(hit.error_reason);
+      expect(hit.data.ranking_path).toBe('cache');
+      if (!guided) await refresh();
+      const refreshed = rows();
+      const final = await provider.search(input, { router } as never);
+      if (!final.ok) throw new Error(final.error_reason);
+      expect(final.data.results.map(r => r.url)).toEqual(URLS.slice(0, 3).reverse());
+      return [warm, refreshed, rows()];
+    }
+    const expected = await sequence(false);
+    restart();
+    expect(await sequence(true)).toEqual(expected);
+  });
+
   it('orders deprecated reads like read: 3 because the objective can promote the fourth result', async () => {
     const batch = dispatch();
     batch.results[3].snippet = 'rainforest habitat';
@@ -370,20 +443,24 @@ describe('read on a cached row', () => {
     await provider.search({ ...input, read: 0 }, { router } as never);
     expect(router.fetch).not.toHaveBeenCalled();
     await provider.search(input, { router } as never);
-    expect(fetchedUrls(router)).toEqual([URLS[3], URLS[0], URLS[1]]);
+    expect(fetchedUrls(router)).toEqual(URLS.slice(0, 4));
   });
 
   it('preserves search expiry because a new page read does not refresh the ranking', async () => {
     const provider = new CoreSearchProvider();
     const router = spyRouter();
-    await provider.search({ query: 'result' }, { router } as never);
+    const batch = dispatch();
+    batch.results[1].snippet = 'habitat';
+    runV1Search.mockResolvedValue(batch);
+    await provider.search({ query: 'result', read: 1 }, { router } as never);
+    router.fetch.mockClear();
     const db = getDatabase();
     db.prepare("UPDATE search_cache SET searched_at = datetime('now', '-1 hour'), expires_at = datetime('now', '+1 minute')").run();
     const times = db.prepare('SELECT searched_at, expires_at FROM search_cache');
     const before = times.get();
     expect(before).toBeDefined();
-    await provider.search({ query: 'result', read: 1, objective: 'result' }, { router } as never);
-    expect(fetchedUrls(router)).toEqual([URLS[0]]);
+    await provider.search({ query: 'result', read: 1, objective: 'habitat' }, { router } as never);
+    expect(fetchedUrls(router)).toEqual([URLS[1]]);
     expect(times.get()).toEqual(before);
   });
 
@@ -401,21 +478,29 @@ describe('read on a cached row', () => {
     const html = '<article><p>' + 'Long page text. '.repeat(2000) + '</p></article>';
     router.fetch.mockImplementation(async url => ({ ...page(url), html }));
     const input = { query: 'result', max_results: 3, include_full_markdown: true, max_total_chars };
+    vi.useFakeTimers({ toFake: ['Date'] });
+    await provider.search({ ...input, read }, { router } as never);
+    const warm = rows();
+    await provider.search({ ...input, read: 1 }, { router } as never);
+    const repeated = rows();
+    restart();
     const guided = await provider.search({ ...input, read, objective: 'habitat' }, { router } as never);
     if (!guided.ok) throw new Error(guided.error_reason);
+    expect.soft(rows()).toEqual(warm);
     expect(guided.data.results[0].url).toBe(URLS[1]);
     expect(guided.data.results[1]).toMatchObject({ url: URLS[0], content_truncated: true });
     expect(guided.data.results[1].markdown_content?.length ?? 0).toBe(remaining);
 
     runV1Search.mockClear().mockResolvedValue({ ...batch, results: [] });
-    router.fetch.mockClear();
+    router.fetch.mockClear().mockRejectedValue(new Error('offline'));
     const plain = await provider.search({ ...input, read: 1 }, { router } as never);
     if (!plain.ok) throw new Error(plain.error_reason);
+    expect.soft(rows()).toEqual(repeated);
     expect(plain.data.results).toHaveLength(3);
     expect(runV1Search).not.toHaveBeenCalled();
-    expect(fetchedUrls(router)).toEqual([URLS[0]]);
+    expect.soft(fetchedUrls(router)).toEqual([]);
     expect(plain.data.results[0].url).toBe(URLS[0]);
-    expect(plain.data.results[0].markdown_content?.length).toBe(expected);
+    expect(plain.data.results[0].markdown_content?.length ?? 0).toBe(expected);
   });
 
   it.each([250, 50_000])('keeps truncated text offline because a failed read cannot improve the %i character budget', async max_total_chars => {
@@ -435,11 +520,11 @@ describe('read on a cached row', () => {
     const repeat = await provider.search(max_total_chars === 250 ? guided : { ...input, read: 1 }, { router } as never);
     if (!repeat.ok) throw new Error(repeat.error_reason);
     const leader = repeat.data.results[0];
-    expect(leader.markdown_content).toHaveLength(max_total_chars === 250 ? 250 : 20_000);
-    expect(leader.content_truncated).toBe(true);
+    expect(leader.markdown_content).toHaveLength(max_total_chars === 250 ? 250 : 30_000);
+    expect(!!leader.content_truncated).toBe(max_total_chars === 250);
     expect(leader.fetch_failed).toBeUndefined();
     expect(runV1Search).not.toHaveBeenCalled();
-    expect(fetchedUrls(router)).toEqual(max_total_chars === 250 ? [] : [URLS[0]]);
+    expect(fetchedUrls(router)).toEqual([]);
   });
 
   it('refetches a promoted page because the previous leader consumed its text budget', async () => {
@@ -462,7 +547,7 @@ describe('read on a cached row', () => {
     runV1Search.mockResolvedValue(batch);
     const provider = new CoreSearchProvider();
     const router = spyRouter();
-    const input = { query: 'result', max_results: 2, read: 1, include_full_markdown: true };
+    const input = { query: 'result', max_results: 2, read: 1, include_full_markdown: true, max_total_chars: 250 };
     const guided = { ...input, objective: 'rainforest habitat and diet' };
 
     const plain = await provider.search(input, { router } as never);
@@ -475,7 +560,9 @@ describe('read on a cached row', () => {
       expect(out.data.ranking_path).toBe('cache');
       expect(out.data.results.map(r => r.url)).toEqual([URLS[1], URLS[0]]);
       expect(withText(out.data.results)).toEqual([URLS[1]]);
+      expect(out.data.results[0].markdown_content).toHaveLength(250);
     }
+    expect(getCachedContent(URLS[1])?.markdown.length).toBeGreaterThan(250);
     expect(fetchedUrls(router)).toEqual([URLS[0], URLS[1]]);
   });
 

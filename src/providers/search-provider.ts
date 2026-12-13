@@ -18,7 +18,7 @@ export interface SearchContext {
   /** Engines whose answering session was discarded during this hybrid call. */
   offQueryRenewed?: Set<string>;
   deferResultFilter?: boolean;
-  guidedReads?: import('../search/guided-reads.js').GuidedReads;
+  guidedReads?: boolean;
   scriptFilterStats?: { dropped: number; sourceUrls?: string[] };
   /** Contributions before either hybrid provider caps its results. */
   scriptSources?: Map<string, object>;

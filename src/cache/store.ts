@@ -431,18 +431,11 @@ export function cacheSearchResults(
   query: string,
   results: SearchResultItem[],
   enginesUsed: string[],
-  searchedAt?: string,
 ): void {
   const db = getDatabase();
   const config = getConfig();
 
   const queryHash = createHash('sha256').update(query.toLowerCase().trim()).digest('hex');
-  if (searchedAt !== undefined) {
-    // A page read must not extend the search TTL or overwrite a newer ranking.
-    db.prepare('UPDATE search_cache SET results = ? WHERE query_hash = ? AND searched_at = ?')
-      .run(JSON.stringify(results), queryHash, searchedAt);
-    return;
-  }
   const now = new Date();
   const expiresAt = new Date(now.getTime() + config.cacheTtlSearch * 1000);
 
