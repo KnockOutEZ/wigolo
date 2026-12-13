@@ -22,6 +22,7 @@ import { healthyOutcome, SEARCH_ENGINE_DEADLINE_MS, type EngineOutcome } from '.
 import { applyContextRank } from './context-rank.js';
 import { dedupAgainstRecentUrls } from './recent-cache-dedup.js';
 import { foldRerankIntoOrdering } from './rerank-fold.js';
+import { orderByObjective } from '../objective.js';
 import { applyScoreFloor, DEFAULT_SEARCH_SCORE_FLOOR } from './score-floor.js';
 import { capPerSite, MAX_RESULTS_PER_SITE } from './site-cap.js';
 import { recencyDemotion, hasTemporalIntent } from './recency-boost.js';
@@ -1041,6 +1042,7 @@ export class CoreSearchProvider implements SearchProvider {
       }, scriptFilterStats.dropped);
     }
     const result = withSearchStatus({ ok: true, data });
-    return ctx.deferResultFilter ? result : finishSearch(input.query, result, scriptFilterStats.dropped);
+    if (ctx.deferResultFilter) return result;
+    return orderByObjective(finishSearch(input.query, result, scriptFilterStats.dropped), input.objective);
   }
 }

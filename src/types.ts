@@ -425,6 +425,7 @@ export interface AgentContext {
 
 export interface SearchInput {
   query: string | string[];
+  objective?: string;
   max_results?: number;
   /** Read the top N result pages (0-3). */
   read?: number;

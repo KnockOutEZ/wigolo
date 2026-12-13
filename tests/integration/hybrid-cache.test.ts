@@ -301,3 +301,32 @@ it.each(['auto', 'explicit'])('preserves all cached rows after a fresh %s query 
   expect(hit.results).toMatchObject(pages.map(({ title, url }) => ({ title, url, cached: true })));
   expect(fresh.results.map(page => page.title)).toEqual(first === 'auto' ? [titles[1]] : titles);
 });
+
+it('keeps the brand fallback and fused cutoff because the objective only orders accepted results', async () => {
+  const brand = 'https://apple.com/item';
+  const fruit = 'https://fruit.example/item';
+  const pages = [
+    { ...guides[0], url: brand, title: 'Apple phones tablets and computers', snippet: 'Apple products' },
+    { ...guides[1], url: 'https://b.example/item', title: 'Apple guide', snippet: 'Apple orchard cultivation' },
+  ];
+  const fallback = new LegacySearxngProvider();
+  const calls = vi.spyOn(fallback, 'search');
+  const provider = new HybridSearchProvider(core, fallback);
+  const search = async () => [
+    { ...guides[0], url: fruit, title: 'Apple orchard cultivation advice', snippet: 'Growing apple trees' },
+  ];
+  const context = { ...ctx, engines: [{ name: 'docs', search }] };
+  const input = { query: 'apple', max_results: 2, force_refresh: true };
+  const plain = await payload(provider, input, pages, context);
+  expect(plain.fallback_signal).toBe('brand_collision_suspect');
+  expect(calls).toHaveBeenCalledTimes(1);
+  expect(plain.results.map(r => r.url)).toEqual([brand, fruit]);
+
+  calls.mockClear();
+  const objective = 'Find apple orchard cultivation advice.';
+  const guided = await payload(provider, { ...input, objective }, pages, context);
+  expect(guided.fallback_signal).toBe(plain.fallback_signal);
+  expect(calls).toHaveBeenCalledTimes(1);
+  expect(new Set(guided.results.map(r => r.url))).toEqual(new Set(plain.results.map(r => r.url)));
+  expect(guided.results.map(r => r.url)).toEqual([fruit, brand]);
+});

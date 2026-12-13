@@ -126,6 +126,7 @@ export const SEARCH_TOOL_SCHEMA = {
       ],
       description: 'Search query — a single string or array of query variants for parallel multi-query search',
     },
+    objective: { type: 'string', description: 'One-sentence ranking goal' },
     max_results: { type: 'number', description: 'Max results to return (default 5, max 20)' },
     read: { type: 'number', description: 'Read the top N result pages (0-3) for evidence. Answer formats, include_full_markdown and deep read pages unless 0' },
     max_fetches: { type: 'number', description: 'Page cap when read is unset' },

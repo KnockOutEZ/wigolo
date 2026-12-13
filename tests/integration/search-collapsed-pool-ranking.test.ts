@@ -99,6 +99,23 @@ beforeEach(() => {
   _resetBreakersForTest();
 });
 
+describe.each([undefined, 'fast'] as const)('collapsed pool with search_depth %s', (search_depth) => {
+  it.each([
+    { title: 'Jaguar', snippet: 'Panthera onca is a spotted feline', objective: 'Find facts about the big cat.', keep: true },
+    { title: 'Sloth', snippet: 'Rainforest habitat and diet', objective: 'Find rainforest habitat and diet.', keep: false },
+  ])('uses query overlap alone to decide whether $title survives the floor', async ({ title, snippet, objective, keep }) => {
+    const url = 'https://example.com/item';
+    verticalState.general = collapsedPool([[url, title, snippet]]);
+    const out = await new CoreSearchProvider().search({
+      query: 'jaguar', objective, search_depth, force_refresh: true,
+    }, ctx);
+    if (!out.ok) throw new Error(out.error_reason);
+    expect(out.data.engine_pool?.degraded).toBe(true);
+    expect(out.data.results.map(r => r.url)).toEqual(keep ? [url] : []);
+    expect(out.data.engine_pool?.reasons?.includes('no_lexical_match')).toBe(!keep);
+  });
+});
+
 describe('default search on a collapsed pool (one engine answering, no model)', () => {
   it('keeps the lone engine rescue when only Python matches the migration query', async () => {
     const url = 'https://devdocs.io/python';
