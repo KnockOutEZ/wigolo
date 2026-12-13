@@ -145,7 +145,7 @@ const isCapitalised = (w: string) => /^\p{Lu}\p{Ll}/u.test(leadingTrim(w));
 // Canadian politician"). A capitalised word after code or an error code is
 // message text, not a name ("Java" in "OutOfMemoryError: Java heap space").
 // In a query whose content words are all capitalised, case says nothing.
-function subjectTokens(query: string): Set<string> {
+export function subjectTokens(query: string): Set<string> {
   const words = query.slice(0, 1024).split(/\s+/).filter(Boolean);
   const hasLowerContent = words
     .slice(1)

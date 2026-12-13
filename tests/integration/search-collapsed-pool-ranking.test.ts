@@ -48,9 +48,9 @@ function collapsedPool(rows: Row[]): EngineEntry[] {
 
 const ctx = { router: undefined as never, samplingServer: undefined as never, engines: [], backendStatus: undefined as never };
 
-async function search(query: string, rows: Row[]) {
+async function search(query: string, rows: Row[], limit?: number) {
   verticalState.general = collapsedPool(rows);
-  const out = await new CoreSearchProvider().search({ query, category: 'general', force_refresh: true }, ctx);
+  const out = await new CoreSearchProvider().search({ query, max_results: limit, category: 'general', force_refresh: true }, ctx);
   expect(out.ok).toBe(true);
   if (!out.ok) throw new Error('search failed');
   expect(out.data.engine_pool?.degraded).toBe(true);
@@ -233,6 +233,17 @@ describe('default search on a collapsed pool (one engine answering, no model)', 
 });
 
 describe.each(['none', 'onnx'] as const)('direct pool with reranker %s unavailable or disabled', (mode) => {
+  it.each([3, 4, 5, 6])('rejects the home services ad because two generic words do not identify the package at limit %i', async (limit) => {
+    reranker = mode;
+    const query = 'python package installation guide windows troubleshooting';
+    const guide: Row = ['https://docs.python.org/guide', 'Python package installation guide', 'Windows troubleshooting'];
+    const ad: Row = ['https://home.example/services', 'Windows installation services for your home', ''];
+    const tutorial: Row = ['https://packaging.python.org/tutorial', 'Python package installation', 'Windows guide'];
+    const data = await search(query, [guide, tutorial, ad], limit);
+    expect(data.results.map(r => r.url)).toEqual([guide[0], tutorial[0]]);
+    expect(data.engine_pool?.reasons).toEqual(['pool_collapsed']);
+  });
+
   it.each([
     ['ERR_MODULE_NOT_FOUND', 'ERR_MODULE_NOT_FOUND_EXTRA'],
     ['ERR_MODULE_NOT_FOUND', 'ERR_MODULE_NOT_FOUNDATION'],
