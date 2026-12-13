@@ -145,7 +145,7 @@ const isCapitalised = (w: string) => /^\p{Lu}\p{Ll}/u.test(leadingTrim(w));
 // Canadian politician"). A capitalised word after code or an error code is
 // message text, not a name ("Java" in "OutOfMemoryError: Java heap space").
 // In a query whose content words are all capitalised, case says nothing.
-export function subjectTokens(query: string): Set<string> {
+function subjectTokens(query: string): Set<string> {
   const words = query.slice(0, 1024).split(/\s+/).filter(Boolean);
   const hasLowerContent = words
     .slice(1)
@@ -166,11 +166,13 @@ export function queryTokens(query: string): string[] {
   return [...new Set(queryTerms(query).main.flat())];
 }
 
-function visibleText(r: RawSearchResult): string {
+type PageEvidence = Pick<RawSearchResult, 'title' | 'snippet' | 'url'>;
+
+function visibleText(r: PageEvidence): string {
   return normalise(`${r.title ?? ''} ${r.snippet ?? ''}`);
 }
 
-function urlText(r: RawSearchResult): string {
+function urlText(r: PageEvidence): string {
   let url = r.url ?? '';
   try {
     url = decodeURIComponent(url);
@@ -255,22 +257,40 @@ function tokenPresent(tok: string, text: string, words: Set<string>): boolean {
   return false;
 }
 
-type Evidence = 'title-url' | 'visible' | 'all';
+export function withRankedSnippet(page: PageEvidence): PageEvidence {
+  return { ...page, title: `${page.title ?? ''} ${page.snippet ?? ''}` };
+}
 
-export function isOffQuerySet(
-  query: string | readonly string[], results: RawSearchResult[], evidence: Evidence = 'title-url',
-): boolean {
+export function matchesCaller(query: string, page: PageEvidence): boolean {
+  const evidence = withRankedSnippet(page);
+  return carrierFor(query, visibleText(evidence))(evidence);
+}
+
+// A lower-ranked title can explicitly pair a common name with a binomial.
+// Require the full pair of words in every leading title, never just the genus.
+export function namesSpecies(query: string, pages: RawSearchResult[], candidates: RawSearchResult[]): boolean {
+  const compact = (text: string) => text.trim().replace(/\s+/g, ' ');
+  const subject = normalise(compact(query));
+  return candidates.some(page => {
+    const pair = /^([^()]+) \(scientific name: ([A-Z][a-z]+ [a-z]+)\)$/i.exec(compact(page.title));
+    if (!pair || normalise(pair[1]) !== subject) return false;
+    const name = new RegExp('\\b' + pair[2] + '\\b', 'i');
+    return pages.slice(0, 3).every(result => name.test(compact(result.title)));
+  });
+}
+
+export function isOffQuerySet(query: string | readonly string[], results: PageEvidence[]): boolean {
   if (results.length < MIN_SET_SIZE) return false;
   // A token in a script the set's titles and snippets never use cannot be
   // judged (cross-language results), so it is not counted against the set.
   // URLs are ignored here: Latin URLs say nothing about the language.
   const visible = results.map(visibleText).join(' ');
   const queries = typeof query === 'string' ? [query] : query;
-  const matches = queries.map(q => carrierFor(q, visible, evidence));
+  const matches = queries.map(q => carrierFor(q, visible));
   return results.slice(0, 3).filter(page => matches.some(carries => carries(page))).length < MIN_CARRIERS;
 }
 
-function carrierFor(query: string, visible: string, evidence: Evidence): (page: RawSearchResult) => boolean {
+function carrierFor(query: string, visible: string): (page: PageEvidence) => boolean {
   const readable = (t: string) => {
     const s = scriptOf(t);
     return s === null || SCRIPTS.find(([n]) => n === s)![1].test(visible);
@@ -292,11 +312,11 @@ function carrierFor(query: string, visible: string, evidence: Evidence): (page: 
   // Java but not Java 17 or 21.
   const subjectWords = /\p{N}/u.test(query) ? new Set<string>() : subjectTokens(query);
   const subject = terms.filter((g) => g.some((t) => subjectWords.has(t)));
-  return (r: RawSearchResult) => {
+  return (r: PageEvidence) => {
     // Hyphenated compounds in titles also match their joined form; URLs are
     // left alone (en-US is not a word).
-    const title = evidence === 'title-url' ? normalise(r.title ?? '') : visibleText(r);
-    const text = `${title} ${title.replace(/(?<=\p{L})-(?=\p{L})/gu, '')} ${evidence === 'visible' ? '' : urlText(r)}`;
+    const title = normalise(r.title ?? '');
+    const text = `${title} ${title.replace(/(?<=\p{L})-(?=\p{L})/gu, '')} ${urlText(r)}`;
     const words = new Set(text.split(SPLIT_RE));
     const has = (g: string[]) => g.some((tok) => tokenPresent(tok, text, words));
     const held = terms.filter(has).length;

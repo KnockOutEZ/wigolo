@@ -22,8 +22,7 @@ import { healthyOutcome, SEARCH_ENGINE_DEADLINE_MS, type EngineOutcome } from '.
 import { applyContextRank } from './context-rank.js';
 import { dedupAgainstRecentUrls } from './recent-cache-dedup.js';
 import { foldRerankIntoOrdering } from './rerank-fold.js';
-import { applyLexicalFloor, applyScoreFloor, DEFAULT_SEARCH_SCORE_FLOOR } from './score-floor.js';
-import { hasLexicalTerms } from './lexical-alignment.js';
+import { applyScoreFloor, DEFAULT_SEARCH_SCORE_FLOOR } from './score-floor.js';
 import { capPerSite, MAX_RESULTS_PER_SITE } from './site-cap.js';
 import { recencyDemotion, hasTemporalIntent } from './recency-boost.js';
 import {
@@ -53,7 +52,7 @@ import { getConfig } from '../../config.js';
 import { normaliseEngineList } from '../../util/engine-list.js';
 import { createLogger } from '../../logger.js';
 import type { Citation } from '../../types.js';
-import { isOffQuerySet, MIN_SET_SIZE, OFF_QUERY_REASON } from './off-query.js';
+import { isOffQuerySet, matchesCaller, namesSpecies, withRankedSnippet, MIN_SET_SIZE, OFF_QUERY_REASON } from './off-query.js';
 import { withSearchStatus } from '../status.js';
 
 const log = createLogger('search');
@@ -237,6 +236,11 @@ function skipReason(o: EngineOutcome): NonNullable<EngineTelemetry['reason']> {
   if (o.notAwaited) return 'not_needed';
   if (o.paced) return 'paced';
   return o.restReason ?? 'breaker_open';
+}
+
+function isRankedOffQuery(queries: string[], pages: RawSearchResult[], candidates: RawSearchResult[]): boolean {
+  return isOffQuerySet(queries, pages.map(withRankedSnippet)) &&
+    !queries.some(query => namesSpecies(query, pages, candidates));
 }
 
 export class CoreSearchProvider implements SearchProvider {
@@ -607,8 +611,7 @@ export class CoreSearchProvider implements SearchProvider {
       const excludedRecent = processed.length < beforeExclusion;
 
       // Cross-encoder rerank-fold: the LAST reorder, after
-      // all cross-query merges + context-rank. Deep only: the default ranking
-      // (engine-rank fusion + lexical score) loads no model. Images skip
+      // all cross-query merges + context-rank. Deep only; images skip
       // (snippet rerank on image results is noise); gated on the configured
       // reranker backend. The helper is failure-safe.
       if (
@@ -700,23 +703,11 @@ export class CoreSearchProvider implements SearchProvider {
       // results entirely (the kept-0 case). Rescue each engine's best result
       // when the query-wide floor would leave it with none — keeps cross-engine
       // keep like-for-like. Per-result on `engine`, one rescue per engine.
-      const rescored = processed.some(
-        (r) => r.evidence_score?.components.cross_encoder !== undefined,
-      );
-      // Browser fallback verifies a set after score filtering. Removing weak
-      // pages individually first can leave too few pages to verify the set.
-      const browserFallback = processed.some(r => r.engine === 'bing_browser');
-      // Error queries already receive a score adjustment across the full pool.
-      const useLexicalFloor = defaultRanking && poolIsDegraded && !rescored && !browserFallback
-        && errorIntentTokens.length === 0 && queries.every(hasLexicalTerms);
-      const scored = applyScoreFloor(processed, floor, {
+      const floored = applyScoreFloor(processed, floor, {
         perEngineKeep: 1,
         degraded: poolIsDegraded,
         lexicalAlignmentOf,
       });
-      const floored = useLexicalFloor
-        ? applyLexicalFloor(processed, lexicalAlignmentOf, queries, new Set(scored.kept))
-        : scored;
       // A degraded pool that the lexical gate emptied entirely (every survivor
       // was zero-lexical junk) surfaces 'no_lexical_match' so callers see WHY
       // the response is empty rather than a bare zero-result.
@@ -732,17 +723,14 @@ export class CoreSearchProvider implements SearchProvider {
       const candidates = hasBrowser
         ? finalResults(input.query, floored.kept.map(r => restoreScript({ ...r })))
         : floored.kept;
-      const browserOnly = hasBrowser && candidates.every(r => r.engine === 'bing_browser');
-      const poolEvidence = defaultRanking ? 'visible' : 'title-url';
-      const unverified = browserOnly && (
-        candidates.length < MIN_SET_SIZE || queries.every(q => isOffQuerySet(q, candidates, poolEvidence))
-      );
+      const unverifiedBrowserSet = (pages: RawSearchResult[]) =>
+        hasBrowser && pages.every(r => r.engine === 'bing_browser') &&
+        (pages.length < MIN_SET_SIZE || queries.every(q => isOffQuerySet(q, pages)));
+      const unverified = unverifiedBrowserSet(candidates);
       const ranked = defaultRanking ? capPerSite(candidates, MAX_RESULTS_PER_SITE, queries) : candidates;
       let selected = unverified ? [] : ranked.slice(0, maxResults);
-      // Hybrid defers filtering until after fusion and must see the original ranked pages.
-      if (!ctx.deferResultFilter && !input.exact_match &&
-          isOffQuerySet(queries, selected, defaultRanking ? 'visible' : 'all') &&
-          (!excludedRecent || isOffQuerySet(queries, fused, poolEvidence))) {
+      if (!ctx.deferResultFilter && !input.exact_match && isRankedOffQuery(queries, selected, candidates) &&
+          (!excludedRecent || isOffQuerySet(queries, fused))) {
         selected = [];
         poolReasons.add(OFF_QUERY_REASON);
         allDegraded = true;
@@ -837,6 +825,20 @@ export class CoreSearchProvider implements SearchProvider {
           cacheSearchResults(cacheKey, items, enginesUsed);
         } catch (err) {
           log.debug('search cache write failed', { error: String(err) });
+        }
+      }
+
+      // Dispatch provenance belongs to this response only. Cache the full ranked set above.
+      if (rewrite && !ctx.deferResultFilter && !input.exact_match && selected.length) {
+        const direct = new Set(lists[0].map(page => page.url));
+        const remaining = selected.filter(page => direct.has(page.url) || matchesCaller(queries[0], page));
+        if (!remaining.length || (remaining.length < selected.length && unverifiedBrowserSet(remaining))) {
+          items = [];
+          poolReasons.add(OFF_QUERY_REASON);
+          allDegraded = true;
+        } else if (remaining.length < selected.length) {
+          const kept = new Set(remaining.map(page => page.url));
+          items = items.filter(page => kept.has(page.url));
         }
       }
     }
