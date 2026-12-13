@@ -36,7 +36,7 @@ import {
 import { computeFreshnessSignal } from './freshness.js';
 import { buildQueryUnderstanding } from './query-understanding.js';
 import { detectRareTerms } from './rare-terms.js';
-import { extractErrorTokens, resultMatchesErrorToken } from './error-intent.js';
+import { extractErrorTokens, resultMatchesErrorToken, visibleTextMatchesErrorToken } from './error-intent.js';
 import { buildEngineWarnings } from './engine-warnings.js';
 import { faviconUrlFor } from './favicon.js';
 import { runSynthesis } from '../answer-synthesis.js';
@@ -388,7 +388,6 @@ export class CoreSearchProvider implements SearchProvider {
     if (!servedFromCache && !ultraFastMiss) {
       // A caller who passes several queries supplied their own variants.
       const rewrite = category !== 'images' && queries.length === 1 ? chooseRewrite(queries[0]) : null;
-      const errorIntentTokens = queries.length === 1 ? extractErrorTokens(queries[0]) : [];
       const dispatchQueries = rewrite ? [...queries, rewrite] : queries;
       const callers = rewrite ? [...queries, queries[0]] : queries;
       if (rewrite) log.debug('query rewrite firing', { original: queries[0], rewrite });
@@ -657,9 +656,7 @@ export class CoreSearchProvider implements SearchProvider {
       // recall variant: an array caller supplies their own phrasings (which may
       // mix error and non-error sub-queries), so damping the merged pool on one
       // sub-query's token would suppress on-topic results from its siblings.
-      // URLs the damp marked as misses: the lexical floor below has no score
-      // to trim them on, so it drops them itself.
-      const errorTokenMisses = new Set<string>();
+      const errorIntentTokens = queries.length === 1 ? extractErrorTokens(queries[0]) : [];
       if (errorIntentTokens.length > 0) {
         processed = [...processed]
           .map((r) => {
@@ -667,7 +664,6 @@ export class CoreSearchProvider implements SearchProvider {
               { title: r.title, url: r.url, snippet: r.snippet },
               errorIntentTokens,
             );
-            if (defaultRanking && !onTarget) errorTokenMisses.add(r.url);
             return {
               r,
               damped: onTarget ? r.relevance_score : r.relevance_score * ERROR_TOKEN_MISS_DAMP,
@@ -707,18 +703,21 @@ export class CoreSearchProvider implements SearchProvider {
       rescored = processed.some(
         (r) => r.evidence_score?.components.cross_encoder !== undefined,
       );
-      // Exclude error misses only when the pool contains an exact hit.
-      const lexicalPool = errorTokenMisses.size > 0 && errorTokenMisses.size < processed.length
-        ? processed.filter((r) => !errorTokenMisses.has(r.url))
-        : processed;
       const sharedWordsOf = (r: RawSearchResult): number =>
         Math.max(...queries.map((q) => sharedQueryWords(q, r.title, r.snippet)));
       // Browser fallback verifies a set after score filtering. Removing weak
       // pages individually first can leave too few pages to verify the set.
       const browserFallback = processed.some(r => r.engine === 'bing_browser');
-      const useLexicalFloor = defaultRanking && poolIsDegraded && !rescored && !browserFallback
+      let useLexicalFloor = defaultRanking && poolIsDegraded && !rescored && !browserFallback
         && queries.every(hasLexicalTerms);
-      const scored = applyScoreFloor(useLexicalFloor ? lexicalPool : processed, floor, {
+      let lexicalPool = processed;
+      if (useLexicalFloor && errorIntentTokens.length > 0) {
+        const hits = processed.filter(r => visibleTextMatchesErrorToken(r, errorIntentTokens));
+        // With no visible error hit, preserve the ordinary score floor.
+        if (hits.length) lexicalPool = hits;
+        else useLexicalFloor = false;
+      }
+      const scored = applyScoreFloor(lexicalPool, floor, {
         perEngineKeep: 1,
         degraded: poolIsDegraded,
         lexicalAlignmentOf,
