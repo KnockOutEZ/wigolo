@@ -6,6 +6,7 @@
 // (typical brand-collision pattern: query about a technology, result is
 // a retail homepage with no technical tokens).
 
+import { subjectTokens } from './off-query.js';
 import { tokenizeRankingText } from './text-tokenizer.js';
 
 const STOPWORDS: ReadonlySet<string> = new Set([
@@ -54,7 +55,43 @@ export function lexicalAlignment(query: string, title: string, snippet: string):
   return total === 0 ? 0 : shared / total;
 }
 
-/** Count of unique non-stopword query tokens found in the same text as `lexicalAlignment`. */
-export function sharedQueryWords(query: string, title: string, snippet: string): number {
-  return overlap(query, title, snippet).shared;
+export function wholeWords(text: string): string[] {
+  return text.normalize('NFKC').split(/\s+/u)
+    .map((word) => word.replace(/^\p{P}+|\p{P}+$/gu, ''))
+    .filter(Boolean);
+}
+
+type Page = { title: string; snippet: string };
+
+function visibleWords(page: Page): Set<string> {
+  return new Set(wholeWords((page.title + ' ' + page.snippet).toLowerCase()));
+}
+
+export function anchorMatcher(query: string, anchors: Page[], threshold: number): (page: Page) => boolean {
+  const relevant = anchors.filter(r => lexicalAlignment(query, r.title, r.snippet) >= threshold);
+  if (!relevant.length) return () => false;
+
+  const terms = wholeWords(query).filter(word => !STOPWORDS.has(word.toLowerCase()));
+  const content = [...new Set(terms.map(word => word.toLowerCase()))];
+  const identifiers = terms.filter(word => /^\p{Lu}|[\p{N}_]/u.test(word)).map(word => word.toLowerCase());
+  const required = relevant.map(anchor => {
+    const words = visibleWords(anchor);
+    return identifiers.filter(word => words.has(word));
+  });
+
+  // A question's titles can name the subject without repeating its qualifiers.
+  const subject = query.endsWith('?') && !/[\p{N}_]/u.test(query) ? [...subjectTokens(query)] : [];
+  const namesSubject = (page: Page) => {
+    const words = new Set(wholeWords(page.title.toLowerCase()));
+    return subject.every(word => words.has(word));
+  };
+  const named = subject.length > 0 && relevant.some(namesSubject);
+
+  return page => {
+    const visible = visibleWords(page);
+    const shared = content.filter(word => visible.has(word)).length;
+    if (shared < 2 || overlap(query, page.title, page.snippet).shared < 2) return false;
+    if (named && namesSubject(page)) return true;
+    return shared * 2 >= content.length && required.some(group => group.every(word => visible.has(word)));
+  };
 }
