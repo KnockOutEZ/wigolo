@@ -330,13 +330,43 @@ it('keeps the brand fallback and fused cutoff because the objective only orders 
   expect(new Set(guided.results.map(r => r.url))).toEqual(new Set(plain.results.map(r => r.url)));
   expect(guided.results.map(r => r.url)).toEqual([fruit, brand]);
 
-  // Only the merged leader should spend the read budget.
   const fetch = vi.fn(async (url: string) => { throw new Error(url); });
   const onProgress = vi.fn();
   const read = await payload(provider, { ...input, objective, read: 1, format: 'stream_answer' }, pages, {
     ...context, onProgress, router: { fetch } as unknown as SearchContext['router'],
   });
   expect(read.results.map(r => r.url)).toEqual([fruit, brand]);
-  expect(fetch.mock.calls.map(([url]) => url)).toEqual([fruit]);
-  expect(onProgress).toHaveBeenCalledWith(expect.objectContaining({ progress: 1 }));
+  expect(onProgress.mock.calls.map(([event]) => event.progress)).toEqual([1, 2, 3]);
+  expect(fetch.mock.calls.map(([url]) => url)).toEqual([pages[1].url, fruit]);
+
+  // Both providers read a page. The merged cap must keep the displayed leader’s outcome.
+  const promoted = await payload(provider, { ...input, objective: 'Growing trees', read: 1 }, pages, {
+    ...context, router: { fetch } as unknown as SearchContext['router'],
+  });
+  expect(promoted.results.map(r => r.url)).toEqual([fruit, brand]);
+  expect(promoted.results.filter(r => r.fetch_failed).map(r => r.url)).toEqual([fruit]);
+});
+
+it.each([
+  { followUp: 'guided', available: true },
+  { followUp: 'keyword-only with empty engines', available: false },
+])('reuses hybrid text for a $followUp search because fetching can go offline', async ({ available }) => {
+  const pages = guides.map((page, i) => ({ ...page, url: `https://guide${i}.example/item` }));
+  const body = 'Vue composition API documentation. '.repeat(34).slice(0, 1146).trimEnd();
+  const fetch = vi.fn(async (url: string) => ({
+    url, finalUrl: url, html: `<article><p>${body}</p></article>`,
+    contentType: 'text/html', statusCode: 200, method: 'http', headers: {},
+  }));
+  const context = { ...ctx, router: { fetch } as unknown as SearchContext['router'] };
+  const input = { query, read: 1, include_full_markdown: true };
+  const guided = { ...input, objective: 'setup' };
+  const first = await payload(hybrid, guided, pages, context);
+  expect(first.results[0].markdown_content).toHaveLength(1146);
+  fetch.mockClear().mockRejectedValue(new Error('offline'));
+  const hit = available
+    ? await payload(hybrid, guided, pages, context)
+    : await payload(hybrid, input, [], { ...context, engines: [] });
+  expect(hit.results).toHaveLength(3);
+  expect(hit.results[0]).toMatchObject({ cached: true, markdown_content: body });
+  expect(fetch).not.toHaveBeenCalled();
 });

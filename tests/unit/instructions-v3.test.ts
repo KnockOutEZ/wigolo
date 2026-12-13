@@ -334,3 +334,7 @@ it('keeps the optional ranking goal discoverable alongside search keywords', () 
     expect(text).toContain('objective');
   }
 });
+
+it('documents the cutoff because an objective cannot admit excluded results', () => {
+  expect(TOOL_DESCRIPTIONS.search).toContain('objective: reorders the results within max_results without changing which are selected');
+});

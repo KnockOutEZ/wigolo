@@ -360,6 +360,32 @@ describe('read on a cached row', () => {
     closeDatabase();
   });
 
+  it.each([
+    { read: 2, max_total_chars: 250, expected: 250, remaining: 0 },
+    { read: 3, max_total_chars: undefined, expected: 30_000, remaining: 20_000 },
+  ])('restores $expected characters because a promoted page spent the keyword leader’s budget', async ({
+    read, max_total_chars, expected, remaining,
+  }) => {
+    const batch = dispatch();
+    batch.results[1].snippet = 'rainforest habitat';
+    runV1Search.mockResolvedValue(batch);
+    const provider = new CoreSearchProvider();
+    const router = spyRouter();
+    const html = '<article><p>' + 'Long page text. '.repeat(2000) + '</p></article>';
+    router.fetch.mockImplementation(async url => ({ ...page(url), html }));
+    const input = { query: 'result', max_results: 3, include_full_markdown: true, max_total_chars };
+    const guided = await provider.search({ ...input, read, objective: 'habitat' }, { router } as never);
+    if (!guided.ok) throw new Error(guided.error_reason);
+    expect(guided.data.results[0].url).toBe(URLS[1]);
+    expect(guided.data.results[1]).toMatchObject({ url: URLS[0], content_truncated: true });
+    expect(guided.data.results[1].markdown_content?.length ?? 0).toBe(remaining);
+
+    const plain = await provider.search({ ...input, read: 1 }, { router } as never);
+    if (!plain.ok) throw new Error(plain.error_reason);
+    expect(plain.data.results[0].url).toBe(URLS[0]);
+    expect(plain.data.results[0].markdown_content?.length).toBe(expected);
+  });
+
   it('refetches a promoted page because the previous leader consumed its text budget', async () => {
     const batch = dispatch();
     batch.results[1].snippet = 'rainforest habitat';
@@ -383,7 +409,10 @@ describe('read on a cached row', () => {
     const input = { query: 'result', max_results: 2, read: 1, include_full_markdown: true };
     const guided = { ...input, objective: 'rainforest habitat and diet' };
 
-    await provider.search(input, { router } as never);
+    const plain = await provider.search(input, { router } as never);
+    if (!plain.ok) throw new Error(plain.error_reason);
+    expect(plain.data.results.map(r => r.url)).toEqual([URLS[0], URLS[1]]);
+    expect(withText(plain.data.results)).toEqual([URLS[0]]);
     for (const path of ['standard', 'cache']) {
       const out = await provider.search(guided, { router } as never);
       if (!out.ok) throw new Error(out.error_reason);

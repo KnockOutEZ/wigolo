@@ -203,7 +203,6 @@ async function runLegacyBatch(input: SearchInput, ctx: SearchContext, errors: st
     }
   }
 
-  const synthesize = !ctx.deferEnrichment && (input.format === 'answer' || input.format === 'stream_answer');
   // Progress notifications are only emitted for stream_answer format
   const streamProgress = input.format === 'stream_answer' ? onProgress : undefined;
   const emit = async (progress: number, total: number, message: string): Promise<void> => {
@@ -293,7 +292,7 @@ async function runLegacyBatch(input: SearchInput, ctx: SearchContext, errors: st
       };
       const warning = backendStatus?.consumeWarning();
       if (warning) output.warning = warning;
-      if (synthesize) {
+      if (input.format === 'answer' || input.format === 'stream_answer') {
         const synth = await runSynthesis({
           query: displayQuery,
           results: output.results,
@@ -473,7 +472,7 @@ async function runLegacyBatch(input: SearchInput, ctx: SearchContext, errors: st
       backendStatus?.consumeWarning(),
     ].filter(Boolean).join('; ');
     if (combinedMq) output.warning = combinedMq;
-    if (synthesize) {
+    if (input.format === 'answer' || input.format === 'stream_answer') {
       const sources = ctx.deferResultFilter ? results : finalResults(input.query, results);
       if (results.length && !sources.length) {
         stripMarkdownBodiesForAnswerMode(input, results);
@@ -536,7 +535,7 @@ async function runLegacyBatch(input: SearchInput, ctx: SearchContext, errors: st
     };
     const warning = backendStatus?.consumeWarning();
     if (warning) output.warning = warning;
-    if (synthesize) {
+    if (input.format === 'answer' || input.format === 'stream_answer') {
       const synth = await runSynthesis({
         query: queryStr,
         results: output.results,
@@ -709,7 +708,7 @@ async function runLegacyBatch(input: SearchInput, ctx: SearchContext, errors: st
     backendStatus?.consumeWarning(),
   ].filter(Boolean).join('; ');
   if (combinedSq) output.warning = combinedSq;
-  if (synthesize) {
+  if (input.format === 'answer' || input.format === 'stream_answer') {
     const sources = ctx.deferResultFilter ? results : finalResults(input.query, results);
     if (results.length && !sources.length) {
       stripMarkdownBodiesForAnswerMode(input, results);

@@ -18,7 +18,6 @@ export interface SearchContext {
   /** Engines whose answering session was discarded during this hybrid call. */
   offQueryRenewed?: Set<string>;
   deferResultFilter?: boolean;
-  deferEnrichment?: boolean;
   scriptFilterStats?: { dropped: number; sourceUrls?: string[] };
   /** Contributions before either hybrid provider caps its results. */
   scriptSources?: Map<string, object>;
