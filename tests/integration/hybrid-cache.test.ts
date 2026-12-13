@@ -3,7 +3,8 @@ import * as providers from '../../src/providers/search-provider.js';
 import { executeSearch } from '../../src/repl/commands/search.js';
 import { parseLine } from '../../src/repl/parser.js';
 import { BackendStatus } from '../../src/server/backend-status.js';
-import { cacheSearchResults } from '../../src/cache/store.js';
+import { GuidedReads } from '../../src/search/guided-reads.js';
+import { cacheSearchResults, getCachedSearchResults } from '../../src/cache/store.js';
 import { legacyCacheKey } from '../../src/search/legacy/searxng-orchestrator.js';
 import { expandIfSingle, normalizeQueries } from '../../src/search/multi-query.js';
 import { closeDatabase, initDatabase } from '../../src/cache/db.js';
@@ -398,4 +399,16 @@ it('reads the shared runner-up because fusion promotes it above both keyword lea
   expect(guided.results.slice(1).every(row => row.markdown_content === undefined)).toBe(true);
   expect(fetch.mock.calls.map(([url]) => url)).toEqual([c.url]);
   expect(plain.results[0].url).toBe(c.url);
+});
+
+it('stores the fused read under both URL spellings because tracking parameters do not change the page', async () => {
+  const page = guides[0];
+  const tracked = { ...page, url: page.url + '?utm_source=docs' };
+  const reads = new GuidedReads(Date.now());
+  reads.rows.push({ key: 'tracked', items: [tracked], engines: ['docs'] });
+  const fetch = vi.fn(async (url: string) => { throw new Error(url); });
+  await reads.read({ query, objective: 'setup', read: 1 }, [{ ...page }], { fetch } as unknown as SearchContext['router']);
+  const cached = getCachedSearchResults('tracked')?.results[0];
+  expect(cached?.url).toBe(tracked.url);
+  expect(cached?.fetch_failed).toBeDefined();
 });

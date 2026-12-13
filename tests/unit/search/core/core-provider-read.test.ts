@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import type { RawSearchResult, SearchResultItem } from '../../../../src/types.js';
-import { initDatabase, closeDatabase } from '../../../../src/cache/db.js';
+import { initDatabase, closeDatabase, getDatabase } from '../../../../src/cache/db.js';
 import { buildSearchCacheKey, cacheSearchResults } from '../../../../src/cache/store.js';
 import { getConfig, resetConfig } from '../../../../src/config.js';
 import { getExtractProvider } from '../../../../src/providers/extract-provider.js';
@@ -358,6 +358,33 @@ describe('read on a cached row', () => {
   });
   afterEach(() => {
     closeDatabase();
+  });
+
+  it('orders deprecated reads like read: 3 because the objective can promote the fourth result', async () => {
+    const batch = dispatch();
+    batch.results[3].snippet = 'rainforest habitat';
+    runV1Search.mockResolvedValue(batch);
+    const router = spyRouter();
+    const provider = new CoreSearchProvider();
+    const input = { query: 'result', include_content: true, objective: 'habitat' };
+    await provider.search({ ...input, read: 0 }, { router } as never);
+    expect(router.fetch).not.toHaveBeenCalled();
+    await provider.search(input, { router } as never);
+    expect(fetchedUrls(router)).toEqual([URLS[3], URLS[0], URLS[1]]);
+  });
+
+  it('preserves search expiry because a new page read does not refresh the ranking', async () => {
+    const provider = new CoreSearchProvider();
+    const router = spyRouter();
+    await provider.search({ query: 'result' }, { router } as never);
+    const db = getDatabase();
+    db.prepare("UPDATE search_cache SET searched_at = datetime('now', '-1 hour'), expires_at = datetime('now', '+1 minute')").run();
+    const times = db.prepare('SELECT searched_at, expires_at FROM search_cache');
+    const before = times.get();
+    expect(before).toBeDefined();
+    await provider.search({ query: 'result', read: 1, objective: 'result' }, { router } as never);
+    expect(fetchedUrls(router)).toEqual([URLS[0]]);
+    expect(times.get()).toEqual(before);
   });
 
   it.each([

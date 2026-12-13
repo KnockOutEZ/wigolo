@@ -311,7 +311,7 @@ export class CoreSearchProvider implements SearchProvider {
         const textMissing = readPages && targets.some(r => !pageReadSettled(r));
         if (cached && !cached.stale && (guided || !textMissing || depth === 'ultra-fast')) {
           if (textMissing && depth === 'ultra-fast') pageTextNotCached = true;
-          if (guided) row = { key: cacheKey, items: rows, engines: cached.engines_used, cached: true };
+          if (guided) row = { key: cacheKey, items: rows, engines: cached.engines_used, searchedAt: cached.searched_at };
           // Defence-in-depth (sub-ticket 2.3): re-apply caller filters on
           // top of the cached payload before returning, so even if the
           // cache key omits a future filter, that filter still applies.

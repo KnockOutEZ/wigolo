@@ -5,6 +5,7 @@ import { createLogger } from '../logger.js';
 import type { SearchInput, SearchResultItem } from '../types.js';
 import { MACHINE_FAILURE_CODES } from '../fetch/machine-failure.js';
 import { SHUTDOWN_FLAG, TIMEOUT_FLAGS, fetchContentForResults, type FetchContentContext } from './content-fetch.js';
+import { canonicalResultUrl } from './dedup.js';
 import { readTargets } from './objective.js';
 import { pageReadPlan } from './page-read.js';
 
@@ -83,7 +84,7 @@ export interface ReadRow {
   key: string;
   items: SearchResultItem[];
   engines: string[];
-  cached?: boolean;
+  searchedAt?: string;
   fallback?: boolean;
 }
 
@@ -99,7 +100,7 @@ export function saveReadRow(row: ReadRow, guided = false): void {
   try {
     // The cache retains keyword order even when another order spent the text budget.
     const items = guided && !row.fallback ? row.items.map((item, i) => i ? item : { ...item, _guidedRead: true }) : row.items;
-    cacheSearchResults(row.key, items, row.engines);
+    cacheSearchResults(row.key, items, row.engines, row.searchedAt);
   } catch (err) {
     log.debug('search cache write failed', { error: String(err) });
   }
@@ -153,10 +154,11 @@ export class GuidedReads {
       }
       remaining -= item.markdown_content?.length ?? 0;
     }
+    const byUrl = new Map(targets.map(page => [canonicalResultUrl(page.url).key, page]));
     for (const row of this.rows) {
       let changed = false;
       for (const item of row.items) {
-        const page = targets.find(target => target.url === item.url);
+        const page = byUrl.get(canonicalResultUrl(item.url).key);
         if (!page || page === item || !updated.has(page)) continue;
         clearRead(item);
         for (const key of ['markdown_content', 'content_truncated', 'fetch_failed', 'content_from_snippet'] as const) {
@@ -164,7 +166,7 @@ export class GuidedReads {
         }
         changed = true;
       }
-      if (!row.cached || changed) saveReadRow(row, true);
+      if (!row.searchedAt || changed) saveReadRow(row, true);
     }
   }
 }

@@ -1,3 +1,4 @@
+import { pageReadPlan } from './page-read.js';
 import { finalResults } from './bing-script.js';
 import type { SearchInput, SearchOutput, SearchResultItem, StageResult } from '../types.js';
 import { lexicalAlignment } from './core/lexical-alignment.js';
@@ -12,7 +13,8 @@ function objectiveOrder(items: SearchResultItem[], objective?: string): SearchRe
 }
 
 export function hasObjectiveRead(input: SearchInput): boolean {
-  return !!input.read && typeof input.objective === 'string' && !!input.objective.trim();
+  const plan = pageReadPlan(input);
+  return plan.exact && plan.read && typeof input.objective === 'string' && !!input.objective.trim();
 }
 
 export function readTargets(input: SearchInput, items: SearchResultItem[], limit: number): SearchResultItem[] {
