@@ -79,12 +79,14 @@ export interface EngineEntry {
   partialIndex?: boolean;
 }
 
-/** A web engine that answered (even with nothing), only missed the soft
- * deadline, or was paced out. An engine that covers only part of the web
- * says nothing about the web either way. */
+/** A web engine that answered with results, only missed the soft deadline, or
+ * was paced out. An empty answer from a web engine is how a soft block looks,
+ * and the lane can still recover it. An engine that covers only part of the
+ * web says nothing about the web either way. */
 export function healthyOutcome(o: EngineOutcome): boolean {
   if (o.partialIndex === true) return false;
-  return o.ok || o.timedOut === true || o.paced === true;
+  if (o.ok) return o.results.length > 0;
+  return o.timedOut === true || o.paced === true;
 }
 
 /** A stale or plain answer leaves this search's renewal available. */

@@ -142,17 +142,12 @@ describe('last-resort lane', () => {
   });
 
   // The lane is a last resort: never asked while a direct engine answers.
-  // An answer with no results from a web engine is still an answer: a typo or
-  // a narrow search must not start a browser.
+  // The lane is a last resort: never asked while a web engine gives results.
   it.each<[Behaviour, Behaviour]>([
     ['ok', 'fail'],
     ['fail', 'ok'],
     ['ok', 'rest'],
     ['ok', 'off'],
-    ['empty', 'fail'],
-    ['empty', 'rest'],
-    ['off', 'empty'],
-    ['empty', 'empty'],
   ])('never runs while a direct engine is healthy (%s, %s)', async (a, b) => {
     const l = lane();
     roster.general = [engine('bing', a).entry, engine('duckduckgo', b).entry, l.entry];
@@ -193,13 +188,22 @@ describe('last-resort lane', () => {
     expect(out.enginesUsed).toContain('bing_browser');
   });
 
-  // A web engine's own empty answer still keeps the lane shut: a typo or a
-  // narrow search must not start a browser.
-  it('never runs when a web engine answered empty, whatever the encyclopedia did', async () => {
+  // A web engine that answers with nothing is how a soft block looks: on a
+  // developer Mac, Bing answered "sqlalchemy scalars" with an empty page while
+  // DuckDuckGo refused (#795). The browser lane can still recover the search,
+  // so an empty answer no longer keeps it shut. A genuinely empty query pays
+  // one browser search for it.
+  it.each<[Behaviour, Behaviour]>([
+    ['empty', 'fail'],
+    ['empty', 'rest'],
+    ['off', 'empty'],
+    ['empty', 'empty'],
+  ])('runs when web engines answered empty or refused (%s, %s)', async (a, b) => {
     const l = lane();
-    roster.general = [engine('bing', 'empty').entry, engine('duckduckgo', 'fail').entry, encyclopedia('empty'), l.entry];
-    await runV1Search({ query: QUERY, category: 'general' });
-    expect(l.spy).not.toHaveBeenCalled();
+    roster.general = [engine('bing', a).entry, engine('duckduckgo', b).entry, encyclopedia('empty'), l.entry];
+    const out = await runV1Search({ query: QUERY, category: 'general' });
+    expect(l.spy).toHaveBeenCalledTimes(1);
+    expect(out.enginesUsed).toEqual(['bing_browser']);
   });
 
   // An engine still in flight at the soft deadline is slow, not refusing.
@@ -610,9 +614,8 @@ describe('last-resort lane', () => {
   });
 
   // The general fallback is part of the same search: a vertical engine that
-  // answered, was slow or was paced out is healthy and keeps the lane shut
-  // there too.
-  it.each<Behaviour>(['empty', 'paced', 'slow'])(
+  // was slow or was paced out is healthy and keeps the lane shut there too.
+  it.each<Behaviour>(['paced', 'slow'])(
     'never runs on the general fallback after a vertical engine was healthy (%s)',
     async (codeBehaviour) => {
       const l = lane();
@@ -625,6 +628,16 @@ describe('last-resort lane', () => {
     },
     15_000,
   );
+
+  // A vertical engine that found nothing is not an answer for the web: when
+  // every general engine then refused too, the lane runs on the fallback.
+  it('runs on the general fallback after a vertical engine answered empty and every web engine refused', async () => {
+    const l = lane();
+    roster.code = [engine('github-code', 'empty').entry];
+    roster.general = [engine('bing', 'fail').entry, engine('duckduckgo', 'rest').entry, l.entry];
+    await runV1Search({ query: QUERY, category: 'code' });
+    expect(l.spy).toHaveBeenCalledTimes(1);
+  });
 
   // The lane starts a browser, which can take longer than the 7 s every
   // direct engine shares. Without the lane the search returns nothing, so the
