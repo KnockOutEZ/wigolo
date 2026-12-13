@@ -1,4 +1,5 @@
-import { describe, it, expect, beforeAll, afterAll, beforeEach } from 'vitest';
+import { restOrigin } from './rest-origin.js';
+import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import * as http from 'node:http';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
@@ -59,23 +60,7 @@ function post(port: number, path: string, body: unknown, headers: Record<string,
 }
 
 // A tiny local origin so the fetch happy path is deterministic (no live web).
-let originServer: http.Server;
-let originPort: number;
-
-beforeAll(async () => {
-  delete process.env.WIGOLO_API_TOKEN;
-  delete process.env.WIGOLO_API_TOKEN_FILE;
-  originServer = http.createServer((_req, res) => {
-    res.writeHead(200, { 'Content-Type': 'text/html' });
-    res.end('<html><head><title>Origin</title></head><body><h1>Hello REST</h1><p>Deterministic origin content.</p></body></html>');
-  });
-  await new Promise<void>((r) => originServer.listen(0, '127.0.0.1', () => r()));
-  originPort = (originServer.address() as { port: number }).port;
-});
-
-afterAll(async () => {
-  await new Promise<void>((r) => originServer.close(() => r()));
-});
+const origin = restOrigin('/held');
 
 describe('REST API — open loopback mode', () => {
   let daemon: DaemonHttpServer;
@@ -92,7 +77,7 @@ describe('REST API — open loopback mode', () => {
   afterAll(async () => { await daemon.stop(); }, 30000);
 
   it('fetch happy path → 200 with documented top-level fields', async () => {
-    const r = await post(port, '/v1/fetch', { url: `http://127.0.0.1:${originPort}/` });
+    const r = await post(port, '/v1/fetch', { url: `http://127.0.0.1:${origin.port}/` });
     expect(r.status).toBe(200);
     const body = r.body as Record<string, unknown>;
     expect(body.error).toBeUndefined();
@@ -145,7 +130,7 @@ describe('REST API — open loopback mode', () => {
   });
 
   it('bad Host → 403', async () => {
-    const r = await post(port, '/v1/fetch', { url: `http://127.0.0.1:${originPort}/` }, { Host: 'evil.example.com' });
+    const r = await post(port, '/v1/fetch', { url: `http://127.0.0.1:${origin.port}/` }, { Host: 'evil.example.com' });
     expect(r.status).toBe(403);
   });
 
@@ -224,7 +209,7 @@ describe('REST API — token mode', () => {
   });
 
   it('valid bearer + remote-style Host → 200 (Host allowlist skipped)', async () => {
-    const r = await post(port, '/v1/fetch', { url: `http://127.0.0.1:${originPort}/` }, { Authorization: `Bearer ${TOKEN}`, Host: 'my.remote.host' });
+    const r = await post(port, '/v1/fetch', { url: `http://127.0.0.1:${origin.port}/` }, { Authorization: `Bearer ${TOKEN}`, Host: 'my.remote.host' });
     expect(r.status).toBe(200);
   }, 30000);
 
@@ -275,7 +260,7 @@ describe('REST API — override mode (simulated non-loopback bind)', () => {
     // succeeded end-to-end with a real 200, not that fetch reaches the WAN.
     process.env.WIGOLO_SERVE_ALLOW_LOCAL_TARGETS = '1';
     try {
-      const r = await post(port, '/v1/fetch', { url: `http://127.0.0.1:${originPort}/` }, { Host: 'my.remote.host' });
+      const r = await post(port, '/v1/fetch', { url: `http://127.0.0.1:${origin.port}/` }, { Host: 'my.remote.host' });
       expect(r.status).toBe(200);
     } finally {
       delete process.env.WIGOLO_SERVE_ALLOW_LOCAL_TARGETS;
@@ -288,7 +273,7 @@ describe('REST API — override mode (simulated non-loopback bind)', () => {
   });
 
   it('serve-mode target guard: loopback target under non-loopback bind → 400', async () => {
-    const r = await post(port, '/v1/fetch', { url: `http://127.0.0.1:${originPort}/` }, { Host: 'my.remote.host' });
+    const r = await post(port, '/v1/fetch', { url: `http://127.0.0.1:${origin.port}/` }, { Host: 'my.remote.host' });
     expect(r.status).toBe(400);
   });
 });
@@ -311,19 +296,13 @@ describe('REST API — concurrency saturation', () => {
   }, 30000);
 
   it('second concurrent request over the cap → 429 with Retry-After', async () => {
-    // Fire a fetch at the local origin (fast) plus a search (slower) to hold
-    // the single slot; race a second request to hit the cap.
-    const slow = post(port, '/v1/search', { query: 'hold the slot open for a moment', search_depth: 'balanced' });
-    await new Promise((r) => setTimeout(r, 30));
-    const second = await post(port, '/v1/fetch', { url: `http://127.0.0.1:${originPort}/` });
-    // Either the slow request is still holding the slot (429) or it already
-    // finished (then the fetch succeeds). Assert the cap fires when contended.
-    if (second.status === 429) {
+    const first = post(port, '/v1/fetch', { url: `http://127.0.0.1:${origin.port}/held` });
+    const settled = await origin.whileHeld([first], async () => {
+      const second = await post(port, '/v1/fetch', { url: `http://127.0.0.1:${origin.port}/` });
+      expect(second.status).toBe(429);
       expect(second.headers['retry-after']).toBe('5');
-    } else {
-      expect([200, 500, 502, 503]).toContain(second.status);
-    }
-    await slow.catch(() => undefined);
+    });
+    expect(settled.map(r => r.status)).toEqual([200]);
   }, 60000);
 });
 

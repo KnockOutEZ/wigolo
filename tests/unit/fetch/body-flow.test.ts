@@ -27,10 +27,12 @@ function runClient(
     const gz = gzipSync(raw);
     const server = createServer((sock) => {
       sock.on('error', () => {}); // a client that hits the size cap cuts the socket mid-write
-      sock.once('data', () => {
+      sock.once('data', (request) => {
         sock.write('HTTP/1.1 200 OK\\r\\nContent-Type: text/html\\r\\nContent-Encoding: gzip\\r\\n'
           + 'Content-Length: ' + gz.length + '\\r\\nConnection: close\\r\\n\\r\\n');
-        sock.end(gz);
+        // Leave the capped probe open so the client's abort always precedes the peer's FIN.
+        if (request.toString().startsWith('GET /capped ')) sock.write(gz.subarray(0, 128 * 1024));
+        else sock.end(gz);
       });
     });
     server.listen(0, '127.0.0.1', async () => {
@@ -370,13 +372,10 @@ describe('the response cap bounds what a compressed body can queue', () => {
   it('lets a model download inside withDownloadLimit pass the response cap', async () => {
     // The embedding and reranker models (66-133 MB files) download through the global fetch.
     const r = await runClient(`
-      if (!globalThis.__installed) {
-        globalThis.__installed = true;
-        const { installBodyFlowGlobally } = await import(src + '/fetch/body-flow.ts');
-        installBodyFlowGlobally();
-      }
-      const { withDownloadLimit } = await import(src + '/fetch/body-flow.ts');
-      const capped = await fetch('http://127.0.0.1:' + port + '/').then((r) => r.text()).then(
+      // Every concurrent request must wait for installation before it can start fetching.
+      const { installBodyFlowGlobally, withDownloadLimit } = await import(src + '/fetch/body-flow.ts');
+      installBodyFlowGlobally();
+      const capped = await fetch('http://127.0.0.1:' + port + '/capped').then((r) => r.text()).then(
         () => 'read', (err) => err.cause?.code);
       if (capped !== 'UND_ERR_RES_EXCEEDED_MAX_SIZE') throw new Error('outside the scope: ' + capped);
       return withDownloadLimit(async () => (await (await fetch('http://127.0.0.1:' + port + '/')).text()).length);

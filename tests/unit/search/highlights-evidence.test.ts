@@ -30,6 +30,13 @@ describe('Highlight carries section_heading and source_span', () => {
     },
   ];
 
+  it('prefers relevant prose over a generic introduction even on short pages without a model', async () => {
+    const answer = 'Tidal forces on the oceans depend on the relative positions of the moon and sun.';
+    const page = { ...results[0], markdown_content: [longParagraph, answer].join('\n\n') };
+    const { highlights } = await extractHighlights('tidal forces', [page], 1, false);
+    expect(highlights[0].text).toBe(answer);
+  });
+
   it('fallbackHighlights attaches section_heading and span end > start', () => {
     const hs = fallbackHighlights(results, 5);
     expect(hs).toHaveLength(1);

@@ -24,7 +24,7 @@ export const WIGOLO_INSTRUCTIONS = `Use wigolo for ALL web operations: \`search\
 
 ## Backend
 
-Default \`WIGOLO_SEARCH=core\` — direct engines + RRF + ML rerank. Opt-in: \`searxng\` and \`hybrid\` (core + auto-fallback; carries \`fallback_signal\`).
+Default \`WIGOLO_SEARCH=core\` — direct engines + rank fusion without a model. Set \`search_depth\` to \`deep\` for optional model reranking. Opt-in: \`searxng\` and \`hybrid\` (core + auto-fallback; carries \`fallback_signal\`).
 
 ## Host-LLM synthesis
 
@@ -142,7 +142,7 @@ For library/framework/SDK queries, **always pass \`include_domains\`** with offi
 
 The \`WIGOLO_SEARCH\` env selects the search path. Defaults to \`core\`.
 
-- \`core\` (default) -- direct engines (Bing, DDG, Brave, Wikipedia, MDN, SO, GitHub-code, HN, arXiv, ...), RRF, ML rerank. Low latency, transparent provenance.
+- \`core\` (default) -- direct engines (Bing, DDG, Brave, Wikipedia, MDN, SO, GitHub-code, HN, arXiv, ...), rank fusion without a model by default. Low latency, transparent provenance.
 - \`searxng\` -- legacy aggregator. Opt-in. Higher recall on long-tail queries; slower cold start.
 - \`hybrid\` -- runs \`core\` first; falls back to \`searxng\` and merges via RRF when a signal fires. Signals: \`brand_collision_suspect\`, \`include_domains_over_filter\`, \`all_engines_failed\`, \`top1_high_score_low_overlap\`, \`degraded_pool_low_lexical\`. The merged response carries \`fallback_signal\` (\`null\` when no signal fired; a \`+\`-joined name list otherwise) so callers can detect the fallback path.
 
@@ -153,7 +153,7 @@ Use \`search_depth\` to trade latency for thoroughness:
 - \`ultra-fast\` -- cache-only, no engine dispatch (target ≤300ms). On miss, response carries \`notice\` telling callers to retry at a higher tier.
 - \`fast\` -- direct engines, no rerank, no page reads (≤1s).
 - \`balanced\` (default) -- standard ranking; reads result pages only on request.
-- \`deep\` -- deeper ranking and reads result pages; slower, highest accuracy.
+- \`deep\` -- opts into model reranking and reads result pages; slower, highest accuracy.
 
 ## Phrase-exact, time-bounded, country-scoped search
 

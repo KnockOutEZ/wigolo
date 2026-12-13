@@ -10,7 +10,15 @@ Common knobs shared by most tools: `max_tokens_out` (token-budget cap on total o
 
 ## search
 
-Multi-engine web search: query variants dispatched in parallel across direct engine adapters, fused with reciprocal-rank fusion, and reranked by the on-device ML reranker. A search returns title, URL and snippet for each result and does not open the result pages. Set `read: N` to read the top N pages (at most 3) as well and get scored evidence excerpts with citations.
+The default search runs query variants in parallel and ranks results by engine rank and how well the title, snippet and URL match the query. A search returns title, URL and snippet for each result and does not open the result pages. Set `read: N` to read the top N pages (at most 3) as well and get scored evidence excerpts with citations.
+
+### Breaking
+
+Search no longer downloads or loads the ML reranker at default depth, even when you ask to read pages. Set `search_depth: "deep"` to opt in. Add `read: 0` to rerank results without opening pages.
+
+The response reports the result ordering in `ranking_path`. A value of `ml` means the ML reranker scored results. A value of `standard` means no model scores were applied, including when the reranker was unavailable. A value of `cache` means no fresh ranking ran.
+
+### Parameters
 
 For queries written entirely in Latin script, fresh searches hide results supplied only by Bing when most letters in the title and snippet use another script. A cached response matches what was stored. It can include pages that a fresh search would hide because the cache does not record which engines supplied each result. Use `force_refresh: true` to search again.
 
@@ -18,7 +26,7 @@ Only fresh standalone searches check pages found solely through an automatic rew
 
 | Param | Type | Notes |
 | --- | --- | --- |
-| `query` | string \| string[] | Array form runs variants in parallel, dedupes, reranks together. |
+| `query` | string \| string[] | Array form runs variants in parallel, dedupes and ranks the combined results. |
 | `max_results` | number | Default 5, max 20. |
 | `read` | number | `0` to `3`; a larger value is refused. Reads the top N result pages and returns `evidence[]` and `citations[]` from their text; a page that fails is not replaced by a lower result. Reading stops at the search deadline; a page among the top N that was not read by then, or failed, carries `fetch_failed`. Results below the top N are not read and carry no marker. `format: "answer"` / `"stream_answer"`, `include_full_markdown: true` and `search_depth: "deep"` read pages unless `read` is `0`, and `read` caps how many. `search_depth: "fast"` and `category: "images"` never read pages. |
 | `max_fetches` | number | Without `read`, caps the pages an answer format, `include_full_markdown` or `deep` reads. |
@@ -30,7 +38,7 @@ Only fresh standalone searches check pages found solely through an automatic rew
 | `from_date` / `to_date` | string | Strict ISO date bounds (pair with a date-aware category). |
 | `exact_match` | boolean | Quoted-phrase semantics; non-matching results dropped. |
 | `country` / `language` | string | Advisory geographic/language hints. |
-| `search_depth` | enum | `ultra-fast` (cache-only, ≤300ms; when a call asks for page text and the cached results have none, it returns them with a `notice`), `fast` (engines only, ≤1s), `balanced` (default, full ranking), `deep` (deeper ranking, reads the result pages). |
+| `search_depth` | enum | `ultra-fast` (cache-only, ≤300ms; when a call asks for page text and the cached results have none, it returns them with a `notice`), `fast` (engines only, ≤1s), `balanced` (default, no ML reranker), `deep` (opts into the ML reranker and reads result pages unless `read: 0`). |
 | `mode` | enum | `cache`, `default`, `stealth` (full browser for JS-heavy result pages). |
 | `format` | enum | `answer` / `stream_answer` request LLM synthesis (falls back to evidence when no LLM). |
 | `agent_context` | object | `{ text, recent_urls, intent }` — ranks toward your task, drops already-seen URLs. |

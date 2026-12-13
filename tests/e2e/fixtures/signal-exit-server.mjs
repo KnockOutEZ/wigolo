@@ -68,13 +68,18 @@ if (load === 'rerank' || load === 'crawl') {
 } else {
   setInterval(() => {}, 1000);
 }
-// Started last, so its connect is fresh at stop time and its 10 s connect
-// timeout would outlast the stop.
 if (stallPort) {
-  const { warmEngines } = await importDist('server/warmup-on-start.js');
-  // Taken before the call: the warm-up's own timeout starts inside it.
-  const warmStarted = Date.now();
-  warmEngines([`https://127.0.0.1:${stallPort}`], []);
-  process.stderr.write(`WARM_STARTED ${warmStarted}\n`);
+  const { warmEngines, _getEngineWarmPendingForTest } = await importDist('server/warmup-on-start.js');
+  // Hold the handshake until shutdown cancels it, even if the parent is descheduled.
+  const timeout = AbortSignal.timeout;
+  try {
+    AbortSignal.timeout = () => new AbortController().signal;
+    warmEngines([`https://127.0.0.1:${stallPort}`], []);
+  } finally {
+    AbortSignal.timeout = timeout;
+  }
+  const pending = _getEngineWarmPendingForTest();
+  if (!pending) throw new Error('Expected a pending engine warm-up');
+  pending.then(() => process.stderr.write('WARM_ENDED\n'));
 }
 process.stderr.write(`READY ${JSON.stringify(ready)}\n`);

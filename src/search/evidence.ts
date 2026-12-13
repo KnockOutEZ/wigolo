@@ -1,3 +1,4 @@
+import { isUsefulEvidenceExcerpt } from './evidence-quality.js';
 import { renderCitationsXml, stableCitationId } from './citations.js';
 import type {
   Citation,
@@ -20,25 +21,6 @@ const log = createLogger('search');
 const DEFAULT_MAX_TOKENS_OUT = 4000;
 const MAX_EVIDENCE_PASSAGES = 20;
 const TRUNCATION_MARKER = '[... content truncated]';
-
-// drop passages that are too short to be useful evidence.
-const MIN_EVIDENCE_EXCERPT_CHARS = 40;
-// drop passages where markdown-link markup dominates the body.
-const MAX_LINK_MARKUP_RATIO = 0.5;
-
-// Returns true when the excerpt is genuine prose worth surfacing as evidence.
-// Filters out (a) too-short snippets and (b) chunks that are mostly markdown
-// link markup `[text](url)` — both common when extraction lands on
-// nav/footer/sidebar blocks instead of real content.
-function isUsefulEvidenceExcerpt(excerpt: string): boolean {
-  const trimmed = excerpt.trim();
-  if (trimmed.length < MIN_EVIDENCE_EXCERPT_CHARS) return false;
-  // Match both markdown links `[text](url)` and bare URLs.
-  const linkChars = (trimmed.match(/\[[^\]]*\]\([^)]*\)|https?:\/\/\S+/g) ?? [])
-    .reduce((acc, match) => acc + match.length, 0);
-  if (linkChars / trimmed.length > MAX_LINK_MARKUP_RATIO) return false;
-  return true;
-}
 
 export interface BuildEvidenceOptions {
   maxTokensOut?: number;
@@ -202,7 +184,7 @@ export async function applyEvidenceDefault(
 
   let highlightsResult;
   try {
-    highlightsResult = await extractHighlights(query, results, MAX_EVIDENCE_PASSAGES);
+    highlightsResult = await extractHighlights(query, results, MAX_EVIDENCE_PASSAGES, input.search_depth === 'deep');
   } catch (err) {
     log.debug('evidence extraction failed', { error: String(err) });
     const msg = 'evidence extraction failed; results returned without highlights';
