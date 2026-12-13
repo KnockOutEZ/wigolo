@@ -239,11 +239,6 @@ function skipReason(o: EngineOutcome): NonNullable<EngineTelemetry['reason']> {
   return o.restReason ?? 'breaker_open';
 }
 
-function isRankedOffQuery(queries: string[], pages: RawSearchResult[], candidates: RawSearchResult[]): boolean {
-  return isOffQuerySet(queries, pages.map(withRankedSnippet)) &&
-    !queries.some(query => namesSpecies(query, pages, candidates));
-}
-
 export class CoreSearchProvider implements SearchProvider {
   readonly name = 'core' as const;
 
@@ -338,6 +333,7 @@ export class CoreSearchProvider implements SearchProvider {
     const rewrite = category !== 'images' && queries.length === 1 ? chooseRewrite(queries[0]) : null;
     const dispatchQueries = rewrite ? [...queries, rewrite] : queries;
     const checkRanked = !ctx.deferResultFilter && !input.exact_match;
+    let rankExempt = false;
     if (!input.force_refresh) {
       try {
         const cached = getCachedSearchResults(cacheKey);
@@ -372,6 +368,7 @@ export class CoreSearchProvider implements SearchProvider {
             return i < textLimit ? item : withoutPageText(item);
           });
           enginesUsed = cached.engines_used;
+          rankExempt = cached.rankExempt ?? false;
           servedFromCache = true;
           cachedAt = cached.searched_at;
           // A row whose read pages are all settled stands in for the read, even
@@ -743,8 +740,12 @@ export class CoreSearchProvider implements SearchProvider {
       insufficientBrowserResults = unverified && candidates.length > 0 && candidates.length < MIN_SET_SIZE;
       const ranked = defaultRanking ? capPerSite(candidates, MAX_RESULTS_PER_SITE, queries) : candidates;
       let selected = unverified ? [] : ranked.slice(0, maxResults);
-      if (checkRanked && isRankedOffQuery(queries, selected, candidates) &&
-          (!excludedRecent || isOffQuerySet(queries, fused))) {
+      // The candidate proving an alias or recent match may fall outside the cached top results.
+      rankExempt = selected.length >= MIN_SET_SIZE && (
+        queries.some(query => namesSpecies(query, selected, candidates)) ||
+        (excludedRecent && !isOffQuerySet(queries, fused))
+      );
+      if (checkRanked && !rankExempt && isOffQuerySet(queries, selected.map(withRankedSnippet))) {
         selected = [];
         poolReasons.add(OFF_QUERY_REASON);
         allDegraded = true;
@@ -836,7 +837,7 @@ export class CoreSearchProvider implements SearchProvider {
 
       if (selected.some(r => r.engine !== 'bing_browser')) {
         try {
-          cacheSearchResults(cacheKey, items, enginesUsed);
+          cacheSearchResults(cacheKey, items, enginesUsed, rankExempt);
         } catch (err) {
           log.debug('search cache write failed', { error: String(err) });
         }
@@ -858,7 +859,7 @@ export class CoreSearchProvider implements SearchProvider {
       }
     }
     // Judge the same unfiltered row on fresh and cached reads.
-    if (checkRanked && reliesOnEcho(queries, dispatchQueries, rankedItems)) {
+    if (checkRanked && !rankExempt && reliesOnEcho(queries, dispatchQueries, rankedItems)) {
       items = [];
       poolReasons.add(OFF_QUERY_REASON);
       allDegraded = true;

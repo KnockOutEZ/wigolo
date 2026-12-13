@@ -243,7 +243,7 @@ it.each([
   ['vue composition api', 'Search results for vue composition api →'],
   ['useState', 'Search results for usestate React hook'],
   ['useState', 'Search results for usestate React hook | Page 1'],
-  ['rust', 'Search results for rust guide | Page 1'],
+  ['rust', 'Search results for rust | Page 1'],
 ])('refuses "%s" fresh and cached because "%s" cannot establish relevance', async (query, snippet) => {
   const pages = unrelated.map(page => ({ ...page, snippet }));
   const refusal = { status: 'failed', reason: 'off_query', results: [] };
@@ -254,6 +254,38 @@ it.each([
     results: pages.map(({ url }) => ({ url, snippet, cached: true })),
   });
   expect(runV1Search).not.toHaveBeenCalled();
+});
+
+it('keeps guide because core does not generate that word for rust', async () => {
+  const input = { query: 'rust' };
+  const snippet = 'Search results for rust guide | Page 1';
+  const pages = unrelated.map(page => ({ ...page, snippet }));
+  const fresh = await payload(core, { ...input, force_refresh: true }, pages);
+  expect(fresh.results.map(page => page.snippet)).toEqual([snippet, snippet, snippet]);
+  expect((await payload(core, input, [])).results).toMatchObject(pages.map(({ url }) => ({ url, snippet, cached: true })));
+});
+
+it('checks generated words on a cache hit because React hook is absent from the caller', async () => {
+  const input = { query: 'useState' };
+  const pages = unrelated.map(page => ({ ...page, snippet: 'useState→React hook|Page 1' }));
+  const written = await payload(core, { ...input, force_refresh: true }, pages, { ...ctx, deferResultFilter: true });
+  expect(written.results).toHaveLength(3);
+  runV1Search.mockClear();
+  expect(await payload(core, input, [])).toMatchObject({ status: 'failed', reason: 'off_query', results: [] });
+  expect(runV1Search).not.toHaveBeenCalled();
+});
+
+it('remembers a scientific name below the cutoff only until the cached row is replaced', async () => {
+  const input = { query: 'mountain lion', max_results: 3 };
+  const titles = ['Puma concolor', 'Puma concolor range', 'Puma concolor diet'];
+  const pages = [...titles, 'Mountain lion (scientific name: Puma concolor)'].map((title, i) => ({
+    ...unrelated[0], title, url: `https://wildlife.example/${i}`, snippet: input.query, relevance_score: 1 - i / 10,
+  }));
+  const fresh = await payload(core, { ...input, force_refresh: true }, pages);
+  expect(fresh.results.map(page => page.title)).toEqual(titles);
+  expect((await payload(core, input, [])).results).toMatchObject(titles.map(title => ({ title, cached: true })));
+  await payload(core, { ...input, force_refresh: true }, pages.slice(0, 3));
+  expect(await payload(core, input, [])).toMatchObject({ reason: 'off_query', results: [] });
 });
 
 it('serves the checked order from storage because a repeat search should need no dispatch', async () => {

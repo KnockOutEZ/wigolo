@@ -11,7 +11,6 @@
 // (migrate, migration); tokens in a script the set never shows cannot be
 // judged and are left out.
 
-import { strictWords } from './site-cap.js';
 import type { EngineOutcome } from './engine-base.js';
 import type { RawSearchResult } from '../../types.js';
 
@@ -262,25 +261,39 @@ export function withRankedSnippet(page: PageEvidence): PageEvidence {
   return { ...page, title: `${page.title ?? ''} ${page.snippet ?? ''}` };
 }
 
+const SEARCH_INTERFACE_WORDS = new Set([
+  'search', 'results', 'result', 'for', 'in', 'of', 'page', 'next', 'previous', 'showing', 'query', 'about',
+  'you', 'searched', 'matches', 'related', 'see', 'more', 'approximately', 'web', 'sorted', 'by', 'relevance',
+]);
+
+function echoTokens(text: string): string[] {
+  return (text.match(/[\p{L}\p{Nd}]+/gu) ?? []).map(word => word.normalize('NFKC').toLowerCase());
+}
+
 export function reliesOnEcho(queries: string[], dispatched: string[], pages: PageEvidence[]): boolean {
-  if (pages.length < MIN_SET_SIZE) return false;
-  const phrases = dispatched.map(strictWords).filter(q => q.length);
-  let changed = false;
-  const evidence = pages.map(page => {
-    const words = strictWords(page.snippet ?? '');
-    for (const phrase of phrases) {
-      for (let i = 0; i <= words.length - phrase.length; i++) {
-        if (!phrase.every(({ token }, j) => token === words[i + j].token)) continue;
-        const end = i + phrase.length;
-        // Keep grammatical mentions and release names when the phrase is their only subject.
-        if (['in', 'to', 'the'].includes(words[i - 1]?.token) || /^v?\d+\.\d+/.test(words[end]?.token)) continue;
-        for (let j = i; j < end; j++) words[j].raw = '';
-        changed = true;
-      }
+  if (pages.length < MIN_SET_SIZE || isOffQuerySet(queries, pages.map(withRankedSnippet))) return false;
+
+  // Keep independent caller matches such as a partial subject alongside a separate alias.
+  if (queries.length > 1) {
+    const distinct = new Set<string>();
+    let partial = false;
+    for (const page of pages.slice(0, 3)) {
+      const callers = queries.filter(query => matchesCaller(query, page));
+      if (callers.length !== 1) continue;
+      distinct.add(callers[0]);
+      const words = new Set(echoTokens(page.snippet ?? ''));
+      if (echoTokens(callers[0]).some(word => !words.has(word))) partial = true;
     }
-    return withRankedSnippet({ ...page, snippet: words.map(word => word.raw).join(' ') });
+    if (partial && distinct.size >= MIN_CARRIERS) return false;
+  }
+
+  const terms = new Set(dispatched.flatMap(echoTokens));
+  const evidence = pages.map(page => {
+    const echo = echoTokens(page.snippet ?? '').every(word =>
+      terms.has(word) || SEARCH_INTERFACE_WORDS.has(word) || /^\p{Nd}+$/u.test(word));
+    return echo ? { ...page, snippet: '' } : withRankedSnippet(page);
   });
-  return changed && isOffQuerySet(queries, evidence) && !isOffQuerySet(queries, pages.map(withRankedSnippet));
+  return isOffQuerySet(queries, evidence);
 }
 
 export function matchesCaller(query: string, page: PageEvidence): boolean {

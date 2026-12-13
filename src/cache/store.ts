@@ -332,6 +332,7 @@ export function searchCache(query: string): CachedContent[] {
 }
 
 export interface CachedSearchResult {
+  rankExempt?: boolean;
   query: string;
   results: SearchResultItem[];
   engines_used: string[];
@@ -431,6 +432,7 @@ export function cacheSearchResults(
   query: string,
   results: SearchResultItem[],
   enginesUsed: string[],
+  rankExempt = false,
 ): void {
   const db = getDatabase();
   const config = getConfig();
@@ -444,14 +446,22 @@ export function cacheSearchResults(
     VALUES (@query, @queryHash, @results, @enginesUsed, @searchedAt, @expiresAt)
   `);
 
-  stmt.run({
+  const params = {
     query,
     queryHash,
     results: JSON.stringify(results),
     enginesUsed: JSON.stringify(enginesUsed),
     searchedAt: toIsoSeconds(now),
     expiresAt: toIsoSeconds(expiresAt),
-  });
+  };
+  if (rankExempt) {
+    db.transaction(() => {
+      const row = stmt.run(params);
+      db.prepare('INSERT INTO search_rank_exemptions (search_id) VALUES (?)').run(row.lastInsertRowid);
+    })();
+  } else {
+    stmt.run(params);
+  }
 }
 
 export function getCachedSearchResults(
@@ -462,9 +472,11 @@ export function getCachedSearchResults(
   const queryHash = createHash('sha256').update(query.toLowerCase().trim()).digest('hex');
 
   const row = db.prepare(
-    'SELECT query, results, engines_used, searched_at, expires_at FROM search_cache WHERE query_hash = ? LIMIT 1',
+    `SELECT query, results, engines_used, searched_at, expires_at, search_id
+     FROM search_cache LEFT JOIN search_rank_exemptions ON search_id = search_cache.id
+     WHERE query_hash = ? LIMIT 1`,
   ).get(queryHash) as
-    | { query: string; results: string; engines_used: string; searched_at: string; expires_at: string | null }
+    | { search_id: number | null; query: string; results: string; engines_used: string; searched_at: string; expires_at: string | null }
     | undefined;
 
   if (!row) return null;
@@ -486,6 +498,7 @@ export function getCachedSearchResults(
   }
 
   return {
+    ...(row.search_id != null && { rankExempt: true }),
     query: row.query,
     results: JSON.parse(row.results) as SearchResultItem[],
     engines_used: JSON.parse(row.engines_used) as string[],

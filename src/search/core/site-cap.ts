@@ -1,13 +1,9 @@
 export const MAX_RESULTS_PER_SITE = 2;
 
-export function strictWords(text: string) {
-  return text.toLowerCase().normalize('NFKC').split(/\s+/u)
-    .map(raw => ({ raw, token: raw.replace(/^\p{P}+|\p{P}+$/gu, '') }))
-    .filter(word => word.token);
-}
-
 function tokens(text: string): string[] {
-  return strictWords(text).map(word => word.token);
+  return text.toLowerCase().normalize('NFKC').split(/\s+/u)
+    .map(word => word.replace(/^\p{P}+|\p{P}+$/gu, ''))
+    .filter(Boolean);
 }
 
 function siteOf(url: string): string | null {

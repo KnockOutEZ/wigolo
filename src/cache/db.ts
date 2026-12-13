@@ -200,6 +200,10 @@ export function initDatabase(dbPath: string): Database.Database {
       expires_at TEXT
     );
 
+    CREATE TABLE IF NOT EXISTS search_rank_exemptions (
+      search_id INTEGER PRIMARY KEY REFERENCES search_cache(id) ON DELETE CASCADE
+    );
+
     CREATE TABLE IF NOT EXISTS domain_routing (
       domain TEXT PRIMARY KEY,
       prefer_playwright INTEGER DEFAULT 0,
