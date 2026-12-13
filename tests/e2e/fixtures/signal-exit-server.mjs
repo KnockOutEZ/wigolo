@@ -47,10 +47,16 @@ if (mode === 'mcp') {
   const { runDaemon } = await importDist('cli/daemon.js');
   runDaemon(['--port', port]);
 }
-// STOPPING <ms> marks when this process starts handling the signal, just before
-// the server's own handler. On a loaded machine that can be well after the test
-// sent it.
-process.prependListener('SIGTERM', () => process.stderr.write(`STOPPING ${Date.now()}\n`));
+process.prependListener('SIGTERM', () => process.stderr.write('STOPPING\n'));
+
+// Windows child.kill('SIGTERM') forcibly terminates Node without running handlers.
+if (process.platform === 'win32') {
+  process.once('message', (message) => {
+    if (message !== 'SIGTERM') throw new Error('Unexpected stop message');
+    process.disconnect();
+    process.emit('SIGTERM', 'SIGTERM');
+  });
+}
 
 let ready = [];
 if (load === 'rerank' || load === 'crawl') {
