@@ -207,20 +207,19 @@ describe('default search on a collapsed pool (one engine answering, no model)', 
     expect(data.engine_pool?.reasons).toContain('off_query');
   });
 
-  it('drops a page without the error code when another page carries it', async () => {
+  it('ranks the error match first without excluding related package documentation', async () => {
     const fix: Row = ['https://stackoverflow.com/questions/65384754/error-err-module-not-found-cannot-find-module', 'Error [ERR_MODULE_NOT_FOUND]: Cannot find module', 'Node throws ERR_MODULE_NOT_FOUND when an ES module import names a package or file it cannot resolve.'];
     const miss: Row = ['https://www.npmjs.com/package/node-import', 'node-import package', 'Import a node package from any folder.'];
     const data = await search('ERR_MODULE_NOT_FOUND node import package', [miss, fix]);
     const urls = data.results.map((r) => r.url);
-    expect(urls).toContain(fix[0]);
-    expect(urls).not.toContain(miss[0]);
+    expect(urls).toEqual([fix[0], miss[0]]);
   });
 
-  it('keeps a snippet match without letting a URL alone qualify a second page', async () => {
+  it('keeps main’s ordering when the error occurs in a snippet and a second page URL', async () => {
     const fix: Row = ['https://nodejs.org/api/esm.html', 'Node import package resolution', 'Fix ERR_MODULE_NOT_FOUND'];
     const miss: Row = ['https://shop.example/ERR_MODULE_NOT_FOUND', 'Node import package', ''];
     const data = await search('ERR_MODULE_NOT_FOUND node import package', [miss, fix]);
-    expect(data.results.map(r => r.url)).toEqual([fix[0]]);
+    expect(data.results.map(r => r.url)).toEqual([fix[0], miss[0]]);
   });
 
   it('MUST-NOT-FIRE: keeps matching pages when no page carries the error code', async () => {
@@ -234,6 +233,21 @@ describe('default search on a collapsed pool (one engine answering, no model)', 
 });
 
 describe.each(['none', 'onnx'] as const)('direct pool with reranker %s unavailable or disabled', (mode) => {
+  it.each([
+    ['ERR_MODULE_NOT_FOUND', 'ERR_MODULE_NOT_FOUND_EXTRA'],
+    ['ERR_MODULE_NOT_FOUND', 'ERR_MODULE_NOT_FOUNDATION'],
+    ['error ENOENT', 'ENOENT_EXTRA'],
+    ['error TS2345', 'TS23450'],
+    ['error[E0502]', 'E05020'],
+  ])('keeps documentation for %s when a longer identifier appears in the title (%s)', async (code, title) => {
+    reranker = mode;
+    const docs: Row = ['https://docs.example/guide', 'Package import resolution', ''];
+    const shop: Row = ['https://shop.example/deals', title, ''];
+    const data = await search(`${code} package import resolution`, [docs, shop]);
+    expect(data.results.map(r => r.url)).toEqual([shop[0], docs[0]]);
+    expect(data.engine_pool?.reasons).toEqual(['pool_collapsed']);
+  });
+
   it.each(['ERR_MODULE_NOT_FOUND', 'ERR_MODULE_NOT_FOUND_EXTRA'])(
     'keeps the main ranking when only a shop URL carries %s',
     async (path) => {
