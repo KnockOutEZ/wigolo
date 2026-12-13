@@ -245,7 +245,7 @@ it('serves the checked order from storage because a repeat search should need no
   const fresh = await payload(core, { ...input, force_refresh: true }, guides);
   expect(check).toHaveBeenCalledWith([input.query], expect.arrayContaining(
     guides.map(({ url }) => expect.objectContaining({ url })),
-  ));
+  ), expect.any(Array));
   check.mockRestore();
   expect(fresh).toMatchObject({ status: 'ok', results: guides.map(({ url }) => ({ url })) });
   runV1Search.mockClear();

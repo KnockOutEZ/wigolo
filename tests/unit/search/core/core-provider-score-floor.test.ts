@@ -60,10 +60,11 @@ describe('core-provider relevance-score floor (final-ordering seam)', () => {
   it.each([
     { titles: ['Croissants', 'Danish pastries', 'Puff pastry'], accepted: false },
     { titles: ['Tidal power', 'Energy generation', 'Puff pastry'], accepted: true },
-  ])('counts snippet echoes only after ranking because engines must pass on titles and URLs ($accepted)', async ({ titles, accepted }) => {
+  ])('counts snippets only after ranking because engines must pass on titles and URLs ($accepted)', async ({ titles, accepted }) => {
     const query = 'tidal energy';
+    const snippets = ['A guide to tidal energy', 'Tidal energy turns sea level changes into power', 'Tidal energy output by country'];
     const results = titles.map((title, i) => ({
-      ...res(`https://example.test/${i}`, 1 - i / 10, title), snippet: 'A guide to tidal energy',
+      ...res(`https://example.test/${i}`, 1 - i / 10, title), snippet: snippets[i],
     }));
     const [engine] = guardOffQuery(query, [{ engine: 'e1', ok: true, results, latencyMs: 1 }]);
     expect(engine.ok).toBe(accepted);
@@ -76,6 +77,18 @@ describe('core-provider relevance-score floor (final-ordering seam)', () => {
     });
   });
 
+  it('refuses pastry pages that share one tidal energy snippet because repeated text describes no page (#947)', async () => {
+    const titles = ['Croissants', 'Danish pastries', 'Puff pastry'];
+    const results = titles.map((title, i) => ({
+      ...res(`https://example.test/${i}`, 1 - i / 10, title), snippet: 'A guide to tidal energy',
+    }));
+    runV1Search.mockResolvedValue(dispatchOf(results));
+    const out = await new CoreSearchProvider().search(
+      { query: 'tidal energy', max_results: 3, force_refresh: true }, { router: undefined } as never,
+    );
+    expect(out).toMatchObject({ ok: true, data: { status: 'failed', reason: 'off_query', results: [] } });
+  });
+
   it.each([
     { why: 'the version identifies the Python release', query: 'python', snippet: 'Python 3.12' },
     { why: 'the version identifies the Rust release', query: 'rust', snippet: 'Rust 1.80' },
@@ -85,8 +98,9 @@ describe('core-provider relevance-score floor (final-ordering seam)', () => {
       snippet: 'Fresh citrus provides vitamin C' },
     { why: 'crust contains rust', query: 'rust', snippet: 'Bake until the crust is golden brown' },
   ])('uses the same term rule on ranked snippets because $why', async ({ query, snippet, titles = ['bread', 'pizza', 'bagels'] }) => {
+    // Each page's own snippet: text repeated across pages is not evidence (#947).
     const results = titles.map((title, i) => ({
-      ...res(`https://example.test/${i}`, 1 - i / 10, title), snippet,
+      ...res(`https://example.test/${i}`, 1 - i / 10, title), snippet: `${snippet} (${title})`,
     }));
     expect(isOffQuerySet(query, results)).toBe(true);
     runV1Search.mockResolvedValueOnce(dispatchOf(results)).mockResolvedValue(dispatchOf([]));
@@ -96,6 +110,99 @@ describe('core-provider relevance-score floor (final-ordering seam)', () => {
     expect(out).toMatchObject({
       ok: true, data: { status: 'ok', results: titles.map(title => ({ title })) },
     });
+  });
+
+  it.each([
+    { query: 'rust', snippets: ['Rust: ownership prevents data races.', 'Rust 1.80', 'Rust-based tools compile quickly.'] },
+    { query: 'mountain lion', snippets: [
+      'Mountain lion: native to the Americas.',
+      'The mountain lion is a large wild cat native to the Americas',
+      'Mountain-lion sightings rose in 2023.',
+    ] },
+    { query: 'mountain lion', snippets: [
+      'Mountain lion populations inhabit forests and grasslands.',
+      'Mountain lion — a solitary hunter.',
+      'Search results for mountain lion',
+    ] },
+    { query: 'python', snippets: ['Python 3.12', 'Python 3.12.1 fixes a regression.', 'python3.12 -m venv .venv'] },
+    { query: 'C# features', snippets: ['Use C# for managed applications', 'C# 12 adds primary constructors.', 'Records in C#'] },
+    { query: 'state-of-the-art object detection', snippets: [
+      'State-of-the-art object detection models such as YOLO.',
+      'Object detection: state of the art in 2024.',
+      'Benchmarks for state-of-the-art detectors.',
+    ] },
+  ])('keeps pages whose own snippets mention $query because each snippet is that page\'s text (#947)', async ({ query, snippets }) => {
+    const titles = ['bread', 'pizza', 'bagels'];
+    const results = titles.map((title, i) => ({
+      ...res(`https://example.test/${i}`, 1 - i / 10, title), snippet: snippets[i],
+    }));
+    runV1Search.mockResolvedValueOnce(dispatchOf(results)).mockResolvedValue(dispatchOf([]));
+    const out = await new CoreSearchProvider().search(
+      { query, max_results: 3, force_refresh: true }, { router: undefined } as never,
+    );
+    expect(out).toMatchObject({
+      ok: true, data: { status: 'ok', results: titles.map(title => ({ title })) },
+    });
+  });
+
+  it('keeps bread pages that share one Rust sentence because shared text with content of its own is not an echo (#947)', async () => {
+    const results = ['bread', 'pizza', 'bagels'].map((title, i) => ({
+      ...res(`https://example.test/${i}`, 1 - i / 10, title), snippet: 'Rust: ownership prevents data races.',
+    }));
+    runV1Search.mockResolvedValueOnce(dispatchOf(results)).mockResolvedValue(dispatchOf([]));
+    const out = await new CoreSearchProvider().search(
+      { query: 'rust', max_results: 3, force_refresh: true }, { router: undefined } as never,
+    );
+    expect(out).toMatchObject({ ok: true, data: { status: 'ok', results: results.map(({ url }) => ({ url })) } });
+  });
+
+  // Review probes on #1008: main accepts each set, and so must this check.
+  it.each([
+    { query: 'mountain lion' as string | string[], pages: [
+      ['Cougar - Wikipedia', 'https://en.wikipedia.org/wiki/Cougar', 'The cougar (Puma concolor), also called the mountain lion, panther, catamount and puma, is a large cat native to the Americas.'],
+      ['Cougar - Wikiwand', 'https://www.wikiwand.com/en/articles/Cougar', 'The cougar (Puma concolor), also called the mountain lion, panther, catamount and puma, is a large cat native to the Americas.'],
+      ['Cougar (U.S. National Park Service)', 'https://www.nps.gov/subjects/cougar.htm', 'Mountain lions are elusive and rarely seen in national parks.'],
+    ] },
+    { query: 'walrus operator', pages: [
+      ['What\'s New In Python 3.8', 'https://docs.python.org/3/whatsnew/3.8.html', 'There is new syntax := that assigns values to variables as part of a larger expression. It is affectionately known as the walrus operator.'],
+      ['Assignment expressions explained', 'https://realpython.example/assignment-expressions', 'Assignment expressions, the walrus operator, arrived in Python 3.8.'],
+      ['PEP 572', 'https://peps.python.org/pep-0572/', 'This PEP proposes creating a way to assign to variables within an expression using the walrus operator :=.'],
+      ['What\'s New In Python 3.8', 'https://docs.python.org/3.12/whatsnew/3.8.html', 'There is new syntax := that assigns values to variables as part of a larger expression. It is affectionately known as the walrus operator.'],
+    ] },
+    { query: 'ozempic shortage', pages: [
+      ['FDA says supply problems are resolved', 'https://apnews.com/article/fda-semaglutide', 'The FDA said the Ozempic shortage is over and compounders must stop making copies.'],
+      ['FDA says supply problems are resolved', 'https://www.usnews.com/news/health/articles/fda-semaglutide', 'The FDA said the Ozempic shortage is over and compounders must stop making copies.'],
+      ['FDA says supply problems are resolved', 'https://www.pbs.org/newshour/health/fda-semaglutide', 'The FDA said the Ozempic shortage is over and compounders must stop making copies.'],
+    ] },
+    { query: ['mountain lion', 'cougar habitat'], pages: [
+      ['Puma (genus) - Wikipedia', 'https://en.wikipedia.org/wiki/Puma_(genus)', 'Puma is a genus in the family Felidae whose only extant species is the cougar, also known as the mountain lion.'],
+      ['Puma (genus) - Wikiwand', 'https://www.wikiwand.com/en/articles/Puma_(genus)', 'Puma is a genus in the family Felidae whose only extant species is the cougar, also known as the mountain lion.'],
+      ['Felidae', 'https://animals.example/felidae', 'Cats of the Americas, from the jaguar to the mountain lion and its habitat.'],
+    ] },
+    { query: 'url query string javascript', pages: [
+      ['URL: search property - Web APIs | MDN', 'https://developer.mozilla.org/en-US/docs/Web/API/URL/search', 'The search property of the URL interface is a search string, also called a query string, that is a string containing a "?" followed by the parameters of the URL.'],
+      ['Location: search property - Web APIs | MDN', 'https://developer.mozilla.org/en-US/docs/Web/API/Location/search', 'The search property of the Location interface is a search string, also called a query string; that is, a string containing a "?" followed by the parameters of the URL.'],
+      ['How can I get query string values in JavaScript?', 'https://stackoverflow.com/questions/901115', 'Use URLSearchParams to read query string values in JavaScript.'],
+    ] },
+    { query: 'verstappen', pages: [
+      ['2024 Race Results', 'https://www.formula1.com/en/results/2024/races', 'Max Verstappen won nine of the 24 Grands Prix in 2024.'],
+      ['F1 Results 2024', 'https://www.espn.com/f1/results', 'Verstappen took his fourth drivers\' title with two races to spare.'],
+      ['Drivers\' Championship standings', 'https://www.bbc.co.uk/sport/formula1/drivers-world-championship/standings', 'Verstappen leads Norris by 63 points.'],
+    ] },
+    { query: 'rust', pages: [
+      ['Tags · rust-lang/rust', 'https://github.com/rust-lang/rust/tags', 'Rust 1.80.0 stabilizes LazyCell and LazyLock.'],
+      ['Newest questions tagged rust', 'https://stackoverflow.com/tags/rust/info', 'Rust is a systems programming language focused on safety and performance.'],
+      ['Bread', 'https://example.test/bread', 'Rust 1.80'],
+    ] },
+  ])('keeps review probe $query because these pages carry content beyond the query (#947)', async ({ query, pages }) => {
+    const results = pages.map(([title, url, snippet], i) => ({ ...res(url, 1 - i / 10, title), snippet }));
+    runV1Search.mockResolvedValue(dispatchOf(results));
+    const out = await new CoreSearchProvider().search(
+      { query, max_results: results.length, force_refresh: true }, { router: undefined } as never,
+    );
+    expect(out).toMatchObject({ ok: true, data: { status: 'ok' } });
+    if (!out.ok) throw new Error(out.error_reason);
+    expect(out.data.results.length).toBeGreaterThan(0);
   });
 
   it.each([
@@ -152,6 +259,38 @@ describe('core-provider relevance-score floor (final-ordering seam)', () => {
       { query: 'useState', force_refresh: true }, { router: undefined } as never,
     );
     expect(out).toMatchObject({ ok: true, data: { status: 'failed', reason: 'off_query', results: [] } });
+  });
+
+  it.each([
+    { why: 'a search page describes the search', urls: ['https://tackle.example/search?page=2'] },
+    { why: 'two top pages share the echo', urls: ['https://tackle.example/hooks', 'https://bait.example/lures'], direct: 1 },
+  ])('drops rewrite-only pages that echo the generated query because $why (#947)', async ({ urls, direct: count = 2 }) => {
+    // With one caller page, two blanked echoes leave a single match: the ranked check refuses the set.
+    const direct = ['useState examples', 'useState reference'].slice(0, count).map((name, i) =>
+      res(`https://example.test/${i}`, 1, name),
+    );
+    const echoes = urls.map(url => ({ ...res(url, 1, 'Fishing hook guide'), snippet: 'Search results for usestate React hook' }));
+    runV1Search.mockResolvedValueOnce(dispatchOf(direct)).mockResolvedValueOnce(dispatchOf(echoes));
+    const out = await new CoreSearchProvider().search(
+      { query: 'useState', max_results: 5, force_refresh: true }, { router: undefined } as never,
+    );
+    expect(runV1Search.mock.calls.map(([input]) => input.query)).toEqual(['useState', 'usestate React hook']);
+    if (!out.ok) throw new Error(out.error_reason);
+    const kept = count === 1 ? [] : direct;
+    expect(out.data.results.map(r => r.url).sort()).toEqual(kept.map(r => r.url).sort());
+  });
+
+  it('keeps a rewrite-only page whose own snippet names useState because it answers the caller (#947)', async () => {
+    const direct = ['useState examples', 'useState reference'].map((name, i) =>
+      res(`https://example.test/${i}`, 1, name),
+    );
+    const page = { ...res('https://hooks.example/state', 1, 'Hook guide'), snippet: 'useState returns the current state and a setter.' };
+    runV1Search.mockResolvedValueOnce(dispatchOf(direct)).mockResolvedValueOnce(dispatchOf([page]));
+    const out = await new CoreSearchProvider().search(
+      { query: 'useState', max_results: 5, force_refresh: true }, { router: undefined } as never,
+    );
+    if (!out.ok) throw new Error(out.error_reason);
+    expect(out.data.results.map(r => r.url).sort()).toEqual([...direct, page].map(r => r.url).sort());
   });
 
   it('refuses fishing pages supplied by the hook rewrite because only the caller can accept them', async () => {
@@ -562,6 +701,72 @@ describe('off-topic check on the returned order (#908)', () => {
     const ranked = ubuntuResults.map((result) => ({ ...result, engine: 'mdn' }));
     expect(await searchWithRanking(ranked, ranked, 5)).toMatchObject({
       ok: true, data: { status: 'ok', results: ubuntuResults },
+    });
+  });
+
+  const decoys = [locale, monitoring, timing, event, css];
+  const withSnippets = (snippets: string[], pages = decoys) =>
+    pages.map((page, i) => ({ ...page, snippet: snippets[i % snippets.length] }));
+
+  it.each([
+    'Search results for vue 2 vs vue 3 composition api',
+    'Showing matches for vue 2 vs vue 3 composition api',
+    'Results 1-10 of 200 for vue 2 vs vue 3 composition api',
+    'About 1,230 results for vue 2 vs vue 3 composition api',
+    'vue 2 vs vue 3 composition api - Page 1/2',
+    'vue  2 vs  vue 3   composition api',
+    'vue 2 vs vue 3 composition api › Page 2 › Next',
+    'Search results for vue 2 vs vue 3 composition api tutorial',
+    'Search results for vue 2 vs. vue 3 composition api',
+  ])('still refuses the Vue decoys when every page echoes "%s" because the echo is no page\'s own text (#947)', async echo => {
+    const ranked = withSnippets([echo]);
+    expect(isOffQuerySet(query, ranked.slice(0, 3).map(page => ({ ...page, title: `${page.title} ${page.snippet}` })))).toBe(false);
+    expect(await searchWithRanking(ranked, ranked)).toMatchObject({
+      ok: true, data: { results: [], status: 'failed', reason: 'off_query' },
+    });
+  });
+
+  it('keeps the Vue decoys, as main does, when the repeated echo also carries other prose, because only text with nothing beyond the query is blanked (#947)', async () => {
+    const ranked = withSnippets(['Search results for vue 2 vs vue 3 composition api. Bake until the crust is golden brown.']);
+    expect(await searchWithRanking(ranked, ranked)).toMatchObject({ ok: true, data: { status: 'ok' } });
+  });
+
+  it('still refuses the Vue decoys when case, spacing and punctuation vary between echoes (#947)', async () => {
+    const ranked = withSnippets([
+      'Search results for vue 2 vs vue 3 composition api',
+      'SEARCH RESULTS FOR:  Vue 2 vs Vue 3 Composition API',
+      'search results for "vue 2 vs vue 3 composition api"',
+    ]);
+    expect(await searchWithRanking(ranked, ranked)).toMatchObject({
+      ok: true, data: { results: [], status: 'failed', reason: 'off_query' },
+    });
+  });
+
+  it.each([
+    ['https://forum.example/search?page=2', 'https://blog.example/results/7', 'https://notes.example/tag/frontend'],
+    ['https://a.example/search.html', 'https://b.example/?s=frontend', 'https://c.example/tags/javascript'],
+  ])('still refuses decoys on search and tag pages whose echoes differ because those snippets describe a search (#947)', async (...urls) => {
+    const echoes = [
+      'Showing matches for vue 2 vs vue 3 composition api',
+      'Results 1-10 of 200 for vue 2 vs vue 3 composition api',
+      'vue 2 vs vue 3 composition api › Page 1/2',
+    ];
+    const ranked = decoys.slice(0, 3).map((page, i) => ({ ...page, url: urls[i], snippet: echoes[i] }));
+    expect(await searchWithRanking([...ranked, event, css], [...ranked, event, css])).toMatchObject({
+      ok: true, data: { results: [], status: 'failed', reason: 'off_query' },
+    });
+  });
+
+  it('keeps the same MDN pages when their own snippets explain Vue 2 vs Vue 3 because the text is page evidence (#947)', async () => {
+    const ranked = withSnippets([
+      'Vue 3 adds the Composition API; Vue 2 uses the Options API with mixins.',
+      'The Composition API in Vue 3 replaces mixins from Vue 2 with composable functions.',
+      'Vue 2 vs Vue 3: the Composition API organizes logic by feature.',
+      'Composition events fire during text input.',
+      'Blend animations with composition.',
+    ]);
+    expect(await searchWithRanking(ranked, ranked)).toMatchObject({
+      ok: true, data: { status: 'ok', results: ranked.slice(0, 3).map(({ url }) => ({ url })) },
     });
   });
 

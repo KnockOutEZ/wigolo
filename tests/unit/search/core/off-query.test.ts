@@ -7,6 +7,7 @@ import type { EngineOutcome } from '../../../../src/search/core/engine-base.js';
 import {
   isOffQuerySet,
   guardOffQuery,
+  ownSnippets,
   queryTokens,
 } from '../../../../src/search/core/off-query.js';
 import { buildEngineWarnings } from '../../../../src/search/core/engine-warnings.js';
@@ -718,6 +719,79 @@ describe('ranked results', () => {
     expect(isOffQuerySet('cougar', pages)).toBe(true);
     expect(isOffQuerySet('puma', pages)).toBe(true);
     expect(isOffQuerySet(['cougar', 'puma'], pages)).toBe(false);
+  });
+});
+
+describe('ownSnippets (#947)', () => {
+  it.each([
+    'https://forum.test/search?page=2',
+    'https://docs.test/search.html',
+    'https://shop.test/results/42',
+    'https://blog.test/tag/frontend',
+    'https://blog.test/tags/javascript/',
+    'https://site.test/?s=frontend',
+    'https://site.test/find?q=anything',
+    'https://site.test/list?query=x&page=3',
+  ])('blanks an echo on %s because a search or tag page wraps the query in its own wording', url => {
+    const [page] = ownSnippets([r('Listing', 'Results 1-10 of 200 for vue › Page 2', url)], ['vue']);
+    expect(page).toMatchObject({ title: 'Listing', url, snippet: '' });
+  });
+
+  it('keeps content on a search or tag page because the page says something beyond the query', () => {
+    const page = r('URL: search property', 'The search property of the URL interface is a query string.',
+      'https://developer.mozilla.org/en-US/docs/Web/API/URL/search');
+    expect(ownSnippets([page], ['url query string javascript'])).toEqual([page]);
+  });
+
+  it.each([
+    'https://docs.test/research/methods',
+    'https://docs.test/elasticsearch/searching-tips',
+    'https://docs.test/search-engine-optimization',
+    'https://docs.test/api?sq=1&qs=2',
+    'not a url',
+  ])('keeps a lone echo on %s because nothing marks it as a results page', url => {
+    const page = r('Article', 'Search results for rust', url);
+    expect(ownSnippets([page], ['rust'])).toEqual([page]);
+  });
+
+  it('blanks an echo another top page repeats, ignoring case, spacing and punctuation', () => {
+    const pages = [
+      r('A', 'Search results for: Rust', 'https://a.test/1'),
+      r('B', 'search  results for "rust"', 'https://b.test/2'),
+      r('C', 'Rust: ownership prevents data races.', 'https://c.test/3'),
+    ];
+    expect(ownSnippets(pages, ['rust']).map(p => p.snippet)).toEqual(['', '', 'Rust: ownership prevents data races.']);
+  });
+
+  it('keeps a repeated snippet with content of its own because mirrors and wire copies are answers', () => {
+    const lead = 'The cougar, also called the mountain lion, is a large cat native to the Americas.';
+    const pages = [r('Cougar', lead, 'https://en.wikipedia.test/Cougar'), r('Cougar', lead, 'https://wikiwand.test/Cougar')];
+    expect(ownSnippets(pages, ['mountain lion'])).toEqual(pages);
+  });
+
+  it('only compares the top three pages because those are the pages the ranked check reads', () => {
+    const pages = ['a', 'b', 'c', 'd'].map(k => r(k, k === 'a' || k === 'd' ? 'Search results for rust' : `${k} text`, `https://${k}.test/`));
+    expect(ownSnippets(pages, ['rust'])[0].snippet).toBe('Search results for rust');
+  });
+
+  it('treats generated-query words as part of the echo because the rewrite was dispatched too', () => {
+    const pages = [1, 2].map(i => r('Fishing', 'Search results for usestate React hook', `https://f${i}.test/`));
+    expect(ownSnippets(pages, ['useState']).map(p => p.snippet)).toEqual(pages.map(p => p.snippet));
+    expect(ownSnippets(pages, ['useState', 'usestate React hook']).map(p => p.snippet)).toEqual(['', '']);
+  });
+
+  it('keeps one page seen twice under the same URL because it is still that page\'s text', () => {
+    const page = r('A', 'Search results for rust', 'https://a.test/1');
+    expect(ownSnippets([page, { ...page }], ['rust'])[0].snippet).toBe('Search results for rust');
+  });
+
+  it('judges scripts on the shown pages because a blanked echo must not change which query words count', () => {
+    const query = 'rust cargo ржавчина груз';
+    const shown = ['Rust intro', 'Rust book', 'Bread'].map((t, i) => r(t, 'ржавчина груз', `https://s${i}.test/`));
+    const blanked = shown.map(p => ({ ...p, snippet: '' }));
+    // Cyrillic is on the page, so all four words count and one title word is not enough.
+    expect(isOffQuerySet(query, blanked, shown)).toBe(true);
+    expect(isOffQuerySet(query, blanked)).toBe(false);
   });
 });
 

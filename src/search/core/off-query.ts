@@ -261,6 +261,61 @@ export function withRankedSnippet(page: PageEvidence): PageEvidence {
   return { ...page, title: `${page.title ?? ''} ${page.snippet ?? ''}` };
 }
 
+const LISTING_SEGMENT_RE = /^(?:search|results|tags?)(?:\.[a-z]+)?$/i;
+const LISTING_PARAMS = ['q', 'query', 's', 'search', 'keyword', 'keywords', 'term'];
+
+// A search-results or tag page: its snippet describes the search, not a page.
+function isListingPage(url: string | undefined): boolean {
+  let parsed: URL;
+  try {
+    parsed = new URL(url ?? '');
+  } catch {
+    return false;
+  }
+  return parsed.pathname.split('/').some(segment => LISTING_SEGMENT_RE.test(segment)) ||
+    LISTING_PARAMS.some(key => parsed.searchParams.has(key));
+}
+
+// Punctuation, spacing and case differences do not make two snippets different.
+function snippetKey(snippet: string | undefined): string {
+  return normalise(snippet ?? '').split(SPLIT_RE).filter(Boolean).join(' ');
+}
+
+// Words a results page wraps around the query, and the suffixes a generated
+// query adds ("rust guide"). Only consulted for a snippet that already sits on
+// a results page or repeats on another top page.
+const RESULTS_PAGE_WORDS = new Set([
+  'search', 'searched', 'searching', 'results', 'result', 'showing', 'show', 'shown', 'matches', 'match',
+  'matching', 'found', 'page', 'pages', 'next', 'previous', 'prev', 'first', 'last', 'more', 'posts',
+  'tagged', 'tag', 'tags', 'items', 'entries', 'sort', 'sorted', 'relevance', 'filter', 'query',
+  'guide', 'tutorial', 'examples', 'best', 'practices',
+]);
+
+// True when nothing is left of the snippet once the queries' own words,
+// stopwords, numbers and results-page wording are removed: it adds no
+// information beyond the query.
+function onlyEchoes(snippet: string, queries: readonly string[]): boolean {
+  const own = new Set(queries.flatMap(q => normalise(q).split(SPLIT_RE)));
+  return snippetKey(snippet).split(' ').every(w =>
+    own.has(w) || STOPWORDS.has(w) || RESULTS_PAGE_WORDS.has(w) || /^\p{N}+$/u.test(w) || w.length < 2);
+}
+
+// A snippet counts as ranked evidence unless it is a query echo: it sits on a
+// search-results or tag page, or repeats on another of the top pages the check
+// reads, AND it holds nothing beyond the query. Mirrors, wire copies and real
+// pages under /search or /results carry content of their own and keep it.
+// Titles and URLs are left as they are.
+export function ownSnippets<T extends PageEvidence>(pages: T[], queries: readonly string[]): T[] {
+  const top = pages.slice(0, MIN_SET_SIZE);
+  return pages.map(page => {
+    const key = snippetKey(page.snippet);
+    if (!key) return page;
+    const repeated = top.some(other => other.url !== page.url && snippetKey(other.snippet) === key);
+    const echo = (repeated || isListingPage(page.url)) && onlyEchoes(page.snippet ?? '', queries);
+    return echo ? { ...page, snippet: '' } : page;
+  });
+}
+
 export function matchesCaller(query: string, page: PageEvidence): boolean {
   const evidence = withRankedSnippet(page);
   return carrierFor(query, visibleText(evidence))(evidence);
@@ -279,12 +334,16 @@ export function namesSpecies(query: string, pages: RawSearchResult[], candidates
   });
 }
 
-export function isOffQuerySet(query: string | readonly string[], results: PageEvidence[]): boolean {
+export function isOffQuerySet(
+  query: string | readonly string[],
+  results: PageEvidence[],
+  shown: PageEvidence[] = results,
+): boolean {
   if (results.length < MIN_SET_SIZE) return false;
   // A token in a script the set's titles and snippets never use cannot be
   // judged (cross-language results), so it is not counted against the set.
   // URLs are ignored here: Latin URLs say nothing about the language.
-  const visible = results.map(visibleText).join(' ');
+  const visible = shown.map(visibleText).join(' ');
   const queries = typeof query === 'string' ? [query] : query;
   const matches = queries.map(q => carrierFor(q, visible));
   return results.slice(0, 3).filter(page => matches.some(carries => carries(page))).length < MIN_CARRIERS;
