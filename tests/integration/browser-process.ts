@@ -1,4 +1,4 @@
-import { afterAll, afterEach, beforeAll, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, inject, vi } from 'vitest';
 import { chromium, type BrowserServer } from 'playwright';
 
 // Under CPU load on macOS the engine can outlive its disconnected client.
@@ -8,7 +8,9 @@ export function ownBrowserProcesses(lifetime: 'test' | 'suite' = 'test') {
   const servers = new Set<BrowserServer>();
 
   beforeAll(() => {
+    const endpoint = inject('browserEndpoint');
     const launch = vi.spyOn(chromium, 'launch').mockImplementation(async (options) => {
+      if (endpoint) return chromium.connect(endpoint);
       const server = await chromium.launchServer({ ...options, host: '127.0.0.1' });
       servers.add(server);
       return chromium.connect(server.wsEndpoint());
@@ -18,9 +20,7 @@ export function ownBrowserProcesses(lifetime: 'test' | 'suite' = 'test') {
 
   async function reap() {
     await Promise.all([...servers].map(async server => {
-      // On Windows the process-tree kill can outlast the cleanup hook under load.
-      if (process.platform === 'win32') await server.close();
-      else await server.kill();
+      await server.kill();
       servers.delete(server);
     }));
   }
