@@ -2,7 +2,7 @@ import { ownBrowserProcesses } from '../browser-process.js';
 import { HYDRATION_PROBE_SOURCE } from '../../../src/fetch/hydration-probe.js';
 import { chromium } from 'playwright';
 import { createServer, type Server } from 'node:http';
-import { describe, it, expect, vi, beforeAll, afterAll } from 'vitest';
+import { describe, it, expect, vi, beforeAll, beforeEach, afterAll, type TestContext } from 'vitest';
 import {
   getDaemonBrowser,
   detectPlaywrightInstall,
@@ -12,6 +12,31 @@ import {
 } from '../../../src/fetch/playwright-tier.js';
 
 ownBrowserProcesses('suite');
+
+const missingBrowser = 'Browser engine is not installed';
+
+const browserCases: TestContext['task'][] = [];
+const skipReasons = new Set<string>();
+
+afterAll(() => {
+  const reason = [...skipReasons].join('; ');
+  if (!process.env.GITHUB_ACTIONS) {
+    if (reason) process.stderr.write(`Browser capability tests skipped: ${reason}\n`);
+    return;
+  }
+  const passed = browserCases.filter(test => test.result?.state === 'pass').length;
+  const skipped = browserCases.filter(test => test.result?.state === 'skip').length;
+  const detail = reason ? ` — ${reason}` : '';
+  process.stderr.write(`::notice::Browser capability tests: ${passed} passed, ${skipped} skipped${detail}\n`);
+});
+
+function checkCapability(ctx: TestContext, skipReason?: string) {
+  browserCases.push(ctx.task);
+  if (skipReason) {
+    skipReasons.add(skipReason);
+    ctx.skip(skipReason);
+  }
+}
 
 describe('shouldEscalate', () => {
   it('escalates when body is shorter than 500 chars', () => {
@@ -36,14 +61,18 @@ describe('detectPlaywrightInstall', () => {
 
 describe('fetchWithPlaywright hydration', () => {
   let server: Server;
-  let baseUrl: string | undefined;
+  let baseUrl: string;
+  let skipReason: string | undefined;
   const links = Array.from({ length: 30 }, (_, i) => `<a href="/${i}">Section ${i} navigation entry</a>`).join(' ');
   const sidebar = Array.from({ length: 30 }, (_, i) => `<p>Section ${i} navigation entry describing another docs page link target</p>`).join('');
   const header = `<header><nav>${links}</nav></header>`;
   const fixtures = new Map<string, string>();
 
   beforeAll(async () => {
-    if (!(await detectPlaywrightInstall()).installed) return;
+    if (!(await detectPlaywrightInstall()).installed) {
+      skipReason = missingBrowser;
+      return;
+    }
     server = createServer((req, res) => {
       const html = fixtures.get(req.url ?? '');
       res.writeHead(html ? 200 : 404, { 'Content-Type': 'text/html; charset=utf-8' });
@@ -56,7 +85,10 @@ describe('fetchWithPlaywright hydration', () => {
       });
     } catch (error) {
       const { code } = error as NodeJS.ErrnoException;
-      if (code === 'EPERM' || code === 'EACCES') return;
+      if (code === 'EPERM' || code === 'EACCES') {
+        skipReason = `Cannot bind the local fixture server (${code})`;
+        return;
+      }
       throw error;
     }
     const address = server.address();
@@ -66,6 +98,8 @@ describe('fetchWithPlaywright hydration', () => {
     await context.clock.install({ time: 0 });
     await context.clock.pauseAt(60_000);
   }, 60_000);
+
+  beforeEach(ctx => checkCapability(ctx, skipReason));
 
   afterAll(async () => {
     await closeDaemonBrowser();
@@ -103,7 +137,6 @@ describe('fetchWithPlaywright hydration', () => {
   }
 
   it('waits for delayed-hydration content before returning', async () => {
-    if (!baseUrl) return;
     const result = await render('/spa', '<div id="root"></div>', 'root', 200);
     expect(result.text.length).toBeGreaterThan(500);
     expect(result.text).toContain('hydrated content');
@@ -111,21 +144,18 @@ describe('fetchWithPlaywright hydration', () => {
   }, 60_000);
 
   it('waits past nav-shell text for semantic <main> content', async () => {
-    if (!baseUrl) return;
     const result = await render('/nav-shell', header + '<div id="root"></div>', 'root', 300);
     expect(result.html).toContain('Real Article');
     expect(result.text).toContain('Substantive article paragraph');
   }, 60_000);
 
   it('waits for a late <main> when navigation is inside the app root', async () => {
-    if (!baseUrl) return;
     const result = await render('/deferred', `<div id="root">${header}</div>`, 'root', 300, 15000);
     expect(result.html).toContain('Real Article');
     expect(result.text).toContain('Substantive article paragraph');
   }, 60_000);
 
   it('does not count sidebar paragraphs inside a large app root as hydrated content', async () => {
-    if (!baseUrl) return;
     const shell = `<div id="__next"><header>${'site header brand search docs blog community '.repeat(20)}</header>
       <nav class="sidebar">${sidebar}</nav></div>`;
     const result = await render('/sidebar', shell, '__next', 300, 15000);
@@ -148,8 +178,9 @@ describe('getDaemonBrowser race safety', () => {
     }
   });
 
-  it('coalesces concurrent calls into a single launch when installed', async () => {
-    if (!(await detectPlaywrightInstall()).installed) return;
+  it('coalesces concurrent calls into a single launch when installed', async ctx => {
+    const { installed } = await detectPlaywrightInstall();
+    checkCapability(ctx, installed ? undefined : missingBrowser);
     await closeDaemonBrowser();
     const launch = vi.mocked(chromium.launch).mockClear();
     try {
