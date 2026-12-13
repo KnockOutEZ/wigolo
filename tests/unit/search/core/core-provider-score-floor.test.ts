@@ -168,6 +168,18 @@ describe('core-provider relevance-score floor (final-ordering seam)', () => {
     expect(out.data.results.map(r => r.url).sort()).toEqual(expected.map(r => r.url).sort());
   });
 
+  it('rechecks the browser minimum because removing fishing leaves only two browser pages', async () => {
+    const direct = ['useState examples', 'useState reference'].map((title, i) => ({
+      ...res(`https://example.test/${i}`, 1, title), engine: 'bing_browser',
+    }));
+    runV1Search.mockResolvedValueOnce(dispatchOf(direct))
+      .mockResolvedValueOnce(dispatchOf([res('https://example.test/extra', 1, 'Fishing hook guide')]));
+    const out = await new CoreSearchProvider().search(
+      { query: 'useState', force_refresh: true }, { router: undefined } as never,
+    );
+    expect(out).toMatchObject({ ok: true, data: { status: 'failed', reason: 'off_query', results: [] } });
+  });
+
   it('refuses fishing pages supplied by the hook rewrite because only the caller can accept them', async () => {
     const pages = [1, 2, 3].map(i => res(`https://example.test/${i}`, 1, 'Fishing hook'));
     runV1Search.mockResolvedValueOnce(dispatchOf([])).mockResolvedValue(dispatchOf(pages));

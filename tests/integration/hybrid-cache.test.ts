@@ -1,4 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as providers from '../../src/providers/search-provider.js';
+import { executeSearch } from '../../src/repl/commands/search.js';
+import { parseLine } from '../../src/repl/parser.js';
+import { BackendStatus } from '../../src/server/backend-status.js';
 import { cacheSearchResults } from '../../src/cache/store.js';
 import { legacyCacheKey } from '../../src/search/legacy/searxng-orchestrator.js';
 import { expandIfSingle, normalizeQueries } from '../../src/search/multi-query.js';
@@ -172,6 +176,44 @@ it('caches direct fallback pages because a rewrite returning the same URLs did n
   const hit = await payload(hybrid, { query }, [], context);
   expect(hit.results).toMatchObject(unrelated.map(({ url }) => ({ url, cached: true })));
   expect(search).not.toHaveBeenCalled();
+});
+
+describe.each(['core', 'hybrid'])('%s CLI search', mode => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it.each([
+    { why: 'a generated query echo cannot vouch for fishing', titles: ['useState examples', 'useState reference'],
+      snippet: 'Search results for usestate React hook', refused: false },
+    { why: 'dropping fishing cannot exempt bread from ranked refusal', titles: ['Sourdough', 'Brioche'],
+      snippet: '', refused: true },
+  ])('protects the standalone cache because $why', async ({ titles, snippet, refused }) => {
+    const direct = titles.map((title, i) => ({ ...unrelated[i], title }));
+    const fishing = { ...unrelated[2], title: 'Fishing hook guide', snippet };
+    const dispatch = (results: RawSearchResult[]) => ({ results, enginesUsed: ['docs'], degraded: false });
+    runV1Search.mockReset().mockResolvedValueOnce(dispatch(direct)).mockResolvedValueOnce(dispatch([fishing]));
+    vi.spyOn(providers, 'getSearchProvider').mockResolvedValueOnce(mode === 'core' ? core : hybrid)
+      .mockResolvedValue(core);
+    const search = () => executeSearch(parseLine('search useState'), { ...ctx, engines: [], backendStatus: new BackendStatus() });
+    const live = await search();
+    expect(runV1Search.mock.calls.map(([input]) => input.query)).toEqual(['useState', 'usestate React hook']);
+    if (mode === 'hybrid') {
+      expect(live.results.map(page => page.title)).toEqual([titles[0], fishing.title, titles[1]]);
+    } else if (refused) {
+      expect(live).toMatchObject({ status: 'failed', reason: 'off_query', results: [] });
+    } else {
+      expect(live.results.map(page => page.title)).toEqual(titles);
+    }
+
+    const fresh = { ...unrelated[0], title: 'New useState tutorial' };
+    runV1Search.mockClear().mockResolvedValue(dispatch([fresh]));
+    const standalone = await search();
+    if (mode === 'core' && !refused) {
+      expect(standalone.results).toMatchObject(titles.map(title => ({ title, cached: true })));
+    } else {
+      expect(runV1Search).toHaveBeenCalled();
+      expect(standalone.results.map(page => page.title)).toEqual([fresh.title]);
+    }
+  });
 });
 
 it('keeps hybrid fusion live but avoids caching a rewrite the standalone caller would reject', async () => {

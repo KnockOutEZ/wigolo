@@ -160,7 +160,7 @@ function normalizeArrayQueries(queries: string[]): string[] {
   return out;
 }
 
-function fuseRankedLists(lists: RawSearchResult[][], queries: string[]) {
+function fuseRankedLists(lists: RawSearchResult[][], queries: string[], dispatchQueries: string[]) {
   const entries = new Map<string, { page: RawSearchResult; score: number; dispatches: Set<number> }>();
   for (const [index, list] of lists.entries()) {
     for (const [rank, page] of list.entries()) {
@@ -175,7 +175,7 @@ function fuseRankedLists(lists: RawSearchResult[][], queries: string[]) {
   const rejected = new Set<string>();
   const results = ranked.map(({ page, score, dispatches }) => {
     // Caller dispatches precede automatic rewrites. Keep provenance out of public rows.
-    if (!queries.some((_, i) => dispatches.has(i)) && !queries.some(q => matchesCaller(q, page))) {
+    if (!queries.some((_, i) => dispatches.has(i)) && !queries.some(q => matchesCaller(q, page, dispatchQueries))) {
       rejected.add(page.url);
     }
     return { ...page, relevance_score: maxScore > 0 ? score / maxScore : 0 };
@@ -462,10 +462,9 @@ export class CoreSearchProvider implements SearchProvider {
         }
         return dispatch.results.map(row => markDispatch(row, latin));
       });
-      const { results: ranked, rejected } = lists.length === 1
+      const { results: fused, rejected } = lists.length === 1
         ? { results: lists[0], rejected: new Set<string>() }
-        : fuseRankedLists(lists, queries);
-      const fused = ctx.deferResultFilter || !rejected.size ? ranked : ranked.filter(r => !rejected.has(r.url));
+        : fuseRankedLists(lists, queries, dispatchQueries);
       const restoreScript = scriptByUrl(lists.flat(), sources);
 
       const enginesUsedSet = new Set<string>();
@@ -720,16 +719,28 @@ export class CoreSearchProvider implements SearchProvider {
       const candidates = hasBrowser
         ? finalResults(input.query, floored.kept.map(r => restoreScript({ ...r })))
         : floored.kept;
-      const browserOnly = hasBrowser && candidates.every(r => r.engine === 'bing_browser');
-      const unverified = browserOnly && (
-        candidates.length < MIN_SET_SIZE || queries.every(q => isOffQuerySet(q, candidates))
-      );
-      let selected = unverified ? [] : candidates.slice(0, maxResults);
-      // Hybrid defers filtering until after fusion and must see the original ranked pages.
-      const rejectedAll = rejected.size > 0 && fused.length === 0;
-      const offQuery = !ctx.deferResultFilter && !input.exact_match && isRankedOffQuery(queries, selected, candidates) &&
-        (!excludedRecent || isOffQuerySet(queries, fused));
-      if (rejectedAll || offQuery) {
+      const checkRanked = (pages: RawSearchResult[], pool: RawSearchResult[]) => {
+        const browserOnly = hasBrowser && pages.every(r => r.engine === 'bing_browser');
+        const unverified = browserOnly && (
+          pages.length < MIN_SET_SIZE || queries.every(q => isOffQuerySet(q, pages))
+        );
+        const selected = unverified ? [] : pages.slice(0, maxResults);
+        const offQuery = !ctx.deferResultFilter && !input.exact_match && isRankedOffQuery(queries, selected, pages) &&
+          (!excludedRecent || isOffQuerySet(queries, pool));
+        return { selected, unverified, offQuery };
+      };
+
+      // Removing a rewrite first could put a refused set below the ranked check's minimum.
+      let { selected, unverified, offQuery } = checkRanked(candidates, fused);
+      if (!ctx.deferResultFilter && !unverified && !offQuery && rejected.size) {
+        const keep = (page: RawSearchResult) => !rejected.has(page.url);
+        const remaining = candidates.filter(keep);
+        if (remaining.length < candidates.length) {
+          ({ selected, unverified, offQuery } = checkRanked(remaining, fused.filter(keep)));
+          if (!remaining.length) offQuery = true;
+        }
+      }
+      if (offQuery) {
         selected = [];
         poolReasons.add(OFF_QUERY_REASON);
         allDegraded = true;
