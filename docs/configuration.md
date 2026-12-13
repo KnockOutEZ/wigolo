@@ -50,7 +50,7 @@ wigolo config --cleanup cache              # cache|embeddings|models|browser|sea
 
 What the backends mean:
 
-- **`core`** (default) — direct search-engine adapters queried in parallel, fused with reciprocal-rank fusion, then reranked by the on-device ML reranker. No sidecar process, no keys.
+- **`core`** (default) — direct search-engine adapters queried in parallel, ranked by reciprocal-rank fusion and lexical matching. No sidecar process, no keys.
 - **`searxng`** — the optional/legacy aggregator sidecar only. Higher long-tail recall on some queries, slower cold start; wigolo manages the sidecar process for you.
 - **`hybrid`** — runs `core` first and falls back to the aggregator (merging results) only when a quality signal fires; the merged response names the signal in `fallback_signal`.
 
@@ -100,8 +100,8 @@ For fetching pages behind a login with your own browser session: `WIGOLO_CDP_URL
 
 | Env var | Default | What it does |
 | --- | --- | --- |
-| `WIGOLO_RERANKER` | `onnx` | Result reranking: `onnx` (bundled model), `remote` (self-hosted endpoint), `none` (disabled), or reserved `custom`. |
-| `WIGOLO_RERANKER_MODEL` | `bge-reranker-v2-m3` | Model name sent to the remote endpoint; the ONNX model is bundled. |
+| `WIGOLO_RERANKER` | `onnx` | ML reranker for `search_depth: "deep"` searches and other tools that use it: `onnx` (local model), `remote` (self-hosted endpoint), `none` (disabled), or reserved `custom`. |
+| `WIGOLO_RERANKER_MODEL` | `bge-reranker-v2-m3` | Model name sent to the remote endpoint; the local model runs on device. |
 | `WIGOLO_RERANK_API_BASE` | unset | Remote service base URL; Wigolo sends `POST <base>/rerank`. Required for `remote`. |
 | `WIGOLO_RERANK_API_KEY` | unset | Optional Bearer token for the remote endpoint. Requires HTTPS unless the endpoint is on loopback (`localhost`, `127.x`, `[::1]`). Read from env or keychain; never persisted in `config.json`. |
 | `WIGOLO_RERANKER_REQUEST_TIMEOUT_MS` | `30000` | Remote request timeout in milliseconds. |
@@ -111,7 +111,7 @@ For fetching pages behind a login with your own browser session: `WIGOLO_CDP_URL
 | `WIGOLO_EMBEDDING_REQUEST_TIMEOUT_MS` | `30000` | Remote embedding request timeout in milliseconds. A bad value falls back to the default. |
 | `WIGOLO_RELEVANCE_THRESHOLD` | `0` | Drop search results below this reranker score (0 = keep all). |
 
-The default ONNX model downloads once (during `init`/`warmup` or lazily on first use) and runs in-process. For a remote/self-hosted Cohere-style rerank endpoint:
+Selecting a backend does not enable the ML reranker at default search depth. A deep search downloads the local model on first use unless setup or warmup already cached it. To use a remote endpoint instead, set the following variables.
 
 ```bash
 export WIGOLO_RERANKER=remote
@@ -120,7 +120,7 @@ export WIGOLO_RERANKER_MODEL=bge-reranker-v2-m3
 # WIGOLO_RERANK_API_KEY works over plain HTTP only on loopback; use HTTPS for any other host.
 ```
 
-Wigolo sends `{ "model": "...", "query": "...", "documents": ["..."], "top_n": 2 }` to `/rerank`. The response must contain `results` with at least `top_n` entries shaped `{ "index": 0, "relevance_score": 0.9 }` (or `score`); if the service scores every document, Wigolo keeps the best `top_n`. Indexes refer to the original document order. This is a Cohere-style contract; OpenAI does not define a universal rerank API. Queries and candidate text are sent to the configured endpoint. Remote mode does not download the ONNX model. `warmup` and `doctor` check configuration without contacting the endpoint; the first rerank request verifies service availability. Search falls back to its existing ordering if the endpoint fails.
+Wigolo sends `{ "model": "...", "query": "...", "documents": ["..."], "top_n": 2 }` to `/rerank`. The response must contain `results` with at least `top_n` entries shaped `{ "index": 0, "relevance_score": 0.9 }` (or `score`); if the service scores every document, Wigolo keeps the best `top_n`. Indexes refer to the original document order. This is a Cohere-style contract; OpenAI does not define a universal rerank API. Queries and candidate text are sent to the configured endpoint. Remote mode does not download the local model. `warmup` and `doctor` check configuration without contacting the endpoint; the first rerank request verifies service availability. Search falls back to its existing ordering if the endpoint fails.
 
 ## Remote embeddings
 

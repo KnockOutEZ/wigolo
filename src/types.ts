@@ -635,6 +635,7 @@ export type SearchStatus = 'ok' | 'partial' | 'empty' | 'failed';
 export type SearchStatusReason = 'some_engines_failed' | 'no_results' | 'all_engines_failed' | 'off_query';
 
 export interface SearchOutput {
+  ranking_path?: 'standard' | 'ml' | 'cache';
   /** Outcome of the search. `partial` = some engines failed but results
    * remain (a success); `empty` = every engine that ran answered with
    * nothing; `failed` = no results and at least one engine failed. Set by

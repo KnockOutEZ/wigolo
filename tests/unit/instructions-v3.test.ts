@@ -8,6 +8,11 @@ import type { ToolName } from '../../src/instructions.js';
 import { SEARCH_TOOL_SCHEMA } from '../../src/server/tool-schemas.js';
 
 describe('WIGOLO_INSTRUCTIONS v3 routing patterns (per-session)', () => {
+  it('tells hosts how to opt in so they do not expect model scores by default', () => {
+    expect(WIGOLO_INSTRUCTIONS).toMatch(/WIGOLO_SEARCH=core.*rank fusion without a model/);
+    expect(WIGOLO_INSTRUCTIONS).toMatch(/search_depth.*deep.*optional model reranking/);
+  });
+
   it('mentions all v3 tools by name', () => {
     expect(WIGOLO_INSTRUCTIONS).toContain('find_similar');
     expect(WIGOLO_INSTRUCTIONS).toContain('research');

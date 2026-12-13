@@ -121,7 +121,7 @@ export const SEARCH_TOOL_SCHEMA = {
         {
           type: 'array',
           items: { type: 'string' },
-          description: 'Array of query variants to search in parallel, deduplicate, and rerank',
+          description: 'Array of query variants to search in parallel, deduplicate, and rank',
         },
       ],
       description: 'Search query — a single string or array of query variants for parallel multi-query search',
@@ -215,7 +215,7 @@ export const SEARCH_TOOL_SCHEMA = {
     search_depth: {
       type: 'string',
       enum: ['ultra-fast', 'fast', 'balanced', 'deep'],
-      description: 'Depth tier. ultra-fast=cache-only (≤300ms); on miss emits notice and empty results. fast=engines only, no page reads / rerank (≤1s). balanced (default)=full ranking. deep=balanced + reads result pages.',
+      description: 'Depth tier. ultra-fast=cache-only (≤300ms); on miss emits notice and empty results. fast=engines only, no page reads / rerank (≤1s). balanced (default)=ranking without the ML reranker. deep=opts into the ML reranker and reads result pages.',
     },
     agent_context: {
       type: 'object',
