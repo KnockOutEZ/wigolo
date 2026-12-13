@@ -1,9 +1,23 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { randomUUID } from 'node:crypto';
 import { execSync } from 'node:child_process';
-import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 describe('build output (tsup)', () => {
+  const sentinel = join('dist', 'worker-' + randomUUID());
+
+  beforeAll(() => {
+    mkdirSync('dist', { recursive: true });
+    writeFileSync(sentinel, 'in use');
+  });
+
+  afterAll(() => rmSync(sentinel, { force: true }));
+
+  it('preserves shared output needed by parallel server tests during a clean build', () => {
+    expect(readFileSync(sentinel, 'utf8')).toBe('in use');
+  });
+
   let root: string;
   const output = (file: string) => join(root, 'dist', file);
 
