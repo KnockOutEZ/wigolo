@@ -215,7 +215,7 @@ export const SEARCH_TOOL_SCHEMA = {
     search_depth: {
       type: 'string',
       enum: ['ultra-fast', 'fast', 'balanced', 'deep'],
-      description: 'Depth tier. ultra-fast=cache-only (≤300ms); on miss emits notice and empty results. fast=engines only, no page reads / rerank (≤1s). balanced (default)=ranking without the ML reranker, but with one engine answering an installed ML reranker drops off-topic retail pages. deep=opts into the ML reranker and reads result pages.',
+      description: 'Depth tier. ultra-fast=cache-only (≤300ms); on miss emits notice and empty results. fast=engines only, no page reads / rerank (≤1s). balanced (default)=ranking without the ML reranker, but with one engine answering an installed ML reranker drops off-topic shop pages. deep=opts into the ML reranker and reads result pages.',
     },
     agent_context: {
       type: 'object',

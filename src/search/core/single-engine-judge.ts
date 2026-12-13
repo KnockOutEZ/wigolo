@@ -11,8 +11,9 @@
 //
 // The model alone is not enough: forum threads, issues and community pages
 // that paraphrase a question ("Is it just me?" for a loud fan after an update)
-// score as low as shopping pages. So a page is removed only when its URL is
-// also a retail product, search or cart page; every other page stays.
+// score as low as shopping pages. So a page is removed only when it is a
+// candidate: it shows commercial evidence, it is not a discussion or editorial
+// page, and the query does not ask for listings or offers.
 import { existsSync } from 'node:fs';
 import type { RawSearchResult } from '../../types.js';
 import { getConfig } from '../../config.js';
@@ -91,19 +92,11 @@ const RETAIL_PAGE_SEGMENTS: ReadonlySet<string> = new Set(['dp', 'itm', 'sch', '
 const PRODUCT_SEGMENTS: ReadonlySet<string> = new Set(['product', 'products', 'item', 'items', 'p', 'dp']);
 
 /**
- * Whether a page's URL has a retail shape: a product page (`/dp/`, `/gp/product/`,
+ * Whether a URL has a retail shape: a product page (`/dp/`, `/gp/product/`,
  * `/itm/`, `/product(s)/<slug>`, `/p/<digits>`), a retail search (`/s?k=`, `/sch/`),
- * a cart or checkout, or a product under `/shop/` or `/store/`. Only the URL is
- * read: forum threads quote prices and say "buy", and job, rental and real-estate
- * listings are often the answer, so text and listing paths say nothing here.
+ * a cart or checkout, or a product under `/shop/` or `/store/`.
  */
-export function commercialSignal(pageUrl: string): boolean {
-  let url: URL;
-  try {
-    url = new URL(pageUrl);
-  } catch {
-    return false;
-  }
+function retailUrl(url: URL): boolean {
   const segments = url.pathname.toLowerCase().split('/').filter(Boolean);
   if (segments[0] === 's' && url.searchParams.has('k')) return true;
   return segments.some((seg, i) => {
@@ -119,6 +112,58 @@ export function commercialSignal(pageUrl: string): boolean {
   });
 }
 
+const SHOP_HOST_LABELS: ReadonlySet<string> = new Set(['shop', 'store', 'stores', 'deals', 'offers', 'outlet', 'coupons', 'mall', 'buy']);
+const SHOP_SEGMENTS: ReadonlySet<string> = new Set(['offers', 'deals', 'sale', 'coupons', 'promo', 'shop', 'store']);
+// Selling calls to action. A price alone, or a bare "buy" or "sale", is not
+// evidence: forum threads quote prices and ask whether to buy.
+const SELLING_TEXT = /\b(?:add to cart|buy now|shop now|free shipping|in stock|order now)\b|\b\d+\s?% off\b|\bfrom [$€£]\s?\d/iu;
+
+const DISCUSSION_SEGMENTS: ReadonlySet<string> = new Set([
+  'comments', 'threads', 'thread', 'topic', 'forum', 'forums', 'community', 'discussions', 'questions', 'answers',
+  'issues', 'pull', 'blog', 'news', 'article', 'articles', 'review', 'reviews', 'wiki', 'docs',
+]);
+const DISCUSSION_HOST_LABELS: ReadonlySet<string> = new Set([
+  'forum', 'forums', 'community', 'support', 'help', 'docs', 'news', 'blog',
+  'stackexchange', 'stackoverflow', 'superuser', 'quora',
+]);
+
+const LISTING_INTENT = new RegExp(String.raw`\b(?:jobs?|hiring|careers|rent|rentals?|apartments?|homes|houses|house for|real estate|for sale|flights|hotels|tickets|coupons?|deals?|buy|prices?|cheap|best price)\b`, 'iu');
+
+/** Whether a query asks for listings or offers, whose answers are listing and shop pages. */
+export function listingIntent(query: string): boolean {
+  return LISTING_INTENT.test(query);
+}
+
+function hostLabels(url: URL): string[] {
+  return url.hostname.toLowerCase().split('.').slice(0, -1).flatMap((label) => [label, ...label.split('-')]);
+}
+
+function discussionPage(url: URL): boolean {
+  if (hostLabels(url).some((label) => DISCUSSION_HOST_LABELS.has(label))) return true;
+  const segments = url.pathname.toLowerCase().split('/').filter(Boolean);
+  if (url.hostname.toLowerCase().endsWith('reddit.com') && segments[0] === 'r') return true;
+  return segments.some((seg, i) => DISCUSSION_SEGMENTS.has(seg) || (seg === 't' && segments[i + 1] !== undefined));
+}
+
+/**
+ * Whether the check may remove a page: it shows commercial evidence (a retail
+ * URL, a shop-named host, a shop path segment or selling text) and is not a
+ * discussion or editorial page (forums, Q&A, issues, blogs, news, reviews, wikis, docs).
+ */
+export function removalCandidate(page: Pick<RawSearchResult, 'url' | 'title' | 'snippet'>): boolean {
+  let url: URL;
+  try {
+    url = new URL(page.url);
+  } catch {
+    return false;
+  }
+  if (discussionPage(url)) return false;
+  if (retailUrl(url)) return true;
+  if (hostLabels(url).some((label) => SHOP_HOST_LABELS.has(label))) return true;
+  if (url.pathname.toLowerCase().split('/').some((seg) => SHOP_SEGMENTS.has(seg))) return true;
+  return SELLING_TEXT.test(`${page.title}\n${page.snippet}`);
+}
+
 /**
  * True when the local reranker can run without a download: it is the configured
  * reranker, every file its loader reads is on disk, and no earlier load in this
@@ -132,9 +177,12 @@ export async function rerankerReady(): Promise<boolean> {
   return rerankModelFiles(config.dataDir).every((file) => existsSync(file));
 }
 
-/** Whether a pool's query qualifies: one English query. Array callers supply their own phrasings. */
+/**
+ * Whether a pool's query qualifies: one English query that does not ask for
+ * listings or offers. Array callers supply their own phrasings.
+ */
 export function judgeableQuery(queries: string[]): boolean {
-  return queries.length === 1 && looksEnglish(queries[0]);
+  return queries.length === 1 && looksEnglish(queries[0]) && !listingIntent(queries[0]);
 }
 
 function providerRerank(): RerankFn {
@@ -147,9 +195,9 @@ function providerRerank(): RerankFn {
 }
 
 /**
- * Drops retail pages ({@link commercialSignal}) the cross-encoder
+ * Drops removal candidates ({@link removalCandidate}) the cross-encoder
  * scores below {@link REJECT_LOGIT}, provided it scores some page in the same
- * window as clearly relevant. A page without a retail URL, or whose host
+ * window as clearly relevant. A page that is not a candidate, or whose host
  * carries a query word, is never dropped. Order and scores of the kept pages are
  * unchanged; pages past the ranking window are left to the score floor. A model
  * failure returns the pool as it came in and turns the check off for the process.
@@ -162,7 +210,7 @@ export async function dropRejectedPages(
   if (results.length <= 1 || !query.trim()) return results;
   const size = Math.min(results.length, Math.max(opts.maxResults ?? 0, RERANK_WINDOW));
   const window = results.slice(0, size);
-  if (!window.some((r) => commercialSignal(r.url))) return results;
+  if (!window.some((r) => removalCandidate(r))) return results;
   const candidates = window.map((r, i) => ({ id: String(i), text: rerankInputText(r.title, r.snippet, r.url) }));
   let scores: Map<string, number>;
   try {
@@ -178,6 +226,6 @@ export async function dropRejectedPages(
   return results.filter((r, i) => {
     if (i >= size) return true;
     const s = logits[i];
-    return typeof s !== 'number' || s >= REJECT_LOGIT || !commercialSignal(r.url) || hostCarries(r.url, tokens);
+    return typeof s !== 'number' || s >= REJECT_LOGIT || !removalCandidate(r) || hostCarries(r.url, tokens);
   });
 }

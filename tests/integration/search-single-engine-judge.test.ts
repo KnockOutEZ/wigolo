@@ -43,7 +43,7 @@ const floor = await import('../../src/search/core/score-floor.js');
 const { CoreSearchProvider } = await import('../../src/search/core/core-provider.js');
 const { _resetBreakersForTest } = await import('../../src/search/core/engine-base.js');
 const { rerankModelFiles } = await import('../../src/providers/rerank-cache.js');
-const { _resetSingleEngineJudgeForTest, REJECT_LOGIT, commercialSignal } = await import('../../src/search/core/single-engine-judge.js');
+const { _resetSingleEngineJudgeForTest, REJECT_LOGIT, removalCandidate, judgeableQuery, listingIntent } = await import('../../src/search/core/single-engine-judge.js');
 const { rerankInputText } = await import('../../src/search/core/rerank-fold.js');
 const { getConfig } = await import('../../src/config.js');
 
@@ -56,7 +56,7 @@ const installModel = (files = modelFiles) => {
 };
 const removeModel = () => { for (const file of modelFiles) rmSync(file, { force: true }); };
 const logitOf = (query: string, [url, title, snippet]: Row) => recorded[query][rerankInputText(title, snippet, url)];
-const commercial = ([url]: Row) => commercialSignal(url);
+const commercial = ([url, title, snippet]: Row) => removalCandidate({ url, title, snippet });
 
 function engine(name: string, rows: Row[]): SearchEngine {
   return {
@@ -118,23 +118,47 @@ async function expectMainMinusRemovable(query: string, rows: Row[], limit?: numb
 }
 
 describe('named subjects in single-engine pools (#962)', () => {
-  // The shopping rows in these pools are synthetic rentals, homes, hotels and
-  // tours pages with no retail URL, so the check leaves them as model-free
-  // ranking does; Motavita stays below them at limit 3.
-  it.each(namedSubjectPools)('removes nothing that lacks a retail URL in $id', async ({ query, rows }) => {
-    expect(rows.filter(row => commercial(row))).toEqual([]);
+  it.each(namedSubjectPools)('removes only rejected candidates and keeps the full-name answer in $id', async ({ query, rows, answer }) => {
     for (const limit of [3, rows.length]) {
-      expect(urls(await search(query, rows, limit))).toEqual(urls(await main(query, rows, limit)));
+      const before = urls(await main(query, rows, limit));
+      const after = await expectMainMinusRemovable(query, rows, limit);
+      if (before.includes(rows[answer][0])) expect(after).toContain(rows[answer][0]);
     }
-    // With no retail URL in the window nothing could be removed, so the model is not called.
-    expect(getRerankProvider).not.toHaveBeenCalled();
   });
 
-  it.each(decoyPairs.filter(d => d.kind === 'generic'))(
-    'leaves a generic-word page without a retail URL to model-free ranking: $decoy.1 for $query', async ({ query, answer, decoy }) => {
-      expect(commercial(decoy)).toBe(false);
+  // Hotel, jobs and tours pages without a shop host, shop path or selling call to
+  // action are not candidates, so Motavita stays below them at limit 3, as on main.
+  it('leaves the Motavita pool as model-free ranking does: its pages above the answer show no commercial evidence', async () => {
+    const { query, rows, answer } = namedSubjectPools.find(p => p.id === 'motavita')!;
+    expect(rows.filter(row => commercial(row))).toEqual([]);
+    expect(urls(await search(query, rows, 3))).toEqual(urls(await main(query, rows, 3)));
+    expect(urls(await search(query, rows, 3))).not.toContain(rows[answer][0]);
+  });
+
+  it('removes the Yasir Naqvi pool\'s shop page, the one page there with commercial evidence', async () => {
+    const { query, rows } = namedSubjectPools.find(p => p.id === 'yasir-naqvi')!;
+    const candidates = rows.filter(row => commercial(row)).map(([url]) => url);
+    expect(candidates).toEqual(['https://shop.example/politician']);
+    expect(urls(await main(query, rows, rows.length))).toContain(candidates[0]);
+    expect(urls(await search(query, rows, rows.length))).not.toContain(candidates[0]);
+  });
+
+  it.each(decoyPairs.filter(d => d.kind === 'generic' && commercial(d.decoy)))(
+    'keeps the answer and drops a shopping page sharing only generic words: $decoy.1 for $query', async ({ query, answer, decoy }) => {
+      for (const rows of [[decoy, answer], [answer, decoy]]) {
+        expect(urls(await main(query, rows, 2))).toContain(decoy[0]);
+        expect(urls(await search(query, rows, 2))).toEqual([answer[0]]);
+      }
+    });
+
+  // A page without commercial evidence stays where model-free ranking puts it,
+  // however low the model scores it: forum threads score just as low.
+  it.each(decoyPairs.filter(d => d.kind === 'generic' && !commercial(d.decoy)))(
+    'leaves a generic-word page without commercial evidence to model-free ranking: $decoy.1 for $query', async ({ query, answer, decoy }) => {
       for (const rows of [[decoy, answer], [answer, decoy]]) {
         for (const limit of [1, 2]) expect(urls(await search(query, rows, limit))).toEqual(urls(await main(query, rows, limit)));
+        // #962 does not need these removed: the named answer already leads.
+        expect(urls(await search(query, rows, 1))).toEqual([answer[0]]);
       }
     });
 
@@ -153,7 +177,7 @@ describe('named subjects in single-engine pools (#962)', () => {
 });
 
 describe('commercial pages in single-engine pools (#966)', () => {
-  it('measures the #848 harness: no answer is lost, and its shopping rows, which have no retail URL, stay', async () => {
+  it('rejects the #848 harness shopping pages without losing an answer source', async () => {
     const spy = vi.spyOn(floor, 'applyScoreFloor');
     const counts = { answers: [0, 0], ads: [0, 0], decoys: [0, 0], total: { answers: 0, ads: 0, decoys: 0 } };
     async function admitted(run: typeof search, query: string, rows: Row[], targets: Row[], limit = rows.length) {
@@ -182,12 +206,12 @@ describe('commercial pages in single-engine pools (#966)', () => {
     }
     expect(counts.total).toEqual({ answers: 14, ads: 210, decoys: 35 });
     expect(counts.answers).toEqual([14, 14]);
-    // The harness shopping rows are storeN.example/offers pages and the decoys are
-    // shop.example, home.example/services and nodejs.org pages: none has a retail URL.
-    expect([...ads.map(([url]) => url), ...controls.flatMap(c => c.rows.map(([url]) => url))]
-      .filter(url => commercial([url, '', '']))).toEqual([]);
-    expect(counts.ads).toEqual([210, 210]);
-    expect(counts.decoys).toEqual([32, 32]);
+    // The one left, "Berrien Springs homes for sale" (logit -1.44), names the question's subject.
+    expect(counts.ads).toEqual([210, 1]);
+    // Left: the seven error-code controls, which stay with the error-token damp, and the 24
+    // "Windows installation services for your home" controls (home.example/services, no
+    // snippet), which show no commercial evidence. Removed: the four shop.example pages.
+    expect(counts.decoys).toEqual([32, 31]);
   });
 
   it('removes retail search, product and marketplace pages that share only generic words, keeping both answers', async () => {
@@ -212,7 +236,7 @@ describe('review probes: canonical docs, downloads and forums stay as model-free
     }
   });
 
-  it('keeps forum, issue and listing pages the model scores below the cut, because they have no retail URL', async () => {
+  it('keeps forum, issue and listing pages the model scores below the cut', async () => {
     for (const id of [
       'fan-after-update-threads', 'keyboard-subreddit', 'ingress-issue', 'steam-deck-price-thread', 'rtx-upgrade-threads',
       'steam-refund-thread', 'europe-flights-thread', 'rust-job-listings', 'austin-house-listings', 'brooklyn-rental-listings',
@@ -223,6 +247,25 @@ describe('review probes: canonical docs, downloads and forums stay as model-free
       const kept = urls(await search(query, rows, rows.length));
       for (const [url] of low) expect(kept, url).toContain(url);
     }
+  });
+
+  it('holds each review row back for a stated reason: no commercial evidence, a discussion page, or a listing query', async () => {
+    const listing = ['europe-flights-thread', 'rust-job-listings', 'austin-house-listings', 'brooklyn-rental-listings'];
+    for (const { id, query, rows, removed = [] } of reviewProbes) {
+      const candidates = rows.filter(row => commercial(row)).map(([url]) => url);
+      if (listing.includes(id)) {
+        expect(judgeableQuery([query]), id).toBe(false);
+        expect(listingIntent(query), id).toBe(true);
+      } else {
+        expect(candidates, id).toEqual(removed);
+      }
+    }
+    getRerankProvider.mockClear();
+    for (const id of listing) {
+      const { query, rows } = reviewProbes.find(p => p.id === id)!;
+      await search(query, rows);
+    }
+    expect(getRerankProvider).not.toHaveBeenCalled();
   });
 
   it('removes the store search page the model rejects beside the community it keeps', async () => {

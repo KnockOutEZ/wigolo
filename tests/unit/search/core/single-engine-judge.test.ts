@@ -12,7 +12,7 @@ vi.mock('../../../../src/config.js', async (importOriginal) => {
 });
 
 const {
-  dropRejectedPages, rerankerReady, judgeableQuery, looksEnglish, commercialSignal, REJECT_LOGIT, _resetSingleEngineJudgeForTest,
+  dropRejectedPages, rerankerReady, judgeableQuery, looksEnglish, removalCandidate, listingIntent, REJECT_LOGIT, _resetSingleEngineJudgeForTest,
 } = await import('../../../../src/search/core/single-engine-judge.js');
 const { rerankModelFiles } = await import('../../../../src/providers/rerank-cache.js');
 
@@ -126,29 +126,66 @@ describe('dropRejectedPages', () => {
   });
 });
 
-describe('commercialSignal', () => {
-  it('recognises retail product, search and cart URLs', () => {
+describe('removalCandidate', () => {
+  const at = (url: string, title = 'Page', snippet = '') => removalCandidate({ url, title, snippet });
+
+  it('accepts retail URLs, shop hosts, shop paths and selling calls to action', () => {
     for (const url of [
       'https://www.amazon.com/dp/B0ABC', 'https://www.amazon.com/Some-Headphones/dp/B0ABC', 'https://www.amazon.com/gp/product/B0ABC',
       'https://www.amazon.com/s?k=mechanical+keyboard', 'https://www.ebay.com/itm/123', 'https://www.ebay.com/sch/i.html?_nkw=fan',
-      'https://brand.example/products/quiet-fan', 'https://brand.example/product/123', 'https://www.target.example/p/12345',
-      'https://brand.example/cart', 'https://brand.example/checkout/step-1', 'https://brand.example/shop/products/fan',
-      'https://brand.example/store/item/fan', 'https://brand.example/shop/12345-quiet-fan',
-    ]) expect(commercialSignal(url), url).toBe(true);
+      'https://brand.example/products/quiet-fan', 'https://www.target.example/p/12345', 'https://brand.example/cart',
+      'https://brand.example/checkout/step-1', 'https://brand.example/store/item/fan',
+      'https://shop.example/politician', 'https://deals.example/x', 'https://my-store.example/x', 'https://mall.example/x',
+      'https://store3.example/offers', 'https://brand.example/sale', 'https://brand.example/promo/summer', 'https://brand.example/coupons',
+    ]) expect(at(url), url).toBe(true);
+    for (const snippet of ['Add to cart', 'Buy now', 'Free shipping on orders', 'In stock', '20% off today', 'From $19.99', 'Order now']) {
+      expect(at('https://brand.example/fans', 'Quiet fan', snippet), snippet).toBe(true);
+    }
   });
 
-  it('ignores listings, forums, issue trackers, docs and news, which are often the answer', () => {
+  it('does not take a price, a bare "buy" or "sale", or a listing as commercial evidence', () => {
+    expect(at('https://www.pcgamer.com/x', 'Is the $1,599 card worth it?', 'We break down performance per dollar.')).toBe(false);
+    expect(at('https://a.example/x', 'Should I buy it or wait?', 'Prices keep dropping.')).toBe(false);
+    expect(at('https://a.example/x', 'Refund denied', 'Bought it on sale and it crashes.')).toBe(false);
     for (const url of [
-      'https://www.reddit.com/r/SteamDeck/comments/i/', 'https://www.reddit.com/r/buildapc/comments/b/', 'https://www.pcgamer.com/x',
-      'https://www.dell.com/community/XPS/XPS-15-fan-noise/td-p/1', 'https://github.com/kubernetes/ingress-nginx/issues/9999',
       'https://weworkremotely.com/remote-jobs/acme-senior-backend-engineer', 'https://www.linkedin.com/jobs/view/123',
       'https://www.redfin.com/city/30818/TX/Austin', 'https://www.zillow.com/brooklyn-new-york-ny/rentals/2-_beds/',
-      'https://www.zillow.com/homes-for-sale/berrien-springs-mi/', 'https://www.etsy.com/listing/1/mug',
-      'https://www.facebook.com/marketplace/item/1', 'https://store3.example/offers', 'https://shop.example/deals',
-      'https://redux.js.org/api/store/', 'https://docs.example/store/redux-store', 'https://brand.example/shop/',
-      'https://en.wikipedia.org/wiki/Year', 'https://substack.example/p/why-fans-get-loud', 'https://news.example/2024/05/products',
-      'https://www.apsnet.org/search/Pages/results.aspx?k=prize', 'not a url',
-    ]) expect(commercialSignal(url), url).toBe(false);
+      'https://home.example/services', 'https://hotels.example/boyaca', 'https://en.wikipedia.org/wiki/Year',
+      'not a url',
+    ]) expect(at(url), url).toBe(false);
+  });
+
+  it('never makes a discussion or editorial page a candidate, whatever commercial words it carries', () => {
+    for (const url of [
+      'https://www.reddit.com/r/deals/', 'https://www.reddit.com/r/SteamDeck/comments/i/', 'https://forums.example/threads/fan.123/',
+      'https://shop.example/thread/9', 'https://shop.example/t/fan-noise', 'https://store.example/topic/1',
+      'https://shop.example/forum/x', 'https://store.example/community/x', 'https://store.example/discussions/1',
+      'https://superuser.com/questions/1/x', 'https://shop.example/answers/1', 'https://github.com/org/shop/issues/9',
+      'https://github.com/org/shop/pull/9', 'https://store.example/blog/sale', 'https://store.example/news/x',
+      'https://store.example/articles/x', 'https://store.example/reviews/fan', 'https://store.example/wiki/x',
+      'https://store.example/docs/cart', 'https://support.store.example/x', 'https://help.shop.example/x',
+      'https://www.quora.com/x', 'https://cooking.stackexchange.com/q/1', 'https://stackoverflow.com/q/1',
+    ]) expect(at(url, 'Deal', 'Add to cart. Free shipping.'), url).toBe(false);
+  });
+});
+
+describe('listingIntent', () => {
+  it('turns the check off for queries that ask for listings or offers, whose answers are listing pages', () => {
+    for (const q of [
+      'remote rust developer jobs', 'houses in austin under 400k', '2 bedroom apartment brooklyn', 'cheap flights europe tips',
+      'apartments for rent in austin', 'real estate in lisbon', 'concert tickets berlin', 'cloud storage deals',
+      'where to buy a steam deck', 'rtx 4090 best price', 'hotels near the louvre', 'nike coupons',
+    ]) {
+      expect(listingIntent(q), q).toBe(true);
+      expect(judgeableQuery([q]), q).toBe(false);
+    }
+  });
+
+  it('keeps the check for questions that only share a generic word', () => {
+    for (const q of [
+      'How does Cloud Storage work for encrypted backups?', 'In which year was the municipality of Motavita, Boyacá, Colombia, founded?',
+      'is the steam deck oled worth it', 'how do I get a refund on steam', 'job control in bash',
+    ]) expect(listingIntent(q), q).toBe(q === 'job control in bash');
   });
 });
 
