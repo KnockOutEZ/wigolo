@@ -20,6 +20,9 @@ export default async function setup(project: TestProject) {
   const files = project.vitest.state.getPaths();
   if (!files.some(file => suites.some(name => file.endsWith(`/tests/integration/${name}.test.ts`)))) return;
 
+  const { detectPlaywrightInstall } = await import('../../src/fetch/playwright-tier.js');
+  if (!(await detectPlaywrightInstall()).installed) return;
+
   const { chromium } = await import('playwright');
   const server = await chromium.launchServer({
     host: '127.0.0.1',

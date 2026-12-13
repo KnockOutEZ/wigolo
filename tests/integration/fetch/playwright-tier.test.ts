@@ -36,22 +36,29 @@ describe('detectPlaywrightInstall', () => {
 
 describe('fetchWithPlaywright hydration', () => {
   let server: Server;
-  let baseUrl: string;
+  let baseUrl: string | undefined;
   const links = Array.from({ length: 30 }, (_, i) => `<a href="/${i}">Section ${i} navigation entry</a>`).join(' ');
   const sidebar = Array.from({ length: 30 }, (_, i) => `<p>Section ${i} navigation entry describing another docs page link target</p>`).join('');
   const header = `<header><nav>${links}</nav></header>`;
   const fixtures = new Map<string, string>();
 
   beforeAll(async () => {
+    if (!(await detectPlaywrightInstall()).installed) return;
     server = createServer((req, res) => {
       const html = fixtures.get(req.url ?? '');
       res.writeHead(html ? 200 : 404, { 'Content-Type': 'text/html; charset=utf-8' });
       res.end(html);
     });
-    await new Promise<void>((resolve, reject) => {
-      server.once('error', reject);
-      server.listen(0, '127.0.0.1', resolve);
-    });
+    try {
+      await new Promise<void>((resolve, reject) => {
+        server.once('error', reject);
+        server.listen(0, '127.0.0.1', resolve);
+      });
+    } catch (error) {
+      const { code } = error as NodeJS.ErrnoException;
+      if (code === 'EPERM' || code === 'EACCES') return;
+      throw error;
+    }
     const address = server.address();
     if (!address || typeof address === 'string') throw new Error('Missing fixture port');
     baseUrl = `http://127.0.0.1:${address.port}`;
@@ -62,7 +69,7 @@ describe('fetchWithPlaywright hydration', () => {
 
   afterAll(async () => {
     await closeDaemonBrowser();
-    await new Promise<void>(resolve => server.close(() => resolve()));
+    if (server?.listening) await new Promise<void>(resolve => server.close(() => resolve()));
   });
 
   async function render(path: string, shell: string, target: string, delay: number, timeoutMs?: number) {
@@ -96,6 +103,7 @@ describe('fetchWithPlaywright hydration', () => {
   }
 
   it('waits for delayed-hydration content before returning', async () => {
+    if (!baseUrl) return;
     const result = await render('/spa', '<div id="root"></div>', 'root', 200);
     expect(result.text.length).toBeGreaterThan(500);
     expect(result.text).toContain('hydrated content');
@@ -103,18 +111,21 @@ describe('fetchWithPlaywright hydration', () => {
   }, 60_000);
 
   it('waits past nav-shell text for semantic <main> content', async () => {
+    if (!baseUrl) return;
     const result = await render('/nav-shell', header + '<div id="root"></div>', 'root', 300);
     expect(result.html).toContain('Real Article');
     expect(result.text).toContain('Substantive article paragraph');
   }, 60_000);
 
   it('waits for a late <main> when navigation is inside the app root', async () => {
+    if (!baseUrl) return;
     const result = await render('/deferred', `<div id="root">${header}</div>`, 'root', 300, 15000);
     expect(result.html).toContain('Real Article');
     expect(result.text).toContain('Substantive article paragraph');
   }, 60_000);
 
   it('does not count sidebar paragraphs inside a large app root as hydrated content', async () => {
+    if (!baseUrl) return;
     const shell = `<div id="__next"><header>${'site header brand search docs blog community '.repeat(20)}</header>
       <nav class="sidebar">${sidebar}</nav></div>`;
     const result = await render('/sidebar', shell, '__next', 300, 15000);
