@@ -126,21 +126,38 @@ describe('named subjects in single-engine pools (#962)', () => {
     }
   });
 
-  // Hotel, jobs and tours pages without a shop host, shop path or selling call to
-  // action are not candidates, so Motavita stays below them at limit 3, as on main.
-  it('leaves the Motavita pool as model-free ranking does: its pages above the answer show no commercial evidence', async () => {
+  it('recovers the Motavita answer at limit 3, which model-free ranking ranks below hotels, jobs and tours pages', async () => {
     const { query, rows, answer } = namedSubjectPools.find(p => p.id === 'motavita')!;
-    expect(rows.filter(row => commercial(row))).toEqual([]);
-    expect(urls(await search(query, rows, 3))).toEqual(urls(await main(query, rows, 3)));
-    expect(urls(await search(query, rows, 3))).not.toContain(rows[answer][0]);
+    expect(urls(await main(query, rows, 3))).not.toContain(rows[answer][0]);
+    // The tours page scores -0.77, above the cut, so it stays beside the answer.
+    expect(urls(await search(query, rows, 3))).toEqual([rows[2][0], rows[answer][0]]);
   });
 
-  it('removes the Yasir Naqvi pool\'s shop page, the one page there with commercial evidence', async () => {
-    const { query, rows } = namedSubjectPools.find(p => p.id === 'yasir-naqvi')!;
-    const candidates = rows.filter(row => commercial(row)).map(([url]) => url);
-    expect(candidates).toEqual(['https://shop.example/politician']);
-    expect(urls(await main(query, rows, rows.length))).toContain(candidates[0]);
-    expect(urls(await search(query, rows, rows.length))).not.toContain(candidates[0]);
+  it('drops the Yasir Naqvi pool\'s rentals, homes, shop and flights pages and keeps the full-name answer', async () => {
+    const { query, rows, answer } = namedSubjectPools.find(p => p.id === 'yasir-naqvi')!;
+    const listings = rows.slice(0, 4).map(([url]) => url);
+    expect(rows.filter(row => commercial(row)).map(([url]) => url)).toEqual(listings);
+    expect(urls(await main(query, rows, rows.length))).toEqual(expect.arrayContaining(listings));
+    const after = urls(await search(query, rows, rows.length));
+    expect(after.filter(url => listings.includes(url))).toEqual([]);
+    expect(after).toContain(rows[answer][0]);
+  });
+
+  // The same hotels page is the answer to a hotel query and off-topic for a history question.
+  it('keeps a hotels-host page for a hotel query and removes it for the Motavita question', async () => {
+    const motavita = namedSubjectPools.find(p => p.id === 'motavita')!;
+    const hotel = motavita.rows[0];
+    const hotelRows: Row[] = [
+      hotel,
+      ['https://www.guide.example/where-to-stay-boyaca', 'Where to stay in Boyacá, Colombia: hotels', 'Hotels in Villa de Leyva, Tunja and Paipa.'],
+      motavita.rows[3],
+    ];
+    const hotelQuery = 'hotels in boyacá colombia';
+    expect(urls(await search(hotelQuery, hotelRows))).toEqual(urls(await main(hotelQuery, hotelRows)));
+    expect(urls(await search(hotelQuery, hotelRows))).toContain(hotel[0]);
+    expect(getRerankProvider).not.toHaveBeenCalled();
+    expect(urls(await main(motavita.query, motavita.rows, motavita.rows.length))).toContain(hotel[0]);
+    expect(urls(await search(motavita.query, motavita.rows, motavita.rows.length))).not.toContain(hotel[0]);
   });
 
   it.each(decoyPairs.filter(d => d.kind === 'generic' && commercial(d.decoy)))(

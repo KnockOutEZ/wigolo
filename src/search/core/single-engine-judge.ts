@@ -112,7 +112,12 @@ function retailUrl(url: URL): boolean {
   });
 }
 
-const SHOP_HOST_LABELS: ReadonlySet<string> = new Set(['shop', 'store', 'stores', 'deals', 'offers', 'outlet', 'coupons', 'mall', 'buy']);
+const SHOP_HOST_LABELS: ReadonlySet<string> = new Set([
+  'shop', 'store', 'stores', 'deals', 'offers', 'outlet', 'coupons', 'mall', 'buy',
+  // Listing and booking hosts. Queries that ask for these skip the check (listingIntent).
+  'hotels', 'hotel', 'tours', 'tour', 'jobs', 'job', 'careers', 'rentals', 'rental', 'homes', 'realty', 'realestate',
+  'tickets', 'booking', 'flights', 'travel',
+]);
 const SHOP_SEGMENTS: ReadonlySet<string> = new Set(['offers', 'deals', 'sale', 'coupons', 'promo', 'shop', 'store']);
 // Selling calls to action. A price alone, or a bare "buy" or "sale", is not
 // evidence: forum threads quote prices and ask whether to buy.
@@ -147,8 +152,8 @@ function discussionPage(url: URL): boolean {
 
 /**
  * Whether the check may remove a page: it shows commercial evidence (a retail
- * URL, a shop-named host, a shop path segment or selling text) and is not a
- * discussion or editorial page (forums, Q&A, issues, blogs, news, reviews, wikis, docs).
+ * URL, a shop, listing or booking host, a shop path segment or selling text)
+ * and is not a discussion or editorial page (forums, Q&A, issues, blogs, news, reviews, wikis, docs).
  */
 export function removalCandidate(page: Pick<RawSearchResult, 'url' | 'title' | 'snippet'>): boolean {
   let url: URL;

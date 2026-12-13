@@ -136,7 +136,8 @@ describe('removalCandidate', () => {
       'https://brand.example/products/quiet-fan', 'https://www.target.example/p/12345', 'https://brand.example/cart',
       'https://brand.example/checkout/step-1', 'https://brand.example/store/item/fan',
       'https://shop.example/politician', 'https://deals.example/x', 'https://my-store.example/x', 'https://mall.example/x',
-      'https://store3.example/offers', 'https://brand.example/sale', 'https://brand.example/promo/summer', 'https://brand.example/coupons',
+      'https://store3.example/offers', 'https://hotels.example/boyaca', 'https://jobs.example/x', 'https://tours.example/x',
+      'https://www.booking.com/hotel/x', 'https://brand.example/sale', 'https://brand.example/promo/summer', 'https://brand.example/coupons',
     ]) expect(at(url), url).toBe(true);
     for (const snippet of ['Add to cart', 'Buy now', 'Free shipping on orders', 'In stock', '20% off today', 'From $19.99', 'Order now']) {
       expect(at('https://brand.example/fans', 'Quiet fan', snippet), snippet).toBe(true);
@@ -150,7 +151,7 @@ describe('removalCandidate', () => {
     for (const url of [
       'https://weworkremotely.com/remote-jobs/acme-senior-backend-engineer', 'https://www.linkedin.com/jobs/view/123',
       'https://www.redfin.com/city/30818/TX/Austin', 'https://www.zillow.com/brooklyn-new-york-ny/rentals/2-_beds/',
-      'https://home.example/services', 'https://hotels.example/boyaca', 'https://en.wikipedia.org/wiki/Year',
+      'https://home.example/services', 'https://www.example/hotels/boyaca', 'https://en.wikipedia.org/wiki/Year',
       'not a url',
     ]) expect(at(url), url).toBe(false);
   });
