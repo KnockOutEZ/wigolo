@@ -14,6 +14,8 @@
 // SIGNAL_EXIT_SEARCH_URL (env): see below.
 // DRAINED is printed only when the process ends by an event-loop drain:
 // `beforeExit` never fires on process.exit().
+import fs from 'node:fs';
+import { finished } from 'node:stream/promises';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
@@ -60,16 +62,31 @@ if (process.platform === 'win32') {
 
 let ready = [];
 if (load === 'rerank' || load === 'crawl') {
-  const { getRerankProvider } = await importDist('providers/rerank-provider.js');
-  const reranker = await getRerankProvider();
-  const scored = await reranker.rerank('how does the node.js event loop work', [
-    { id: 'on-topic', text: 'The Node.js event loop processes timers, I/O callbacks and microtasks in phases.' },
-    { id: 'off-topic', text: 'Bananas are a good source of potassium.' },
-  ]);
-  ready = scored.map((s) => s.id);
-  if (load === 'crawl') {
-    const { getEmbeddingService } = await importDist('embedding/embed.js');
-    await getEmbeddingService().ensureProviderReady();
+  // Inference can finish while the cache is still streaming the same model.
+  // Wait for those reads before READY so shutdown only races the intended work.
+  const reads = [];
+  const open = fs.createReadStream;
+  fs.createReadStream = (path, options) => {
+    if (!String(path).endsWith('.onnx')) return open(path, options);
+    const stream = open(path, { highWaterMark: 1024 * 1024, ...options });
+    reads.push(finished(stream, { cleanup: true }));
+    return stream;
+  };
+  try {
+    const { getRerankProvider } = await importDist('providers/rerank-provider.js');
+    const reranker = await getRerankProvider();
+    const scored = await reranker.rerank('how does the node.js event loop work', [
+      { id: 'on-topic', text: 'The Node.js event loop processes timers, I/O callbacks and microtasks in phases.' },
+      { id: 'off-topic', text: 'Bananas are a good source of potassium.' },
+    ]);
+    ready = scored.map((s) => s.id);
+    if (load === 'crawl') {
+      const { getEmbeddingService } = await importDist('embedding/embed.js');
+      await getEmbeddingService().ensureProviderReady();
+    }
+    await Promise.all(reads);
+  } finally {
+    fs.createReadStream = open;
   }
 } else {
   setInterval(() => {}, 1000);
