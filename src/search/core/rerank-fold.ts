@@ -53,7 +53,8 @@ export interface FoldOptions {
   queries: string[];
   deep?: boolean;
   maxResults?: number;
-  rerank?: RerankFn;
+  /** null uses neutral logits without attributing evidence to a model. */
+  rerank?: RerankFn | null;
 }
 
 function defaultRerankFn(): RerankFn {
@@ -93,32 +94,34 @@ export async function foldRerankIntoOrdering(
   const windowResults = results.slice(0, windowSize);
   const tail = results.slice(windowSize);
 
-  const candidates = windowResults.map((res, i) => ({
-    id: String(i),
-    text: rerankInputText(res.title, res.snippet, res.url),
-  }));
+  const logits = new Array<number>(windowResults.length).fill(opts.rerank === null ? 0 : -Infinity);
+  if (opts.rerank !== null) {
+    const candidates = windowResults.map((res, i) => ({
+      id: String(i),
+      text: rerankInputText(res.title, res.snippet, res.url),
+    }));
 
-  const rerankFn = opts.rerank ?? defaultRerankFn();
+    const rerankFn = opts.rerank ?? defaultRerankFn();
 
-  // max logit per candidate across all queries -> preserves multi-query hedge.
-  const logits = new Array<number>(windowResults.length).fill(-Infinity);
-  try {
-    for (const q of queries) {
-      const scoreMap = await rerankFn(q, candidates);
-      for (let i = 0; i < windowResults.length; i++) {
-        const s = scoreMap.get(String(i));
-        if (typeof s === 'number' && s > logits[i]) logits[i] = s;
+    // max logit per candidate across all queries -> preserves multi-query hedge.
+    try {
+      for (const q of queries) {
+        const scoreMap = await rerankFn(q, candidates);
+        for (let i = 0; i < windowResults.length; i++) {
+          const s = scoreMap.get(String(i));
+          if (typeof s === 'number' && s > logits[i]) logits[i] = s;
+        }
       }
+    } catch (err) {
+      log.debug('rerank-fold failed, keeping composite ordering', { error: String(err) });
+      return results;
     }
-  } catch (err) {
-    log.debug('rerank-fold failed, keeping composite ordering', { error: String(err) });
-    return results;
-  }
-  // candidates the provider never scored -> treat as irrelevant (below the
-  // tier threshold), not relevant. Only bites a misbehaving injected rerank
-  // fn; the default provider scores every candidate (topK = candidates.length).
-  for (let i = 0; i < logits.length; i++) {
-    if (!Number.isFinite(logits[i])) logits[i] = RERANK_RELEVANCE_THRESHOLD - 1;
+    // candidates the provider never scored -> treat as irrelevant (below the
+    // tier threshold), not relevant. Only bites a misbehaving injected rerank
+    // fn; the default provider scores every candidate (topK = candidates.length).
+    for (let i = 0; i < logits.length; i++) {
+      if (!Number.isFinite(logits[i])) logits[i] = RERANK_RELEVANCE_THRESHOLD - 1;
+    }
   }
 
   const normComposite = makeNormaliser(windowResults.map((res) => res.relevance_score));
@@ -205,8 +208,10 @@ export async function foldRerankIntoOrdering(
       ? {
           ...prev,
           final: finalScore,
-          components: { ...prev.components, cross_encoder: s.nr },
-          explanation: `${prev.explanation}, xenc=${s.nr.toFixed(2)}`,
+          ...(opts.rerank !== null && {
+            components: { ...prev.components, cross_encoder: s.nr },
+            explanation: `${prev.explanation}, xenc=${s.nr.toFixed(2)}`,
+          }),
         }
       : prev;
     return {

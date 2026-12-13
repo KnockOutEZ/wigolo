@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach, onTestFinished } from 'vitest';
 import { getDatabase, initDatabase, closeDatabase } from '../../../../src/cache/db.js';
 import type { SamplingCapableServer } from '../../../../src/search/sampling.js';
 import type { EngineEntry } from '../../../../src/search/core/engine-base.js';
@@ -28,6 +28,7 @@ vi.mock('../../../../src/logger.js', () => ({
 }));
 
 const { runV1Search } = await import('../../../../src/search/core/orchestrator.js');
+const signals = await import('../../../../src/search/hybrid/signals.js');
 const { HybridSearchProvider } = await import('../../../../src/search/hybrid/router.js');
 const { LegacySearxngProvider } = await import('../../../../src/search/legacy/searxng-provider.js');
 const { CoreSearchProvider } = await import('../../../../src/search/core/core-provider.js');
@@ -270,6 +271,11 @@ describe('a Bing session that served an off-topic set is renewed', () => {
     const core = new CoreSearchProvider();
     const legacy = new LegacySearxngProvider();
     const provider = mode === 'hybrid' ? new HybridSearchProvider(core, legacy, fallback !== 'unavailable') : mode === 'legacy' ? legacy : core;
+    // Exercise citation repair even when balanced scores cannot trigger the high-score signal.
+    if (fallback && maxResults > 1) {
+      const signal = vi.spyOn(signals, 'evaluateSignals').mockReturnValueOnce(['top1_high_score_low_overlap']);
+      onTestFinished(() => signal.mockRestore());
+    }
     if (fallback && fallback !== 'unavailable' && fallback !== 'real') {
       const { markDispatch } = await import('../../../../src/search/bing-script.js');
       vi.spyOn(legacy, 'search').mockResolvedValue({

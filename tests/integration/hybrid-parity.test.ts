@@ -24,7 +24,7 @@ function pages(titles: string[]) {
 const vue = ['Bread', 'Pizza', 'Vue Setup'];
 const decoys = ['Cakes', 'Cookies', 'Pastries'];
 
-// Captured with this test on main at 62d641da. Freeze time to compare the entire wire response.
+// Captured on main at d29f6754 with zero logits. Freeze time to compare the entire wire response.
 it.each([
   { name: 'vue', query: 'vue composition api', titles: vue },
   { name: 'tidal', query: 'tidal energy', titles: ['Croissants', 'Baguette', 'Scones'] },
