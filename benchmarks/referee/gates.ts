@@ -26,18 +26,19 @@ export function toleranceFor(t: Tolerance | SetTolerance, a: string, b: string):
   return Math.min(left, right);
 }
 
-// Manual Referee on main 3de7b763, 2026-12-12, after the stricter check and final ranking:
-// search-qa 49032692084 / 49033736283, off-topic 49032704107 / 49033747526.
+// Manual Referee on main 777b687a, 2026-12-13. Compare uses the largest within-OS spread.
+// search-qa: 49051167997, 49051827451, 49052833066, 49053585662, 49054670806.
+// off-topic: 49051178047, 49051837066, 49052842561, 49053595538, 49054680725.
 // Other sets retain the developer Mac measurements from 0.3.5 on 2026-12-02.
 const TASKS: SetTolerance = {
   bySet: {
     'search-qa': {
       amount: 'report-only',
-      source: 'Runs 49032692084 and 49033736283 swung by 18 passes on Windows and 12 found answers on Ubuntu',
+      source: 'macOS runs 49051827451 and 49052833066 differed by 19 passes and 16 found answers',
     },
     'off-topic': {
-      amount: 3,
-      source: 'Runs 49032704107 and 49033747526 passed 21/20 on Ubuntu, 20/17 on macOS and 20/21 on Windows',
+      amount: 16,
+      source: 'Ubuntu passed 14 in 49053595538 and 30 in 49054680725. Windows spread was 13 and macOS 4',
     },
     'fetch-docs-news': { amount: 1, source: 'developer Mac passed 23 and 22' },
     'fetch-apps-shops': { amount: 1, source: 'developer Mac passed 19 and 20' },
@@ -90,7 +91,7 @@ export const METRICS: Record<string, MetricRule> = {
   'summary.offtopic.offTopic': {
     direction: 'lower-better',
     gate: true,
-    tolerance: { amount: 0, source: 'Runs 49032704107 and 49033747526 returned 0 off-topic sets on all three systems' },
+    tolerance: { amount: 0, source: 'All five runs of 777b687a returned 0 off-topic sets on each OS' },
   },
   'summary.offtopic.onTopic': { direction: 'higher-better', gate: false },
   'summary.offtopic.unjudged': { direction: 'lower-better', gate: false },

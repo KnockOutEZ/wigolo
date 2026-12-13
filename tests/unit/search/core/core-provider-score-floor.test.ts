@@ -23,7 +23,7 @@ vi.mock('../../../../src/search/core/rerank-fold.js', async (importOriginal) => 
   return { ...actual, foldRerankIntoOrdering };
 });
 
-// Mock config so we can flip the reranker on for the balanced-tier seam test
+// Mock config so we can flip the reranker on for the deep-tier seam test
 // without touching the others. Default mirrors the keyless path: reranker off
 // (fast/balanced both skip the fold), no relevance threshold.
 function cfg(over: Partial<Config> = {}): Config {
@@ -238,7 +238,7 @@ describe('core-provider relevance-score floor (final-ordering seam)', () => {
       })),
     }));
     const out = await new CoreSearchProvider().search({
-      query: 'puma', search_depth: 'balanced', max_results: 3, force_refresh: true,
+      query: 'puma', search_depth: 'deep', max_results: 3, force_refresh: true,
       agent_context: { recent_urls: [pages[0].url] },
     }, { router: undefined } as never);
     expect(out).toMatchObject({ ok: true, data: { results: [
@@ -425,12 +425,12 @@ describe('core-provider relevance-score floor (final-ordering seam)', () => {
 
     const provider = new CoreSearchProvider();
     const out = await provider.search(
-      { query: 'reciprocal rank fusion explained', search_depth: 'balanced', include_content: false },
+      { query: 'reciprocal rank fusion explained', search_depth: 'deep', include_content: false },
       { router: undefined } as never,
     );
     expect(out.ok).toBe(true);
     if (!out.ok) return;
-    // The fold actually ran (balanced + onnx) — this guards the precondition:
+    // The fold actually ran (deep + onnx; the default depth ranks without it) — this guards the precondition:
     // if the fold were skipped the test would pass vacuously on the benign
     // pre-fold scores, which would NOT pin the ordering invariant.
     expect(foldRerankIntoOrdering).toHaveBeenCalledTimes(1);
@@ -439,6 +439,30 @@ describe('core-provider relevance-score floor (final-ordering seam)', () => {
     expect(urls).not.toContain('https://dictionary.cambridge.org/dictionary/english/rank');
     expect(urls).toContain('https://en.wikipedia.org/wiki/Reciprocal_rank_fusion');
     expect(out.data.results).toHaveLength(3);
+  });
+});
+
+describe('non-default ranking keeps the score floor and order', () => {
+  it.each([
+    { search_depth: 'fast' },
+    { search_depth: 'deep' },
+    { category: 'images' },
+  ] as const)('does not replace high scores with a lexical gate or move a third hit for %o', async (mode) => {
+    const urls = ['https://a.test/1', 'https://a.test/2', 'https://a.test/3', 'https://b.test/4'];
+    getConfig.mockReturnValue(cfg());
+    runV1Search.mockResolvedValue({
+      ...dispatchOf(urls.map((url, i) => res(url, 1 - i / 10, 'preserve original scores'))),
+      pool_degraded: { degraded: true, reasons: ['pool_collapsed'], healthy: 1, total: 5 },
+    });
+    const out = await new CoreSearchProvider().search(
+      { query: 'preserve original scores', ...mode, force_refresh: true },
+      { router: undefined } as never,
+    );
+    expect(out.ok && out.data.results.map((r) => r.url)).toEqual(urls);
+    expect(runV1Search).toHaveBeenLastCalledWith(
+      expect.objectContaining({ defaultRanking: false }),
+      { rawResults: true },
+    );
   });
 });
 
@@ -463,7 +487,7 @@ describe('off-topic check on the returned order (#908)', () => {
     });
     foldRerankIntoOrdering.mockResolvedValue(ranked);
     return new CoreSearchProvider().search({
-      query, max_results: maxResults, force_refresh: true,
+      query, search_depth: 'deep', max_results: maxResults, force_refresh: true,
       agent_context: recent ? { recent_urls: [recent] } : undefined,
     }, { router: undefined } as never);
   }
