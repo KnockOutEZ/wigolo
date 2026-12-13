@@ -2,7 +2,7 @@ import { ownBrowserProcesses } from '../browser-process.js';
 import { HYDRATION_PROBE_SOURCE } from '../../../src/fetch/hydration-probe.js';
 import { chromium } from 'playwright';
 import { createServer, type Server } from 'node:http';
-import { describe, it, expect, vi, beforeAll, beforeEach, afterAll, type TestContext } from 'vitest';
+import { describe, it, expect, inject, vi, beforeAll, beforeEach, afterAll, type TestContext } from 'vitest';
 import {
   getDaemonBrowser,
   detectPlaywrightInstall,
@@ -69,6 +69,8 @@ describe('fetchWithPlaywright hydration', () => {
   const fixtures = new Map<string, string>();
 
   beforeAll(async () => {
+    skipReason = inject('browserSkipReason');
+    if (skipReason) return;
     if (!(await detectPlaywrightInstall()).installed) {
       skipReason = missingBrowser;
       return;
@@ -180,7 +182,7 @@ describe('getDaemonBrowser race safety', () => {
 
   it('coalesces concurrent calls into a single launch when installed', async ctx => {
     const { installed } = await detectPlaywrightInstall();
-    checkCapability(ctx, installed ? undefined : missingBrowser);
+    checkCapability(ctx, inject('browserSkipReason') ?? (installed ? undefined : missingBrowser));
     await closeDaemonBrowser();
     const launch = vi.mocked(chromium.launch).mockClear();
     try {

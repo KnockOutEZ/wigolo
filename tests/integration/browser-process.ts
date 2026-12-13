@@ -1,5 +1,10 @@
-import { afterAll, afterEach, beforeAll, inject, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, inject, vi, type TestContext } from 'vitest';
 import { chromium, type BrowserServer } from 'playwright';
+
+export function requireBrowser(ctx: TestContext) {
+  const reason = inject('browserSkipReason');
+  if (reason) ctx.skip(reason);
+}
 
 // Under CPU load on macOS the engine can outlive its disconnected client.
 // Own each real process separately so cleanup can reap it after the pool

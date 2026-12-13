@@ -1,4 +1,4 @@
-import { ownBrowserProcesses } from '../browser-process.js';
+import { ownBrowserProcesses, requireBrowser } from '../browser-process.js';
 import { vi, describe, it, expect, beforeEach, afterEach } from 'vitest';
 import * as http from 'node:http';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -43,6 +43,7 @@ describe('BrowserPool', () => {
   });
 
   describe('acquire()', () => {
+    beforeEach(requireBrowser);
     it('returns a browser context', async () => {
       process.env.MAX_BROWSERS = '3';
       resetConfig();
@@ -71,6 +72,7 @@ describe('BrowserPool', () => {
   });
 
   describe('release()', () => {
+    beforeEach(requireBrowser);
     it('returns context to pool for reuse', async () => {
       process.env.MAX_BROWSERS = '3';
       resetConfig();
@@ -86,6 +88,7 @@ describe('BrowserPool', () => {
   });
 
   describe('MAX_BROWSERS limit', () => {
+    beforeEach(requireBrowser);
     it('queues 3rd acquire when max=2 until one is released', async () => {
       process.env.MAX_BROWSERS = '2';
       resetConfig();
@@ -116,6 +119,7 @@ describe('BrowserPool', () => {
   });
 
   describe('idle timeout', () => {
+    beforeEach(requireBrowser);
     it('closes idle context after timeout elapses', async () => {
       process.env.MAX_BROWSERS = '3';
       vi.stubEnv('BROWSER_IDLE_TIMEOUT', '100');
@@ -137,6 +141,7 @@ describe('BrowserPool', () => {
   });
 
   describe('fetchWithBrowser()', () => {
+    beforeEach(requireBrowser);
     let server: http.Server;
 
     afterEach(async () => {
@@ -215,6 +220,7 @@ describe('BrowserPool', () => {
   });
 
   describe('shutdown()', () => {
+    beforeEach(requireBrowser);
     it('closes all contexts and the browser', async () => {
       process.env.MAX_BROWSERS = '3';
       resetConfig();
@@ -250,7 +256,8 @@ describe('BrowserPool', () => {
       expect(pool).toBeDefined();
     });
 
-    it('defaults to chromium when no browserType specified', async () => {
+    it('defaults to chromium when no browserType specified', async test => {
+      requireBrowser(test);
       pool = new BrowserPool();
       const ctx = await pool.acquire();
       expect(ctx).toBeDefined();
@@ -282,7 +289,8 @@ describe('BrowserPool', () => {
       expect(pool).toBeDefined();
     });
 
-    it('launches chromium browser and fetches page (default type)', async () => {
+    it('launches chromium browser and fetches page (default type)', async test => {
+      requireBrowser(test);
       process.env.MAX_BROWSERS = '3';
       process.env.PLAYWRIGHT_NAV_TIMEOUT_MS = '10000';
       process.env.PLAYWRIGHT_LOAD_TIMEOUT_MS = '15000';
@@ -303,7 +311,8 @@ describe('BrowserPool', () => {
       await closeServer(testServer);
     }, 30000);
 
-    it('pool acquire/release cycle works with explicit chromium type', async () => {
+    it('pool acquire/release cycle works with explicit chromium type', async test => {
+      requireBrowser(test);
       process.env.MAX_BROWSERS = '2';
       resetConfig();
 
@@ -315,7 +324,8 @@ describe('BrowserPool', () => {
       pool.release(ctx2);
     }, 30000);
 
-    it('shutdown works regardless of browser type', async () => {
+    it('shutdown works regardless of browser type', async test => {
+      requireBrowser(test);
       pool = new BrowserPool({ browserType: 'chromium' });
       const ctx = await pool.acquire();
       pool.release(ctx);
