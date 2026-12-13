@@ -1,5 +1,5 @@
 import { ownBrowserProcesses } from './browser-process.js';
-import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach } from 'vitest';
+import { vi, describe, it, expect, beforeAll, afterAll, beforeEach, afterEach } from 'vitest';
 import * as http from 'node:http';
 import * as fs from 'node:fs';
 import { join } from 'node:path';
@@ -56,6 +56,17 @@ describe('Browser Actions Integration', () => {
   let router: SmartRouter;
 
   async function fetchPage(input: FetchInput) {
+    // Let the fixture reach its first rendered frame before selector timeouts start.
+    const context = await pool.acquire();
+    context.once('page', page => {
+      const navigate = page.goto.bind(page);
+      vi.spyOn(page, 'goto').mockImplementationOnce(async (...args) => {
+        const response = await navigate(...args);
+        await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => resolve())));
+        return response;
+      });
+    });
+    pool.release(context);
     const response = await handleFetch(input, router);
     if (!response.ok) throw new Error(JSON.stringify(response));
     expect(Reflect.get(response.data, 'error')).toBeUndefined();

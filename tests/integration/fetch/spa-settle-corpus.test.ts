@@ -54,6 +54,15 @@ function observeCapture(page: Page, route: string, probeAt: number) {
     );
   }
   const probe = vi.spyOn(page, 'waitForFunction');
+  // The remote browser times polling in real seconds. At a controlled mount
+  // the actual predicate must already be true before any more time passes.
+  if (route !== 'nav-shell') {
+    probe.mockImplementationOnce(async source => {
+      const result = await page.evaluateHandle(source);
+      if (await result.jsonValue() !== true) throw new Error('Not hydrated at the controlled deadline');
+      return result;
+    });
+  }
   const sleep = vi.spyOn(page, 'waitForTimeout').mockImplementation(ms =>
     new Promise(resolve => setTimeout(resolve, ms)),
   );
