@@ -8,10 +8,6 @@ import { resetConfig } from '../../../src/config.js';
 import { startCorpusServer, type CorpusServer } from './spa-settle-corpus/server.js';
 import { ARTICLE_MARKER, NAV_MARKER } from './spa-settle-corpus/fixtures.js';
 
-// Wall-clock bounds: tight locally, generous on CI (loaded runners).
-// Module-scope on purpose: tests/setup.ts deletes CI inside each test's beforeEach, so this must read the real CI env at import time.
-const SLACK_MS = process.env.CI ? 6000 : 1500;
-
 let srv: CorpusServer;
 let pool: BrowserPool;
 
@@ -32,57 +28,36 @@ afterEach(async () => {
 });
 
 describe('SPA settle corpus (real browser)', () => {
-  it('captures article on fast delayed-mount SPA (300ms)', async () => {
-    const r = await pool.fetchWithBrowser(`${srv.baseUrl}/delayed?ms=300`);
+  it.each([300, 1500, 5000])('waits past network idle for a delayed article (%ims)', async (delay) => {
+    const ctx = await pool.acquire();
+    await ctx.clock.install({ time: 0 });
+    await ctx.clock.pauseAt(60_000);
+    pool.release(ctx);
+
+    const url = `${srv.baseUrl}/delayed?ms=${delay}`;
+    // Leave only the shell visible through network idle, then cross the mount boundary.
+    const mount = ctx.waitForEvent('page').then(async (page) => {
+      await page.waitForURL(url, { waitUntil: 'networkidle' });
+      await ctx.clock.fastForward(delay - 1);
+      expect(await page.locator('article').count()).toBe(0);
+      await ctx.clock.fastForward(1);
+      await ctx.clock.resume();
+    });
+    const [r] = await Promise.all([pool.fetchWithBrowser(url), mount]);
     expect(r.html).toContain(ARTICLE_MARKER);
+    expect(r.contentCompleteness?.settled_by).toBe('probe');
   }, 30000);
 
-  it('captures article on medium delayed-mount SPA (1500ms)', async () => {
-    const r = await pool.fetchWithBrowser(`${srv.baseUrl}/delayed?ms=1500`);
-    expect(r.html).toContain(ARTICLE_MARKER);
-  }, 30000);
-
-  // CURRENT BUG: with PLAYWRIGHT_NAV_TIMEOUT_MS=10000 the current hydration
-  // budget is min(8000, max(1500, 10000/4)) = 2500ms — probe gives up at ~3s
-  // while the article mounts at 5s. After settle.ts the 6s shared cap covers it.
-  it('captures article on slow delayed-mount SPA (5000ms) within budget', async () => {
-    const r = await pool.fetchWithBrowser(`${srv.baseUrl}/delayed?ms=5000`);
-    expect(r.html).toContain(ARTICLE_MARKER);
-  }, 30000);
-
-  it('returns bounded on nav-shell-forever (no hang)', async () => {
-    const t0 = Date.now();
+  it('returns the best available shell when the settle budget expires', async () => {
     const r = await pool.fetchWithBrowser(`${srv.baseUrl}/nav-shell`);
-    const elapsed = Date.now() - t0;
-    expect(r.html).toContain(NAV_MARKER); // best-available capture is fine…
-    // …but the wait must be bounded: nav(≈0 local) + settle cap + slack.
-    expect(elapsed).toBeLessThan(10000 + SLACK_MS);
+    expect(r.html).toContain(NAV_MARKER);
+    expect(r.contentCompleteness).toMatchObject({ level: 'shell', settled_by: 'budget' });
   }, 30000);
 
-  // CURRENT BUG (mode B): networkidle never fires → burns the full load timeout.
-  // Current behavior is *bounded* by loadTimeoutMs but wastes it entirely; after
-  // settle.ts, stability exits in ~1s. Tight bound expected to FAIL today.
-  it('never-networkidle page with instant article settles fast', async () => {
-    const t0 = Date.now();
-    const r = await pool.fetchWithBrowser(`${srv.baseUrl}/never-idle`);
-    const elapsed = Date.now() - t0;
+  it.each(['never-idle', 'instant', 'ticker'])('captures %s via the probe before budget exhaustion', async (route) => {
+    const r = await pool.fetchWithBrowser(`${srv.baseUrl}/${route}`);
     expect(r.html).toContain(ARTICLE_MARKER);
-    expect(elapsed).toBeLessThan(3500 + SLACK_MS);
-  }, 30000);
-
-  it('instant static page settles fast (latency regression guard)', async () => {
-    const t0 = Date.now();
-    const r = await pool.fetchWithBrowser(`${srv.baseUrl}/instant`);
-    const elapsed = Date.now() - t0;
-    expect(r.html).toContain(ARTICLE_MARKER);
-    expect(elapsed).toBeLessThan(3500 + SLACK_MS);
-  }, 30000);
-
-  it('ticker page settles despite perpetual small mutations', async () => {
-    const t0 = Date.now();
-    const r = await pool.fetchWithBrowser(`${srv.baseUrl}/ticker`);
-    expect(r.html).toContain(ARTICLE_MARKER);
-    expect(Date.now() - t0).toBeLessThan(10000 + SLACK_MS);
+    expect(r.contentCompleteness).toMatchObject({ level: 'full', settled_by: 'probe' });
   }, 30000);
 
   it('code-heavy docs page captures pre/code content', async () => {

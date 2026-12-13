@@ -13,8 +13,9 @@ export function startCorpusServer(): Promise<CorpusServer> {
       const url = new URL(req.url ?? '/', 'http://localhost');
       const route = url.pathname;
       if (route === '/beacon') {
-        res.writeHead(204);
-        res.end();
+        // Keep the request in flight until the page closes.
+        res.writeHead(200);
+        res.flushHeaders();
         return;
       }
       const html =
