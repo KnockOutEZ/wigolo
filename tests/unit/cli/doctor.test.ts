@@ -59,6 +59,12 @@ vi.mock('../../../src/security/key-store.js', async () => {
   return { ...actual, readKey: vi.fn().mockResolvedValue(null) };
 });
 
+// No Chrome or Edge on this machine, so the result does not depend on the host.
+vi.mock('../../../src/fetch/browser-acquire.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../../src/fetch/browser-acquire.js')>()),
+  findInstalledBrowser: async () => null,
+}));
+
 import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, readdirSync, lstatSync, type Stats } from 'node:fs';
 import { runDoctor, errorLine, browserStatusLabel } from '../../../src/cli/doctor.js';
@@ -126,8 +132,8 @@ describe('runDoctor', () => {
   });
 
   it('reports a missing (not-on-disk) chromium as lazy and exits 0 (D5 lazy contract)', async () => {
-    // WHY: a fresh install has no browser binary on disk; it is downloaded on
-    // first fetch use (lazy acquisition), so its absence is NOT a failure and
+    // WHY: a fresh install has no browser binary on disk; pages use an
+    // installed Chrome or Edge, so its absence is NOT a failure and
     // must not flip the exit code. This replaces the old "missing browser ⇒
     // degraded/exit-1" assertion, which broke fresh-install acceptance.
     vi.mocked(spawnSync).mockImplementation((cmd, args) => {
@@ -151,7 +157,7 @@ describe('runDoctor', () => {
     expect(code).toBe(0);
     expect(outBuffer).toContain('chromium not installed');
     expect(outBuffer).not.toContain('chromium installed, failed to launch');
-    expect(outBuffer).toMatch(/downloads on first use/i);
+    expect(outBuffer).toMatch(/no browser — install Chrome or Edge/);
     expect(outBuffer).toMatch(/Overall: OK/);
   });
 

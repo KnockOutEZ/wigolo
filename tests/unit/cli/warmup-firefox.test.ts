@@ -116,6 +116,18 @@ describe('warmup --firefox flag', () => {
     expect(result.firefox).toBe('ok');
   });
 
+  it('--no-browser downloads no browser engine at all, even with --all', async () => {
+    // WHY: unattended setup runs `--all --no-browser` so it can fetch the
+    // models without downloading a browser nobody agreed to.
+    const result = await runWarmup(['--all', '--no-browser', '--skip-verify']);
+
+    const installs = vi.mocked(runCommand).mock.calls.filter((c) => argsOf(c).includes('install'));
+    expect(installs).toEqual([]);
+    expect(result.playwright).toBe('skipped');
+    expect(result.firefox).toBeUndefined();
+    expect(result.webkit).toBeUndefined();
+  });
+
   it('reports failure when Firefox install fails', async () => {
     vi.mocked(runCommand).mockImplementation(async (_cmd, args) => {
       if (args.includes('firefox')) {

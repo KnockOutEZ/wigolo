@@ -39,9 +39,11 @@ const INIT_USAGE = [
   'Usage: wigolo init [options]',
   '',
   'Sets up wigolo: wires the agents you name, persists settings, and by default',
-  'performs a COMPLETE setup — downloads the browser engine + on-device models,',
-  'verifies them, and prints a per-component report so failures surface loudly.',
-  'Pass --no-warmup to skip all downloads (components then lazy-load on first use).',
+  'performs a COMPLETE setup — downloads the on-device models, verifies them, and',
+  'prints a per-component report so failures surface loudly. Pages that need a',
+  'browser use the installed Chrome or Edge; when neither is installed, the',
+  'interactive modes ask before downloading the browser engine.',
+  'Pass --no-warmup to skip all downloads (models then lazy-load on first use).',
   '',
   'Three modes (default is UNATTENDED):',
   '  * default       unattended — no prompts, safe in scripts and CI with no',
@@ -81,6 +83,8 @@ type ComponentSetupStatus = 'ready' | 'failed' | 'skipped';
 interface ComponentSummary {
   browserEngine: ComponentSetupStatus;
   browserEngineError?: string;
+  /** Why the browser engine was skipped: an installed browser is used, or it was not downloaded. */
+  browserEngineDetail?: string;
   embeddings: ComponentSetupStatus;
   embeddingsError?: string;
   reranker: ComponentSetupStatus;
@@ -126,6 +130,10 @@ function componentSummaryFromWarmup(
   return summary;
 }
 
+function withBrowserDetail(summary: ComponentSummary, detail: string | undefined): ComponentSummary {
+  return detail && summary.browserEngine === 'skipped' ? { ...summary, browserEngineDetail: detail } : summary;
+}
+
 /**
  * Run the full component setup (`runWarmup(['--all'])`) and NEVER throw: a
  * transient download failure must not fail init (the component lazy-retries on
@@ -139,13 +147,14 @@ function componentSummaryFromWarmup(
 async function runFullSetup(
   reporter: import('./tui/reporter.js').WarmupReporter,
   print: (line: string) => void,
+  downloadBrowser: boolean,
 ): Promise<import('./warmup.js').WarmupResult | null> {
   const { runWarmup } = await import('./warmup.js');
   try {
     // Skip warmup's own verify pass — init runs doctor cold checks afterwards,
     // and the install phase already loads each component, so a second re-load
     // (the "Checking …" probe) is redundant noise.
-    return await runWarmup(['--all', '--skip-verify'], reporter);
+    return await runWarmup(['--all', '--skip-verify', ...(downloadBrowser ? [] : ['--no-browser'])], reporter);
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     // Exit 0 even here: log the failure with the retry path, let the caller
@@ -173,7 +182,7 @@ async function reportSetupAndDoctor(
     reranker: 'ML reranker',
   };
   const fix: Record<'browserEngine' | 'embeddings' | 'reranker', string> = {
-    browserEngine: 're-run `wigolo warmup --all`, or `npx playwright install chromium`',
+    browserEngine: 're-run `wigolo warmup --browser`',
     embeddings: 're-run `wigolo warmup --all` (embeddings lazy-retry on first use)',
     reranker: 're-run `wigolo warmup --all` (reranker lazy-retries on first use)',
   };
@@ -184,8 +193,10 @@ async function reportSetupAndDoctor(
     if (status === 'ready') {
       print(`  ✓ ${label[key]}: ready`);
     } else if (status === 'skipped') {
-      const detail = key === 'reranker' && (getConfig().reranker === 'none' || getConfig().reranker === 'custom')
-        ? 'disabled' : 'lazy — downloads on first use';
+      const detail = key === 'browserEngine'
+        ? components.browserEngineDetail ?? 'not downloaded'
+        : key === 'reranker' && (getConfig().reranker === 'none' || getConfig().reranker === 'custom')
+          ? 'disabled' : 'lazy — downloads on first use';
       print(`  ○ ${label[key]}: skipped (${detail})`);
     } else {
       const err = key === 'browserEngine' ? components.browserEngineError
@@ -412,9 +423,11 @@ async function runInitWizard(flags: InitFlagsResolved): Promise<number> {
   let components: ComponentSummary;
   if (flags.warmup) {
     const { autoReporter } = await import('./tui/reporter-auto.js');
+    const { planBrowserDownload } = await import('./browser-consent.js');
+    const browser = await planBrowserDownload({ interactive: true });
     const reporter = autoReporter({ command: 'init' });
-    const warmupResult = await runFullSetup(reporter, print);
-    components = componentSummaryFromWarmup(warmupResult);
+    const warmupResult = await runFullSetup(reporter, print, browser.download);
+    components = withBrowserDetail(componentSummaryFromWarmup(warmupResult), browser.detail);
   } else {
     // Download-nothing escape hatch: every component lazy-loads on first use.
     print(PRECACHE_HINT);
@@ -524,9 +537,11 @@ async function runInitPlain(flags: InitFlagsResolved): Promise<number> {
   // wiring so the failure detail sits with the diagnostics at the end.
   let components: ComponentSummary;
   if (flags.warmup) {
+    const { planBrowserDownload } = await import('./browser-consent.js');
+    const browser = await planBrowserDownload({ interactive: flags.interactive });
     const reporter = autoReporter({ plain: flags.plain, command: 'init' });
-    const warmupResult = await runFullSetup(reporter, print);
-    components = componentSummaryFromWarmup(warmupResult);
+    const warmupResult = await runFullSetup(reporter, print, browser.download);
+    components = withBrowserDetail(componentSummaryFromWarmup(warmupResult), browser.detail);
   } else {
     // Download-nothing escape hatch: every component lazy-loads on first use.
     print(PRECACHE_HINT);

@@ -499,6 +499,7 @@ Components:
   --all            Every component (the sidecar only when it is configured)
 
 Options:
+  --no-browser     Download no browser engine, even with --all
   --no-searxng     Never touch the search engine sidecar
   --force          Reset the search engine sidecar's state first
   --json           Print the result as JSON on stdout
@@ -512,7 +513,7 @@ Exits 1 when a requested component failed, 2 on an unknown option, else 0.
 const COMPONENT_FLAGS = ['--browser', '--reranker', '--embeddings', '--firefox', '--webkit', '--searxng', '--all'];
 const KNOWN_FLAGS = new Set([
   ...COMPONENT_FLAGS,
-  '--no-searxng', '--force', '--json', '--plain', '--verify', '--skip-verify', '--help', '-h',
+  '--no-browser', '--no-searxng', '--force', '--json', '--plain', '--verify', '--skip-verify', '--help', '-h',
 ]);
 
 export function isWarmupHelp(args: string[]): boolean {
@@ -550,7 +551,8 @@ export async function runWarmup(
   const anyComponent = COMPONENT_FLAGS.some(
     (f) => flagSet.has(f) && !(f === '--searxng' && flagSet.has('--no-searxng')),
   );
-  const wantBrowser = !anyComponent || flagSet.has('--browser') || flagSet.has('--all');
+  const noBrowser = flagSet.has('--no-browser');
+  const wantBrowser = !noBrowser && (!anyComponent || flagSet.has('--browser') || flagSet.has('--all'));
   let pwResult: Pick<WarmupResult, 'playwright' | 'playwrightError'>;
   if (wantBrowser) {
     pwResult = await installPlaywright(reporterImpl);
@@ -579,12 +581,12 @@ export async function runWarmup(
   }
 
   let firefoxResult: Pick<WarmupResult, 'firefox' | 'firefoxError'> = {};
-  if (flagSet.has('--firefox') || flagSet.has('--all')) {
+  if (!noBrowser && (flagSet.has('--firefox') || flagSet.has('--all'))) {
     firefoxResult = await installFirefox(reporterImpl);
   }
 
   let webkitResult: Pick<WarmupResult, 'webkit' | 'webkitError'> = {};
-  if (flagSet.has('--webkit') || flagSet.has('--all')) {
+  if (!noBrowser && (flagSet.has('--webkit') || flagSet.has('--all'))) {
     webkitResult = await installWebkit(reporterImpl);
   }
 

@@ -17,6 +17,7 @@ const {
   installSkillsMock,
   readInitConfigMock,
   promptExtrasMock,
+  planBrowserDownloadMock,
 } = vi.hoisted(() => ({
   runSystemCheckMock: vi.fn(),
   renderBannerMock: vi.fn(() => 'BANNER\n'),
@@ -34,6 +35,7 @@ const {
   installSkillsMock: vi.fn(() => ({ written: [], removed: [], refused: [], notices: [] })),
   readInitConfigMock: vi.fn(() => ({})),
   promptExtrasMock: vi.fn(async () => ({})),
+  planBrowserDownloadMock: vi.fn(async (): Promise<{ download: boolean; detail?: string }> => ({ download: true })),
 }));
 
 vi.mock('../../../src/cli/tui/system-check.js', () => ({
@@ -97,6 +99,10 @@ vi.mock('../../../src/cli/tui/reporter-auto.js', () => ({
     fail: vi.fn(),
     note: vi.fn(),
   })),
+}));
+
+vi.mock('../../../src/cli/browser-consent.js', () => ({
+  planBrowserDownload: planBrowserDownloadMock,
 }));
 
 import { runInit } from '../../../src/cli/init.js';
@@ -388,6 +394,24 @@ describe('runInit', () => {
       expect(runWarmupMock).toHaveBeenCalledTimes(1);
       expect(runWarmupMock.mock.calls[0]?.[0]).toEqual(['--all', '--skip-verify']);
       expect(runConfigMock).not.toHaveBeenCalled();
+    } finally {
+      cap.restore();
+    }
+  });
+
+  it('unattended init never downloads the browser engine itself', async () => {
+    // WHY: only `wigolo warmup` or a yes at a prompt may download the browser
+    // engine. Unattended init runs in scripts and agent installers, where
+    // nobody answered; it sets up the models and leaves the browser out.
+    primeHappyPath();
+    planBrowserDownloadMock.mockResolvedValueOnce({ download: false, detail: 'using the installed Chrome' });
+    runWarmupMock.mockResolvedValue({ playwright: 'skipped', searxng: 'skipped', embeddings: 'ok', reranker: 'ok' });
+    const cap = capture();
+    try {
+      await runInit(['--non-interactive', '--agents=cursor']);
+      expect(planBrowserDownloadMock).toHaveBeenCalledWith({ interactive: false });
+      expect(runWarmupMock.mock.calls[0]?.[0]).toEqual(['--all', '--skip-verify', '--no-browser']);
+      expect(cap.stderr.join('')).toContain('Browser engine: skipped (using the installed Chrome)');
     } finally {
       cap.restore();
     }
