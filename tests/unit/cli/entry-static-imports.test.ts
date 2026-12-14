@@ -3,11 +3,11 @@ import { readFileSync, existsSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-// `wigolo mcp` runs from the same entry file as every other command, so a
-// package that the entry reaches through static imports must load before the
-// MCP server can answer. The interactive prompt library is only needed by
-// commands that ask questions; a missing or damaged copy must not stop the
-// server from starting. This walks the static import graph from src/index.ts.
+// `wigolo mcp` loads src/cli/mcp.ts, so a package that module reaches through
+// static imports must load before the MCP server can answer. The interactive
+// prompt library is only needed by commands that ask questions; a missing or
+// damaged copy must not stop the server from starting. This walks the static
+// import graph from the entry and from the mcp command module.
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), '../../../src');
 const STATIC_IMPORT = /^\s*(?:import|export)\s+(?!type\b)(?:[^'";]*?\sfrom\s+)?['"]([^'"]+)['"]/gm;
@@ -47,8 +47,11 @@ function packagesReachedFrom(entry: string): Set<string> {
 
 describe('entry point static imports', () => {
   it('does not load the interactive prompt library at startup', () => {
-    const packages = packagesReachedFrom(join(SRC, 'index.ts'));
-    // Control: the walk does reach packages the entry really loads eagerly.
+    const packages = new Set([
+      ...packagesReachedFrom(join(SRC, 'index.ts')),
+      ...packagesReachedFrom(join(SRC, 'cli', 'mcp.ts')),
+    ]);
+    // Control: the walk does reach packages the server really loads eagerly.
     expect(packages.has('@modelcontextprotocol/sdk/server/index.js') || [...packages].some((p) => p.startsWith('@modelcontextprotocol/'))).toBe(true);
     expect([...packages].filter((p) => p.startsWith('@inquirer/'))).toEqual([]);
   });
