@@ -144,6 +144,14 @@ describe('removalCandidate', () => {
     }
   });
 
+  it('keeps publisher articles under deals and store paths unless there is other retail evidence', () => {
+    expect(at('https://www.cnet.com/deals/how-to-choose-headphones')).toBe(false);
+    expect(at('https://www.cnet.com/deals/headphones', 'Headphones', 'Buy now')).toBe(true);
+    expect(at('https://www.engadget.com/store/best-headphones-2026')).toBe(false);
+    expect(at('https://brand.example/store/12345')).toBe(true);
+    expect(at('https://www.engadget.com/store/product/headphones')).toBe(true);
+  });
+
   it('does not take a price, a bare "buy" or "sale", or a listing as commercial evidence', () => {
     expect(at('https://www.pcgamer.com/x', 'Is the $1,599 card worth it?', 'We break down performance per dollar.')).toBe(false);
     expect(at('https://a.example/x', 'Should I buy it or wait?', 'Prices keep dropping.')).toBe(false);
