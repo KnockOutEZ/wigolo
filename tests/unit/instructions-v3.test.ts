@@ -4,14 +4,16 @@ import {
   WIGOLO_INSTRUCTIONS,
   WIGOLO_INSTRUCTIONS_FULL,
   TOOL_DESCRIPTIONS,
+  buildInstructions,
 } from '../../src/instructions.js';
+import { resolveMcpTools } from '../../src/server/tool-surface.js';
 import type { ToolName } from '../../src/instructions.js';
 import { SEARCH_TOOL_SCHEMA } from '../../src/server/tool-schemas.js';
 
 describe('WIGOLO_INSTRUCTIONS v3 routing patterns (per-session)', () => {
-  it('tells hosts how to opt in so they do not expect model scores by default', () => {
-    expect(WIGOLO_INSTRUCTIONS).toMatch(/WIGOLO_SEARCH=core.*rank fusion without a model/);
-    expect(WIGOLO_INSTRUCTIONS).toMatch(/search_depth.*deep.*optional model reranking/);
+  it('tells hosts that only deep reranks with a model, so they do not expect model scores by default', () => {
+    expect(WIGOLO_INSTRUCTIONS).toMatch(/'balanced' \(default\)/);
+    expect(WIGOLO_INSTRUCTIONS).toMatch(/'deep' \(reranks with a model/);
   });
 
   it('mentions all v3 tools by name', () => {
@@ -50,21 +52,22 @@ describe('WIGOLO_INSTRUCTIONS v3 routing patterns (per-session)', () => {
     expect(WIGOLO_INSTRUCTIONS).toContain('schema');
   });
 
-  it('contains cache-first guidance', () => {
-    expect(WIGOLO_INSTRUCTIONS).toContain('cache');
-    expect(WIGOLO_INSTRUCTIONS).toMatch(/before.*(search|fetch|going to the network)/i);
+  it('teaches cache-first only when the cache tool is on', () => {
+    // WHY: advice to call a tool the client cannot see sends the agent to a
+    // tool_disabled error; with the tool on, cache-first saves network calls.
+    expect(buildInstructions(resolveMcpTools('cache'))).toMatch(/`cache`.*before.*going to the network/i);
+    expect(WIGOLO_INSTRUCTIONS).not.toMatch(/`cache` —/);
   });
 
   it('mentions answer format for search', () => {
     expect(WIGOLO_INSTRUCTIONS).toContain('answer');
   });
 
-  it('mentions the opt-in local language model knob with capability language', () => {
-    // WHY: the local-model tier is a keyless quality lever; the host LLM should
-    // learn it exists. The knob name is asserted so the surface tracks the config
-    // contract (memory: config-param change → instructions body + this test).
-    expect(WIGOLO_INSTRUCTIONS).toContain('WIGOLO_LOCAL_LLM');
-    expect(WIGOLO_INSTRUCTIONS).toMatch(/local language model/i);
+  it('leaves the local language model knob to the usage guide', () => {
+    // WHY: the knob is set by the person who runs the server, not by the agent,
+    // so it is not worth its cost in every session; the guide still names it.
+    expect(WIGOLO_INSTRUCTIONS).not.toContain('WIGOLO_LOCAL_LLM');
+    expect(WIGOLO_INSTRUCTIONS_FULL).toContain('WIGOLO_LOCAL_LLM');
   });
 
   it('uses capability language for the local model — never a vendor name', () => {
@@ -78,9 +81,14 @@ describe('WIGOLO_INSTRUCTIONS v3 routing patterns (per-session)', () => {
     // brief / evidence / step log, and the host model must write the final answer
     // ITSELF rather than dump the raw structure as a weak result. If this guidance
     // is dropped, hosts hand users the raw brief and research/agent read as broken.
-    expect(WIGOLO_INSTRUCTIONS).toMatch(/LLM-optional/i);
-    expect(WIGOLO_INSTRUCTIONS).toMatch(/YOU write the final answer/i);
-    expect(WIGOLO_INSTRUCTIONS).toMatch(/raw structure/i);
+    for (const tools of ['research', 'agent']) {
+      const text = buildInstructions(resolveMcpTools(tools));
+      expect(text).toMatch(/LLM-optional/i);
+      expect(text).toMatch(/YOU write the final answer/i);
+      expect(text).toMatch(/raw structure/i);
+    }
+    // Off by default, so the default session does not pay for this note.
+    expect(WIGOLO_INSTRUCTIONS).not.toMatch(/LLM-optional/i);
   });
 
   it('recommends the free Gemini key as the research/agent quality unlock (honest, keyless-core-preserving)', () => {
@@ -88,10 +96,11 @@ describe('WIGOLO_INSTRUCTIONS v3 routing patterns (per-session)', () => {
     // with a (free) key." The instruction names the exact env config a user sets
     // (provider name Gemini is allowed — it is user config, not an internal dep)
     // and reaffirms that the core tools stay keyless so we never undercut that.
-    expect(WIGOLO_INSTRUCTIONS).toMatch(/free Gemini API key/i);
-    expect(WIGOLO_INSTRUCTIONS).toContain('WIGOLO_LLM_PROVIDER=gemini');
-    expect(WIGOLO_INSTRUCTIONS).toContain('GEMINI_API_KEY');
-    expect(WIGOLO_INSTRUCTIONS).toMatch(/core .*(search|fetch).*keyless/i);
+    const text = buildInstructions(resolveMcpTools('research'));
+    expect(text).toMatch(/free Gemini API key/i);
+    expect(text).toContain('WIGOLO_LLM_PROVIDER=gemini');
+    expect(text).toContain('GEMINI_API_KEY');
+    expect(text).toMatch(/core .*(search|fetch).*keyless/i);
   });
 
   it('never routes users to a competing browser-automation MCP (off-brand + inaccurate)', () => {
@@ -272,7 +281,6 @@ describe('TOOL_DESCRIPTIONS v3 entries', () => {
 
   it('all existing v2 descriptions are preserved', () => {
     expect(TOOL_DESCRIPTIONS.fetch).toContain('section');
-    expect(TOOL_DESCRIPTIONS.fetch).toContain('render_js');
     expect(TOOL_DESCRIPTIONS.crawl).toContain('sitemap');
     expect(TOOL_DESCRIPTIONS.cache).toContain('AND, OR, NOT');
     expect(TOOL_DESCRIPTIONS.extract).toContain('schema');
@@ -331,13 +339,13 @@ describe('ToolName type', () => {
 it('keeps the optional ranking goal discoverable alongside search keywords', () => {
   expect(SEARCH_TOOL_SCHEMA.properties.objective).toMatchObject({ type: 'string' });
   expect(SEARCH_TOOL_SCHEMA.required).not.toContain('objective');
-  for (const text of [WIGOLO_INSTRUCTIONS, WIGOLO_INSTRUCTIONS_FULL, TOOL_DESCRIPTIONS.search]) {
+  expect((SEARCH_TOOL_SCHEMA.properties.objective as { description: string }).description).toMatch(/reorders/);
+  for (const text of [WIGOLO_INSTRUCTIONS, WIGOLO_INSTRUCTIONS_FULL]) {
     expect(text).toContain('objective');
   }
 });
 
-it('states that the objective reorders within max_results and that read follows the objective order', () => {
+it('states in the docs that the objective reorders within max_results and that read follows the objective order', () => {
   const sentence = 'It reorders only the results `max_results` keeps by keyword order; `read: N` opens the top N after reordering.';
-  expect(TOOL_DESCRIPTIONS.search).toContain(sentence);
   expect(readFileSync(new URL('../../docs/tools.md', import.meta.url), 'utf8')).toContain(sentence);
 });

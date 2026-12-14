@@ -1,6 +1,20 @@
 # Tools
 
-wigolo exposes ten tools. They're the same tools everywhere — MCP (stdio or HTTP), [REST](./rest-api.md), [SDKs](./sdks.md), and the [one-shot CLI](./cli.md) — with identical parameter names on the wire.
+wigolo has ten tools, with identical parameter names on every surface: MCP (stdio or HTTP), [REST](./rest-api.md), [SDKs](./sdks.md), and the [one-shot CLI](./cli.md).
+
+**Which tools an MCP client sees.** By default the MCP server lists four tools: `search`, `fetch`, `crawl` and `extract`. That keeps the tool list small in your agent's context. The other six (`cache`, `find_similar`, `research`, `agent`, `diff`, `watch`) are off on MCP until you turn them on, and a call to one that is off returns an error that says how. REST, the SDKs and the CLI always have all ten.
+
+| To list | Set |
+| --- | --- |
+| The default four | nothing, or `WIGOLO_TOOLS=default` |
+| All ten | `WIGOLO_TOOLS=all` |
+| The four plus some others | a comma-separated list, e.g. `WIGOLO_TOOLS=research,cache` |
+
+Set it as an environment variable in your MCP client's server entry, persist it with `wigolo config --set WIGOLO_TOOLS=all`, or start the server with `wigolo mcp --tools all`. Restart the MCP client after changing it.
+
+`wigolo config --set WIGOLO_TOOLS=…` saves the value in `~/.wigolo/config.json` and also writes it into the `env` of the wigolo entry in each MCP client config it finds.
+
+The MCP tool list advertises the parameters an agent needs. A few tuning parameters (for example `screenshot` on `fetch` or `search_engines` on `search`) are left out of it; the tools still accept them, and REST and the CLI list them.
 
 **Cache first.** Every fetched, crawled, or searched page lands in the local knowledge cache. The `cache` tool answers from disk instantly and free — check it before going to the network, and expect repeat questions in a session to get cheaper as the cache warms.
 

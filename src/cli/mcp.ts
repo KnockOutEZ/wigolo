@@ -9,9 +9,20 @@
  */
 import { getConfig } from '../config.js';
 import { startServer } from '../server.js';
+import { resolveMcpTools } from '../server/tool-surface.js';
 
-export async function runMcp(): Promise<void> {
+/** Value of `--tools <v>` or `--tools=<v>`, or undefined when absent. */
+export function parseToolsFlag(args: readonly string[]): string | undefined {
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] === '--tools') return args[i + 1] ?? '';
+    if (args[i].startsWith('--tools=')) return args[i].slice('--tools='.length);
+  }
+  return undefined;
+}
+
+export async function runMcp(args: readonly string[] = []): Promise<void> {
   const config = getConfig();
+  const toolsFlag = parseToolsFlag(args);
 
   try {
     const { tryConnectDaemon } = await import('../daemon/proxy.js');
@@ -26,5 +37,5 @@ export async function runMcp(): Promise<void> {
     // Daemon proxy module may not be available -- fall through to local server
   }
 
-  await startServer();
+  await startServer(toolsFlag === undefined ? {} : { tools: resolveMcpTools(toolsFlag) });
 }

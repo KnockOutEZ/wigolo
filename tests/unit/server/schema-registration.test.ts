@@ -118,12 +118,14 @@ vi.mock('../../../src/embedding/embed.js', () => ({
 
 async function connectClient() {
   const { initSubsystems, createMcpServer } = await import('../../../src/server.js');
+  const { resolveMcpTools } = await import('../../../src/server/tool-surface.js');
   const subs = await initSubsystems();
   subs.searchEngines.splice(0, subs.searchEngines.length, {
     name: 'stub',
     search: vi.fn().mockResolvedValue([]),
   });
-  const server = createMcpServer(subs);
+  // diff, watch and agent are off on the default MCP surface.
+  const server = createMcpServer(subs, { tools: resolveMcpTools('all') });
 
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   const client = new Client({ name: 'test-client', version: '1.0' });
@@ -157,7 +159,7 @@ describe('diff + watch tool registration', () => {
     try { rmSync(tmpDataDir, { recursive: true, force: true }); } catch { /* ignore */ }
   });
 
-  it('tools/list exposes 10 tools including diff and watch', async () => {
+  it('tools/list exposes 10 tools including diff and watch when every tool is on', async () => {
     const { client, teardown } = await connectClient();
     try {
       const res = await client.listTools();

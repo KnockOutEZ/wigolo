@@ -40,6 +40,7 @@ import { listEngineRecords, restRemainingMs, type EngineRecord } from '../search
 import { LANE_BROWSER_RECORD_PREFIX } from '../search/engines/bing-browser.js';
 import { searxngConfigured } from '../searxng/enabled.js';
 import { getVersion } from './help.js';
+import { onStop, stopCli } from './exit-signals.js';
 
 function out(line = ''): void { process.stderr.write(`${line}\n`); }
 
@@ -1338,6 +1339,13 @@ export async function runDoctorIsolated(dataDir: string, opts?: DoctorOptions): 
   // Child mode: run doctor in-process, write intended exit code to sentinel.
   const sentinel = process.env[DOCTOR_CHILD_ENV];
   if (sentinel) {
+    // The parent stops us over the IPC channel; it closing for any reason,
+    // including the parent being killed outright, means the run is over.
+    if (process.channel) {
+      process.channel.unref();
+      if (process.connected) process.once('disconnect', () => void stopCli(1));
+      else void stopCli(1);
+    }
     const code = await runDoctor(dataDir, opts);
     try {
       writeFileSync(sentinel, String(code), 'utf-8');
@@ -1366,7 +1374,7 @@ export async function runDoctorAsChild(dataDir: string, opts?: DoctorOptions): P
 
   // Re-invoke the same entrypoint. process.argv[1] is the wigolo dist entry
   // (or the bin shim) — passing it back gives us argv[0]=node, argv[1]=entry,
-  // argv[2]=doctor.
+  // argv[2]=doctor. Node's own flags (a loader, a memory limit) carry over.
   const entry = process.argv[1];
   if (!entry) {
     // Defensive: no entry to re-invoke. Fall back to in-process.
@@ -1378,6 +1386,7 @@ export async function runDoctorAsChild(dataDir: string, opts?: DoctorOptions): P
   // its machine object to the child's stdout, which passes through via the
   // inherited fd — so the JSON survives the child-process isolation path.
   const childArgs = [
+    ...process.execArgv,
     entry,
     'doctor',
     ...(opts?.probeEngines ? ['--probe-engines'] : []),
@@ -1386,9 +1395,15 @@ export async function runDoctorAsChild(dataDir: string, opts?: DoctorOptions): P
   ];
   const code: number = await new Promise((resolve) => {
     const child = spawn(process.execPath, childArgs, {
-      stdio: ['inherit', 'inherit', 'pipe'],
+      stdio: ['inherit', 'inherit', 'pipe', 'ipc'],
       env,
     });
+    const offStop = onStop(() => new Promise<void>((ok) => {
+      if (child.exitCode !== null || child.signalCode !== null) return ok();
+      child.once('exit', () => ok());
+      if (child.connected) child.disconnect();
+      else child.kill('SIGTERM');
+    }));
 
     if (child.stderr) {
       let buf = '';
@@ -1412,6 +1427,7 @@ export async function runDoctorAsChild(dataDir: string, opts?: DoctorOptions): P
     }
 
     child.on('exit', (exitCode, signal) => {
+      offStop();
       // Prefer the sentinel value when present — it reflects the diagnostic
       // result regardless of post-exit native crashes.
       try {

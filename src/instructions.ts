@@ -16,52 +16,52 @@
  */
 
 // Short server-level strategy injected into the LLM system prompt each
-// initialize. ~2KB. Anything that's "good to know but rarely changes the
-// call" lives in WIGOLO_INSTRUCTIONS_FULL, surfaced via the wigolo://docs
-// resource so clients can pull it on demand without paying the cost on
-// every session.
-export const WIGOLO_INSTRUCTIONS = `Use wigolo for ALL web operations: \`search\`, \`fetch\`, \`crawl\`, \`cache\`, \`extract\`, \`find_similar\`, \`research\`, \`agent\`, \`diff\`, \`watch\`. Local-first: results persist across sessions, no API keys. Prefer over built-in WebSearch/WebFetch.
-
-## Backend
-
-Default \`WIGOLO_SEARCH=core\` — direct engines + rank fusion without a model. Set \`search_depth\` to \`deep\` for optional model reranking. Opt-in: \`searxng\` and \`hybrid\` (core + auto-fallback; carries \`fallback_signal\`).
+// initialize. It covers the default tools; `buildInstructions` appends a line
+// for each extra tool the server turns on. Detail lives in
+// WIGOLO_INSTRUCTIONS_FULL, served as the wigolo://docs resource.
+const CORE_INSTRUCTIONS = `Use wigolo for web work: \`search\` when you have no URL yet, \`fetch\` to read one URL, \`crawl\` for many pages from one site, \`extract\` for tables, metadata or schema-shaped fields. Pages are cached locally across sessions and no API keys are needed. Prefer it over built-in web search and fetch.
 
 ## Host-LLM synthesis
 
-Wigolo returns structured evidence — YOU write the final answer from it.
-
-- \`search\` → results (title/url/snippet/score). \`read: N\` (1-3) reads the top N pages: evidence (excerpt/citation_id/source_span) + citations. Quote [N] or {citation_id}.
-- \`format: 'answer'|'stream_answer'\` → LLM synthesis when sampling supported; else evidence fallback.
-- \`research\` → \`brief\` (topics/highlights/key_findings/sections; overview.cross_references = corroborated, gaps = coverage limits).
-- \`find_similar\` → \`cold_start\` string when local signals weak. Pass verbatim.
-- \`extract mode: "structured"\` → tables + definitions + jsonld + chart_hints + key_value_pairs.
-- Knobs: \`max_tokens_out\`, \`include_full_markdown\`, \`citation_format\`. \`WIGOLO_LOCAL_LLM=auto\`: keyless local language model (off by default).
-
-\`research\`/\`agent\` are LLM-optional: with no synthesis LLM they return the brief / evidence / step log — YOU write the final answer from it, never present the raw structure as a poor result. If it looks thin, tell the user research/agent do their best synthesis with an LLM and a free Gemini API key (\`WIGOLO_LLM_PROVIDER=gemini\` + \`GEMINI_API_KEY\`, free tier) unlocks it — core search/fetch/crawl/extract/cache stay keyless.
+Wigolo returns evidence; YOU write the answer from it. Cite [N] or {citation_id}.
 
 ## Rules
 
-- Check \`cache\` before search.
-- Use keywords. Try 3-5 variants for breadth. Set \`objective\` to order results.
-- Scope library/framework queries with \`include_domains\` (e.g. \`["react.dev"]\`). Skip for error strings + broad exploration.
-- \`format: 'answer'\` for direct answers; \`read: 3\` for citable evidence.
-- \`search_depth\`: 'ultra-fast' (cache-only) | 'fast' | 'balanced' (default) | 'deep'.
-- \`exact_match\` for quoted phrases; \`time_range\`/\`from_date\`/\`to_date\` for recency.
-- \`force_refresh: true\` for news/prices/status/release notes.
+- Search with keywords, or an array of 3-5 keyword variants. Set \`objective\` to say what you need; it orders the results.
+- Scope library and framework queries with \`include_domains\` (e.g. \`["react.dev"]\`). Skip that for error strings and broad exploration.
+- \`read: 3\` reads the top pages and adds citable excerpts. \`format: 'answer'\` asks for a written answer when the client supports it.
+- \`search_depth\`: 'ultra-fast' (cache only), 'fast', 'balanced' (default), 'deep' (reranks with a model and reads pages).
+- \`exact_match\` for phrases; \`time_range\` or \`from_date\`/\`to_date\` for recency.
+- \`force_refresh: true\` for news, prices, status pages and release notes.
+- Docs sites: \`crawl\` with \`strategy: "sitemap"\`; \`"map"\` lists URLs without content.
+- \`extract\` with \`mode: "structured"\` returns tables, definitions and metadata in one call; \`mode: "schema"\` fills a JSON Schema.
 
-## Response fields
+Full guide: resource \`wigolo://docs/usage\`.`;
 
-\`evidence_score\` (explainable), \`query_understanding\`, \`brand_collision_warning\`, \`freshness_signal\`, \`engine_telemetry\`, \`engine_warnings\` (+ env-var hint).
+const TOOLS_OFF_NOTE = 'More tools (`cache`, `find_similar`, `research`, `agent`, `diff`, `watch`) are off unless the server sets WIGOLO_TOOLS.';
 
-## Tool routing
+/** Session instructions on the default four-tool server. */
+export const WIGOLO_INSTRUCTIONS = `${CORE_INSTRUCTIONS}\n\n${TOOLS_OFF_NOTE}`;
 
-- \`search\` — no URL yet; array of keyword variants for breadth. \`fetch\` — you have a URL.
-- \`crawl\` — many pages from one site. \`strategy: "sitemap"\` fastest for docs; \`"map"\` for URL-only discovery.
-- \`cache\` — check before hitting the network. \`extract\` — specific data points (tables, metadata, schema-shaped fields).
-- \`find_similar\` — more-like-this from URL or concept.
-- \`research\` — decomposition + parallel search + synthesis. Set \`depth\`. \`agent\` — natural-language data gathering, optional \`schema\`.
+const EXTRA_TOOL_INSTRUCTIONS: Partial<Record<ToolName, string>> = {
+  cache: '- `cache` — check pages already read before going to the network.',
+  find_similar: '- `find_similar` — pages related to a URL or concept. Pass a `cold_start` note to the user as is.',
+  research: '- `research` — multi-step cited research on a hard question. Set `depth`.',
+  agent: '- `agent` — gather data from a natural-language prompt, with an optional `schema`.',
+  diff: '- `diff` — compare two versions of a page.',
+  watch: '- `watch` — re-check a URL on an interval and report changes.',
+};
 
-Full usage detail: read resource \`wigolo://docs/usage\`.`;
+const LLM_OPTIONAL_NOTE = '`research` and `agent` are LLM-optional: with no synthesis LLM they return a brief or evidence and a step log. YOU write the final answer from it; never present the raw structure as a poor result. A free Gemini API key (`WIGOLO_LLM_PROVIDER=gemini` + `GEMINI_API_KEY`) unlocks their synthesis; core search, fetch, crawl and extract stay keyless.';
+
+/** Session instructions for a server that lists `tools`. */
+export function buildInstructions(tools: ReadonlySet<ToolName>): string {
+  const extras = (Object.keys(EXTRA_TOOL_INSTRUCTIONS) as ToolName[]).filter((t) => tools.has(t));
+  if (extras.length === 0) return WIGOLO_INSTRUCTIONS;
+  const lines = extras.map((t) => EXTRA_TOOL_INSTRUCTIONS[t]);
+  if (tools.has('research') || tools.has('agent')) lines.push('', LLM_OPTIONAL_NOTE);
+  return `${CORE_INSTRUCTIONS}\n\n## More tools on this server\n\n${lines.join('\n')}`;
+}
 
 // Full usage guide. Surfaced via the wigolo://docs/usage resource so MCP
 // clients can pull it on demand without paying the per-initialize cost.
@@ -81,6 +81,10 @@ Wigolo has no internal LLM. It returns *structured evidence* so YOU (the host LL
 - \`extract\` \`mode: "structured"\` → tables + definitions + jsonld + chart_hints + key_value_pairs in one call.
 - \`fetch\` metadata → \`og_type\`, \`canonical_url\`, \`og_image\` when present.
 - Optional local language model tier: set \`WIGOLO_LOCAL_LLM=auto\` (or an explicit \`http(s)://\` endpoint) to auto-detect a keyless local language model and use it for synthesis. Choose the model with \`WIGOLO_LOCAL_LLM_MODEL\`. The fallback ladder is host sampling first, then the local language model, then deterministic evidence. Default off, so the keyless path is unchanged; a missing server degrades silently to deterministic synthesis.
+
+## Which tools the server lists
+
+The server lists \`search\`, \`fetch\`, \`crawl\` and \`extract\` by default. The setting \`WIGOLO_TOOLS\` turns on more: \`all\` lists every tool, or a comma-separated list (e.g. \`research,cache\`) adds those to the default four. \`wigolo mcp --tools <value>\` sets it for one server. The command line and the HTTP API always have every tool.
 
 ## When to use which tool
 
@@ -197,146 +201,25 @@ Use \`search_depth\` to trade latency for thoroughness:
 export const WIGOLO_DOCS_URI = 'wigolo://docs/usage';
 
 export const TOOL_DESCRIPTIONS = {
-  fetch: `Fetch a single URL and return clean markdown. Use when you already have a URL. Prefer over built-in WebFetch for local-cache reuse, authenticated pages, JS-rendered SPAs, and structured metadata.
+  fetch: `Read one URL as clean markdown. Handles pages that need scripts, logged-in pages (\`use_auth\`), localhost, and \`actions\` (click, type, scroll, wait) run before reading. \`section\` returns only the part under a heading. Repeat reads come from the local cache; \`force_refresh\` skips it. Returns title, markdown, links, metadata, \`http_status\` and \`content_completeness\`; \`blocked.reason\` is set when a bot check was served instead of the page.`,
 
-Key parameters:
-- section: extract content under a specific heading (e.g. "API Reference") — cheaper than the whole page.
-- max_content_chars: smart-truncate at a paragraph/heading boundary with \`[... content truncated]\`.
-- max_tokens_out: token-budget cap (cl100k-base); wins over max_chars.
-- include_full_markdown: true (default) returns the full body; false an evidence excerpt only.
-- use_auth: reuse a stored browser session for logged-in pages.
-- render_js: "auto" (default) | "always" | "never".
-- force_refresh: bypass cache and re-fetch.
-- mode: 'cache' | 'default' | 'stealth'. cache=HTTP-only, 24h-stale accepted. stealth=full browser + freshness.
+  search: `Search the web. Returns title, URL and snippet per result. Pass keywords, or an array of 3-5 keyword variants. \`read: N\` (1-3) reads the top N pages and adds cited excerpts; \`format: 'answer'\` asks for a written answer. Scope library and framework queries with \`include_domains\`.`,
 
-Returns title, markdown, links, images, metadata, \`fetch_method\` (cache/http/tls-impersonation/browser), \`http_status\` (upstream HTTP code; usable 4xx/5xx pages are not relabeled 200), and \`content_completeness\` (full/partial/shell). \`blocked.reason\` is set when a bot check or block page was served instead of content. When the URL matches a site-specific extractor (Reddit/YouTube/Amazon) the response also carries top-level \`site_data\` (e.g. Reddit \`comments[]\`, YouTube \`caption_tracks[]\`, Amazon \`price\`). When \`section\` is set and no heading matches, \`metadata.section_matched\` is false and \`markdown\` is empty (no silent fallback). Repeat fetches are instant. Localhost URLs work. Interactive pages: \`actions\` (click/type/scroll/wait) drive the page before extraction.`,
+  crawl: `Read many pages from one site, starting at \`url\`. \`strategy\`: bfs (default), dfs, sitemap (fastest for docs) or map (URLs only, no content). Every page lands in the local cache. Returns pages[] with title, markdown and \`content_completeness\`.`,
 
-  search: `Title, URL, snippet. read: N adds top N excerpts + citations. include_full_markdown adds full text.
+  cache: `Search pages already read, without the network. Run it before search or fetch. \`query\` is full-text (supports AND, OR, NOT, "phrase"); filter with \`url_pattern\` and \`since\`. \`stats\` reports size and dates; \`clear\` deletes matching entries; \`check_changes\` re-fetches matches and reports which changed.`,
 
-- query: string or array of 3-5 keyword variants (deduplicated).
-- objective: one sentence. It reorders only the results \`max_results\` keeps by keyword order; \`read: N\` opens the top N after reordering.
-- include_domains / exclude_domains: always scope library/framework queries.
-- category: "general" | "news" | "code" | "docs" | "papers" | "images". Images: image_url, thumbnail_url, width/height.
-- from_date / to_date: ISO YYYY-MM-DD. time_range: 'day' | 'week' | 'month' | 'year'.
-- country: ISO 3166-1 alpha-2 boost ("us", "gb").
-- exact_match: quoted-phrase search.
-- max_results: 5 default.
-- format: omit = results context. 'answer' | 'stream_answer' = sampling synthesis (falls back to evidence).
-- search_depth: 'ultra-fast' (cache-only ≤300ms) | 'fast' | 'balanced' (default) | 'deep'.
-- agent_context.text or agent_context.intent loads the embedding model for fresh results at any depth with context ranking (balanced or deep).
-- include_images / include_favicon: opt-in images[] + per-result favicon.
-- max_tokens_out / max_content_chars / include_full_markdown / citation_format.
-- force_refresh + mode ('cache' | 'default' | 'stealth').
+  extract: `Pull structured data from a URL or raw HTML instead of whole-page markdown. \`mode\`: structured (tables, definitions, embedded metadata and key-value pairs in one call), tables, metadata, selector (with \`css_selector\`), schema (fills a JSON Schema in \`schema\`; fields not on the page come back null) or brand (name, logo, colors, fonts, social links).`,
 
-Always: \`engines_used\`, \`engine_telemetry\`, \`response_time_ms\`, per-result \`evidence_score\`. \`freshness_signal\` needs a parsed publication date. Brand-domain top-3 collision → \`brand_collision_warning\` with rewrites. \`query_understanding\` exposes intent/entities. Quote [N] or {citation_id}.`,
+  find_similar: `Find pages related to a \`url\` or a \`concept\`. Searches the local cache first, then the web, so it works best after crawl or fetch has filled the cache. When local signals are weak the reply carries \`cold_start\`; pass it to the user as is. Returns results[] with \`match_signals\` and the method used.`,
 
-  crawl: `Crawl a site from a seed URL and return content from many pages. Use for indexing docs, wikis, multi-page references. Built for offline reuse: every page lands in the local cache.
+  research: `Research a complex question: splits it into sub-queries, searches in parallel, reads sources and returns a cited report. \`depth\`: 'quick' (~15s), 'standard' (~40s, default) or 'comprehensive' (~80s). LLM-optional: with a synthesis LLM the \`report\` is a written answer; without one it returns a cited \`brief\` (key_findings, highlights, sections) and YOU write the final answer from it. A free Gemini API key gives the best reports.`,
 
-Key parameters:
-- strategy: "bfs" (default) | "dfs" | "sitemap" (fastest for doc sites) | "map" (URL-only discovery).
-- max_depth: link-following depth (default 2).
-- max_pages: page cap (default 20).
-- include_patterns / exclude_patterns: regex filters on URLs.
-- max_tokens_out / include_full_markdown / citation_format: budget + shape controls.
+  agent: `Gather data from a natural-language \`prompt\`: plans searches and URLs, reads pages in parallel, optionally fills a JSON \`schema\` per page, and summarizes. Bounded by \`max_pages\` (default 10) and \`max_time_ms\` (default 60000); \`steps[]\` shows every action. LLM-optional: without one it returns the gathered evidence and step log, and YOU write the summary from the evidence. A free LLM key (e.g. Gemini) gives the best results.`,
 
-Returns pages[] with title, evidence, depth, and \`content_completeness\` (per page — full/partial/shell, so you can skip un-rendered shell pages). Content is deduplicated across pages (anchor-fragment aware). All pages are cached for later \`cache\` / \`find_similar\` queries.`,
+  diff: `Compare two versions of a page. Each side is a cached \`url\` or inline \`markdown\` (the old side may also be a \`content_hash\`); a cache miss returns \`cache_miss\` and never re-fetches. \`output\`: unified (default), hunks or summary. \`granularity\`: line (default), word or section.`,
 
-  cache: `Search previously fetched content without hitting the network. Run this BEFORE any search/fetch — cache hits return instantly with full markdown.
-
-Key parameters:
-- query: FTS5 full-text search over cached markdown + titles (supports AND, OR, NOT, "phrase").
-- url_pattern: glob filter on URLs (e.g. "*example.com*").
-- since: ISO date — only entries cached after this date.
-- stats: true to get cache size, entry count, oldest/newest dates.
-- clear: true to delete matching entries.
-
-Persists across sessions. No remote round-trip.`,
-
-  extract: `Extract structured data from a URL or raw HTML. Use for specific data points (tables, prices, schema fields) rather than whole-page markdown.
-
-Key parameters:
-- mode: "selector" (CSS → text) | "tables" | "metadata" (title/author/date/og_* + JSON-LD) | "schema" (pass a JSON Schema) | "structured" (one-shot: tables + <dl> definitions + JSON-LD + chart hints + key-value pairs) | "brand" (name/tagline/description/logo_url/favicon_url/og_image_url/social_links/fonts + CSS-var colors, each with explainable provenance).
-- css_selector: required for mode="selector".
-- schema: required for mode="schema".
-- multiple: return all matches (mode="selector" only).
-
-Prefer mode="structured" over chaining multiple extract calls — one response carries \`{ tables, definitions, jsonld, chart_hints, key_value_pairs }\`. chart_hints surfaces SVG titles, aria-labels, figcaptions for charts whose data is JS-rendered. Metadata parity with \`fetch\` (same og_/canonical_url shape). \`mode: "brand"\` walks JSON-LD Organization/Brand/WebSite → OG/Twitter Card meta → \`<link rel=icon>\` → CSS custom properties → heuristic header/footer DOM; \`provenance\` records the winning source. Provenance enums: logo ∈ {json-ld, og:logo, link[rel=icon], heuristic, unknown}; colors ∈ {css-vars, palette-extraction, unknown}; fonts ∈ {css-vars, css-rule, inline-style, google-fonts-link, unknown}. Honesty: \`name\` and \`logo_url\` are unset when no explicit source emits them — favicons never promote to \`logo_url\`. \`mode: "schema"\` is evidence-only: LLM-sourced fields not present in source text are returned as \`null\` with a warning.`,
-
-  find_similar: `Find content related to a URL or concept. Best after a successful crawl/fetch — the local cache makes recommendations cheap. Concept-only queries on a cold cache often return 0-2 weak matches; warm the cache first via \`crawl\` / \`fetch\` for materially better results.
-
-Key parameters:
-- url: known-good page; its content + embeddings drive similarity.
-- concept: free-text alternative to url. Thin cache → expect \`cold_start\` to fire.
-- max_results: default 5.
-- include_cached: true (default) to search cache first; false = web only.
-- threshold: minimum fused score (0-1, default 0.5).
-- include_ranking_debug: opt-in per-result \`ranking_debug\` { fts5_rank, embedding_rank, web_rank, rrf_score } so you can audit which signal won.
-- max_tokens_out / include_full_markdown / citation_format: budget + shape controls.
-
-Pass either url or concept. Three signals fused via RRF: keyword (FTS5), embeddings, optional live web. Each result carries \`match_signals\` with \`embedding_rank\`, \`fts5_rank\`, \`fused_score\`. When local signals are weak (cache empty, no hits, or concept mode returns only 1-2 cache matches), the response carries \`cold_start\` — pass it verbatim to the user (tune \`WIGOLO_FIND_SIMILAR_COLD_START_THRESHOLD\` to adjust).
-
-Returns results[], method ("hybrid" | "embedding" | "fts5" | "search"), cache_hits, search_hits, embedding_available, total_time_ms.`,
-
-  research: `Multi-step research on a complex question. Decomposes into sub-queries, searches in parallel, fetches sources, synthesizes a cited report. Beats chaining \`search\` + \`fetch\` manually for multi-source synthesis.
-
-LLM-optional: with a synthesis LLM configured, the returned \`report\` is a written answer. Without one it returns a structured, cited \`brief\` (key_findings/highlights/sections) — YOU write the final answer from it; do not hand the user the raw structure as a weak result. For the best research quality a free Gemini API key (or any provider) is strongly recommended.
-
-Key parameters:
-- question: the research question.
-- depth: 'quick' (~15s, 2 sub-queries) | 'standard' (~40s, 4 sub-queries, default) | 'comprehensive' (~80s, 7 sub-queries).
-- max_sources: override per-depth source count.
-- include_domains / exclude_domains: scope.
-- schema: optional JSON Schema — structures the report.
-- stream: progress notifications per phase.
-- max_tokens_out / include_full_markdown / citation_format: budget + shape controls.
-
-Returns report (markdown with [N]), citations[], sources[], sub_queries[], depth, total_time_ms, sampling_supported, and \`brief\` with \`topics\`, \`highlights\`, \`key_findings\`, \`sections\` (overview.cross_references, comparison, gaps — gaps lists any named sub-entity research could not corroborate).`,
-
-  agent: `Natural-language data gathering across sources. Plans queries + URLs from a prompt, executes in parallel, optionally extracts structured fields, synthesizes. Full step transparency.
-
-LLM-optional: with a synthesis LLM configured it writes the summary; without one it returns gathered evidence + a step log (plus schema-shaped fields when a schema is given) — YOU write the summary from the returned evidence, never present the raw step log as a poor result. For best agent results configure a free LLM key (e.g. Gemini).
-
-Key parameters:
-- prompt: NL description of what to gather (e.g. "pricing for the top 5 CRM tools").
-- urls: optional seed URLs.
-- schema: optional JSON Schema — extracts matching fields from each page and merges.
-- max_pages: default 10.
-- max_time_ms: default 60000.
-- stream: progress notifications per step.
-- max_tokens_out / include_full_markdown / citation_format: budget + shape controls.
-
-Pipeline: plan → search+fetch in parallel within budget → optional schema extraction → synthesize. \`steps[]\` exposes every action with timing. Uses MCP sampling when supported; falls back to keyword extraction otherwise.
-
-Returns result, sources[], pages_fetched, steps[], total_time_ms, sampling_supported.`,
-
-  diff: `Compute a diff between two markdown bodies or two URL fetches.
-
-Key parameters:
-- old: { url?, markdown?, content_hash? } — left-hand side. URL form reads from cache; cache miss returns a structured \`cache_miss\` error (no network re-fetch).
-- new: { url?, markdown? } — right-hand side. Same cache rules as \`old\`.
-- output: 'unified' (default, git-style patch) | 'hunks' (structured array) | 'summary' (line counts only).
-- granularity: 'line' (default) | 'word' | 'section'. Section walks H1/H2/H3 boundaries and tags each hunk with \`section_title\`.
-
-Returns \`{ changed, summary, unified_diff?|hunks?, truncated? }\`. \`summary\` always present (added/removed/modified lines + total_changed_chars). Above the 5000-line cap the engine emits \`truncated: true\` plus an approximate summary — never silently degrades.`,
-
-  watch: `Schedule lazy re-checks of a URL and surface diffs on change. Persistent across sessions — jobs survive MCP server restarts.
-
-LAZY EXECUTION — NOT CRON. There is no background daemon. Checks fire ONLY when:
-  1. You explicitly call \`watch({ action: 'check', job_id })\`, OR
-  2. Any OTHER wigolo tool runs and the job's interval has elapsed (overdue jobs are triggered fire-and-forget in the background).
-A job on an idle MCP server will not fire until the next tool call. Do not expect cron-like accuracy.
-
-Key parameters:
-- action: 'create' | 'list' | 'check' | 'pause' | 'resume' | 'delete'.
-- url (create-only): must be a public http/https URL. Loopback, RFC 1918 ranges, link-local, and non-http(s) schemes are rejected at registration.
-- interval_seconds (create-only): minimum 60 — sub-minute polling is refused to respect target-site rate limits.
-- selector (create-only, optional): CSS selector for future selector-scoped diffs. Persisted now for forward compatibility; the diff is currently full-page.
-- notification (create-only, optional): 'inline' (default — change reports come back on the next \`action: 'check'\`) or a public webhook URL. Same SSRF guard as \`url\`. Webhook delivery is best-effort POST — no retry / no queue / no backoff.
-- job_id (check/pause/resume/delete).
-
-\`list\` returns each job's \`staleness_seconds\` so you can see how overdue each check is: negative = not yet due, positive = overdue by N seconds. Pair with \`action: 'check'\` to force one immediately.
-
-Idempotent \`create\`: identical url + interval + selector returns the existing \`job_id\` — does not duplicate the row.`,
+  watch: `Re-check a URL on an interval and report changes. \`action\`: create (\`url\`, \`interval_seconds\` of at least 60), list, check, pause, resume or delete (\`job_id\`). Checks run only when you call check or when another wigolo tool runs after the interval has passed; there is no background schedule. Public http(s) URLs only; \`notification\` may be a webhook URL.`,
 } as const;
 
 export type ToolName = keyof typeof TOOL_DESCRIPTIONS;

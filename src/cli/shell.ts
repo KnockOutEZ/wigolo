@@ -15,6 +15,7 @@ import { getConfig } from '../config.js';
 import { createLogger } from '../logger.js';
 import { startShell } from '../repl/shell.js';
 import type { SearchEngine } from '../types.js';
+import { onStop } from './exit-signals.js';
 
 const log = createLogger('cli');
 
@@ -39,6 +40,9 @@ export async function runShell(args: string[]): Promise<number> {
   ];
 
   let searxngProcess: SearxngProcess | null = null;
+  const offStop = onStop(async () => {
+    await Promise.allSettled([searxngProcess?.stop(), browserPool.shutdown()]);
+  });
 
   // D1: the search-engine sidecar is opt-in. On the default core backend with
   // no external URL the shell does ZERO sidecar activity (no resolution, no
@@ -101,6 +105,7 @@ export async function runShell(args: string[]): Promise<number> {
     // can gate on it; an interactive clean quit is 0 (failures is 0).
     return failures > 0 ? 1 : 0;
   } finally {
+    offStop();
     if (searxngProcess) await searxngProcess.stop();
     await browserPool.shutdown();
     closeDatabase();

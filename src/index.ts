@@ -5,6 +5,9 @@ import { parseCommand } from './cli/index.js';
 async function exitCli(code: number): Promise<void> {
   const { shutdownCli } = await import('./cli/shutdown.js');
   await shutdownCli();
+  // A stop signal already chose the exit code (130/143).
+  const { isShuttingDown } = await import('./util/shutdown.js');
+  if (isShuttingDown()) return;
   // Exit naturally: set the code and let the event loop drain. Forcing
   // process.exit() here races the native ONNX runtime's thread-pool teardown
   // and aborts with `mutex lock failed: Invalid argument`; letting Node shut
@@ -34,7 +37,6 @@ export async function main(): Promise<void> {
     process.env.WIGOLO_WAIT_FOR_INDEX = '1';
   }
   const { command, args } = parseCommand(rawArgs.filter((a) => a !== '--wait-for-index'));
-
   // Each command's module is imported only when that command runs, so --version
   // and --help never load the database, the models or the browser engine.
   switch (command) {
@@ -64,6 +66,14 @@ export async function main(): Promise<void> {
   const { installBodyFlowGlobally } = await import('./fetch/body-flow.js');
   installProxyDispatcher();
   installBodyFlowGlobally();
+
+  // The MCP server and the daemon install their own stop handlers.
+  if (command !== 'mcp' && command !== 'serve') {
+    const { installStopSignals, onStop } = await import('./cli/exit-signals.js');
+    const { shutdownCli } = await import('./cli/shutdown.js');
+    installStopSignals();
+    onStop(shutdownCli);
+  }
 
   switch (command) {
     case 'warmup': {
@@ -213,7 +223,7 @@ export async function main(): Promise<void> {
 
     case 'mcp': {
       const { runMcp } = await import('./cli/mcp.js');
-      await runMcp();
+      await runMcp(args);
       break;
     }
   }

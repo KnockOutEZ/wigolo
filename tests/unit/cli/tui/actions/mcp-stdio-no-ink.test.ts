@@ -87,6 +87,30 @@ describe('runMcp — MCP stdio path', () => {
   });
 });
 
+describe('runMcp --tools', () => {
+  // WHY: `wigolo mcp --tools all` is one of the documented ways to turn the
+  // six off-by-default tools back on; without the flag the server must fall
+  // back to the WIGOLO_TOOLS setting (no explicit tool set passed).
+  it('passes no tool set without the flag, so the setting decides', async () => {
+    await runMcp([]);
+    expect(startServerMock).toHaveBeenCalledWith({});
+  });
+
+  it.each([[['--tools', 'all']], [['--tools=all']]])('turns every tool on with %j', async (args) => {
+    await runMcp(args);
+    const opts = startServerMock.mock.calls[0][0] as { tools: ReadonlySet<string> };
+    expect([...opts.tools].sort()).toEqual(
+      ['agent', 'cache', 'crawl', 'diff', 'extract', 'fetch', 'find_similar', 'research', 'search', 'watch'],
+    );
+  });
+
+  it('adds named tools to the default four', async () => {
+    await runMcp(['--tools', 'research']);
+    const opts = startServerMock.mock.calls[0][0] as { tools: ReadonlySet<string> };
+    expect([...opts.tools].sort()).toEqual(['crawl', 'extract', 'fetch', 'research', 'search']);
+  });
+});
+
 describe('parseCommand routing — mcp vs Ink commands', () => {
   it('no args routes to mcp (stdio), not init or config', () => {
     expect(parseCommand([]).command).toBe('mcp');

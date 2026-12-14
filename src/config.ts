@@ -161,6 +161,11 @@ export interface Config {
    * `null` means "unset"; the search-provider factory treats it as 'core'.
    */
   searchBackend: string | null;
+  /**
+   * Tools the MCP server lists. Resolves `WIGOLO_TOOLS` env > persisted
+   * `mcpTools` > null (search, fetch, crawl, extract). See `resolveMcpTools`.
+   */
+  mcpTools: string | null;
   llmProvider: string | null;
   /**
    * Base URL for a custom OpenAI-compatible LLM backend. Only consulted when
@@ -747,6 +752,7 @@ export function getConfig(): Config {
     embeddingApiKey: resolveKeychainSecret('WIGOLO_EMBEDDING_API_KEY', 'embeddingApiKey'),
     embeddingRequestTimeoutMs: envPositiveInt('WIGOLO_EMBEDDING_REQUEST_TIMEOUT_MS', 30_000, settings, 'embeddingRequestTimeoutMs'),
     searchBackend: envStr('WIGOLO_SEARCH', null, settings, 'searchBackend'),
+    mcpTools: envStr('WIGOLO_TOOLS', null, settings, 'mcpTools'),
     llmProvider: envStr('WIGOLO_LLM_PROVIDER', null, settings, 'llmProvider'),
     llmBaseUrl: envStr('WIGOLO_LLM_BASE_URL', null, settings, 'llmBaseUrl'),
     llmCacheTtlDays: envInt('WIGOLO_LLM_CACHE_TTL_DAYS', 7, settings, 'llmCacheTtlDays'),

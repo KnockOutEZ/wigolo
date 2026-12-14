@@ -429,24 +429,7 @@ describe('core-provider relevance-score floor (final-ordering seam)', () => {
 
   it('pins the search description because context ranking works at default depth', () => {
     // A restriction can be phrased anywhere, so review every edit explicitly.
-    expect(TOOL_DESCRIPTIONS.search).toBe(`Title, URL, snippet. read: N adds top N excerpts + citations. include_full_markdown adds full text.
-
-- query: string or array of 3-5 keyword variants (deduplicated).
-- objective: one sentence. It reorders only the results \`max_results\` keeps by keyword order; \`read: N\` opens the top N after reordering.
-- include_domains / exclude_domains: always scope library/framework queries.
-- category: "general" | "news" | "code" | "docs" | "papers" | "images". Images: image_url, thumbnail_url, width/height.
-- from_date / to_date: ISO YYYY-MM-DD. time_range: 'day' | 'week' | 'month' | 'year'.
-- country: ISO 3166-1 alpha-2 boost ("us", "gb").
-- exact_match: quoted-phrase search.
-- max_results: 5 default.
-- format: omit = results context. 'answer' | 'stream_answer' = sampling synthesis (falls back to evidence).
-- search_depth: 'ultra-fast' (cache-only ≤300ms) | 'fast' | 'balanced' (default) | 'deep'.
-- agent_context.text or agent_context.intent loads the embedding model for fresh results at any depth with context ranking (balanced or deep).
-- include_images / include_favicon: opt-in images[] + per-result favicon.
-- max_tokens_out / max_content_chars / include_full_markdown / citation_format.
-- force_refresh + mode ('cache' | 'default' | 'stealth').
-
-Always: \`engines_used\`, \`engine_telemetry\`, \`response_time_ms\`, per-result \`evidence_score\`. \`freshness_signal\` needs a parsed publication date. Brand-domain top-3 collision → \`brand_collision_warning\` with rewrites. \`query_understanding\` exposes intent/entities. Quote [N] or {citation_id}.`);
+    expect(TOOL_DESCRIPTIONS.search).toBe(`Search the web. Returns title, URL and snippet per result. Pass keywords, or an array of 3-5 keyword variants. \`read: N\` (1-3) reads the top N pages and adds cited excerpts; \`format: 'answer'\` asks for a written answer. Scope library and framework queries with \`include_domains\`.`);
   });
 
   it('keeps the search context paragraph clear about which depths load embeddings', () => {

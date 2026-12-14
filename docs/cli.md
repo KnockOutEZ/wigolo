@@ -4,9 +4,13 @@ The `wigolo` binary is three things: an MCP server (the default, when run with n
 
 ```text
 wigolo                  Start MCP server on stdio (default)
+wigolo mcp [--tools <value>]
+                        Start MCP server on stdio; --tools all lists every tool
 wigolo <command>        Run a subcommand
 wigolo <tool> <args>    Run a tool once (headless)
 ```
+
+The MCP server lists `search`, `fetch`, `crawl` and `extract` unless `--tools` or the `WIGOLO_TOOLS` setting turns on more (`all`, or tool names to add, e.g. `--tools research,cache`). See [configuration](./configuration.md#mcp-tools). One-shot tool commands run all ten tools whatever the setting.
 
 `wigolo --help` prints the full map; every subcommand and tool accepts `--help`.
 
@@ -180,6 +184,8 @@ A one-shot tool exits 1 when it fails and 0 otherwise. A search fails when its `
 ```bash
 wigolo search "zig comptime" --json 2>/dev/null | jq '{status, reason}'
 ```
+
+A command exits as soon as its result is printed; a request it stopped waiting for does not hold it open. Stopped with Ctrl-C or SIGTERM, a command ends the browsers and helper processes it started, then exits 130 or 143.
 
 Note on `watch`: a one-shot process can register and list jobs, but checks only run while a daemon (`wigolo serve`) or MCP session is alive.
 
