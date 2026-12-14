@@ -29,7 +29,7 @@ Useful variants:
 
 ## 2. First search — through your agent
 
-If you wired an agent, just ask it something that needs the web. The agent now has ten wigolo tools (`search`, `fetch`, `crawl`, `cache`, `extract`, `find_similar`, `research`, `agent`, `diff`, `watch`) and instructions on when to reach for each.
+If you wired an agent, just ask it something that needs the web. The agent now has four wigolo tools (`search`, `fetch`, `crawl`, `extract`) and instructions on when to reach for each. Six more (`cache`, `find_similar`, `research`, `agent`, `diff`, `watch`) are off on MCP by default; set `WIGOLO_TOOLS=all` to list them too ([details](./tools.md)).
 
 ## 3. First search — from the terminal
 

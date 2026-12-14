@@ -115,8 +115,10 @@ const EXPECTED: Record<string, HintMatrix> = {
 
 async function connectClient() {
   const { initSubsystems, createMcpServer } = await import('../../../src/server.js');
+  const { resolveMcpTools } = await import('../../../src/server/tool-surface.js');
   const subs = await initSubsystems();
-  const server = createMcpServer(subs);
+  // Every tool must carry correct hints when it is turned on, not only the default four.
+  const server = createMcpServer(subs, { tools: resolveMcpTools('all') });
 
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   const client = new Client({ name: 'test-client', version: '1.0' });

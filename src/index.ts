@@ -223,7 +223,7 @@ export async function main(): Promise<void> {
 
     case 'mcp': {
       const { runMcp } = await import('./cli/mcp.js');
-      await runMcp();
+      await runMcp(args);
       break;
     }
   }

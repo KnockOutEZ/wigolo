@@ -3,7 +3,7 @@ import type { CategoryDef } from './types.js';
 export const advancedCategory: CategoryDef = {
   id: 'advanced',
   label: 'Advanced',
-  description: 'Logging, proxy, daemon host/port',
+  description: 'Logging, proxy, daemon host/port, MCP tools',
   fields: [
     {
       key: 'WIGOLO_LOG_LEVEL',
@@ -68,6 +68,14 @@ export const advancedCategory: CategoryDef = {
       label: 'Daemon host',
       kind: 'text',
       default: '127.0.0.1',
+    },
+    {
+      key: 'WIGOLO_TOOLS',
+      settingsPath: 'mcpTools',
+      label: 'MCP tools',
+      kind: 'text',
+      default: 'default',
+      help: 'Tools the MCP server lists: default (search, fetch, crawl, extract), all, or tool names to add',
     },
   ],
 };

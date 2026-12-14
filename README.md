@@ -114,6 +114,8 @@ Weak results get flagged as junk by wigolo's own scorer. Failed engines are repo
 | 🤖 `agent` | Autonomous gather loop: plan → search → fetch → extract → synthesize, with a step log, time budget, and optional output schema. |
 | 🔁 `diff` + ⏱️ `watch` | See exactly what changed on a page since last visit; re-check on demand and deliver changes to a webhook. |
 
+The MCP server lists the first four by default, to keep your agent's context small; set `WIGOLO_TOOLS=all` (or `wigolo mcp --tools all`) to list the rest too. [Details](docs/tools.md).
+
 Every tool also runs from the terminal (`wigolo search "…" --json`), from an interactive shell with NDJSON piping (`wigolo shell`), over REST, and through the SDKs — [CLI reference](docs/cli.md). Per-tool guides with the full parameter set are in [docs/tools.md](docs/tools.md); runnable examples are in [examples/](examples/README.md).
 
 ## Why it's different

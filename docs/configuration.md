@@ -36,6 +36,12 @@ wigolo config --cleanup cache              # cache|embeddings|models|browser|sea
 | `WIGOLO_CONFIG_PATH` | `~/.wigolo/config.json` | Location of the persisted config file. |
 | `WIGOLO_PLUGINS_DIR` | `~/.wigolo/plugins` | Where [plugins](./plugins.md) are loaded from. |
 
+## MCP tools
+
+| Env var | Default | What it does |
+| --- | --- | --- |
+| `WIGOLO_TOOLS` | `default` | Tools the MCP server lists. `default` lists `search`, `fetch`, `crawl` and `extract`; `all` lists all ten; a comma-separated list of tool names (e.g. `research,cache`) adds those to the default four. `wigolo mcp --tools <value>` sets it for one server. `wigolo config --set WIGOLO_TOOLS=…` also writes it into the `env` of the wigolo entry in each MCP client config it finds. REST and the CLI always have every tool. |
+
 ## Search backend
 
 | Env var | Default | What it does |

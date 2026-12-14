@@ -105,6 +105,25 @@ describe('runTool', () => {
     expect(enginesArg.length).toBeGreaterThanOrEqual(2);
   });
 
+  it('WHY: runs a tool that is off on the MCP server — the MCP tool setting never limits the CLI', async () => {
+    process.env.WIGOLO_TOOLS = 'default';
+    resetConfig();
+    vi.mocked(handleResearch).mockResolvedValue({
+      report: 'r', sources: [], sub_queries: [], citations: [],
+    } as unknown as Awaited<ReturnType<typeof handleResearch>>);
+    const cap = captureStdout();
+    let code: number;
+    try {
+      code = await runTool('research', ['what is rag', '--json']);
+    } finally {
+      cap.restore();
+      delete process.env.WIGOLO_TOOLS;
+      resetConfig();
+    }
+    expect(code).toBe(0);
+    expect(handleResearch).toHaveBeenCalledOnce();
+  });
+
   it('search --json: exit 0 and full stdout parses as the MCP-shape data', async () => {
     vi.mocked(handleSearch).mockResolvedValue(okSearch);
     const cap = captureStdout();

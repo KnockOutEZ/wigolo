@@ -47,23 +47,14 @@ import { getEmbeddingService, resetEmbeddingService } from './embedding/embed.js
 import { getConfig } from './config.js';
 import { createLogger } from './logger.js';
 import {
-  WIGOLO_INSTRUCTIONS,
+  buildInstructions,
   WIGOLO_INSTRUCTIONS_FULL,
   WIGOLO_DOCS_URI,
   TOOL_DESCRIPTIONS,
+  type ToolName,
 } from './instructions.js';
-import {
-  FETCH_TOOL_SCHEMA,
-  SEARCH_TOOL_SCHEMA,
-  CRAWL_TOOL_SCHEMA,
-  CACHE_TOOL_SCHEMA,
-  EXTRACT_TOOL_SCHEMA,
-  FIND_SIMILAR_TOOL_SCHEMA,
-  RESEARCH_TOOL_SCHEMA,
-  AGENT_TOOL_SCHEMA,
-  DIFF_TOOL_SCHEMA,
-  WATCH_TOOL_SCHEMA,
-} from './server/tool-schemas.js';
+import { hiddenToolMessage, isKnownTool, resolveMcpTools } from './server/tool-surface.js';
+import { mcpInputSchema } from './server/tool-schemas.js';
 import { loadPlugins } from './plugins/loader.js';
 import { PluginRegistry } from './plugins/registry.js';
 import { setPluginSearchEngines } from './search/core/plugin-engines.js';
@@ -296,14 +287,20 @@ export async function initSubsystems(): Promise<Subsystems> {
   };
 }
 
-export function createMcpServer(subsystems: Subsystems): Server {
+export interface McpServerOptions {
+  /** Tools to list and accept; defaults to the `WIGOLO_TOOLS` setting. */
+  tools?: ReadonlySet<ToolName>;
+}
+
+export function createMcpServer(subsystems: Subsystems, options: McpServerOptions = {}): Server {
   const { searchEngines, router, backendStatus } = subsystems;
+  const enabledTools = options.tools ?? resolveMcpTools(getConfig().mcpTools);
 
   const server = new Server(
     { name: 'wigolo', version: SERVER_VERSION },
     {
       capabilities: { tools: {}, resources: {} },
-      instructions: WIGOLO_INSTRUCTIONS,
+      instructions: buildInstructions(enabledTools),
     },
   );
 
@@ -350,7 +347,7 @@ export function createMcpServer(subsystems: Subsystems): Server {
       {
         name: 'fetch',
         description: TOOL_DESCRIPTIONS.fetch,
-        inputSchema: FETCH_TOOL_SCHEMA,
+        inputSchema: mcpInputSchema('fetch'),
         // Not read-only: `actions` accepts `click` and `type`, which run as live
         // Playwright interactions on the target page (tool-schemas.ts), so a
         // caller can submit a form or trigger navigation. The hints cover the
@@ -368,7 +365,7 @@ export function createMcpServer(subsystems: Subsystems): Server {
       {
         name: 'search',
         description: TOOL_DESCRIPTIONS.search,
-        inputSchema: SEARCH_TOOL_SCHEMA,
+        inputSchema: mcpInputSchema('search'),
         annotations: {
           title: 'Web search',
           readOnlyHint: true,
@@ -380,7 +377,7 @@ export function createMcpServer(subsystems: Subsystems): Server {
       {
         name: 'crawl',
         description: TOOL_DESCRIPTIONS.crawl,
-        inputSchema: CRAWL_TOOL_SCHEMA,
+        inputSchema: mcpInputSchema('crawl'),
         annotations: {
           title: 'Crawl a site',
           readOnlyHint: true,
@@ -392,7 +389,7 @@ export function createMcpServer(subsystems: Subsystems): Server {
       {
         name: 'cache',
         description: TOOL_DESCRIPTIONS.cache,
-        inputSchema: CACHE_TOOL_SCHEMA,
+        inputSchema: mcpInputSchema('cache'),
         // `clear` deletes rows; `check_changes` re-fetches every matching URL
         // over the network, so this is not a closed-world tool either.
         annotations: {
@@ -406,7 +403,7 @@ export function createMcpServer(subsystems: Subsystems): Server {
       {
         name: 'extract',
         description: TOOL_DESCRIPTIONS.extract,
-        inputSchema: EXTRACT_TOOL_SCHEMA,
+        inputSchema: mcpInputSchema('extract'),
         annotations: {
           title: 'Extract structured data',
           readOnlyHint: true,
@@ -418,7 +415,7 @@ export function createMcpServer(subsystems: Subsystems): Server {
       {
         name: 'find_similar',
         description: TOOL_DESCRIPTIONS.find_similar,
-        inputSchema: FIND_SIMILAR_TOOL_SCHEMA,
+        inputSchema: mcpInputSchema('find_similar'),
         annotations: {
           title: 'Find similar pages',
           readOnlyHint: true,
@@ -430,7 +427,7 @@ export function createMcpServer(subsystems: Subsystems): Server {
       {
         name: 'research',
         description: TOOL_DESCRIPTIONS.research,
-        inputSchema: RESEARCH_TOOL_SCHEMA,
+        inputSchema: mcpInputSchema('research'),
         annotations: {
           title: 'Deep research',
           readOnlyHint: true,
@@ -442,7 +439,7 @@ export function createMcpServer(subsystems: Subsystems): Server {
       {
         name: 'agent',
         description: TOOL_DESCRIPTIONS.agent,
-        inputSchema: AGENT_TOOL_SCHEMA,
+        inputSchema: mcpInputSchema('agent'),
         annotations: {
           title: 'Autonomous data gathering',
           readOnlyHint: true,
@@ -454,7 +451,7 @@ export function createMcpServer(subsystems: Subsystems): Server {
       {
         name: 'diff',
         description: TOOL_DESCRIPTIONS.diff,
-        inputSchema: DIFF_TOOL_SCHEMA,
+        inputSchema: mcpInputSchema('diff'),
         annotations: {
           title: 'Diff two versions',
           readOnlyHint: true,
@@ -466,7 +463,7 @@ export function createMcpServer(subsystems: Subsystems): Server {
       {
         name: 'watch',
         description: TOOL_DESCRIPTIONS.watch,
-        inputSchema: WATCH_TOOL_SCHEMA,
+        inputSchema: mcpInputSchema('watch'),
         // `create`/`delete`/`pause`/`resume` mutate the persistent job store.
         annotations: {
           title: 'Watch a URL for changes',
@@ -476,7 +473,7 @@ export function createMcpServer(subsystems: Subsystems): Server {
           openWorldHint: true,
         },
       },
-    ],
+    ].filter((t) => isKnownTool(t.name) && enabledTools.has(t.name)),
   }));
 
   // A stop in progress refuses new calls; calls already running are tracked so
@@ -496,6 +493,13 @@ export function createMcpServer(subsystems: Subsystems): Server {
     extra: RequestHandlerExtra<ServerRequest, ServerNotification>,
   ): Promise<CallToolResult> {
     const { name, arguments: args } = request.params;
+
+    if (isKnownTool(name) && !enabledTools.has(name)) {
+      return {
+        content: [{ type: 'text', text: JSON.stringify({ error: 'tool_disabled', error_reason: hiddenToolMessage(name) }, null, 2) }],
+        isError: true,
+      };
+    }
 
     // Lazy-execution hook for the `watch` tool. Every non-watch tool call
     // gives us a chance to run overdue watch jobs in the background. This
@@ -672,9 +676,9 @@ export function createMcpServer(subsystems: Subsystems): Server {
   return server;
 }
 
-export async function startServer(): Promise<void> {
+export async function startServer(options: McpServerOptions = {}): Promise<void> {
   const subs = await initSubsystems();
-  const server = createMcpServer(subs);
+  const server = createMcpServer(subs, options);
 
   const transport = new StdioServerTransport();
   await server.connect(transport);

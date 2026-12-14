@@ -409,6 +409,33 @@ describe('DaemonHttpServer', () => {
     }
   });
 
+  // WHY: each HTTP MCP session builds its own server; it must list the same
+  // tools as stdio for the same WIGOLO_TOOLS setting, or remote agents would
+  // keep the full ~35 KB list (or lose tools that were turned on).
+  it.each([
+    [undefined, ['crawl', 'extract', 'fetch', 'search']],
+    ['all', ['agent', 'cache', 'crawl', 'diff', 'extract', 'fetch', 'find_similar', 'research', 'search', 'watch']],
+  ])('an HTTP MCP session honours WIGOLO_TOOLS=%s', async (setting, expected) => {
+    if (setting === undefined) delete process.env.WIGOLO_TOOLS;
+    else process.env.WIGOLO_TOOLS = setting;
+    resetConfig();
+    const { Client } = await import('@modelcontextprotocol/sdk/client/index.js');
+    const { StreamableHTTPClientTransport } = await import('@modelcontextprotocol/sdk/client/streamableHttp.js');
+    const { DaemonHttpServer } = await import('../../../src/daemon/http-server.js');
+    const daemon = new DaemonHttpServer({ port: 0, host: '127.0.0.1' });
+    const client = new Client({ name: 'test', version: '1.0' });
+    try {
+      const url = await daemon.start();
+      await client.connect(new StreamableHTTPClientTransport(new URL(`${url}/mcp`)));
+      const names = (await client.listTools()).tools.map((t) => t.name).sort();
+      expect(names).toEqual(expected);
+    } finally {
+      await client.close();
+      await daemon.stop();
+      delete process.env.WIGOLO_TOOLS;
+    }
+  });
+
   it('POST /mcp without initialize and without session ID returns 400', async () => {
     const { DaemonHttpServer } = await import('../../../src/daemon/http-server.js');
     const daemon = new DaemonHttpServer({ port: 0, host: '127.0.0.1' });

@@ -6,108 +6,43 @@ export type ToolSchema = {
   required?: string[];
 };
 
+const TOKENS_OUT = { type: 'number', description: 'Cap on output tokens' };
+const CITATIONS = { type: 'string', enum: ['numbered', 'anthropic_tags', 'json'], description: 'Citation style (default numbered)' };
+
 export const FETCH_TOOL_SCHEMA = {
   type: 'object' as const,
   properties: {
-    url: { type: 'string', description: 'URL to fetch' },
-    render_js: {
-      type: 'string',
-      enum: ['auto', 'always', 'never'],
-      description: 'JavaScript rendering mode (default: auto)',
-    },
-    use_auth: {
-      type: 'boolean',
-      description: 'Use stored auth credentials (default: false)',
-    },
-    max_chars: {
-      type: 'number',
-      description: 'Maximum characters to return (hard slice)',
-    },
-    max_content_chars: {
-      type: 'number',
-      description: 'Smart truncate markdown to N chars at paragraph/heading boundary with [... content truncated] marker. Preferred over max_chars for AI agents.',
-    },
-    section: {
-      type: 'string',
-      description: 'Extract a specific section by heading text',
-    },
-    section_index: {
-      type: 'number',
-      description: 'Index of the section match (default: 0)',
-    },
-    screenshot: {
-      type: 'boolean',
-      description: 'Capture a screenshot (default: false)',
-    },
-    headers: {
-      type: 'object',
-      description: 'Additional HTTP headers',
-      additionalProperties: { type: 'string' },
-    },
-    force_refresh: {
-      type: 'boolean',
-      description: 'Bypass cache and fetch fresh content from the network. Use for rapidly changing pages (news, changelogs, dashboards).',
-    },
-    max_tokens_out: {
-      type: 'number',
-      description: "Token-budget cap on total output. Uses cl100k-base BPE; non-OpenAI tokenizer counts may drift ~5-15%. When both max_tokens_out and max_chars are set, max_tokens_out wins.",
-    },
-    include_full_markdown: {
-      type: 'boolean',
-      description: 'Include the full markdown body. Default true; false returns an evidence excerpt only.',
-    },
-    citation_format: {
-      type: 'string',
-      enum: ['numbered', 'anthropic_tags', 'json'],
-      description: "Citation rendering style. 'numbered' (default) inline [N] markers; 'json' returns a citations[] array; 'anthropic_tags' wraps sources in <source id='...'> tags.",
-    },
+    url: { type: 'string' },
+    render_js: { type: 'string', enum: ['auto', 'always', 'never'], description: 'Run page scripts (default auto)' },
+    use_auth: { type: 'boolean', description: 'Use the stored login session' },
+    max_chars: { type: 'number', description: 'Hard cut at N characters' },
+    max_content_chars: { type: 'number', description: 'Cut at a paragraph boundary near N characters' },
+    section: { type: 'string', description: 'Return only the part under this heading' },
+    section_index: { type: 'number', description: 'Which heading match (default 0)' },
+    screenshot: { type: 'boolean' },
+    headers: { type: 'object', description: 'Extra HTTP headers', additionalProperties: { type: 'string' } },
+    force_refresh: { type: 'boolean', description: 'Skip the cache' },
+    max_tokens_out: TOKENS_OUT,
+    include_full_markdown: { type: 'boolean', description: 'Full body (default true); false gives an excerpt' },
+    citation_format: CITATIONS,
     actions: {
       type: 'array',
-      description:
-        'Sequential browser actions to perform before extracting content. ' +
-        'When present, forces browser rendering (bypasses HTTP-first routing).',
+      description: 'Browser steps run before reading',
       items: {
         type: 'object',
         properties: {
-          type: {
-            type: 'string',
-            enum: ['click', 'type', 'wait', 'wait_for', 'scroll', 'screenshot'],
-            description: 'Action type',
-          },
-          selector: {
-            type: 'string',
-            description: 'CSS selector (required for click, type, wait_for)',
-          },
-          text: {
-            type: 'string',
-            description: 'Text to type (required for type action)',
-          },
-          ms: {
-            type: 'number',
-            description: 'Milliseconds to wait (required for wait action)',
-          },
-          timeout: {
-            type: 'number',
-            description: 'Timeout in ms for wait_for action (default: 5000)',
-          },
-          direction: {
-            type: 'string',
-            enum: ['down', 'up'],
-            description: 'Scroll direction (required for scroll action)',
-          },
-          amount: {
-            type: 'number',
-            description: 'Scroll amount in pixels (default: viewport height)',
-          },
+          type: { type: 'string', enum: ['click', 'type', 'wait', 'wait_for', 'scroll', 'screenshot'] },
+          selector: { type: 'string', description: 'CSS selector (click, type, wait_for)' },
+          text: { type: 'string' },
+          ms: { type: 'number' },
+          timeout: { type: 'number' },
+          direction: { type: 'string', enum: ['down', 'up'] },
+          amount: { type: 'number' },
         },
         required: ['type'],
       },
     },
-    mode: {
-      type: 'string',
-      enum: ['cache', 'default', 'stealth'],
-      description: "cache=HTTP-only, accepts stale cache. default=standard fetch with JS detection. stealth=full browser render.",
-    },
+    mode: { type: 'string', enum: ['cache', 'default', 'stealth'], description: 'cache=stale cache ok; stealth=full browser' },
   },
   required: ['url'],
 };
@@ -116,115 +51,48 @@ export const SEARCH_TOOL_SCHEMA = {
   type: 'object' as const,
   properties: {
     query: {
-      oneOf: [
-        { type: 'string', description: 'Search query' },
-        {
-          type: 'array',
-          items: { type: 'string' },
-          description: 'Array of query variants to search in parallel, deduplicate, and rank',
-        },
-      ],
-      description: 'Search query — a single string or array of query variants for parallel multi-query search',
+      oneOf: [{ type: 'string' }, { type: 'array', items: { type: 'string' } }],
+      description: 'Keywords, or 3-5 keyword variants',
     },
-    objective: { type: 'string', description: 'One-sentence ranking goal' },
-    max_results: { type: 'number', description: 'Max results to return (default 5, max 20)' },
-    read: { type: 'number', description: 'Read the top N result pages (0-3) for evidence. Answer formats, include_full_markdown and deep read pages unless 0' },
+    objective: { type: 'string', description: 'One-sentence goal; reorders the kept results' },
+    max_results: { type: 'number', description: 'Default 5, max 20' },
+    read: { type: 'number', description: 'Read the top N pages (0-3) for cited excerpts' },
     max_fetches: { type: 'number', description: 'Page cap when read is unset' },
     include_content: { type: 'boolean', description: 'Deprecated: use read' },
-    content_max_chars: { type: 'number', description: 'Max chars per result content at extraction (default 30000)' },
-    max_content_chars: { type: 'number', description: 'Smart-truncate each result markdown at paragraph boundary with marker (e.g. 3000 for compact context)' },
-    max_total_chars: { type: 'number', description: 'Max total chars across all results (default 50000)' },
-    time_range: {
-      type: 'string',
-      enum: ['day', 'week', 'month', 'year'],
-      description: 'Freshness filter (day/week/month/year). Conservative: only drops results with a confidently-extracted published_date — pages with no parseable date pass through, so this is a precision-boost not a hard bound. For strict ranges use from_date+to_date with a date-aware category (news, papers).',
-    },
-    exact_match: {
-      type: 'boolean',
-      description: 'Treat the query as a quoted phrase. Engines that honour `"..."` filter to phrase matches, and results without the exact phrase in title or snippet are dropped.',
-    },
-    search_engines: { type: 'array', items: { type: 'string' }, description: 'Override engine selection' },
-    language: { type: 'string', description: 'Language preference' },
-    country: {
-      type: 'string',
-      description: 'ISO 3166-1 alpha-2 country code (e.g. "us", "gb", "de"). Hint passed to engines that support a geographic boost (Bing cc=, DDG kl=, Brave country=); advisory, not a strict filter.',
-    },
-    include_domains: {
-      type: 'array',
-      items: { type: 'string' },
-      description: 'Only return results from these domains (e.g. ["react.dev", "github.com"])',
-    },
-    exclude_domains: {
-      type: 'array',
-      items: { type: 'string' },
-      description: 'Never return results from these domains',
-    },
-    from_date: {
-      type: 'string',
-      description: 'ISO date (YYYY-MM-DD) — only return results published after this date',
-    },
-    to_date: {
-      type: 'string',
-      description: 'ISO date (YYYY-MM-DD) — only return results published before this date',
-    },
-    category: {
-      type: 'string',
-      enum: ['general', 'news', 'code', 'docs', 'papers', 'images'],
-      description: 'Category of search (general, news, code, docs, papers, images)',
-    },
-    format: {
-      type: 'string',
-      enum: ['answer', 'stream_answer'],
-      description:
-        "LLM-synthesis modes only. Omit for the result list. 'answer'/'stream_answer' request sampling synthesis (falls back to evidence). Retired values 'full'/'context'/'highlights' reject with a migration error.",
-    },
-    max_highlights: {
-      type: 'number',
-      description: "Maximum highlights to return (default 10). Highlights are 1-3 sentence passages scored by relevance to the query.",
-    },
-    force_refresh: {
-      type: 'boolean',
-      description: 'Bypass all caches (search results and page content). Use when you need the most current information.',
-    },
-    include_favicon: {
-      type: 'boolean',
-      description: 'Attach a per-result `favicon` URL derived from the result host. Cached per-domain across the call.',
-    },
-    include_images: {
-      type: 'boolean',
-      description: 'Aggregate engine-provided thumbnail/image hints into a top-level `images` array of `{url, alt?, source_url}`. Empty array if no engine surfaced one.',
-    },
-    max_tokens_out: {
-      type: 'number',
-      description: "Token-budget cap on total output. Uses cl100k-base BPE; non-OpenAI tokenizer counts may drift ~5-15%. When both max_tokens_out and max_chars are set, max_tokens_out wins.",
-    },
-    include_full_markdown: {
-      type: 'boolean',
-      description: 'Return each result\'s full page text; reads the pages unless read is 0. Default false.',
-    },
-    citation_format: {
-      type: 'string',
-      enum: ['numbered', 'anthropic_tags', 'json'],
-      description: "Citation rendering style. 'numbered' (default) inline [N] markers; 'json' returns a citations[] array; 'anthropic_tags' wraps sources in <source id='...'> tags.",
-    },
-    mode: {
-      type: 'string',
-      enum: ['cache', 'default', 'stealth'],
-      description: "cache=single-engine, no rerank, stale cache ok. default=standard multi-engine search. stealth=full browser for JS-heavy result pages.",
-    },
+    content_max_chars: { type: 'number', description: 'Max characters read per page' },
+    max_content_chars: { type: 'number', description: 'Cut each result near N characters' },
+    max_total_chars: { type: 'number', description: 'Max characters across results' },
+    time_range: { type: 'string', enum: ['day', 'week', 'month', 'year'] },
+    exact_match: { type: 'boolean', description: 'Match the query as a phrase' },
+    search_engines: { type: 'array', items: { type: 'string' } },
+    language: { type: 'string' },
+    country: { type: 'string', description: 'Two-letter country code' },
+    include_domains: { type: 'array', items: { type: 'string' } },
+    exclude_domains: { type: 'array', items: { type: 'string' } },
+    from_date: { type: 'string', description: 'YYYY-MM-DD' },
+    to_date: { type: 'string', description: 'YYYY-MM-DD' },
+    category: { type: 'string', enum: ['general', 'news', 'code', 'docs', 'papers', 'images'] },
+    format: { type: 'string', enum: ['answer', 'stream_answer'], description: 'Ask for a written answer; omit for results' },
+    max_highlights: { type: 'number' },
+    force_refresh: { type: 'boolean', description: 'Skip the cache' },
+    include_favicon: { type: 'boolean' },
+    include_images: { type: 'boolean' },
+    max_tokens_out: TOKENS_OUT,
+    include_full_markdown: { type: 'boolean', description: 'Full page text; reads the pages unless read is 0' },
+    citation_format: CITATIONS,
+    mode: { type: 'string', enum: ['cache', 'default', 'stealth'] },
     search_depth: {
       type: 'string',
       enum: ['ultra-fast', 'fast', 'balanced', 'deep'],
-      description: 'Depth tier. ultra-fast=cache-only (≤300ms); on miss emits notice and empty results. fast=engines only, no page reads / rerank (≤1s). balanced (default)=ranking without the ML reranker, but with one engine answering an installed ML reranker drops off-topic shop pages. deep=opts into the ML reranker and reads result pages.',
+      description: 'ultra-fast=cache only; balanced=default; deep=model rerank, reads result pages',
     },
     agent_context: {
       type: 'object',
-      description:
-        'Optional agent context for ranking + dedup. text is concatenated with the query before embedding; recent_urls are dropped from results.',
+      description: 'Task context for ranking; recent_urls are dropped',
       properties: {
-        text: { type: 'string', description: 'Surrounding code / prior turn / task framing.' },
-        recent_urls: { type: 'array', items: { type: 'string' }, description: 'URLs the agent has already seen.' },
-        intent: { type: 'string', description: 'One-line task framing. Used when text is omitted.' },
+        text: { type: 'string' },
+        recent_urls: { type: 'array', items: { type: 'string' } },
+        intent: { type: 'string' },
       },
       additionalProperties: false,
     },
@@ -235,40 +103,18 @@ export const SEARCH_TOOL_SCHEMA = {
 export const CRAWL_TOOL_SCHEMA = {
   type: 'object' as const,
   properties: {
-    url: { type: 'string', description: 'Seed URL to start crawling from' },
-    max_depth: { type: 'number', description: 'Maximum link depth from seed (default: 2)' },
-    max_pages: { type: 'number', description: 'Maximum pages to crawl (default: 20)' },
-    strategy: {
-      type: 'string',
-      enum: ['bfs', 'dfs', 'sitemap', 'map'],
-      description: 'Crawl strategy: bfs (breadth-first), dfs (depth-first), sitemap (use sitemap.xml), map (URL-only discovery — returns list of URLs without content, faster than full crawl)',
-    },
-    include_patterns: {
-      type: 'array',
-      items: { type: 'string' },
-      description: 'URL regex whitelist — only crawl matching URLs',
-    },
-    exclude_patterns: {
-      type: 'array',
-      items: { type: 'string' },
-      description: 'URL regex blacklist — skip matching URLs',
-    },
-    use_auth: { type: 'boolean', description: 'Use stored auth credentials (default: false)' },
-    extract_links: { type: 'boolean', description: 'Return link graph between pages (default: false)' },
-    max_total_chars: { type: 'number', description: 'Max total chars across all pages (default: 100000)' },
-    max_tokens_out: {
-      type: 'number',
-      description: "Token-budget cap on total output. Uses cl100k-base BPE; non-OpenAI tokenizer counts may drift ~5-15%. When both max_tokens_out and max_chars are set, max_tokens_out wins.",
-    },
-    include_full_markdown: {
-      type: 'boolean',
-      description: 'Include each page\'s full markdown. Default true; false returns evidence excerpts only.',
-    },
-    citation_format: {
-      type: 'string',
-      enum: ['numbered', 'anthropic_tags', 'json'],
-      description: "Citation rendering style. 'numbered' (default) inline [N] markers; 'json' returns a citations[] array; 'anthropic_tags' wraps sources in <source id='...'> tags.",
-    },
+    url: { type: 'string', description: 'Start page' },
+    max_depth: { type: 'number', description: 'Default 2' },
+    max_pages: { type: 'number', description: 'Default 20' },
+    strategy: { type: 'string', enum: ['bfs', 'dfs', 'sitemap', 'map'], description: 'map lists URLs only' },
+    include_patterns: { type: 'array', items: { type: 'string' }, description: 'URL regexes to follow' },
+    exclude_patterns: { type: 'array', items: { type: 'string' }, description: 'URL regexes to skip' },
+    use_auth: { type: 'boolean', description: 'Use the stored login session' },
+    extract_links: { type: 'boolean', description: 'Return the link graph' },
+    max_total_chars: { type: 'number', description: 'Default 100000' },
+    max_tokens_out: TOKENS_OUT,
+    include_full_markdown: { type: 'boolean', description: 'Full pages (default true); false gives excerpts' },
+    citation_format: CITATIONS,
   },
   required: ['url'],
 };
@@ -322,35 +168,18 @@ export const CACHE_TOOL_SCHEMA = {
 export const EXTRACT_TOOL_SCHEMA = {
   type: 'object' as const,
   properties: {
-    url: { type: 'string', description: 'URL to fetch and extract from' },
-    html: { type: 'string', description: 'Raw HTML to extract from (url takes priority if both provided)' },
-    mode: {
-      type: 'string',
-      enum: ['selector', 'tables', 'metadata', 'schema', 'structured', 'brand'],
-      description:
-        'selector | tables | metadata | schema (LLM-sourced fields verified against source; hallucinated values returned as null) | structured | brand (logo/favicon/colors/fonts/social_links with provenance; favicons never promote to logo_url)',
-    },
-    css_selector: {
-      type: 'string',
-      description: 'CSS selector to match (required when mode="selector")',
-    },
-    multiple: {
-      type: 'boolean',
-      description: 'Return array of all matches instead of first (default: false, only for mode="selector")',
-    },
-    schema: {
-      type: 'object',
-      description: 'JSON Schema defining fields to extract. Field names are matched against page content via CSS classes, ARIA labels, microdata, and JSON-LD. Required when mode="schema".',
-    },
+    url: { type: 'string' },
+    html: { type: 'string', description: 'Raw HTML when there is no url' },
+    mode: { type: 'string', enum: ['selector', 'tables', 'metadata', 'schema', 'structured', 'brand'] },
+    css_selector: { type: 'string', description: 'For mode=selector' },
+    multiple: { type: 'boolean', description: 'All matches (mode=selector)' },
+    schema: { type: 'object', description: 'JSON Schema for mode=schema' },
     named_schema: {
       type: 'string',
       enum: ['Article', 'Recipe', 'Product', 'CodeSnippet', 'Paper', 'EventListing', 'JobPosting'],
-      description: 'Extract page data into a strict named schema (heuristic only; no LLM required). Mutually exclusive with `schema`.',
+      description: 'Built-in schema instead of schema',
     },
-    max_tokens_out: {
-      type: 'number',
-      description: "Token-budget cap on extracted output (cl100k-base BPE). Trims structured/table/schema results to fit; trailing rows or heavy keys are dropped first.",
-    },
+    max_tokens_out: TOKENS_OUT,
   },
 };
 
@@ -589,3 +418,23 @@ export const TOOL_SCHEMAS: Record<ToolName, ToolSchema> = {
   diff: DIFF_TOOL_SCHEMA,
   watch: WATCH_TOOL_SCHEMA,
 };
+
+// Tuning knobs left out of the MCP tool list to keep it small. The tools still
+// accept them, and the command line and HTTP API list them.
+const MCP_UNLISTED_PARAMS: Partial<Record<ToolName, readonly string[]>> = {
+  fetch: ['max_chars', 'section_index', 'screenshot', 'mode'],
+  search: [
+    'include_content', 'max_fetches', 'content_max_chars', 'max_total_chars', 'search_engines',
+    'language', 'max_highlights', 'mode', 'include_favicon', 'include_images',
+  ],
+  crawl: ['extract_links', 'max_total_chars'],
+};
+
+/** The input schema the MCP server lists for `tool`. */
+export function mcpInputSchema(tool: ToolName): ToolSchema {
+  const schema = TOOL_SCHEMAS[tool];
+  const unlisted = MCP_UNLISTED_PARAMS[tool];
+  if (!unlisted) return schema;
+  const properties = Object.fromEntries(Object.entries(schema.properties).filter(([k]) => !unlisted.includes(k)));
+  return { ...schema, properties };
+}

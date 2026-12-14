@@ -437,6 +437,8 @@ async function pageCallAndStop(
           WIGOLO_FETCH_ALLOW_PRIVATE: 'true',
           WIGOLO_WARM_ENGINES: '0',
           SIGNAL_EXIT_SEARCH_URL: pageUrl,
+          // agent and research are off on the default MCP surface.
+          WIGOLO_TOOLS: 'all',
         },
       });
       child = proc;
