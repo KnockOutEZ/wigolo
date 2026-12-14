@@ -2,6 +2,8 @@
 
 Agent skills are small on-demand instruction packs — a `SKILL.md` (plus any assets) that a coding agent loads when the task matches, instead of carrying everything in its system prompt. wigolo ships skills that teach an agent to use its tools *well*: cache-before-search, keyword-array queries, domain scoping, when to reach for `research` vs `agent`, how to read evidence scores.
 
+Each skill is written around the `wigolo` command line (`wigolo search …`, `wigolo research …`), which always has all ten tools, and names the MCP tool as the alternative where the server lists it by default. Every example in the skills is checked against the CLI in the test suite.
+
 ## The catalog — 11 packs
 
 | Pack | Teaches |
@@ -53,6 +55,10 @@ Every install is recorded in a receipt store (`~/.wigolo/skills/receipts.json`) 
 - **Adopt-and-upgrade** — packs already present from an older wigolo or from other skills tooling are recognized and adopted into the receipt store rather than duplicated or clobbered.
 
 Receipts are claims, not authority: every recorded path is bounds-checked against the known target layout before any delete, so a hand-edited receipts file can't direct a deletion outside skill directories.
+
+## Updates follow the installed version
+
+Each time wigolo starts — the MCP server an agent launches, or any `wigolo` command — it compares the receipts with its own version. An install recorded by another version is brought up to the running one: files that still match what wigolo wrote are replaced with this version's skills, files you edited are left alone, and a pack you deleted by hand stays deleted. This works the same for a global install and for `npx`, since whichever wigolo runs carries its own skills. `wigolo skills list` shows any file left behind as modified; `wigolo skills add --force` replaces it.
 
 ## Interop with the skills ecosystem
 
