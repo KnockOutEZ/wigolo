@@ -132,3 +132,12 @@ export function installBodyFlowGlobally(): void {
   setGlobalDispatcher(flowing(base, () => (downloads.getStore() ? DOWNLOAD_MAX_BYTES : maxWireBytes())));
   installed = true;
 }
+
+/**
+ * End every connection the process-wide dispatcher holds, requests still in flight included. For
+ * a one-shot command whose result is already out: a straggler (an engine the search stopped
+ * waiting for) would otherwise hold the process open until its own timeout.
+ */
+export async function closeGlobalDispatcher(): Promise<void> {
+  await getGlobalDispatcher().destroy();
+}

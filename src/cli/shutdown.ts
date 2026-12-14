@@ -1,6 +1,7 @@
 import { closeDatabase } from '../cache/db.js';
 import { resetEmbeddingService } from '../embedding/embed.js';
 import { disposeRerankProvider } from '../providers/rerank-provider.js';
+import { closeGlobalDispatcher } from '../fetch/body-flow.js';
 import { createLogger } from '../logger.js';
 
 const log = createLogger('cli');
@@ -27,5 +28,10 @@ export async function shutdownCli(): Promise<void> {
     closeDatabase();
   } catch (err) {
     log.debug('database close failed', { error: err instanceof Error ? err.message : String(err) });
+  }
+  try {
+    await closeGlobalDispatcher();
+  } catch (err) {
+    log.debug('network close failed', { error: err instanceof Error ? err.message : String(err) });
   }
 }

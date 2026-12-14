@@ -13,6 +13,7 @@ import { getConfig } from '../config.js';
 import { createLogger } from '../logger.js';
 import { parseArgs, type ParsedArgs } from '../repl/parser.js';
 import { booleanFlagsFor } from './flag-bridge.js';
+import { onStop } from './exit-signals.js';
 import {
   formatSearchResults,
   formatFetchResult,
@@ -203,6 +204,7 @@ export async function runTool(command: string, rawArgs: string[]): Promise<numbe
 
   const httpClient: HttpClient = { fetch: (url, options) => httpFetch(url, options) };
   const browserPool = new BrowserPool();
+  const offStop = onStop(() => browserPool.shutdown());
   const router = new SmartRouter(httpClient, browserPool);
   const backendStatus = new BackendStatus();
   const engines: SearchEngine[] = [new DuckDuckGoEngine(), new BingEngine()];
@@ -239,6 +241,7 @@ export async function runTool(command: string, rawArgs: string[]): Promise<numbe
     }
     return 1;
   } finally {
+    offStop();
     await browserPool.shutdown();
     closeDatabase();
   }
