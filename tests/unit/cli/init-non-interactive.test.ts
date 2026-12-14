@@ -48,6 +48,12 @@ const {
 vi.mock('../../../src/cli/warmup.js', () => ({
   runWarmup: runWarmupMock,
 }));
+// A machine with neither the browser engine nor Chrome/Edge, so the result
+// does not depend on the host running the test.
+vi.mock('../../../src/cli/browser-consent.js', () => ({
+  planBrowserDownload: async ({ interactive }: { interactive: boolean }) =>
+    ({ download: false, detail: interactive ? 'declined' : 'not downloaded' }),
+}));
 vi.mock('../../../src/cli/tui/agents.js', () => ({
   detectAgents: detectAgentsMock,
 }));
@@ -372,11 +378,12 @@ describe('runInit --non-interactive', () => {
 
   it('--non-interactive (default) runs runWarmup(["--all"]) exactly once (full setup)', async () => {
     // Full setup is the default: even engine-only mode (no --agents) downloads
-    // every component so setup failures surface loudly.
+    // every model so setup failures surface loudly. Nobody answered a prompt,
+    // so the browser engine is left out.
     const code = await runInit(['--non-interactive']);
     expect(code).toBe(0);
     expect(runWarmupMock).toHaveBeenCalledTimes(1);
-    expect(runWarmupMock.mock.calls[0]?.[0]).toEqual(['--all', '--skip-verify']);
+    expect(runWarmupMock.mock.calls[0]?.[0]).toEqual(['--all', '--skip-verify', '--no-browser']);
   });
 
   it('--non-interactive with no agents but --provider still persists the provider', async () => {
