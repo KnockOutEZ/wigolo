@@ -11,7 +11,7 @@ wigolo doctor --fix  # repairs the known failure classes automatically
 
 | Symptom | Fix |
 | --- | --- |
-| A component failed to download during `init` | `wigolo warmup --all` re-runs the downloads (or `--browser` / `--reranker` / `--embeddings` for just one). Failures don't block the rest of wigolo — components lazy-retry on first use. |
+| A component failed to download during `init` | `wigolo warmup --all` re-runs the downloads (or `--browser` / `--reranker` / `--embeddings` for just one). Failures don't block the rest of wigolo — models lazy-retry on first use. The browser engine is never downloaded on its own; pages that need a browser use an installed Chrome or Edge. |
 | Browser engine won't launch on Linux | `wigolo warmup --browser` installs the OS system libraries the browser engine needs (escalating with sudo where required); when it can't, the error prints the exact install command to run yourself, then re-run `wigolo warmup`. |
 | `wigolo serve` exits: port in use | The daemon deliberately does not auto-rebind. The error names a free port to retry with, e.g. `wigolo serve --port 3334`. |
 | `wigolo serve` refuses to start on a non-loopback host | Working as designed (fail-closed). Set `WIGOLO_API_TOKEN` / `WIGOLO_API_TOKEN_FILE`, or explicitly pass `--allow-unauthenticated`. See [self-hosting](./self-hosting.md#binding-beyond-loopback). |
@@ -112,7 +112,7 @@ the rule matches the configured server name, not the package name. `claude mcp l
 
 ## Slow, proxied, or offline networks
 
-- **Slow or region-restricted link.** The model and browser downloads are the slow part, and they resume on re-run. `wigolo init --no-warmup` skips all downloads up front — each component then lazy-loads on first use. For a throttled browser-engine CDN, set a `PLAYWRIGHT_DOWNLOAD_HOST` mirror before warmup.
+- **Slow or region-restricted link.** The model and browser downloads are the slow part, and they resume on re-run. `wigolo init --no-warmup` skips all downloads up front — each model then lazy-loads on first use. For a throttled browser-engine CDN, set a `PLAYWRIGHT_DOWNLOAD_HOST` mirror before warmup.
 - **Corporate proxy.** Set `USE_PROXY=true` and `PROXY_URL` (credentials go to the OS keychain, not disk). Behind a TLS-inspecting proxy, also set `NODE_EXTRA_CA_CERTS` to your CA bundle so downloads validate.
 - **Air-gapped / offline.** Run `wigolo warmup --all` on a connected machine, then copy its `~/.wigolo` to the target to seed the models and browser. Note that search and fetch still reach the live web at query time — only the model/browser _downloads_ can be pre-seeded.
 

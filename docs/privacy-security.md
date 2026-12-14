@@ -30,7 +30,7 @@ wigolo makes outbound connections only to:
 2. The **LLM provider you configure**, if you configure one. Keyless local setups (including `WIGOLO_LOCAL_LLM=auto` against a local model server) never leave the machine for synthesis.
 3. A **telemetry endpoint you set yourself** — see below; there is no default.
 
-Component downloads (browser engine, models) fetch from their public distribution sources during `init`/`warmup` or first use. There is no license check, no update phone-home, no account.
+Component downloads fetch from their public distribution sources: models during `init`/`warmup` or first use, and the browser engine only when you run `wigolo warmup --browser` or `wigolo doctor --fix`, or answer yes at the `init` prompt. Pages that need a browser otherwise use your installed Chrome or Edge, headless, with a temporary profile that is deleted afterwards. There is no license check, no update phone-home, no account.
 
 ## Telemetry: off, local, yours
 

@@ -17,7 +17,7 @@ npm install -g wigolo
 wigolo init
 ```
 
-`init` performs a complete setup by default (browser engine + on-device models + verification, with a per-component report). Pass `--no-warmup` to defer downloads to first use. See [getting started](./getting-started.md) for the init walkthrough.
+`init` performs a complete setup by default (on-device models + verification, with a per-component report). Pages that need a browser use your installed Chrome or Edge; `wigolo warmup --browser` downloads the browser engine when you have neither. Pass `--no-warmup` to defer downloads to first use. See [getting started](./getting-started.md) for the init walkthrough.
 
 ### Linux x64: `Failed to download the binaries: 404`
 
@@ -57,7 +57,7 @@ The binaries are not yet code-signed. If you download one in a browser, macOS ma
 
 ## Docker
 
-The published image is `ghcr.io/knockoutez/wigolo`. It's the slim variant: the browser engine binary and on-device models download on first use into the `/data` volume, keeping the image small and the downloads persistent.
+The published image is `ghcr.io/knockoutez/wigolo`. It's the slim variant: on-device models download on first use into the `/data` volume, keeping the image small and the downloads persistent. It has no browser, so a page that needs one returns a note naming `wigolo warmup --browser`; run that once in the container to download the browser engine into `/data`, or use the `-full` image, which includes it.
 
 MCP over stdio (one local client):
 

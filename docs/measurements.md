@@ -178,7 +178,7 @@ npm run referee -- --set fetch-docs-news --build /tmp/wigolo-0.3.4/node_modules/
 npm run referee -- --set fetch-apps-shops --build /tmp/wigolo-0.3.4/node_modules/wigolo/dist
 ```
 
-Each set took from under a minute to about 9 minutes on the baseline machines. Pages that need a browser use the browser engine; if your browser engine cache does not have the version the build needs, wigolo starts downloading it (about 560 MB) in the background, and those pages count as honest failures until it is in place.
+Each set took from under a minute to about 9 minutes on the baseline machines. Pages that need a browser use the browser engine when its cache has the version the build needs, and otherwise the installed Chrome or Edge. Builds up to 0.4.0 instead start downloading the browser engine (about 560 MB) in the background, and those pages count as honest failures until it is in place.
 
 **Limits.**
 
