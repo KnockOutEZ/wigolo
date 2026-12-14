@@ -40,6 +40,9 @@ vi.mock('../../src/embedding/embed.js', () => ({
   resetEmbeddingService: vi.fn(),
 }));
 
+vi.mock('../../src/search/validator.js', () => ({ validateLinks: async (rows: unknown[]) => rows }));
+vi.mock('../../src/search/content-fetch.js', () => ({ fetchContentForResults: async () => {} }));
+
 const QUERY = 'typescript generics tutorial';
 const hits = (e: string): RawSearchResult[] =>
   [1, 2, 3].map((i) => ({
@@ -111,7 +114,7 @@ async function viaRest() {
   }
 }
 
-async function viaMcp() {
+async function viaMcp(args: Record<string, unknown> = ARGS) {
   const { initSubsystems, createMcpServer } = await import('../../src/server.js');
   const subs = await initSubsystems();
   const server = createMcpServer(subs);
@@ -119,7 +122,7 @@ async function viaMcp() {
   const client = new Client({ name: 'test-client', version: '1.0' });
   await Promise.all([server.connect(st), client.connect(ct)]);
   try {
-    const res = await client.callTool({ name: 'search', arguments: ARGS });
+    const res = await client.callTool({ name: 'search', arguments: args });
     const block = (res.content as Array<{ type: string; text: string }>)[0];
     return { isError: res.isError === true, body: JSON.parse(block.text) as Record<string, unknown> };
   } finally {
@@ -179,5 +182,51 @@ describe('search status → MCP tools/call isError', () => {
     expect(r.body.results).toEqual([]);
     expect(r.body.ok).toBeUndefined();
     expect((r.body.engine_telemetry as unknown[]).length).toBeGreaterThan(0);
+  }, 30000);
+});
+
+
+describe('legacy result lists', () => {
+  it.each(['default', 'cache'])('hiding every row must signal no results to scripts and MCP clients in %s mode', async mode => {
+    process.env.WIGOLO_SEARCH = 'searxng';
+    resetConfig();
+    const { _resetSearchProviderForTest } = await import('../../src/providers/search-provider.js');
+    _resetSearchProviderForTest();
+    const { BingEngine } = await import('../../src/search/engines/bing.js');
+    const { runTool } = await import('../../src/cli/tool-run.js');
+    const search = vi.spyOn(BingEngine.prototype, 'search');
+    async function outcome(rows: RawSearchResult[]) {
+      search.mockClear().mockResolvedValue(rows);
+      const mcp = await viaMcp({
+        query: QUERY, mode, force_refresh: true, search_engines: ['bing'], read: 2, citation_format: 'anthropic_tags',
+      });
+      expect(search).toHaveBeenCalled();
+      search.mockClear();
+      const stdout = vi.spyOn(process.stdout, 'write').mockReturnValue(true);
+      try {
+        const exit = await runTool('search', [
+          QUERY, '--json', '--mode', mode, '--force-refresh', '--search-engines', 'bing',
+          '--read', '2', '--citation-format', 'anthropic_tags',
+        ]);
+        expect(search).toHaveBeenCalled();
+        const cli = JSON.parse(stdout.mock.calls.map(([chunk]) => chunk).join(''));
+        return { ...mcp, exit, cli };
+      } finally {
+        stdout.mockRestore();
+      }
+    }
+    try {
+      const empty = await outcome([]);
+      expect(empty).toMatchObject({
+        body: { error: 'no_results', error_reason: 'No results found', stage: 'search' },
+        isError: true, exit: 1, cli: { error: 'No results found' },
+      });
+      expect(empty.body.status).toBeUndefined();
+      const hidden = await outcome([{ ...hits('bing')[0], title: '泛型教程', snippet: '深入理解泛型类型和常见用法' }]);
+      expect(hidden).toEqual(empty);
+    } finally {
+      search.mockRestore();
+      _resetSearchProviderForTest();
+    }
   }, 30000);
 });

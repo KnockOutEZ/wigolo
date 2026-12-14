@@ -1,7 +1,8 @@
-import type { SearchInput, SearchOutput, StageResult, ProgressCallback, SearchEngine } from '../types.js';
+import type { SearchInput, SearchOutput, SearchResultItem, StageResult, ProgressCallback, SearchEngine } from '../types.js';
 import type { SmartRouter } from '../fetch/router.js';
 import type { BackendStatus } from '../server/backend-status.js';
 import type { SamplingCapableServer } from '../search/sampling.js';
+import type { ObjectiveReadMemo } from '../search/objective-reads.js';
 import { createLogger } from '../logger.js';
 import { getConfig } from '../config.js';
 import { searxngBackendAvailable } from '../searxng/enabled.js';
@@ -15,11 +16,25 @@ const log = createLogger('providers');
  * can remain a thin pass-through.
  */
 export interface SearchContext {
+  /** Engines whose answering session was discarded during this hybrid call. */
+  offQueryRenewed?: Set<string>;
+  deferResultFilter?: boolean;
+  scriptFilterStats?: { dropped: number; sourceUrls?: string[] };
+  /** Contributions before either hybrid provider caps its results. */
+  scriptSources?: Map<string, object>;
+  /** Page reads each hybrid provider returned, by canonical URL, kept before
+   * evidence drops page text so the merged reply can reuse them. */
+  pageReads?: Map<string, SearchResultItem>;
+  /** Objective reads of this call, shared so each page is read once across backends. */
+  objectiveReads?: ObjectiveReadMemo;
   engines: SearchEngine[];
   router: SmartRouter;
   backendStatus?: BackendStatus;
   samplingServer?: SamplingCapableServer;
   onProgress?: ProgressCallback;
+  /** Core search skips its last-resort browser lane: the caller has its own
+   * fallback ready. */
+  skipLastResort?: boolean;
 }
 
 export interface SearchProvider {

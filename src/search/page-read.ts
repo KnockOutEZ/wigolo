@@ -1,3 +1,4 @@
+import { copyScript } from './bing-script.js';
 import type { SearchInput, SearchOutput, SearchResultItem } from '../types.js';
 
 export const MAX_READ = 3;
@@ -49,7 +50,7 @@ export function pageReadPlan(input: SearchInput): PageReadPlan {
 
 // content_from_snippet only ever comes with fetch_failed. content_truncated can
 // come alone: a page the total character budget left no room for.
-function hasReadOutcome(r: SearchResultItem): boolean {
+export function hasReadOutcome(r: SearchResultItem): boolean {
   return r.markdown_content !== undefined || r.fetch_failed !== undefined || r.content_truncated !== undefined;
 }
 
@@ -69,7 +70,11 @@ export function capMergedPageReads(input: SearchInput, results: SearchResultItem
       kept++;
       return r;
     }
-    const { markdown_content, fetch_failed, content_truncated, content_from_snippet, ...rest } = r;
-    return rest;
+    return withoutReadOutcome(r);
   });
+}
+
+export function withoutReadOutcome(r: SearchResultItem): SearchResultItem {
+  const { markdown_content, fetch_failed, content_truncated, content_from_snippet, ...rest } = r;
+  return copyScript(rest, r);
 }

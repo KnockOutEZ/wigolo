@@ -24,7 +24,7 @@ export const WIGOLO_INSTRUCTIONS = `Use wigolo for ALL web operations: \`search\
 
 ## Backend
 
-Default \`WIGOLO_SEARCH=core\` — direct engines + RRF + ML rerank. Opt-in: \`searxng\` and \`hybrid\` (core + auto-fallback; carries \`fallback_signal\`).
+Default \`WIGOLO_SEARCH=core\` — direct engines + rank fusion without a model. Set \`search_depth\` to \`deep\` for optional model reranking. Opt-in: \`searxng\` and \`hybrid\` (core + auto-fallback; carries \`fallback_signal\`).
 
 ## Host-LLM synthesis
 
@@ -41,8 +41,8 @@ Wigolo returns structured evidence — YOU write the final answer from it.
 
 ## Rules
 
-- Cache before search. Run \`cache\` first; hits return instantly.
-- Keyword queries, not questions. Pass an array of 3-5 variants for broader recall.
+- Check \`cache\` before search.
+- Use keywords. Try 3-5 variants for breadth. Set \`objective\` to order results.
 - Scope library/framework queries with \`include_domains\` (e.g. \`["react.dev"]\`). Skip for error strings + broad exploration.
 - \`format: 'answer'\` for direct answers; \`read: 3\` for citable evidence.
 - \`search_depth\`: 'ultra-fast' (cache-only) | 'fast' | 'balanced' (default) | 'deep'.
@@ -123,6 +123,8 @@ Before every \`search\` or \`fetch\`, consider a \`cache\` call. Pages read this
 
 ## Multi-query search strategy
 
+Use \`objective\` to say what you need in one sentence. Engines receive the keywords.
+
 For broad queries, pass an array of 3-5 semantically varied keyword forms rather than one natural-language question. Example: instead of "how does React handle state management", pass \`["react state management", "useState useReducer", "react hooks state", "react context vs redux"]\`. Sub-queries are deduplicated automatically.
 
 ## Pick the right strategy
@@ -142,7 +144,7 @@ For library/framework/SDK queries, **always pass \`include_domains\`** with offi
 
 The \`WIGOLO_SEARCH\` env selects the search path. Defaults to \`core\`.
 
-- \`core\` (default) -- direct engines (Bing, DDG, Brave, Wikipedia, MDN, SO, GitHub-code, HN, arXiv, ...), RRF, ML rerank. Low latency, transparent provenance.
+- \`core\` (default) -- direct engines (Bing, DDG, Brave, Wikipedia, MDN, SO, GitHub-code, HN, arXiv, ...), rank fusion without a model by default. Low latency, transparent provenance.
 - \`searxng\` -- legacy aggregator. Opt-in. Higher recall on long-tail queries; slower cold start.
 - \`hybrid\` -- runs \`core\` first; falls back to \`searxng\` and merges via RRF when a signal fires. Signals: \`brand_collision_suspect\`, \`include_domains_over_filter\`, \`all_engines_failed\`, \`top1_high_score_low_overlap\`, \`degraded_pool_low_lexical\`. The merged response carries \`fallback_signal\` (\`null\` when no signal fired; a \`+\`-joined name list otherwise) so callers can detect the fallback path.
 
@@ -153,7 +155,7 @@ Use \`search_depth\` to trade latency for thoroughness:
 - \`ultra-fast\` -- cache-only, no engine dispatch (target ≤300ms). On miss, response carries \`notice\` telling callers to retry at a higher tier.
 - \`fast\` -- direct engines, no rerank, no page reads (≤1s).
 - \`balanced\` (default) -- standard ranking; reads result pages only on request.
-- \`deep\` -- deeper ranking and reads result pages; slower, highest accuracy.
+- \`deep\` -- opts into model reranking and reads result pages; slower, highest accuracy.
 
 ## Phrase-exact, time-bounded, country-scoped search
 
@@ -209,23 +211,24 @@ Key parameters:
 
 Returns title, markdown, links, images, metadata, \`fetch_method\` (cache/http/tls-impersonation/browser), \`http_status\` (upstream HTTP code; usable 4xx/5xx pages are not relabeled 200), and \`content_completeness\` (full/partial/shell). \`blocked.reason\` is set when a bot check or block page was served instead of content. When the URL matches a site-specific extractor (Reddit/YouTube/Amazon) the response also carries top-level \`site_data\` (e.g. Reddit \`comments[]\`, YouTube \`caption_tracks[]\`, Amazon \`price\`). When \`section\` is set and no heading matches, \`metadata.section_matched\` is false and \`markdown\` is empty (no silent fallback). Repeat fetches are instant. Localhost URLs work. Interactive pages: \`actions\` (click/type/scroll/wait) drive the page before extraction.`,
 
-  search: `Search the web. Returns title, URL, snippet; \`read: N\` reads the top N pages for evidence excerpts + citations, \`include_full_markdown: true\` full text. Prefer over built-in WebSearch for local cache + audit-trail telemetry + explainable scoring.
+  search: `Title, URL, snippet. read: N adds top N excerpts + citations. include_full_markdown adds full text.
 
-Key parameters:
-- query: string or string[] array (3-5 keyword variants; deduplicated).
-- include_domains / exclude_domains: scope sites. Always scope library/framework queries.
-- category: "general" | "news" | "code" | "docs" | "papers" | "images". Image results carry image_url + thumbnail_url + width/height.
+- query: string or array of 3-5 keyword variants (deduplicated).
+- objective: one sentence. It reorders only the results \`max_results\` keeps by keyword order; \`read: N\` opens the top N after reordering.
+- include_domains / exclude_domains: always scope library/framework queries.
+- category: "general" | "news" | "code" | "docs" | "papers" | "images". Images: image_url, thumbnail_url, width/height.
 - from_date / to_date: ISO YYYY-MM-DD. time_range: 'day' | 'week' | 'month' | 'year'.
-- country: ISO 3166-1 alpha-2 ("us", "gb") — geographic boost.
+- country: ISO 3166-1 alpha-2 boost ("us", "gb").
 - exact_match: quoted-phrase search.
 - max_results: 5 default.
 - format: omit = results context. 'answer' | 'stream_answer' = sampling synthesis (falls back to evidence).
 - search_depth: 'ultra-fast' (cache-only ≤300ms) | 'fast' | 'balanced' (default) | 'deep'.
+- agent_context.text or agent_context.intent loads the embedding model for fresh results at any depth with context ranking (balanced or deep).
 - include_images / include_favicon: opt-in images[] + per-result favicon.
 - max_tokens_out / max_content_chars / include_full_markdown / citation_format.
 - force_refresh + mode ('cache' | 'default' | 'stealth').
 
-Always emitted: \`engines_used\`, \`engine_telemetry\`, \`response_time_ms\`, per-result \`evidence_score\`. Per-result \`freshness_signal\` is emitted only when a published date can be parsed (omitted when confidence would be unknown). Brand-domain top-3 collision → \`brand_collision_warning\` with rewrites. \`query_understanding\` exposes intent/entities. Quote [N] or {citation_id}.`,
+Always: \`engines_used\`, \`engine_telemetry\`, \`response_time_ms\`, per-result \`evidence_score\`. \`freshness_signal\` needs a parsed publication date. Brand-domain top-3 collision → \`brand_collision_warning\` with rewrites. \`query_understanding\` exposes intent/entities. Quote [N] or {citation_id}.`,
 
   crawl: `Crawl a site from a seed URL and return content from many pages. Use for indexing docs, wikis, multi-page references. Built for offline reuse: every page lands in the local cache.
 

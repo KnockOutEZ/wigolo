@@ -425,6 +425,7 @@ export interface AgentContext {
 
 export interface SearchInput {
   query: string | string[];
+  objective?: string;
   max_results?: number;
   /** Read the top N result pages (0-3). */
   read?: number;
@@ -519,6 +520,8 @@ export interface EngineOutcomeSummary {
 }
 
 export interface EngineTelemetry {
+  /** Browser attempts in dispatch order, including automatic rewrites. */
+  variants?: Array<Pick<EngineTelemetry, 'outcome' | 'result_count' | 'error'> & { query: string }>;
   name: string;
   latency_ms: number;
   result_count: number;
@@ -552,6 +555,8 @@ export interface EngineTelemetry {
  * `hint` field names the var so users can fix the gap quickly.
  */
 export interface EngineWarning {
+  /** The top-level warning already explains this failure. */
+  in_warning?: boolean;
   engine: string;
   /** Stable failure code: 'http_4xx' / 'http_5xx' / 'http_<code>' / generic
    * 'error' for non-HTTP failures (DNS, abort, timeout). */
@@ -630,6 +635,7 @@ export type SearchStatus = 'ok' | 'partial' | 'empty' | 'failed';
 export type SearchStatusReason = 'some_engines_failed' | 'no_results' | 'all_engines_failed' | 'off_query';
 
 export interface SearchOutput {
+  ranking_path?: 'standard' | 'ml' | 'cache';
   /** Outcome of the search. `partial` = some engines failed but results
    * remain (a success); `empty` = every engine that ran answered with
    * nothing; `failed` = no results and at least one engine failed. Set by
@@ -1012,6 +1018,12 @@ export interface RawSearchResult {
 }
 
 export interface SearchEngineOptions {
+  /** Caller text before automatic rewrites and search operators. */
+  originalQuery?: string;
+  /** The enclosing search applies presentation filters after ranking. */
+  rawResults?: boolean;
+  /** Shared by all dispatches of one search, including rewrites and fallbacks. */
+  offQueryRenewed?: Set<string>;
   maxResults?: number;
   timeRange?: string;
   language?: string;
@@ -1037,6 +1049,9 @@ export interface SearchEngineOptions {
 export interface SearchEngine {
   name: string;
   search(query: string, options?: SearchEngineOptions): Promise<RawSearchResult[]>;
+  /** Receives the dropped array from search(). Return true when the state
+   * that produced it was discarded, consuming this search's one renewal. */
+  onOffQuery?(answer: RawSearchResult[]): boolean;
 }
 
 // --- Crawl layer types ---

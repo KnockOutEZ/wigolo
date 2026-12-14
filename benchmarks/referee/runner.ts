@@ -92,7 +92,7 @@ export function browserCachePath(plat: NodeJS.Platform = platform(), env: NodeJS
 }
 
 /** Inherited WIGOLO_* settings (plugins, auth state, CDP, daemon...) could reach outside the sandbox, so none are passed on. */
-function childEnv(home: string): NodeJS.ProcessEnv {
+function childEnv(home: string, dataDir: string): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {};
   for (const [k, v] of Object.entries(process.env)) if (!k.startsWith('WIGOLO_')) env[k] = v;
   return {
@@ -100,8 +100,8 @@ function childEnv(home: string): NodeJS.ProcessEnv {
     PLAYWRIGHT_BROWSERS_PATH: browserCachePath(),
     HOME: home,
     USERPROFILE: home,
-    WIGOLO_DATA_DIR: join(home, '.wigolo'),
-    WIGOLO_CONFIG_PATH: join(home, '.wigolo', 'config.json'),
+    WIGOLO_DATA_DIR: dataDir,
+    WIGOLO_CONFIG_PATH: join(dataDir, 'config.json'),
   };
 }
 
@@ -149,19 +149,27 @@ export function buildVersion(buildDir: string): string {
   return `${version}+${sha}`;
 }
 
-/** One fresh process per task. HOME and the data dir point inside the run, never at the user's real data. */
+/**
+ * One fresh process per task. HOME and the data dir point inside the run, never at the user's real data.
+ * The tasks of a run share one home: on Windows an installed browser's first start in a never-used home opens no
+ * debugging port for over 40 s, so a home per task timed out the browser search in every task. Each task keeps its
+ * own data dir (cache, config, keys, engine health), outside that home, so no wigolo state carries between tasks.
+ * Task ids cannot start with a dot, so `.home` never names a task.
+ */
 function runTask(buildDir: string, runDir: string, taskId: string, args: string[], timeoutMs: number, memoryCapKb: number): Promise<Trace> {
-  const home = join(runDir, 'sandbox', taskId);
-  mkdirSync(join(home, '.wigolo'), { recursive: true });
+  const home = join(runDir, 'sandbox', '.home');
+  const dataDir = join(runDir, 'sandbox', taskId, '.wigolo');
+  mkdirSync(home, { recursive: true });
+  mkdirSync(dataDir, { recursive: true });
   for (const name of MODEL_DIRS) {
-    const link = join(home, '.wigolo', name);
+    const link = join(dataDir, name);
     if (!existsSync(link)) symlinkSync(join(runDir, 'models', name), link, process.platform === 'win32' ? 'junction' : 'dir');
   }
   const startedAt = new Date().toISOString();
   const t0 = Date.now();
   return new Promise((done) => {
     const child = spawn(process.execPath, [join(buildDir, 'index.js'), ...args, '--json'], {
-      env: childEnv(home),
+      env: childEnv(home, dataDir),
       stdio: ['ignore', 'pipe', 'pipe'],
       detached: process.platform !== 'win32',
     });

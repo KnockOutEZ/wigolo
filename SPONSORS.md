@@ -37,6 +37,19 @@ TestMu AI is wigolo's first sponsor. Thanks for the support.
 X/Twitter, LinkedIn and TikTok data over MCP: 300+ APIs for platforms that need a
 login. $5 free credit with code WIGOLO.
 
+### Byteful
+
+<a href="https://wigolo.app/go/byteful/?ref=sponsors-page">
+<picture>
+<source media="(prefers-color-scheme: dark)" srcset="assets/sponsors/byteful-dark.svg">
+<img alt="Byteful" src="assets/sponsors/byteful.svg" height="40">
+</picture>
+</a>
+
+[Byteful](https://wigolo.app/go/byteful/?ref=sponsors-page) supplies ethical
+residential, mobile, ISP, and datacenter proxies, plus scraping and AI automation
+tools. Use code WIGOLO10: 10% off residential proxies.
+
 
 ## Want to sponsor wigolo?
 

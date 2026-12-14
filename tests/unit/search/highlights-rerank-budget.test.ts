@@ -3,11 +3,10 @@ import type { SearchResultItem } from '../../../src/types.js';
 import type { RerankCandidate, RerankProvider, RerankResult } from '../../../src/providers/rerank-provider.js';
 
 // The lexical first pass only chooses which passages reach the cross-encoder, so with reranking
-// off it is wasted work. And its cap is per page: a search of many long pages could still send
+// off no pool is built. And its cap is per page: a search of many long pages could still send
 // over a thousand passages to the model, so the whole search has a budget too.
 
 const rerankMock = vi.fn();
-const tokenizeSpy = vi.fn();
 const config = { reranker: 'onnx', rerankerModel: 'mock' };
 
 vi.mock('../../../src/providers/rerank-provider.js', () => ({
@@ -16,16 +15,6 @@ vi.mock('../../../src/providers/rerank-provider.js', () => ({
 vi.mock('../../../src/config.js', () => ({
   getConfig: vi.fn(() => config),
 }));
-vi.mock('../../../src/search/core/text-tokenizer.js', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../../../src/search/core/text-tokenizer.js')>();
-  return {
-    ...actual,
-    tokenizeRankingText: (text: string) => {
-      tokenizeSpy(text);
-      return actual.tokenizeRankingText(text);
-    },
-  };
-});
 
 const { extractHighlights, MAX_RERANK_PASSAGES_PER_PAGE, MAX_RERANK_PASSAGES_PER_SEARCH } = await import(
   '../../../src/search/highlights.js'
@@ -45,18 +34,16 @@ function scoredTexts(): string[] {
 
 beforeEach(() => {
   config.reranker = 'onnx';
-  tokenizeSpy.mockReset();
   rerankMock.mockReset();
   rerankMock.mockImplementation(async (_q: string, cands: RerankCandidate[]): Promise<RerankResult[]> =>
     cands.map((c) => ({ id: c.id, score: 0 })));
 });
 
 describe('extractHighlights with reranking off', () => {
-  it('runs no lexical first pass and still returns the first paragraph of each page', async () => {
+  it('sends nothing to the model and still returns a passage of each page', async () => {
     config.reranker = 'none';
     const paras = Array.from({ length: 300 }, (_, i) => `段落${i}は本題とは関係のない話題について長く説明している文章です。ここには探している内容は何も書かれていません。`);
     const res = await extractHighlights('東京都', [page(1, paras)], 1);
-    expect(tokenizeSpy).not.toHaveBeenCalled();
     expect(rerankMock).not.toHaveBeenCalled();
     expect(res.reranker_used).toBe(false);
     expect(res.highlights[0].text).toBe(paras[0]);

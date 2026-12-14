@@ -93,9 +93,9 @@ function makeMockEngine(cfg: MockEngineConfig): {
       if (cfg.shouldFail) {
         throw new Error(cfg.failError ?? 'engine failed');
       }
-      // A real engine's hits relate to the query; the off-query set check
-      // would otherwise (correctly) drop these synthetic placeholder sets.
-      return (cfg.results ?? []).map((r) => ({ ...r, snippet: `${r.snippet} ${q}` }));
+      // A real engine's hits carry the query in their titles; the off-query set
+      // check would otherwise (correctly) drop these synthetic placeholder sets.
+      return (cfg.results ?? []).map((r) => ({ ...r, title: `${r.title} ${q}`, snippet: `${r.snippet} ${q}` }));
     },
   );
   return {
@@ -891,8 +891,8 @@ describe('runV1Search — output shape & misc', () => {
     const out = await runV1Search({ query: 'general query' });
     const urls = out.results.map((r) => r.url);
     expect(urls).toEqual(['https://same.test/1', 'https://other.test/2']);
-    // First occurrence wins.
-    expect(out.results[0].title).toBe('first');
+    // First occurrence wins (the mock engine appends the query to each title).
+    expect(out.results[0].title).toBe('first general query');
   });
 
   it('returns degraded=true when fusion yields zero results after filters', async () => {

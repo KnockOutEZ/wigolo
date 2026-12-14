@@ -69,6 +69,36 @@ describe('formatSearchResults', () => {
     expect(stripAnsi(formatted)).toContain('No results found');
   });
 
+  it('names the browser in the header so readers need no internal engine identifiers', () => {
+    const text = stripAnsi(formatSearchResults({ ...searchOutput, engines_used: ['bing_browser'] }));
+    expect(text).toContain('engines: Bing (browser)');
+    expect(text).not.toContain('bing_browser');
+  });
+
+  it('explains why the last resort failed without requiring JSON after direct refusals', () => {
+    const formatted = formatSearchResults({
+      query: 'Apollo 11 lunar landing',
+      results: [],
+      engines_used: [],
+      total_time_ms: 50,
+      warning: 'all engines failed or no results',
+      engine_warnings: [
+        { engine: 'bing', code: 'http_4xx', message: 'HTTP 403' },
+        { engine: 'bing_browser', code: 'error', message: 'browser lane: no installed Edge or Chrome to search with' },
+      ],
+    });
+    expect(stripAnsi(formatted)).toContain('no installed Edge or Chrome');
+  });
+
+  it('prints the browser failure once when both attempts are explained together', () => {
+    const message = 'Browser search timed out waiting for results.';
+    const text = stripAnsi(formatSearchResults({
+      ...searchOutput, results: [], warning: `Bing refused the direct search. ${message}`,
+      engine_warnings: [{ engine: 'bing_browser', code: 'error', message, in_warning: true }],
+    }));
+    expect(text.split(message)).toHaveLength(2);
+  });
+
   it('handles results with warning', () => {
     const withWarning: SearchOutput = {
       ...searchOutput,

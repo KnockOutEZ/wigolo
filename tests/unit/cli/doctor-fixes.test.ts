@@ -279,6 +279,37 @@ describe('doctor --fix', () => {
   });
 });
 
+describe('doctor and the browser search lane', () => {
+  // --fix cannot repair an installed browser the system refuses to start, so a
+  // browser the lane is skipping must not turn doctor's exit code to 1.
+  it('shows a resting lane browser as a warning with its reason, and still exits 0', async () => {
+    mockHealthy();
+    const actualFs = await vi.importActual<typeof import('node:fs')>('node:fs');
+    const isLedger = (p: unknown) => String(p).includes('engine-health');
+    const readFile = vi.mocked(readFileSync).getMockImplementation();
+    const readDir = vi.mocked(readdirSync).getMockImplementation();
+    vi.mocked(readFileSync).mockImplementation(((p: never, o: never) =>
+      isLedger(p) ? actualFs.readFileSync(p, o) : readFile?.(p, o)) as never);
+    vi.mocked(readdirSync).mockImplementation(((p: never, o: never) =>
+      isLedger(p) ? actualFs.readdirSync(p, o) : (readDir?.(p, o) ?? [])) as never);
+
+    recordEngineFailure('bing_browser-edge', {
+      reason: 'error', retryAfterMs: 30 * 60_000, detail: 'Edge exited during start (code null, signal SIGABRT)',
+    });
+    const checks = await runDoctorColdChecks('/tmp/.wigolo');
+    expect(checks.find((c) => c.name === 'breakers')).toMatchObject({ status: 'ok', detail: 'none resting' });
+    expect(checks.find((c) => c.name === 'browser-search')).toMatchObject({
+      status: 'warning',
+      fixable: false,
+      detail: 'installed browser could not start: edge skipped for 30 min (Edge exited during start (code null, signal SIGABRT))',
+    });
+
+    const code = await runDoctor('/tmp/.wigolo', { json: true });
+    expect(code).toBe(0);
+    expect(JSON.parse(stdoutBuffer)).toMatchObject({ status: 'ok_with_warnings', exitCode: 0 });
+  });
+});
+
 describe('doctor --json', () => {
   it('emits a single machine-readable JSON object to stdout that JSON.parses', async () => {
     mockHealthy();

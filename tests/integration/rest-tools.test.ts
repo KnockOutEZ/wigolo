@@ -1,3 +1,4 @@
+import { restOrigin } from './rest-origin.js';
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import * as http from 'node:http';
 import { DaemonHttpServer } from '../../src/daemon/http-server.js';
@@ -59,28 +60,7 @@ function post(port: number, path: string, body: unknown, headers: Record<string,
 
 // Deterministic local origin: a page that links to two same-host paths so
 // crawl/map/find-similar have real content without hitting the live web.
-let originServer: http.Server;
-let originPort: number;
-
-beforeAll(async () => {
-  delete process.env.WIGOLO_API_TOKEN;
-  delete process.env.WIGOLO_API_TOKEN_FILE;
-  originServer = http.createServer((req, res) => {
-    res.writeHead(200, { 'Content-Type': 'text/html' });
-    const p = req.url ?? '/';
-    if (p === '/') {
-      res.end('<html><head><title>Origin Home</title></head><body><h1>Origin</h1><p>Deterministic content for REST tools tests.</p><a href="/a">A</a> <a href="/b">B</a></body></html>');
-    } else {
-      res.end(`<html><head><title>Page ${p}</title></head><body><h1>Page ${p}</h1><p>Some body text for page ${p} with enough words to extract.</p></body></html>`);
-    }
-  });
-  await new Promise<void>((r) => originServer.listen(0, '127.0.0.1', () => r()));
-  originPort = (originServer.address() as { port: number }).port;
-});
-
-afterAll(async () => {
-  await new Promise<void>((r) => originServer.close(() => r()));
-});
+const origin = restOrigin();
 
 describe('REST tools — loopback happy paths (documented top-level fields)', () => {
   let daemon: DaemonHttpServer;
@@ -96,12 +76,13 @@ describe('REST tools — loopback happy paths (documented top-level fields)', ()
 
   afterAll(async () => { await daemon.stop(); }, 30000);
 
-  it('crawl → 200 with pages[]', async () => {
-    const r = await post(port, '/v1/crawl', { url: `http://127.0.0.1:${originPort}/`, max_pages: 3, max_depth: 1 }, {}, 60000);
+  it('crawl → returns the seed and both linked pages so an empty crawl cannot pass', async () => {
+    const url = `http://127.0.0.1:${origin.port}/`;
+    const r = await post(port, '/v1/crawl', { url, max_pages: 3, max_depth: 1 }, {}, 60000);
     expect(r.status).toBe(200);
-    const body = r.body as Record<string, unknown>;
+    const body = r.body as { error?: unknown; pages: { url: string }[] };
     expect(body.error).toBeUndefined();
-    expect(Array.isArray(body.pages)).toBe(true);
+    expect(body.pages.map(page => new URL(page.url).href).sort()).toEqual([url, `${url}page1`, `${url}page2`]);
   }, 60000);
 
   it('cache → 200 with results[] (stats query)', async () => {
@@ -123,7 +104,7 @@ describe('REST tools — loopback happy paths (documented top-level fields)', ()
   });
 
   it('extract → 200 with data + warnings surface', async () => {
-    const r = await post(port, '/v1/extract', { url: `http://127.0.0.1:${originPort}/`, mode: 'metadata' }, {}, 40000);
+    const r = await post(port, '/v1/extract', { url: `http://127.0.0.1:${origin.port}/`, mode: 'metadata' }, {}, 40000);
     expect(r.status).toBe(200);
     const body = r.body as Record<string, unknown>;
     expect('data' in body).toBe(true);
@@ -155,7 +136,7 @@ describe('REST tools — loopback happy paths (documented top-level fields)', ()
   }, 120000);
 
   it('agent → 200 with steps[]', async () => {
-    const r = await post(port, '/v1/agent', { prompt: 'summarize the origin page', urls: [`http://127.0.0.1:${originPort}/`], max_time_ms: 20000, max_pages: 2 }, {}, 60000);
+    const r = await post(port, '/v1/agent', { prompt: 'summarize the origin page', urls: [`http://127.0.0.1:${origin.port}/`], max_time_ms: 20000, max_pages: 2 }, {}, 60000);
     expect(r.status).toBe(200);
     const body = r.body as Record<string, unknown>;
     expect(Array.isArray(body.steps)).toBe(true);
@@ -249,7 +230,7 @@ describe('REST tools — clamp enforcement (router-owned, T2 boundary tests)', (
   afterAll(async () => { await daemon.stop(); }, 30000);
 
   it('crawl max_pages=201 (over cap 200) → 400 with cap in hint', async () => {
-    const r = await post(port, '/v1/crawl', { url: `http://127.0.0.1:${originPort}/`, max_pages: 201 });
+    const r = await post(port, '/v1/crawl', { url: `http://127.0.0.1:${origin.port}/`, max_pages: 201 });
     expect(r.status).toBe(400);
     const body = r.body as { hint?: string };
     expect(typeof body.hint).toBe('string');
@@ -259,7 +240,7 @@ describe('REST tools — clamp enforcement (router-owned, T2 boundary tests)', (
   it('crawl max_pages=200 (boundary) passes the clamp gate', async () => {
     // Boundary value is accepted by the clamp; the request proceeds (the crawl
     // itself is bounded by the origin so it completes fast).
-    const r = await post(port, '/v1/crawl', { url: `http://127.0.0.1:${originPort}/`, max_pages: 200, max_depth: 1 }, {}, 60000);
+    const r = await post(port, '/v1/crawl', { url: `http://127.0.0.1:${origin.port}/`, max_pages: 200, max_depth: 1 }, {}, 60000);
     expect(r.status).toBe(200);
   }, 60000);
 });
@@ -284,14 +265,14 @@ describe('REST tools — SSRF under non-loopback bind (loopback target refused)'
   afterAll(async () => { await daemon.stop(); }, 30000);
 
   it('crawl loopback target under non-loopback bind → 400', async () => {
-    const r = await post(port, '/v1/crawl', { url: `http://127.0.0.1:${originPort}/` }, { Host: 'my.remote.host' });
+    const r = await post(port, '/v1/crawl', { url: `http://127.0.0.1:${origin.port}/` }, { Host: 'my.remote.host' });
     expect(r.status).toBe(400);
   });
 
   it('crawl loopback target allowed when WIGOLO_SERVE_ALLOW_LOCAL_TARGETS=1', async () => {
     process.env.WIGOLO_SERVE_ALLOW_LOCAL_TARGETS = '1';
     try {
-      const r = await post(port, '/v1/crawl', { url: `http://127.0.0.1:${originPort}/`, max_pages: 2, max_depth: 1 }, { Host: 'my.remote.host' }, 60000);
+      const r = await post(port, '/v1/crawl', { url: `http://127.0.0.1:${origin.port}/`, max_pages: 2, max_depth: 1 }, { Host: 'my.remote.host' }, 60000);
       expect(r.status).toBe(200);
     } finally {
       delete process.env.WIGOLO_SERVE_ALLOW_LOCAL_TARGETS;

@@ -1,8 +1,9 @@
+import { filterBingResults, latinOnly, otherScript } from '../bing-script.js';
 import { parseHTML } from 'linkedom';
 import type { SearchEngine, SearchEngineOptions, RawSearchResult } from '../../types.js';
 import { createLogger } from '../../logger.js';
 import { EngineSession } from '../../fetch/tls-session.js';
-import { engineHttpError } from '../core/engine-base.js';
+import { engineHttpError, renewOffQuerySession } from '../core/engine-base.js';
 
 const log = createLogger('search');
 
@@ -22,6 +23,9 @@ const bingSession = new EngineSession({
   // The warm-up visit carries it too, as in the measured shape; a query's own language overrides it.
   headers: { 'Accept-Language': 'en-US,en;q=0.9' },
 });
+
+/** The session each answer came from. A plain-request answer has none. */
+const answeredBy = new WeakMap<RawSearchResult[], object>();
 
 export function _resetBingSessionForTests(): Promise<void> {
   return bingSession.discard();
@@ -56,13 +60,6 @@ export function decodeBingTrackerUrl(href: string): string {
 const DATE_SNIPPET_PATTERN = /^(\w{3}\s+\d{1,2},\s+\d{4}|\d{4}-\d{2}-\d{2})\s*[·—–-]/;
 const RELATIVE_DATE_PATTERN = /^(\d+)\s+(day|hour|minute|week|month)s?\s+ago/i;
 
-function parseDateFromEl(el: { textContent?: string | null } | null): string | undefined {
-  if (!el?.textContent) return undefined;
-  const text = el.textContent.trim();
-  const d = new Date(text);
-  return isNaN(d.getTime()) ? undefined : d.toISOString();
-}
-
 function parseDateFromSnippet(snippet: string): string | undefined {
   const trimmed = snippet.trim();
 
@@ -82,25 +79,55 @@ function parseDateFromSnippet(snippet: string): string | undefined {
     else if (unit.startsWith('minute')) now.setMinutes(now.getMinutes() - amount);
     else if (unit.startsWith('week')) now.setDate(now.getDate() - amount * 7);
     else if (unit.startsWith('month')) now.setMonth(now.getMonth() - amount);
-    return now.toISOString();
+    return isNaN(now.getTime()) ? undefined : now.toISOString();
   }
 
   return undefined;
 }
 
+/** The measured on-topic shape: English UI, form=QBRE, and no market or
+ * result-count parameter. A United States country is that same shape. */
+export function bingSearchUrl(query: string, country?: string): string {
+  const params = new URLSearchParams({ q: query, setlang: 'en', form: 'QBRE' });
+  const cc = country?.toLowerCase();
+  if (cc && cc !== 'us') params.set('cc', cc);
+  return `https://www.bing.com/search?${params}`;
+}
+
+export interface BingItem {
+  title: string;
+  url: string;
+  snippet: string;
+  date?: string;
+}
+
+export function bingResult(item: BingItem, index: number, count: number, engine: string): RawSearchResult {
+  const date = item.date ? new Date(item.date.trim()) : undefined;
+  const published_date = date && !isNaN(date.getTime()) ? date.toISOString() : parseDateFromSnippet(item.snippet);
+  return {
+    title: item.title,
+    url: decodeBingTrackerUrl(item.url),
+    snippet: item.snippet,
+    relevance_score: 1 - index / count,
+    engine,
+    ...(published_date ? { published_date } : {}),
+  };
+}
+
 export class BingEngine implements SearchEngine {
   name = 'bing';
+
+  /** A session that got off-topic pages gets them for every later query, so
+   * the next request warms a new one. One already replaced is left alone. */
+  onOffQuery(answer: RawSearchResult[]): boolean {
+    const session = answeredBy.get(answer);
+    return session !== undefined && bingSession.discardIfCurrent(session);
+  }
 
   async search(query: string, options: SearchEngineOptions = {}): Promise<RawSearchResult[]> {
     const timeoutMs = options.timeoutMs ?? 10000;
     const maxResults = options.maxResults ?? 10;
-
-    // The measured on-topic shape: English UI, form=QBRE, and no market or
-    // result-count parameter. A United States country is that same shape.
-    const params = new URLSearchParams({ q: query, setlang: 'en', form: 'QBRE' });
-    const country = options.country?.toLowerCase();
-    if (country && country !== 'us') params.set('cc', country);
-    const url = `https://www.bing.com/search?${params}`;
+    const url = bingSearchUrl(query, options.country);
 
     log.debug('scraping bing', { query });
 
@@ -111,10 +138,20 @@ export class BingEngine implements SearchEngine {
 
     if (response.status < 200 || response.status >= 300) throw engineHttpError('Bing', response);
 
-    return this.parseResults(response.text, maxResults);
+    const parsed = this.parseResults(response.text, maxResults);
+    if (response.session) answeredBy.set(parsed, response.session);
+    const caller = options.originalQuery ?? query;
+    if (latinOnly(caller) && parsed.filter(otherScript).length * 2 > parsed.length &&
+        renewOffQuerySession(this, parsed, options.offQueryRenewed)) {
+      log.info('Bing set mostly in another script; renewing its session', { query });
+    }
+    if (options.rawResults) return parsed;
+    const kept = filterBingResults(caller, parsed);
+    if (response.session) answeredBy.set(kept, response.session);
+    return kept;
   }
 
-  parseResults(html: string, maxResults: number): RawSearchResult[] {
+  parseResults(html: string, maxResults = Infinity): RawSearchResult[] {
     const { document } = parseHTML(html);
     const results: RawSearchResult[] = [];
 
@@ -126,23 +163,12 @@ export class BingEngine implements SearchEngine {
       const link = item.querySelector('h2 a');
       const snippetEl = item.querySelector('.b_lineclamp2, .b_lineclamp3, .b_caption p');
 
-      const rawHref = link?.getAttribute('href');
-      const href = rawHref ? decodeBingTrackerUrl(rawHref) : undefined;
+      const url = link?.getAttribute('href');
       const title = link?.textContent?.trim();
-
-      if (href && title) {
-        // Bing sometimes shows dates in a <span class="news_dt"> or generic date text
-        const dateEl = item.querySelector('.news_dt, span[aria-label]');
-        const published_date = parseDateFromEl(dateEl) ?? parseDateFromSnippet(snippetEl?.textContent ?? '');
-
-        results.push({
-          title,
-          url: href,
-          snippet: snippetEl?.textContent?.trim() ?? '',
-          relevance_score: 1 - i / Math.max(items.length, 1),
-          engine: 'bing',
-          ...(published_date ? { published_date } : {}),
-        });
+      if (url && title) {
+        const snippet = snippetEl?.textContent?.trim() ?? '';
+        const date = item.querySelector('.news_dt, span[aria-label]')?.textContent ?? undefined;
+        results.push(bingResult({ title, url, snippet, date }, i, items.length, this.name));
       }
     }
 

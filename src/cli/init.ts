@@ -94,7 +94,7 @@ interface ComponentSummary {
  */
 interface DoctorSummaryCheck {
   name: string;
-  status: 'ok' | 'failed' | 'skipped';
+  status: 'ok' | 'warning' | 'failed' | 'skipped';
   detail?: string;
 }
 
@@ -202,7 +202,7 @@ async function reportSetupAndDoctor(
   print('  Diagnostics (doctor cold checks):');
   const summary: DoctorSummaryCheck[] = [];
   for (const c of checks) {
-    const glyph = c.status === 'ok' ? '✓' : c.status === 'skipped' ? '○' : '✗';
+    const glyph = c.status === 'ok' ? '✓' : c.status === 'warning' ? '!' : c.status === 'skipped' ? '○' : '✗';
     print(`  ${glyph} ${c.name}: ${c.status}${c.detail ? ` — ${c.detail}` : ''}`);
     summary.push({ name: c.name, status: c.status, detail: c.detail });
   }

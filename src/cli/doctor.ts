@@ -1,8 +1,9 @@
 import { spawnSync, spawn } from 'node:child_process';
-import { existsSync, readFileSync, readdirSync, writeFileSync, unlinkSync, mkdirSync, mkdtempSync, rmdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, writeFileSync, unlinkSync, mkdirSync, mkdtempSync, rmdirSync, lstatSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { rerankCacheDir } from '../providers/rerank-cache.js';
 import { fileURLToPath } from 'node:url';
 import { resolvePythonExe } from '../python-env.js';
 import { probeBrowser, type BrowserName, type BrowserProbeResult } from '../fetch/browser-probe.js';
@@ -34,7 +35,8 @@ import { probeOllama, resolveProbeBaseUrl, maybeOllamaHint, DEFAULT_PROBE_TIMEOU
 import { resolveLocalModelTier, type LocalModelTier } from '../integrations/cloud/llm/local-tier.js';
 import { installBrowser, installEmbeddings, wipeSearxngState } from './warmup.js';
 import { resetBreakers } from '../search/core/engine-base.js';
-import { listEngineRecords, restRemainingMs } from '../search/core/engine-ledger.js';
+import { listEngineRecords, restRemainingMs, type EngineRecord } from '../search/core/engine-ledger.js';
+import { LANE_BROWSER_RECORD_PREFIX } from '../search/engines/bing-browser.js';
 import { searxngConfigured } from '../searxng/enabled.js';
 import { getVersion } from './help.js';
 
@@ -155,7 +157,7 @@ export function browserStatusLabel(probe: BrowserProbeResult): string {
 function checkReranker(
   dataDir: string,
 ): { installed: boolean; reason?: string } {
-  const cacheDir = join(dataDir, 'transformers');
+  const cacheDir = rerankCacheDir(dataDir);
   if (!existsSync(cacheDir)) {
     return { installed: false, reason: 'lazy — downloads on first use' };
   }
@@ -170,21 +172,28 @@ function checkReranker(
   }
 }
 
-function checkFastembedCache(dataDir: string): { installed: boolean; reason?: string } {
+function checkFastembedCache(dataDir: string): { installed: boolean; inaccessible?: boolean; reason?: string } {
   const cacheDir = join(dataDir, 'fastembed');
-  if (!existsSync(cacheDir)) {
-    return { installed: false, reason: 'lazy — downloads on first use' };
-  }
   try {
     // First-run downloads create a model subdir with ONNX assets. Empty cache
     // dir means the model has not been fetched yet.
     const entries = readdirSync(cacheDir);
     if (entries.length === 0) {
-      return { installed: false, reason: 'lazy — downloads on first use' };
+      return { installed: false, inaccessible: false, reason: 'lazy — downloads on first use' };
     }
     return { installed: true };
   } catch (err) {
-    return { installed: false, reason: err instanceof Error ? err.message : 'unknown error' };
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
+      try {
+        const stat = lstatSync(cacheDir, { throwIfNoEntry: false })
+        const isSymlink = stat?.isSymbolicLink();
+        return { installed: false, inaccessible: isSymlink, reason: isSymlink ? 'cache dir is a dangling symlink' : 'lazy — downloads on first use' };
+      } catch (err) {
+        return { installed: false, inaccessible: true, reason: err instanceof Error ? err.message : 'unknown error' };
+      }
+    }
+
+    return { installed: false, inaccessible: true, reason: err instanceof Error ? err.message : 'unknown error' };
   }
 }
 
@@ -457,7 +466,7 @@ export interface DoctorOptions {
  * `--fix` knows how to repair. */
 export interface DoctorCheck {
   name: string;
-  status: 'ok' | 'failed' | 'skipped';
+  status: 'ok' | 'warning' | 'failed' | 'skipped';
   fixable: boolean;
   detail?: string;
 }
@@ -466,8 +475,8 @@ export interface DoctorCheck {
 export interface DoctorFix {
   name: string;
   action: string;
-  before: 'ok' | 'failed' | 'skipped';
-  after: 'ok' | 'failed' | 'skipped';
+  before: DoctorCheck['status'];
+  after: DoctorCheck['status'];
   ok: boolean;
   error?: string;
 }
@@ -477,13 +486,13 @@ export interface DoctorReport {
   /**
    * `ok` = every check passed.
    *
-   * `ok_with_warnings` = the run is not degraded, but at least one check reports
-   * `failed`. A fresh install hits this: the browser and the embeddings model
-   * install on first use, so doctor reports them `failed` yet exits 0 (the D5
-   * lazy contract). Naming the state stops a `failed` check from sitting next
-   * to a bare `ok`.
+   * `ok_with_warnings` = at least one check reports `warning`, with no reports `failed`
+   * A fresh install hits this: the browser and the embeddings model
+   * install on first use, so doctor reports them as `warning` yet exits 0
+   * (the D5 lazy contract).
    *
-   * `degraded` = doctor found a fault it cannot ignore. Exit code 1.
+   * `degraded` = at least one check reports `failed` (or doctor found another
+   * fault it cannot ignore). Exit code 1.
    */
   status: 'ok' | 'ok_with_warnings' | 'degraded';
   exitCode: number;
@@ -495,12 +504,27 @@ export interface DoctorReport {
   fixes: DoctorFix[];
 }
 
-/** Engines the ledger has resting right now, from any process. */
+const isLaneBrowser = (r: EngineRecord): boolean => r.engine.startsWith(LANE_BROWSER_RECORD_PREFIX);
+
+/** Engines the ledger has resting right now, from any process. Installed browsers the browser search lane could not start are listed apart. */
 function restingEngines(): string[] {
   const now = Date.now();
   return listEngineRecords()
-    .filter((r) => restRemainingMs(r.engine, now) > 0)
+    .filter((r) => !isLaneBrowser(r) && restRemainingMs(r.engine, now) > 0)
     .map((r) => r.engine)
+    .sort();
+}
+
+/** Installed browsers the browser search lane skips for now, with why. */
+function restingLaneBrowsers(): string[] {
+  const now = Date.now();
+  return listEngineRecords()
+    .filter((r) => isLaneBrowser(r) && restRemainingMs(r.engine, now) > 0)
+    .map((r) => {
+      const name = r.engine.slice(LANE_BROWSER_RECORD_PREFIX.length);
+      const min = Math.ceil(restRemainingMs(r.engine, now) / 60_000);
+      return `${name} skipped for ${min} min${r.detail ? ` (${r.detail})` : ''}`;
+    })
     .sort();
 }
 
@@ -521,7 +545,7 @@ export async function runDoctorColdChecks(dataDir: string): Promise<DoctorCheck[
   const pw = await checkPlaywright();
   checks.push({
     name: 'browser',
-    status: pw.browsers.chromium ? 'ok' : 'failed',
+    status: pw.browsers.chromium ? 'ok' : pw.chromiumOnDisk ? 'failed' : 'warning',
     fixable: true,
     detail: pw.browsers.chromium
       ? 'chromium launchable'
@@ -544,7 +568,7 @@ export async function runDoctorColdChecks(dataDir: string): Promise<DoctorCheck[
   } else {
     checks.push({
       name: 'embeddings',
-      status: emb.installed ? 'ok' : 'failed',
+      status: emb.installed ? 'ok' : emb.inaccessible ? 'failed' : 'warning',
       fixable: true,
       detail: emb.installed ? 'model cached' : (emb.reason ?? 'model missing'),
     });
@@ -559,8 +583,10 @@ export async function runDoctorColdChecks(dataDir: string): Promise<DoctorCheck[
   const staleLock = detectStaleSearxngLock(dataDir);
   if (!configured) {
     checks.push({ name: 'searxng', status: 'skipped', fixable: false, detail: 'sidecar not configured (core backend)' });
-  } else if (bootstrapFailed || staleLock) {
-    checks.push({ name: 'searxng', status: 'failed', fixable: true, detail: bootstrapFailed ? 'bootstrap failed' : 'stale lock/port files' });
+  } else if (bootstrapFailed) {
+    checks.push({ name: 'searxng', status: 'failed', fixable: true, detail: 'bootstrap failed' });
+  } else if (staleLock) {
+    checks.push({ name: 'searxng', status: 'warning', fixable: true, detail: 'stale lock/port files' });
   } else {
     checks.push({ name: 'searxng', status: 'ok', fixable: true, detail: state?.status ?? 'ready' });
   }
@@ -572,6 +598,19 @@ export async function runDoctorColdChecks(dataDir: string): Promise<DoctorCheck[
     fixable: true,
     detail: resting.length > 0 ? `${resting.length} resting: ${resting.join(', ')}` : 'none resting',
   });
+
+  // A warning, not a failure: --fix cannot repair an installed browser that
+  // does not start (for example one the system's sandbox rules refuse), and
+  // browser search is only the last-resort search path.
+  const laneBrowsers = restingLaneBrowsers();
+  if (laneBrowsers.length > 0) {
+    checks.push({
+      name: 'browser-search',
+      status: 'warning',
+      fixable: false,
+      detail: `installed browser could not start: ${laneBrowsers.join('; ')}`,
+    });
+  }
 
   // Data-dir writability — non-fixable (a permissions problem doctor can't
   // repair) but a real failure that must surface at diagnosis time.
@@ -599,28 +638,28 @@ function detectStaleSearxngLock(dataDir: string): boolean {
 }
 
 /**
- * Run repairs for every failed, fixable check and return the before/after
- * records. Re-checks after each repair so the report reflects the real
- * post-repair state.
+ * Run repairs for every failed or warning check that is fixable and return the
+ * before/after records. Re-checks after each repair so the report reflects the
+ * real post-repair state.
  */
 async function applyDoctorFixes(dataDir: string, checks: DoctorCheck[]): Promise<DoctorFix[]> {
   const fixes: DoctorFix[] = [];
   const configured = searxngConfigured(getConfig());
 
   for (const check of checks) {
-    if (check.status !== 'failed' || !check.fixable) continue;
+    if ((check.status !== 'failed' && check.status !== 'warning') || !check.fixable) continue;
 
     if (check.name === 'browser') {
       out(`[wigolo doctor] --fix: installing browser engine (chromium)...`);
       const r = await installBrowser('chromium');
       const after = (await checkPlaywright()).browsers.chromium ? 'ok' : 'failed';
-      fixes.push({ name: 'browser', action: 'installBrowser(chromium)', before: 'failed', after, ok: r.ok && after === 'ok', error: r.error });
+      fixes.push({ name: 'browser', action: 'installBrowser(chromium)', before: check.status, after, ok: r.ok && after === 'ok', error: r.error });
       out(`[wigolo doctor] --fix: browser ${after}`);
     } else if (check.name === 'embeddings') {
       out(`[wigolo doctor] --fix: downloading embeddings model...`);
       const r = await installEmbeddings();
-      const after = checkFastembedCache(dataDir).installed ? 'ok' : 'failed';
-      fixes.push({ name: 'embeddings', action: 'installEmbeddings()', before: 'failed', after, ok: r.embeddings === 'ok' && after === 'ok', error: r.embeddingsError });
+      const after = r.embeddings === 'ok' && checkFastembedCache(dataDir).installed ? 'ok' : 'failed';
+      fixes.push({ name: 'embeddings', action: 'installEmbeddings()', before: check.status, after, ok: after === 'ok', error: r.embeddingsError });
       out(`[wigolo doctor] --fix: embeddings ${after}`);
     } else if (check.name === 'searxng') {
       // Hard gate: only wipe when the sidecar is opted into. On core this branch
@@ -636,7 +675,7 @@ async function applyDoctorFixes(dataDir: string, checks: DoctorCheck[]): Promise
       fixes.push({
         name: 'searxng',
         action: 'wipeSearxngState()',
-        before: 'failed',
+        before: check.status,
         after,
         ok: after === 'ok',
         error: after === 'failed' ? 'locks cleared; run `wigolo warmup --searxng` to re-bootstrap' : undefined,
@@ -653,7 +692,7 @@ async function applyDoctorFixes(dataDir: string, checks: DoctorCheck[]): Promise
         error = err instanceof Error ? err.message : String(err);
       }
       const after = restingEngines().length > 0 ? 'failed' : 'ok';
-      fixes.push({ name: 'breakers', action: 'resetBreakers()', before: 'failed', after, ok: after === 'ok', error });
+      fixes.push({ name: 'breakers', action: 'resetBreakers()', before: check.status, after, ok: after === 'ok', error });
       out(`[wigolo doctor] --fix: engine rests ${after === 'ok' ? 'cleared' : 'still in force'}`);
     }
   }
@@ -1020,25 +1059,27 @@ async function runDoctorInner(dataDir: string, opts?: DoctorOptions): Promise<nu
     // Re-collect so the report + status reflect the repaired state.
     fixableChecks = await runDoctorColdChecks(dataDir);
     const anyFixableStillFailed = fixableChecks.some((c) => c.status === 'failed');
-    degraded = nonFixableDegraded || anyFixableStillFailed;
+    const anyRepairFailed = fixes.some((f) => f.after === 'failed');
+    degraded = nonFixableDegraded || anyFixableStillFailed || anyRepairFailed;
   }
 
-  // A check can report `failed` while the run stays non-degraded: the browser
-  // and the embeddings model install on first use, and the D5 lazy contract
-  // keeps a fresh install at exit 0. A bare `ok` next to `failed` checks
-  // contradicts itself for anyone parsing this report, so name the state.
+  // A `warning` check does not degrade the run: the browser and the embeddings model
+  // install on first use, and the D5 lazy contract keeps a fresh install at exit 0
+  // but any `failed` checks must make the status and exitCode to be degraded/non-zero
   const reportChecks = sqliteCheck ? [...fixableChecks, sqliteCheck] : fixableChecks;
   const failedChecks = reportChecks.filter((c) => c.status === 'failed');
-  const status: DoctorReport['status'] = degraded
+  const warningChecks = reportChecks.filter((c) => c.status === 'warning');
+  const isBadState = degraded || failedChecks.length > 0;
+  const status: DoctorReport['status'] = isBadState
     ? 'degraded'
-    : failedChecks.length > 0
+    : warningChecks.length > 0
       ? 'ok_with_warnings'
       : 'ok';
-  const exitCode = degraded ? 1 : 0;
+  const exitCode = isBadState ? 1 : 0;
 
   out('');
-  const warningSuffix = status === 'ok_with_warnings' ? ` (warnings: ${failedChecks.map((c) => c.name).join(', ')})` : '';
-  out(`[wigolo doctor] Overall: ${degraded ? 'DEGRADED' : `OK${warningSuffix}`}`);
+  const warningSuffix = status === 'ok_with_warnings' ? ` (warnings: ${warningChecks.map((c) => c.name).join(', ')})` : '';
+  out(`[wigolo doctor] Overall: ${isBadState ? 'DEGRADED' : `OK${warningSuffix}`}`);
 
   if (opts?.json) {
     const report: DoctorReport = {

@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { describe, it, expect } from 'vitest';
 import {
   WIGOLO_INSTRUCTIONS,
@@ -8,6 +9,11 @@ import type { ToolName } from '../../src/instructions.js';
 import { SEARCH_TOOL_SCHEMA } from '../../src/server/tool-schemas.js';
 
 describe('WIGOLO_INSTRUCTIONS v3 routing patterns (per-session)', () => {
+  it('tells hosts how to opt in so they do not expect model scores by default', () => {
+    expect(WIGOLO_INSTRUCTIONS).toMatch(/WIGOLO_SEARCH=core.*rank fusion without a model/);
+    expect(WIGOLO_INSTRUCTIONS).toMatch(/search_depth.*deep.*optional model reranking/);
+  });
+
   it('mentions all v3 tools by name', () => {
     expect(WIGOLO_INSTRUCTIONS).toContain('find_similar');
     expect(WIGOLO_INSTRUCTIONS).toContain('research');
@@ -320,4 +326,18 @@ describe('ToolName type', () => {
     ];
     expect(validNames.length).toBe(10);
   });
+});
+
+it('keeps the optional ranking goal discoverable alongside search keywords', () => {
+  expect(SEARCH_TOOL_SCHEMA.properties.objective).toMatchObject({ type: 'string' });
+  expect(SEARCH_TOOL_SCHEMA.required).not.toContain('objective');
+  for (const text of [WIGOLO_INSTRUCTIONS, WIGOLO_INSTRUCTIONS_FULL, TOOL_DESCRIPTIONS.search]) {
+    expect(text).toContain('objective');
+  }
+});
+
+it('states that the objective reorders within max_results and that read follows the objective order', () => {
+  const sentence = 'It reorders only the results `max_results` keeps by keyword order; `read: N` opens the top N after reordering.';
+  expect(TOOL_DESCRIPTIONS.search).toContain(sentence);
+  expect(readFileSync(new URL('../../docs/tools.md', import.meta.url), 'utf8')).toContain(sentence);
 });

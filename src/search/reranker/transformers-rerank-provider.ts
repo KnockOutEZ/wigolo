@@ -1,4 +1,4 @@
-import { join } from 'node:path';
+import { rerankCacheDir, RERANK_MODEL_ID } from '../../providers/rerank-cache.js';
 import {
   AutoTokenizer,
   AutoModelForSequenceClassification,
@@ -62,9 +62,12 @@ export class TransformersRerankProvider implements RerankProvider {
   readonly modelId: string;
   /** Token cap per (query, document) pair, from `rerankerMaxLength`. */
   private readonly maxLength: number;
+  /** Load only from the local cache: a missing file fails instead of downloading. */
+  private readonly localOnly: boolean;
 
-  constructor() {
-    this.modelId = 'Xenova/ms-marco-MiniLM-L-6-v2';
+  constructor(opts: { localOnly?: boolean } = {}) {
+    this.modelId = RERANK_MODEL_ID;
+    this.localOnly = opts.localOnly === true;
     // A fractional value from settings would make the tokenizer throw.
     this.maxLength = Math.floor(Number(getConfig().rerankerMaxLength));
   }
@@ -80,15 +83,15 @@ export class TransformersRerankProvider implements RerankProvider {
     if (this.loadPromise) return this.loadPromise;
 
     log.info('Loading rerank model', { modelId: this.modelId });
-    const cacheDir = join(getConfig().dataDir, 'transformers');
+    const cacheDir = rerankCacheDir(getConfig().dataDir);
     // Direct the library at a writable cache under the wigolo data dir so
     // models don't end up in a user home cache the daemon can't manage.
     env.cacheDir = cacheDir;
 
     this.loadPromise = withDownloadLimit(() => Promise.all([
-      AutoTokenizer.from_pretrained(this.modelId),
+      AutoTokenizer.from_pretrained(this.modelId, { local_files_only: this.localOnly }),
       // The session exists once the model resolves, even if the tokenizer fails.
-      AutoModelForSequenceClassification.from_pretrained(this.modelId).then((model) => {
+      AutoModelForSequenceClassification.from_pretrained(this.modelId, { local_files_only: this.localOnly }).then((model) => {
         markNativeSessionCreated();
         return model;
       }),

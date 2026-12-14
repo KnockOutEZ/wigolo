@@ -12,8 +12,10 @@ export interface FakeCall {
   body: string | undefined;
 }
 
+type FakeResponse = { status: number; body: string; setCookie?: string };
+
 export function makeFakeBackend(
-  respond: (url: string, init: { method: string; body?: string }) => { status: number; body: string; setCookie?: string } = () => ({ status: 200, body: 'ok' }),
+  respond: (url: string, init: { method: string; body?: string }) => FakeResponse | Promise<FakeResponse> = () => ({ status: 200, body: 'ok' }),
 ) {
   const calls: FakeCall[] = [];
   const created: Array<{ browser?: string; os?: string }> = [];
@@ -28,7 +30,7 @@ export function makeFakeBackend(
         const cookieSent = jar.size > 0 ? [...jar].map(([k, v]) => `${k}=${v}`).join('; ') : undefined;
         const method = init?.method ?? 'GET';
         calls.push({ sessionNo, url, headers: { ...(init?.headers ?? {}) }, cookieSent, method, body: init?.body });
-        const r = respond(url, { method, body: init?.body });
+        const r = await respond(url, { method, body: init?.body });
         if (r.setCookie) {
           const [k, v] = r.setCookie.split('=');
           jar.set(k, v);

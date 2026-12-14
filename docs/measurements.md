@@ -2,7 +2,7 @@
 
 wigolo keeps a set of measurement scripts, called the referee, in [`benchmarks/referee/`](../benchmarks/referee/). They measure one wigolo build: how its searches and fetches turn out on fixed sets of queries and pages, how much it downloads, how much memory it uses, and how large its replies are. They compare wigolo only with its own earlier versions.
 
-This page says what each number means, how it is measured, how to rerun it, and what it cannot tell you. The numbers recorded for the published 0.3.4 are listed with each measurement.
+This page says what each number means, how it is measured, how to rerun it, and what it cannot tell you. The numbers recorded for the published 0.3.4 are listed with each measurement. The off-topic and search-qa sections also list the baseline recorded on 2026-12-07 under [the stricter off-topic check](#the-stricter-off-topic-check), which replaces 0.3.4 as the baseline for those numbers.
 
 ## Before you run anything
 
@@ -23,8 +23,8 @@ The install is about 755 MB. The commands below use `/tmp/wigolo-0.3.4`; any emp
 
 How a run behaves:
 
-- Each task runs in a fresh process with its own home and data folder inside the run folder, so your earlier wigolo cache and settings are not used. The set runs (`npm run referee`) copy the models into the run folder from the folder `WIGOLO_DATA_DIR` names if it is set, otherwise from `~/.wigolo` (read only), and download them once per run if neither has them. They share your normal browser engine cache.
-- Set run folders are kept, with each task's home and data folder and the run's copy of the models (about 290 MB per run). Delete a run folder when you no longer need its report.
+- Each task runs in a fresh process with its own data folder inside the run folder, so your earlier wigolo cache and settings are not used, and nothing wigolo keeps carries from one task to the next. The tasks of a run share one home folder, also inside the run folder: on Windows an installed browser's first start in a home folder that was never used takes over 40 seconds, which would time out browser search in every task. The set runs (`npm run referee`) copy the models into the run folder from the folder `WIGOLO_DATA_DIR` names if it is set, otherwise from `~/.wigolo` (read only), and download them once per run if neither has them. They share your normal browser engine cache.
+- Set run folders are kept, with each task's data folder, the run's shared home folder and the run's copy of the models (about 290 MB per run). Delete a run folder when you no longer need its report.
 - `referee:size`, `referee:runtime` and `referee:surface` use a temp folder for everything, including models and the browser engine, and delete it at the end.
 - Each run writes `report.md` (readable) and `report.json` (for compare) to `benchmarks/referee/runs/RUN_ID/`. The command prints that folder on its last line. A `referee:surface` run also writes `server-stderr.log` there, holding the last 1 MB of what the server printed to stderr, when the server printed any. If the server ends mid-run, `report.md` opens with a "Server exited" section that says when it ended (during which search, at startup or between searches), with its exit code and signal.
 - A set run stopped with Ctrl-C picks up where it stopped the next time you run the same set: finished tasks are skipped.
@@ -45,13 +45,26 @@ Read the search numbers below with this in mind: on 2026-11-30 search engines we
 
 Timings vary with the machine, its load and the network. Compare a timing only with a timing from the same machine type. The fetch and search sets use live sites, and a site that changes or blocks automated clients can change a result between runs without any change in wigolo.
 
+## The stricter off-topic check
+
+On 2026-12-07 the off-topic check changed ([#788](https://github.com/KnockOutEZ/wigolo/issues/788)). Search uses it to drop an engine's whole result set, and the off-topic set uses it to judge the returned set.
+
+- **Before**, a set counted as on-topic when any one of its top three results shared any one query word in its title, snippet or URL. Dictionary pages for "error" passed for a database error message.
+- **Now**, a set counts as on-topic only when at least two of its top three results carry the query in their title or URL: half of the query's words, rounded down, at least one and never more than two, or the whole name the question is about when the query has no number. Another form of a query word, such as "Migrate" for "migration", counts. [Off-topic searches](#off-topic-searches) states the full rule.
+
+A set that matches only one word of a query with four or more counted words is now refused, unless that word is the whole name the question is about. When every engine's set is refused, the search returns no results and fails. The referee counts it as a failed task and under `noResults`, where the old check had passed that set and counted the search as passed and on-topic. **So tasks passed are lower than the old check would give for the same searches, because refused sets now count as failures.** Most refused sets that were checked by hand were one-word decoys, but not all; the referee does not record what a refused set held. Against the 0.3.5 reports, search-qa tasks passed went down on every CI machine and off-topic tasks passed went up on every CI machine; other search changes landed in between, so not all of that is the check. `offtopic.*` numbers, and the off-topic and search-qa tasks passed, failed and `noResults`, are not comparable across the change.
+
+The new baseline is wigolo built from source at commit `b0b6e718`, before any release carries the change, run on the [manual CI workflow](#the-manual-ci-workflow) on 2026-12-07. Each set ran twice: off-topic in runs [47891224392](https://github.com/KnockOutEZ/wigolo/actions/runs/47891224392) and [47891238975](https://github.com/KnockOutEZ/wigolo/actions/runs/47891238975), search-qa in runs [47891231633](https://github.com/KnockOutEZ/wigolo/actions/runs/47891231633) and [47891245680](https://github.com/KnockOutEZ/wigolo/actions/runs/47891245680). The reports from the first run of each set are committed in [`benchmarks/referee/reports/source-b0b6e718/`](../benchmarks/referee/reports/source-b0b6e718/README.md); its README has both runs, earlier runs of a first version of the check that did not match word forms, the comparison with 0.3.5, and notes. There are no developer-Mac reports.
+
+Read these numbers with this in mind: on 2026-12-07 one search engine refused most searches on the CI machines (96 to 98 of 100 search-qa questions in all runs but one, 20 to 23 of 30 off-topic searches), so a second engine answered nearly alone. The check refused that engine's set on 6 to 13 of 100 search-qa questions per run and machine, and on 0 to 3 of 30 off-topic searches. Runs of a first version of the check earlier that day had one machine per run where that engine's set was refused on most searches (up to 99 of 100); these runs did not, and they cannot show whether that is the check or the engine answering differently that hour. The run traces do not keep a refused set, so they cannot show whether refused sets were decoys.
+
 ## Off-topic searches
 
 **What it means.** Out of 30 developer searches (library APIs, error messages, release notes, version comparisons), how many returned a result set that does not match the query. Lower is better.
 
-**How it is measured.** Each search runs once, uncached (`--force-refresh`). The returned set is judged by wigolo's own word check on result titles, snippets and URLs. A set counts as off-topic when none of its top three results contains a word of the query, and fewer than one in five of all its results do. Query words are split at punctuation, so a version such as 3.12 becomes 3 and 12. Single characters and common filler words (such as "the", "how" and "vs") are ignored, and so are one- and two-letter words when the query has longer ones; numbers of two or more digits are kept. So in "python 3.12 vs 3.13 performance", "vs" does not count as a match, but 12 and 13 do. Small spelling slips in longer words count as a match, and words of three letters or fewer must match as whole words. The report also counts on-topic sets, sets with fewer than three results (unjudged), empty sets and failed searches. For each off-topic set the report names the query and the engines that answered.
+**How it is measured.** Each search runs once, uncached (`--force-refresh`). The returned set is judged by wigolo's own word check, the same check search uses to drop an engine's results. A set is on-topic when at least two of its top three results carry, in their title or URL, half of the query's words (rounded down, at least one, and never more than two). A result whose title or URL holds the whole name the question is about also counts, when the query has no number: in "What year was the municipality of Chigorodó, Antioquia, Colombia, founded?" the name is Chigorodó, the first capitalized word after a lowercase one. A set that matches only one word of a query with four or more counted words, such as dictionary pages for "error" against a database error message, counts as off-topic. Query words are split at punctuation, so a version such as 3.12 becomes 3 and 12. Single characters and common filler words (such as "the", "how" and "vs") are ignored, except that a lone Chinese or Japanese character is kept. One- and two-letter words count only beside a longer query word, unless the query has no longer word, as in "go js". A name written with symbols, such as C++, is one word. Numbers of two or more digits are kept. So in "python 3.12 vs 3.13 performance", "vs" does not count as a match, but 12 and 13 do. Small spelling slips in longer words count as a match, and so do other forms of a word: two words match when they are the same once one common ending (such as -ation, -ion, -ing, -ed or -e) is cut and five or more letters are left, so "Migrate" matches "migration" and "Configure" matches "configuration", but "books" does not match "booking". Words of three letters or fewer must match as whole words. The report also counts on-topic sets, sets with fewer than three results (unjudged), empty sets and failed searches. For each off-topic set the report names the query and the engines that answered.
 
-**Limit: this is a lenient check.** A result set that matches only one word of the query still counts as on-topic, so the real number of off-topic sets can be higher than this count ([#788](https://github.com/KnockOutEZ/wigolo/issues/788)). A low count does not mean the results were relevant.
+**Limit: this is a word check.** A set whose titles name two of the query's words but miss its point still counts as on-topic, so a low count does not mean the results were relevant. A query of three counted words needs only one of them on each of two pages, so pages that keep the subject and reword the rest pass ("Seoul attractions" for "seoul places to visit"), and so do pages about only that one word. It counts as off-topic a correct set that shares only one word with a query of four or more words and words the rest differently, unless that word is the whole name the question is about and the query has no number. So pages titled with a town's name pass for a question about the town, but not when the question also names a year. Pages about something else with the same one-word name pass too. Reports made before [#788](https://github.com/KnockOutEZ/wigolo/issues/788) used a looser check that passed sets matching one word of the query; their counts are not comparable with later ones.
 
 **Rerun it.**
 
@@ -61,9 +74,26 @@ npm run referee -- --set off-topic --build /tmp/wigolo-0.3.4/node_modules/wigolo
 
 On CI this took 4 minutes on Ubuntu, 17 on Windows and 26 on macOS. It downloads the ranking and embedding models (about 160 MB) unless your data folder already has them.
 
-**0.3.4 baseline**, 2026-11-30 (30 searches):
+**Baseline under the stricter check**, source `b0b6e718`, 2026-12-07 (30 searches, CI only, two runs per machine; the first run's reports are committed):
 
-Search engines were refusing most requests on the day these were recorded; see [the 0.3.4 baseline](#the-034-baseline).
+See [the stricter off-topic check](#the-stricter-off-topic-check) for what changed and how these were recorded. Every failed task is a search with no results.
+
+| Machine | Run | Passed | Failed | Off-topic | On-topic | Unjudged | No results |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `ci-ubuntu-x64` | 47891224392 (committed) | 30 | 0 | 0 | 30 | 0 | 0 |
+| `ci-ubuntu-x64` | 47891238975 | 30 | 0 | 0 | 30 | 0 | 0 |
+| `ci-macos-arm64` | 47891224392 (committed) | 30 | 0 | 0 | 30 | 0 | 0 |
+| `ci-macos-arm64` | 47891238975 | 30 | 0 | 0 | 30 | 0 | 0 |
+| `ci-windows-x64` | 47891224392 (committed) | 30 | 0 | 0 | 30 | 0 | 0 |
+| `ci-windows-x64` | 47891238975 | 27 | 3 | 0 | 27 | 0 | 3 |
+
+No search came back off-topic. A first version of the check, run earlier the same day, called two sets off-topic: a version comparison whose top three after ranking miss the query while the docs engine's own top three carry it ([#908](https://github.com/KnockOutEZ/wigolo/issues/908)), and the right migration guides for a linter question, titled "Migrate" against the query's "migration". The second now passes because word forms match. The first is a three-word query, which now needs one word per page; the ranking cause in #908 is not fixed.
+
+The three searches with no results on Windows in the second run are searches where the check refused the one answering engine's set.
+
+**0.3.4 baseline**, 2026-11-30 (30 searches), **scored with the old check**:
+
+Search engines were refusing most requests on the day these were recorded; see [the 0.3.4 baseline](#the-034-baseline). These counts used the looser check that passed a set matching one query word, so they are not comparable with the table above.
 
 | Machine | Off-topic | On-topic | Unjudged | No results | Failed |
 | --- | --- | --- | --- | --- | --- |
@@ -95,9 +125,24 @@ The report also counts questions with no results (`noResults`), questions whose 
 npm run referee -- --set search-qa --build /tmp/wigolo-0.3.4/node_modules/wigolo/dist
 ```
 
-On CI this took about 32 minutes on Ubuntu, 72 on Windows and 84 on macOS. It downloads the same models as the off-topic set.
+On CI this took about 32 minutes on Ubuntu, 72 on Windows and 84 on macOS for 0.3.4, and 4 to 6 minutes for the source build of 2026-12-07. It downloads the same models as the off-topic set.
 
-**0.3.4 baseline**, 2026-11-30 (100 questions, CI only; every question carries an engine warning):
+**Baseline under the stricter check**, source `b0b6e718`, 2026-12-07 (100 questions, CI only, two runs per machine; the first run's reports are committed):
+
+See [the stricter off-topic check](#the-stricter-off-topic-check). A question whose every engine set the check refused returns no results and counts as a failed task; every failed task here is one of those. Timings vary by machine and network; compare them only with runs on the same machine type.
+
+| Machine | Run | Passed | Failed | No results | Found | Found, upper bound | Engine warnings | Median ms | p95 ms |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `ci-ubuntu-x64` | 47891231633 (committed) | 94 | 6 | 6 | 58 | 75 | 97 | 1562 | 2506 |
+| `ci-ubuntu-x64` | 47891245680 | 93 | 7 | 7 | 57 | 75 | 49 | 1149.5 | 2636 |
+| `ci-macos-arm64` | 47891231633 (committed) | 93 | 7 | 7 | 56 | 75 | 99 | 2301 | 3091 |
+| `ci-macos-arm64` | 47891245680 | 87 | 13 | 13 | 58 | 75 | 98 | 2384 | 2998 |
+| `ci-windows-x64` | 47891231633 (committed) | 93 | 7 | 7 | 56 | 76 | 97 | 1479 | 2031 |
+| `ci-windows-x64` | 47891245680 | 94 | 6 | 6 | 58 | 75 | 97 | 1703 | 2453 |
+
+The second Ubuntu run has 49 questions with an engine warning, against 97 to 99 in the other rows: the engine that refused nearly every search elsewhere answered about half of them there. Runs of a first version of the check earlier the same day had rows with 51, 94 and 99 questions with no results; the [reports folder](../benchmarks/referee/reports/source-b0b6e718/README.md) lists them. Between the 0.3.4 numbers below and these, both the check and the rest of the search code changed, so the change in `found` is not the check's doing alone.
+
+**0.3.4 baseline**, 2026-11-30 (100 questions, CI only; every question carries an engine warning), **scored with the old check**:
 
 Search engines were refusing most requests on the day these were recorded; see [the 0.3.4 baseline](#the-034-baseline). Timings vary by machine and network; compare them only with runs on the same machine type.
 
@@ -275,7 +320,7 @@ No search failed outright on any machine.
 
 ## Compare two reports
 
-**What it does.** Puts the numbers of two reports side by side and marks each change as a regression, within tolerance, or an improvement. Use it to compare a new build with the 0.3.4 baseline from the same machine type.
+**What it does.** Puts the numbers of two reports side by side and marks each change as a regression, within tolerance, or an improvement. Use it to compare a new build with the 0.3.4 baseline from the same machine type. For the off-topic and search-qa sets, compare with the [`source-b0b6e718`](../benchmarks/referee/reports/source-b0b6e718/README.md) reports instead: the 0.3.4 and 0.3.5 reports for those sets were scored with the old off-topic check.
 
 ```bash
 npm run referee:compare -- benchmarks/referee/reports/0.3.4/macos-arm64-dev/fetch-docs-news.report.json benchmarks/referee/runs/RUN_ID
@@ -287,27 +332,49 @@ Each argument is a `report.json` file or a run folder. It takes a second and dow
 
 Some numbers are gates: if one of them gets worse by more than its tolerance, or is missing from one side, the command exits 1. A gated number that got worse by no more than its tolerance is marked `within tolerance` and does not change the exit code. Every other number is shown and marked but does not change the exit code. Timings are not gated.
 
-Each tolerance is the largest change seen between two runs of the published 0.3.5 made on 2026-12-02 on one machine: the set runs, `referee:size` and `referee:runtime` on the developer Mac, twice each, and two runs each of the `search-qa` and `off-topic` sets on the manual CI workflow (runs 46784159699 and 46784177050 for `search-qa`, 46784195246 and 46784215523 for `off-topic`). Install size also counts the committed 0.3.5 report, because the two 2026-12-02 installs were the same size to the byte. Tasks passed and failed move more on a large set than on a small one, so their tolerance is set per set; a set that was never rerun (`surface`) gets 0. When the two reports come from different sets, the smaller tolerance applies. The gate list in [`benchmarks/referee/gates.ts`](../benchmarks/referee/gates.ts) records each one with its source.
+The manual Referee workflow ran each set five times on main `777b687a` on 2026-12-13, 01:27–02:10 UTC. Each column below lists counts in run order. Empty searches come directly from `noResults`. Task failures equal the set size minus passes, so both counts have the same spread.
 
-The tolerances were measured on two kinds of machine only: an Apple silicon Mac (macOS, arm64) and the GitHub-hosted CI runners (Ubuntu x64, macOS arm64, Windows x64). They apply to every machine.
+**`search-qa` runs** in order are 49051167997, 49051827451, 49052833066, 49053585662, 49054670806.
+
+| OS | Passed | Found answers | Empty searches | Spreads in column order |
+| --- | --- | --- | --- | --- |
+| Ubuntu | 93, 90, 91, 84, 94 | 63, 51, 61, 56, 60 | 7, 10, 9, 16, 6 | 10 / 12 / 10 |
+| macOS | 33, 22, 41, 39, 31 | 24, 14, 30, 26, 24 | 67, 78, 59, 61, 69 | 19 / 16 / 19 |
+| Windows | 91, 93, 90, 92, 92 | 49, 61, 60, 61, 58 | 9, 7, 10, 8, 8 | 3 / 12 / 3 |
+
+**`off-topic` runs** in order are 49051178047, 49051837066, 49052842561, 49053595538, 49054680725.
+
+| OS | Passed | Off-topic results | Empty searches | Spreads in column order |
+| --- | --- | --- | --- | --- |
+| Ubuntu | 19, 29, 20, 14, 30 | 0, 0, 0, 0, 0 | 11, 1, 10, 16, 0 | 16 / 0 / 16 |
+| macOS | 18, 20, 21, 17, 17 | 0, 0, 0, 0, 0 | 12, 10, 9, 13, 13 | 4 / 0 / 4 |
+| Windows | 30, 30, 30, 30, 17 | 0, 0, 0, 0, 0 | 0, 0, 0, 0, 13 | 13 / 0 / 13 |
+
+For `off-topic` tasks, compare reads the platform from each off-topic report's `machine.os` and ignores the version. Each tolerance is the difference between the highest and lowest pass counts on that OS. If the platform is missing, unknown or differs between the two off-topic reports, compare warns and uses the largest measured spread (16).
+
+**Search QA stays report-only.** On macOS, runs 49051827451 and 49052833066 differed by 19 passes, 19 failures and 16 found answers. Allowing those losses would hide nearly a fifth of the tasks or more than half the answers found in the stronger run. Compare still flags losses in `passed`, `failed` and `searchqa.found`. Check `noResults` and engine warnings before attributing a change to the build.
+
+Other sets retain their 2026-12-02 tolerances from two runs of 0.3.5 on the developer Mac. Install size also includes the committed 0.3.5 report. [The rules](../benchmarks/referee/gates.ts) apply on every machine. For different sets, the smaller applicable task tolerance wins. An unmeasured set such as `surface` gets 0.
 
 | Gate | Set | Tolerance | Source |
 | --- | --- | --- | --- |
-| `passed`, `failed` | `search-qa` (100 tasks) | 3 | CI Ubuntu passed 97 and 94. CI macOS 95 and 96, CI Windows 95 and 94, developer Mac 27 and 26. |
-| `passed`, `failed` | `off-topic` (30 tasks) | 1 | CI Ubuntu 27 and 27, CI macOS 27 and 27, CI Windows 27 and 26, developer Mac 13 and 14. |
+| `passed`, `failed` | `search-qa` (100 tasks) | report-only | macOS ranged from 22 to 41 passes. |
+| `passed`, `failed` | `off-topic` (darwin) | 4 | macOS passed 17 to 21 of 30 tasks. |
+| `passed`, `failed` | `off-topic` (linux) | 16 | Ubuntu passed 14 to 30 of 30 tasks. |
+| `passed`, `failed` | `off-topic` (win32) | 13 | Windows passed 17 to 30 of 30 tasks. |
+| `passed`, `failed` | `off-topic` (fallback) | 16 | Largest spread across the three platforms. |
 | `passed`, `failed` | `fetch-docs-news` (25 tasks) | 1 | Developer Mac passed 23 and 22. |
 | `passed`, `failed` | `fetch-apps-shops` (25 tasks) | 1 | Developer Mac passed 19 and 20. |
 | `passed`, `failed` | `runtime` (4 tasks) | 0 | Developer Mac passed 4 and 4. |
 | `passed`, `failed` | `size` (4 tasks) | 0 | Developer Mac passed 4 and 4. |
 | `passed`, `failed` | every other set | 0 | Never rerun, so kept exact. |
 | `fetch.correct` | all sets | 1 | Developer Mac: `fetch-docs-news` 15 and 14, `fetch-apps-shops` 14 and 15. |
-| `searchqa.found` | all sets | 11 | CI Ubuntu found 14 and 3, with the same search engine answering nearly every question in both runs. CI macOS 8 and 5, CI Windows 3 and 5, developer Mac 0 and 0. |
 | `size.installBytes` | all sets | 2,972 bytes | Developer Mac: the committed 0.3.5 report 754,806,244 bytes, both 2026-12-02 installs 754,809,216 bytes. Two installs of 0.3.4 differed by 1,157 bytes. |
 | `fetch.wrongAsSuccess` | all sets | 0 | Kept exact: a wrong page returned as a success is never noise. It did not move between runs. |
-| `offtopic.offTopic` | all sets | 0 | Kept exact: an off-topic set returned as results is never noise. It was 0 in every run. |
+| `offtopic.offTopic` | all sets | 0 | All five rounds returned zero off-topic sets on all three systems. One extra off-topic set fails compare. |
 | `runtime.leftoverProcesses` | all sets | 0 | Kept exact: a process left running is a defect. It was 0 in every run. |
 
-**Limits.** A tolerance comes from two runs, not from many, so a change just outside it can still be noise, and a real change inside it is hidden. The committed 0.3.5 reports, recorded two days earlier, differ from the 2026-12-02 runs by more than the tolerance in places: CI Ubuntu `search-qa` passed 99 against 94 and found 15 against 3, CI Windows `off-topic` passed 29 against 26, and the developer Mac `runtime` passed 3 against 4 (its search step got no results). A compare against those reports can exit 1 with no change in wigolo, so read such a change before calling it a regression. The `searchqa.found` tolerance is wide: while search engines answer different machines differently, compare cannot tell a drop of up to 11 found questions from noise, so a compare that exits 0 does not show that found did not drop; read the `searchqa.found` delta. Two runs of the same build also differ in their timings, and compare marks those changes too. Read a change against the limits of that number before calling it a regression. It does not check that the two reports come from the same machine.
+**Limits.** On Linux and when using the fallback, the off-topic task tolerance covers more than half the set. Review smaller losses too. A change outside the measured spread can still be noise, and a real regression can fall inside it. Compare does not check that the reports came from the same machine. Use the same runner type and inspect the deltas even when compare exits 0.
 
 ## Search time limits
 

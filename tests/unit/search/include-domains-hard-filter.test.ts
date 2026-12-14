@@ -47,14 +47,16 @@ vi.mock('../../../src/search/core/verticals/papers.js', () => ({
 
 const { runV1Search } = await import('../../../src/search/core/orchestrator.js');
 
-function makeResult(engineName: string, url: string): RawSearchResult {
-  return { title: 'T', url, snippet: 'S', relevance_score: 1, engine: engineName };
+function makeResult(engineName: string, url: string, title = 'T'): RawSearchResult {
+  return { title, url, snippet: 'S', relevance_score: 1, engine: engineName };
 }
 
 function makeEntry(name: string, results: RawSearchResult[]): EngineEntry {
   const engine: SearchEngine = {
     name,
-    search: vi.fn(async (_q: string, _opts?: SearchEngineOptions) => results),
+    // A real engine's hits carry the query in their titles; the off-query set
+    // check would otherwise drop these placeholder sets.
+    search: vi.fn(async (q: string, _opts?: SearchEngineOptions) => results.map((r) => ({ ...r, title: `${r.title} ${q}` }))),
   };
   return { engine };
 }
@@ -193,14 +195,14 @@ describe('include_domains — hard filter (C8)', () => {
       // backfill wave (no site: operator) reaches deeper into the domain.
       if (q.includes('site:')) {
         return [
-          makeResult('bing', 'https://gnu.org/software/make/manual/one'),
+          makeResult('bing', 'https://gnu.org/software/make/manual/one', 'GNU make: recursive variable expansion'),
           makeResult('bing', 'https://medium.com/off'),
         ];
       }
       return [
-        makeResult('bing', 'https://gnu.org/software/make/manual/one'),
-        makeResult('bing', 'https://gnu.org/software/make/manual/two'),
-        makeResult('bing', 'https://gnu.org/software/make/manual/three'),
+        makeResult('bing', 'https://gnu.org/software/make/manual/one', 'GNU make: recursive variable expansion'),
+        makeResult('bing', 'https://gnu.org/software/make/manual/two', 'GNU make: recursive variable expansion'),
+        makeResult('bing', 'https://gnu.org/software/make/manual/three', 'GNU make: recursive variable expansion'),
         makeResult('bing', 'https://reddit.com/off'),
         makeResult('bing', 'https://stackoverflow.com/off'),
       ];

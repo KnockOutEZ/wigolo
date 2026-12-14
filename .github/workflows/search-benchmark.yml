@@ -122,9 +122,13 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: referee-${{ inputs.set }}-${{ inputs.version == '' && 'source' || inputs.version }}-${{ matrix.os }}
+          # Name the files to keep instead of excluding folders: the upload
+          # still walks an excluded folder, and on Windows a task's sandbox
+          # holds a browser cache folder it may not read (EPERM).
           path: |
-            benchmarks/referee/runs/**
-            !benchmarks/referee/runs/*/models/**
-            !benchmarks/referee/runs/*/sandbox/**
+            benchmarks/referee/runs/*/report.json
+            benchmarks/referee/runs/*/report.md
+            benchmarks/referee/runs/*/run.json
+            benchmarks/referee/runs/*/traces/**
           if-no-files-found: error
           retention-days: 30

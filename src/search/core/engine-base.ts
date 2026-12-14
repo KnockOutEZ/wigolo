@@ -4,7 +4,7 @@ import type {
   RawSearchResult,
 } from '../../types.js';
 import { createLogger } from '../../logger.js';
-import { getEngineTransport, readEngineBody } from '../../fetch/tls-session.js';
+import { dispatchTransport, readEngineBody, type EngineTransport } from '../../fetch/tls-session.js';
 import type { CappableResponse } from '../../fetch/read-capped.js';
 import {
   readEngineRecord,
@@ -66,10 +66,38 @@ export interface EngineEntry {
    * default dispatch only adds latency. Generic — the dispatch logic never
    * inspects an engine name; the roster decides via this flag. */
   optIn?: boolean;
+  /** When true, the engine is dispatched only after every other engine in the
+   * search failed, rested or gave no usable set. Never part of a first wave. */
+  lastResort?: boolean;
   /** When true, a default search holds the engine back from its first dispatch
    * and starts it only when the first engines are slow or failing (see
    * {@link RunEnginesOptions.reserves}). Naming it in search_engines runs it at once. */
   reserve?: boolean;
+  /** True for an engine that covers only part of the web, such as an
+   * encyclopedia. Its answer says nothing about the web, so it does not keep
+   * the last-resort lane shut when every web engine refused. */
+  partialIndex?: boolean;
+}
+
+/** A web engine that answered with results, only missed the soft deadline, or
+ * was paced out. An empty answer from a web engine is how a soft block looks,
+ * and the lane can still recover it. An engine that covers only part of the
+ * web says nothing about the web either way. */
+export function healthyOutcome(o: EngineOutcome): boolean {
+  if (o.partialIndex === true) return false;
+  if (o.ok) return o.results.length > 0;
+  return o.timedOut === true || o.paced === true;
+}
+
+/** A stale or plain answer leaves this search's renewal available. */
+export function renewOffQuerySession(
+  engine: SearchEngine,
+  answer: RawSearchResult[],
+  renewed?: Set<string>,
+): boolean {
+  if (renewed?.has(engine.name) || !engine.onOffQuery?.(answer)) return false;
+  renewed?.add(engine.name);
+  return true;
 }
 
 export interface EngineOutcome {
@@ -101,6 +129,8 @@ export interface EngineOutcome {
   offQuery?: boolean;
   /** Set when the engine's session fell back to a plain request. */
   transport?: 'degraded';
+  /** Copied from the engine's entry: see {@link EngineEntry.partialIndex}. */
+  partialIndex?: boolean;
 }
 
 /** Options for {@link runEnginesParallel} that bound how long the pool waits. */
@@ -395,6 +425,7 @@ export function wrapWithRetryAndBreaker(
 
   return {
     name: engine.name,
+    ...(engine.onOffQuery ? { onOffQuery: engine.onOffQuery.bind(engine) } : {}),
     async search(query: string, options?: SearchEngineOptions): Promise<RawSearchResult[]> {
       // A resting engine is skipped before any request or wait. The rest may
       // have been recorded by another process (an earlier CLI call, the daemon).
@@ -561,14 +592,16 @@ export async function runEnginesParallel(
     };
     // A reserve starts from a timer callback, where an engine that throws
     // before returning its promise would otherwise go uncaught.
-    const settled = new Promise<RawSearchResult[]>((resolve) => resolve(entry.engine.search(query, engineOptions)))
+    const dispatch: { transport?: EngineTransport } = {};
+    const settled = dispatchTransport.run(dispatch, async () => entry.engine.search(query, engineOptions))
       .then(
         (results): EngineOutcome => ({
           engine: name,
           ok: true,
           results,
           latencyMs: Date.now() - start,
-          ...(getEngineTransport(name) === 'degraded' ? { transport: 'degraded' as const } : {}),
+          ...(entry.partialIndex ? { partialIndex: true } : {}),
+          ...(dispatch.transport === 'degraded' ? { transport: 'degraded' as const } : {}),
         }),
         (err): EngineOutcome => {
           const message = err instanceof Error ? err.message : String(err);
@@ -578,6 +611,7 @@ export async function runEnginesParallel(
             results: [],
             error: message,
             latencyMs: Date.now() - start,
+            ...(entry.partialIndex ? { partialIndex: true } : {}),
             ...(err instanceof BreakerOpenError
               ? {
                   skipped: true,
@@ -585,7 +619,7 @@ export async function runEnginesParallel(
                   ...(err.reason ? { restReason: err.reason } : {}),
                   ...(err instanceof ThrottledError ? { paced: true } : {}),
                 }
-              : getEngineTransport(name) === 'degraded'
+              : dispatch.transport === 'degraded'
                 ? { transport: 'degraded' as const }
                 : {}),
           };
@@ -643,7 +677,8 @@ export async function runEnginesParallel(
             // flight and may still be running.
             latencyMs: Date.now() - start,
             timedOut: true,
-            ...(getEngineTransport(name) === 'degraded' ? { transport: 'degraded' as const } : {}),
+            ...(entry.partialIndex ? { partialIndex: true } : {}),
+            ...(dispatch.transport === 'degraded' ? { transport: 'degraded' as const } : {}),
           }
         : (r as EngineOutcome);
     });

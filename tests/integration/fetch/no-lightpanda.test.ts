@@ -9,6 +9,7 @@
  *  - The lightpanda_routing DB table must NOT exist after schema init.
  *  - BrowserType must not include 'lightpanda'.
  */
+import { ownBrowserProcesses, requireBrowser } from '../browser-process.js';
 import { describe, it, expect, afterEach, beforeEach } from 'vitest';
 import * as http from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -16,6 +17,8 @@ import { initDatabase, closeDatabase } from '../../../src/cache/db.js';
 import { resetConfig } from '../../../src/config.js';
 import { BrowserPool } from '../../../src/fetch/browser-pool.js';
 import type { BrowserType } from '../../../src/types.js';
+
+ownBrowserProcesses();
 
 function startServer(handler: http.RequestListener): Promise<http.Server> {
   return new Promise((resolve) => {
@@ -72,7 +75,8 @@ describe('SP1 — Lightpanda removed, Chromium-only fetch path', () => {
     expect(tables).toHaveLength(0);
   });
 
-  it('BrowserPool.fetchWithBrowser routes to Chromium even when WIGOLO_LIGHTPANDA_ENABLED is set', async () => {
+  it('BrowserPool.fetchWithBrowser routes to Chromium even when WIGOLO_LIGHTPANDA_ENABLED is set', async ctx => {
+    requireBrowser(ctx);
     process.env.WIGOLO_LIGHTPANDA_ENABLED = 'true';
     process.env.WIGOLO_LIGHTPANDA_URL = 'http://localhost:9222';
     process.env.MAX_BROWSERS = '3';
@@ -98,28 +102,36 @@ describe('SP1 — Lightpanda removed, Chromium-only fetch path', () => {
     delete process.env.WIGOLO_LIGHTPANDA_URL;
   }, 30000);
 
-  it('concurrent fetchWithBrowser calls all resolve via Chromium without deadlock', async () => {
+  it('concurrent fetchWithBrowser calls all resolve via Chromium without deadlock', async ctx => {
+    requireBrowser(ctx);
     process.env.MAX_BROWSERS = '3';
     process.env.PLAYWRIGHT_NAV_TIMEOUT_MS = '10000';
     process.env.PLAYWRIGHT_LOAD_TIMEOUT_MS = '15000';
     resetConfig();
 
-    server = await startServer((_req, res) => {
-      res.writeHead(200, { 'content-type': 'text/html' });
-      res.end('<html><body><p>concurrent ok</p></body></html>');
+    // No request can finish until all three navigations are in flight.
+    const paths = ['/first', '/second', '/third'];
+    const pending = new Map<string, http.ServerResponse>();
+    server = await startServer((req, res) => {
+      if (!req.url || !paths.includes(req.url)) {
+        res.writeHead(404).end();
+        return;
+      }
+      pending.set(req.url, res);
+      if (pending.size === paths.length) {
+        for (const [path, response] of pending) {
+          response.writeHead(200, { 'content-type': 'text/html' });
+          response.end(`<html><body><p>concurrent ${path}</p></body></html>`);
+        }
+      }
     });
 
     pool = new BrowserPool();
-    const url = `http://127.0.0.1:${getPort(server)}/`;
+    const baseUrl = `http://127.0.0.1:${getPort(server)}`;
+    const results = await Promise.all(paths.map(path => pool!.fetchWithBrowser(baseUrl + path)));
 
-    const results = await Promise.all([
-      pool.fetchWithBrowser(url),
-      pool.fetchWithBrowser(url),
-      pool.fetchWithBrowser(url),
-    ]);
-
-    for (const r of results) {
-      expect(r.html).toContain('concurrent ok');
+    for (const [i, r] of results.entries()) {
+      expect(r.html).toContain(`concurrent ${paths[i]}`);
       expect(r.method).toBe('browser');
     }
   }, 60000);

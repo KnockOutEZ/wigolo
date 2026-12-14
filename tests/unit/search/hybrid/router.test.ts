@@ -1,4 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { markDispatch } from '../../../../src/search/bing-script.js';
+import { buildEvidenceItem, renderCitationsXml } from '../../../../src/search/evidence.js';
 import { HybridSearchProvider } from '../../../../src/search/hybrid/router.js';
 import { LEGACY_NO_RESULTS_REASON } from '../../../../src/search/legacy/searxng-orchestrator.js';
 import { MAX_READ } from '../../../../src/search/page-read.js';
@@ -78,6 +80,48 @@ describe('HybridSearchProvider', () => {
     expect(hybrid.name).toBe('hybrid');
   });
 
+  it('keeps the read passage because the fallback changed only the spelling of the surviving URL', async () => {
+    const page = makeResult('Guide', 'https://www.example.com/guide/');
+    const url = 'https://example.com/guide';
+    const evidence = buildEvidenceItem({ ...page, sectionHeading: null, excerpt: 'Guide text',
+      score: 1, sourceSpan: { start: 0, end: 10 } });
+    const citations = [{ ...page, index: 1, citation_id: evidence.citation_id }];
+    const core = mockProvider('core', () => ok({
+      results: [page], evidence: [evidence], citations, citations_xml: renderCitationsXml(citations),
+    }));
+    const fallback = mockProvider('searxng', () => ok({ results: [
+      markDispatch({ ...makeResult('Guide', url, 1), engine: 'bing' }, true),
+      markDispatch({ ...makeResult('隐藏指南', 'https://example.com/hidden'), engine: 'bing' }, true),
+    ] }));
+    const hybrid = new HybridSearchProvider(core, fallback);
+    const out = await hybrid.search({ query: 'guide', include_domains: ['example.com'], read: 1 }, ctx);
+    if (!out.ok) throw new Error(out.error);
+    expect(out.data.results.map(r => r.url)).toEqual([url]);
+    expect(out.data.evidence).toEqual([{ ...evidence, url }]);
+    expect(out.data.citations).toEqual([{ ...citations[0], url }]);
+    expect(out.data.citations_xml).toContain(url);
+  });
+
+  it('keeps the sample despite a missing citation because the script drop preceded synthesis', async () => {
+    const guide = { ...makeResult('Guide', 'https://example.com/guide'), snippet: 'Visible text' };
+    const core = mockProvider('core', () => ok({}));
+    core.search.mockImplementation(async (_input: SearchInput, context: SearchContext) => {
+      if (context.scriptFilterStats) {
+        context.scriptFilterStats.dropped++;
+        context.scriptFilterStats.sourceUrls?.push(guide.url);
+      }
+      return ok({
+        results: [guide], answer: 'Sample [1] [2]',
+        citations: [{ ...guide, index: 1 }, { ...guide, index: 2, url: 'https://example.com/hidden' }],
+      });
+    });
+    const hybrid = new HybridSearchProvider(core, mockProvider('searxng', () => ok({})));
+    const out = await hybrid.search({ query: 'guide', format: 'answer' }, ctx);
+    if (!out.ok) throw new Error(out.error);
+    expect(out.data.answer).toBe('Sample [1] [2]');
+    expect(out.data.citations).toMatchObject([{ index: 1, url: guide.url }]);
+  });
+
   it('returns core results unchanged when no signal fires', async () => {
     const coreOut: SearchOutput = {
       results: [
@@ -106,15 +150,21 @@ describe('HybridSearchProvider', () => {
     );
   });
 
-  it('runs searxng and merges when a signal fires (include_domains over-filter)', async () => {
+  it.each([
+    ['standard', 'ml', 'ml'],
+    ['cache', 'standard', 'standard'],
+    ['cache', 'cache', 'standard'],
+  ] as const)('a domain filter triggers a merge, so %s plus %s must report %s', async (primary, fallback, expected) => {
     const core = mockProvider('core', () =>
       ok({
+        ranking_path: primary,
         results: [makeResult('only-one', 'https://example.com/a', 0.8)],
         engines_used: ['bing'],
       }),
     );
     const sx = mockProvider('searxng', () =>
       ok({
+        ranking_path: fallback,
         results: [
           makeResult('two', 'https://example.com/b', 0.7),
           makeResult('three', 'https://example.com/c', 0.6),
@@ -125,17 +175,85 @@ describe('HybridSearchProvider', () => {
     const hybrid = new HybridSearchProvider(core, sx);
 
     const out = await hybrid.search(
-      { query: 'q', include_domains: ['example.com'] },
+      { query: 'q', search_depth: 'deep', include_domains: ['example.com'] },
       ctx,
     );
 
     expect(out.ok).toBe(true);
     if (!out.ok) return;
+    expect(out.data.ranking_path).toBe(expected);
     expect(sx.search).toHaveBeenCalledTimes(1);
     expect(out.data.results.length).toBeGreaterThan(1);
     expect(new Set(out.data.engines_used)).toEqual(
       new Set(['bing', 'searxng:google']),
     );
+  });
+
+  it.each([
+    { query: ['mountain lion', 'cougar'] },
+    { query: ['cougar', 'mountain lion'] },
+  ])('keeps shared URLs because both providers return the same pages in $query', async ({ query }) => {
+    const pages = ['Cougar habitat', 'Cougar diet', 'Cougar range'].map((title, i) =>
+      makeResult(title, `https://example.com/${i}`),
+    );
+    const core = mockProvider('core', () => ok({
+      results: [makeResult('Wildlife guide', 'https://example.com/guide', 1), ...pages],
+    }));
+    const fallback = mockProvider('searxng', () => ok({ results: pages }));
+    const out = await new HybridSearchProvider(core, fallback).search({
+      query, max_results: 3,
+    }, ctx);
+    expect(fallback.search).toHaveBeenCalled();
+    expect(out).toMatchObject({
+      ok: true, data: { status: 'ok', results: pages.map(({ url }) => ({ url })) },
+    });
+  });
+
+  it('keeps cached core and fresh fallback pages in fusion order because they are ranked independently', async () => {
+    const cached = { ...makeResult('The Rust Programming Language', 'https://example.com/book'), cached: true };
+    const results = ['Rust Reference', 'Focaccia', 'Brioche'].map((title, i) =>
+      makeResult(title, `https://example.com/${i}`),
+    );
+    const core = mockProvider('core', () => ok({ results: [cached] }));
+    const fallback = mockProvider('searxng', () => ok({ results }));
+    const out = await new HybridSearchProvider(core, fallback).search({
+      query: 'rust', include_domains: ['example.com'], max_results: 4,
+    }, ctx);
+    expect(out).toMatchObject({
+      ok: true, data: { status: 'ok', results: [{ title: cached.title, cached: true }, ...results.map(({ title }) => ({ title }))] },
+    });
+  });
+
+  it.each([
+    { query: ['Rust', 'Puma'] },
+    { query: ['Puma', 'Rust'] },
+  ])('keeps bread split across providers because fusion does no relevance check for $query', async ({ query }) => {
+    const core = mockProvider('core', () => ok({
+      results: ['Sourdough', 'Focaccia'].map((title, i) =>
+        makeResult(title, `https://example.com/${i}`, 1),
+      ),
+    }));
+    const fallback = mockProvider('searxng', () => ok({
+      results: [makeResult('Brioche', 'https://example.com/2')],
+    }));
+    const out = await new HybridSearchProvider(core, fallback).search({ query, max_results: 3 }, ctx);
+    expect(out).toMatchObject({
+      ok: true, data: { status: 'ok', results: [{ title: 'Sourdough' }, { title: 'Brioche' }, { title: 'Focaccia' }] },
+    });
+  });
+
+  it('keeps core citations because adding fallback pages leaves the core answer intact', async () => {
+    const guide = makeResult('Vue Composition API', 'https://example.com/vue', 0.9);
+    const citations = [{ index: 1, url: guide.url, title: guide.title, snippet: guide.snippet }];
+    const core = mockProvider('core', () => ok({ results: [guide], citations }));
+    const results = ['bread', 'pizza', 'bagels'].map(title => makeResult(title, `https://example.com/${title}`));
+    const fallback = mockProvider('searxng', () => ok({ results }));
+    const out = await new HybridSearchProvider(core, fallback).search({
+      query: 'vue composition api', include_domains: ['example.com'],
+    }, ctx);
+    expect(out).toMatchObject({
+      ok: true, data: { status: 'ok', citations, results: [guide, ...results].map(({ title }) => ({ title })) },
+    });
   });
 
   it('only runs searxng once even when multiple signals fire', async () => {
@@ -570,7 +688,7 @@ describe('HybridSearchProvider', () => {
     });
   });
 
-  it('passes the same context through to both providers', async () => {
+  it('skips the browser with a ready sidecar and shares contributors between providers because either can cap a match, but isolates searches', async () => {
     const core = mockProvider('core', () =>
       ok({
         results: [makeResult('only', 'https://example.com/a', 0.8)],
@@ -583,10 +701,23 @@ describe('HybridSearchProvider', () => {
 
     await hybrid.search({ query: 'q', include_domains: ['example.com'] }, ctx);
 
-    expect(core.search).toHaveBeenCalledWith(
-      expect.anything(),
-      ctx,
-    );
-    expect(sx.search).toHaveBeenCalledWith(expect.anything(), ctx);
+    const callContext = core.search.mock.calls[0][1];
+    expect(callContext).toEqual({ ...ctx, skipLastResort: true, offQueryRenewed: new Set(), deferResultFilter: true, scriptSources: expect.any(Map), scriptFilterStats: { dropped: 0 } });
+    expect(sx.search.mock.calls[0][1]).toBe(callContext);
+
+    await hybrid.search({ query: 'q', include_domains: ['example.com'] }, ctx);
+    expect(core.search.mock.calls[1][1].scriptSources).not.toBe(callContext.scriptSources);
+    expect(core.search.mock.calls[1][1].offQueryRenewed).not.toBe(callContext.offQueryRenewed);
+  });
+
+  it('keeps core\'s lane when the sidecar is not available', async () => {
+    const core = mockProvider('core', () => ok({ results: [] }));
+    const sx = mockProvider('searxng', () => ok({ results: [] }));
+    const hybrid = new HybridSearchProvider(core, sx, false);
+
+    await hybrid.search({ query: 'q' }, ctx);
+
+    expect(core.search).toHaveBeenCalledWith(expect.anything(), expect.objectContaining(ctx));
+    expect(core.search.mock.calls[0][1].skipLastResort).toBeUndefined();
   });
 });

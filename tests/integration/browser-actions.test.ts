@@ -1,14 +1,20 @@
-import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach } from 'vitest';
+import { ownBrowserProcesses } from './browser-process.js';
+import { chromium } from 'playwright';
+import { vi, inject, describe, it, expect, beforeAll, afterAll, beforeEach, afterEach } from 'vitest';
 import * as http from 'node:http';
 import * as fs from 'node:fs';
 import { join } from 'node:path';
 import type { AddressInfo } from 'node:net';
 import { resetConfig } from '../../src/config.js';
 import { BrowserPool } from '../../src/fetch/browser-pool.js';
+import { BrowserAcquirer } from '../../src/fetch/browser-acquire.js';
+import { browserSkipReason } from './browser-capability.js';
 import { SmartRouter, type HttpClient } from '../../src/fetch/router.js';
 import { handleFetch } from '../../src/tools/fetch.js';
 import { initDatabase, closeDatabase } from '../../src/cache/db.js';
 import type { FetchInput } from '../../src/types.js';
+
+ownBrowserProcesses();
 
 const FIXTURES_DIR = join(import.meta.dirname, '..', 'fixtures');
 
@@ -19,7 +25,7 @@ function readFixture(name: string): string {
 const fixtureMap: Record<string, string> = {};
 
 function startFixtureServer(): Promise<http.Server> {
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
     const server = http.createServer((req, res) => {
       const path = req.url ?? '/';
       const fixtureName = path.slice(1);
@@ -32,6 +38,7 @@ function startFixtureServer(): Promise<http.Server> {
         res.end('Not Found');
       }
     });
+    server.once('error', reject);
     server.listen(0, '127.0.0.1', () => resolve(server));
   });
 }
@@ -47,54 +54,117 @@ function getPort(server: http.Server): number {
 }
 
 describe('Browser Actions Integration', () => {
+  let skipReason: string | undefined;
   let server: http.Server;
   let port: number;
   let pool: BrowserPool;
   let router: SmartRouter;
 
+  async function fetchPage(input: FetchInput) {
+    const response = await handleFetch(input, router);
+    if (!response.ok) throw new Error(JSON.stringify(response));
+    expect(Reflect.get(response.data, 'error')).toBeUndefined();
+    for (const action of response.data.action_results ?? []) {
+      if (action.success) expect(action.error, `Action ${action.action_index} (${action.type})`).toBeUndefined();
+    }
+    return response.data;
+  }
+
   beforeAll(async () => {
+    skipReason = inject('browserSkipReason');
+    if (skipReason) return;
+
+    let browser;
+    try {
+      browser = await chromium.launch({ headless: true });
+    } catch (error) {
+      skipReason = browserSkipReason(error);
+      return;
+    }
+    await browser.close();
+
     fixtureMap['cookie-banner.html'] = readFixture('cookie-banner.html');
     fixtureMap['form-page.html'] = readFixture('form-page.html');
     fixtureMap['load-more.html'] = readFixture('load-more.html');
 
-    server = await startFixtureServer();
+    fixtureMap['scroll.html'] = `<!doctype html>
+      <main style="height: calc(100vh + 1000px)">Scroll target</main>
+      <script>
+        addEventListener('scroll', () => {
+          document.body.dataset.offset = String(window.scrollY);
+        });
+      </script>`;
+
+    try {
+      server = await startFixtureServer();
+    } catch (error) {
+      const { code } = error as NodeJS.ErrnoException;
+      if (code !== 'EPERM' && code !== 'EACCES') throw error;
+      skipReason = `Cannot bind the local fixture server (${code})`;
+      return;
+    }
     port = getPort(server);
   });
 
-  afterAll(async () => {
-    await closeServer(server);
+  afterAll(async ({}, suite) => {
+    if (process.env.GITHUB_ACTIONS) {
+      const passed = suite.tasks.filter(test => test.result?.state === 'pass').length;
+      const skipped = suite.tasks.filter(test => test.result?.state === 'skip').length;
+      const detail = skipReason ? ` — ${skipReason}` : '';
+      process.stderr.write(`::notice::Browser action tests: ${passed} passed, ${skipped} skipped${detail}\n`);
+    } else if (skipReason) {
+      process.stderr.write(`Browser action tests skipped: ${skipReason}\n`);
+    }
+    if (server?.listening) await closeServer(server);
   });
 
-  beforeEach(() => {
+  beforeEach(ctx => {
+    if (skipReason) ctx.skip(skipReason);
     resetConfig();
     initDatabase(':memory:');
     pool = new BrowserPool();
     const httpClient: HttpClient = {
       fetch: async () => { throw new Error('should not use HTTP client'); },
     };
-    router = new SmartRouter(httpClient, pool);
+    // Reuse the suite probe so routing cannot start a browser installation.
+    const browserAcquirer = new BrowserAcquirer({ isInstalled: () => true });
+    router = new SmartRouter({ httpClient, browserPool: pool, browserAcquirer });
   });
 
   afterEach(async () => {
+    if (skipReason) return;
     closeDatabase();
     await pool.shutdown();
   });
 
   it('dismisses cookie banner then extracts content', async () => {
+    // The static button must already be visible when the action starts. Resolve
+    // its real handle before the timed wait so cold renderer setup is separate.
+    const context = await pool.acquire();
+    let visible = false;
+    context.once('page', page => {
+      const wait = page.waitForSelector.bind(page);
+      vi.spyOn(page, 'waitForSelector').mockImplementationOnce(async (selector, options) => {
+        const button = await page.$(selector);
+        visible = await button?.isVisible() ?? false;
+        await button?.dispose();
+        return wait(selector, options);
+      });
+    });
+    pool.release(context);
     const input: FetchInput = {
       url: `http://127.0.0.1:${port}/cookie-banner.html`,
       include_full_markdown: true,
       actions: [
         { type: 'wait_for', selector: '.cookie-accept', timeout: 5000 },
         { type: 'click', selector: '.cookie-accept' },
-        { type: 'wait', ms: 300 },
+        { type: 'wait_for', selector: '#cookie-overlay.hidden + .main-content' },
       ],
     };
 
-    const __r_result = await handleFetch(input, router);;
-    const result = __r_result.ok ? __r_result.data : ({ ...__r_result } as any);
+    const result = await fetchPage(input);
 
-    expect(result.error).toBeUndefined();
+    expect(visible).toBe(true);
     expect(result.cached).toBe(false);
     expect(result.markdown).toContain('Article Title');
     expect(result.markdown).toContain('main article content');
@@ -112,14 +182,12 @@ describe('Browser Actions Integration', () => {
         { type: 'type', selector: '#username', text: 'testuser' },
         { type: 'type', selector: '#password', text: 'secret123' },
         { type: 'click', selector: '#submit-btn' },
-        { type: 'wait', ms: 300 },
+        { type: 'wait_for', selector: '#result.visible' },
       ],
     };
 
-    const __r_result = await handleFetch(input, router);;
-    const result = __r_result.ok ? __r_result.data : ({ ...__r_result } as any);
+    const result = await fetchPage(input);
 
-    expect(result.error).toBeUndefined();
     expect(result.markdown).toContain('Welcome');
     expect(result.markdown).toContain('testuser');
     expect(result.action_results).toBeDefined();
@@ -134,14 +202,14 @@ describe('Browser Actions Integration', () => {
       actions: [
         { type: 'wait_for', selector: '#load-more', timeout: 5000 },
         { type: 'click', selector: '#load-more' },
-        { type: 'wait', ms: 300 },
+        { type: 'wait_for', selector: '.item[data-id="6"]' },
       ],
     };
 
-    const __r_result = await handleFetch(input, router);;
-    const result = __r_result.ok ? __r_result.data : ({ ...__r_result } as any);
+    const result = await fetchPage(input);
 
-    expect(result.error).toBeUndefined();
+    expect(result.action_results).toHaveLength(3);
+    expect(result.action_results!.every(r => r.success)).toBe(true);
     expect(result.markdown).toContain('Item 4');
     expect(result.markdown).toContain('Item 5');
     expect(result.markdown).toContain('Item 6');
@@ -154,16 +222,16 @@ describe('Browser Actions Integration', () => {
       actions: [
         { type: 'screenshot' },
         { type: 'click', selector: '.cookie-accept' },
-        { type: 'wait', ms: 200 },
+        { type: 'wait_for', selector: '#cookie-overlay.hidden + .main-content' },
         { type: 'screenshot' },
       ],
     };
 
-    const __r_result = await handleFetch(input, router);;
-    const result = __r_result.ok ? __r_result.data : ({ ...__r_result } as any);
+    const result = await fetchPage(input);
 
-    expect(result.error).toBeUndefined();
-    expect(result.action_results).toHaveLength(4);
+    expect(result.action_results).toMatchObject(
+      input.actions!.map(({ type }, action_index) => ({ type, action_index, success: true })),
+    );
     const screenshots = result.action_results!.filter(r => r.type === 'screenshot' && r.screenshot);
     expect(screenshots).toHaveLength(2);
     expect(screenshots[0].screenshot!.length).toBeGreaterThan(0);
@@ -175,35 +243,34 @@ describe('Browser Actions Integration', () => {
       url: `http://127.0.0.1:${port}/cookie-banner.html`,
       actions: [
         { type: 'click', selector: '.nonexistent-element' },
-        { type: 'wait', ms: 100 },
+        { type: 'wait_for', selector: '.cookie-accept' },
       ],
     };
 
-    const __r_result = await handleFetch(input, router);;
-    const result = __r_result.ok ? __r_result.data : ({ ...__r_result } as any);
+    const result = await fetchPage(input);
 
-    expect(result.action_results).toBeDefined();
+    expect(result.action_results).toHaveLength(2);
     expect(result.action_results![0].success).toBe(false);
     expect(result.action_results![0].error).toBeDefined();
     expect(result.action_results![1].success).toBe(true);
     expect(result.markdown).toBeDefined();
   }, 30000);
 
-  it('performs scroll action', async () => {
+  it('moves the viewport by the requested distance before reporting success', async () => {
     const input: FetchInput = {
-      url: `http://127.0.0.1:${port}/load-more.html`,
+      url: `http://127.0.0.1:${port}/scroll.html`,
       actions: [
         { type: 'scroll', direction: 'down', amount: 500 },
-        { type: 'wait', ms: 200 },
+        { type: 'wait_for', selector: 'body[data-offset="500"]' },
       ],
     };
 
-    const __r_result = await handleFetch(input, router);;
-    const result = __r_result.ok ? __r_result.data : ({ ...__r_result } as any);
+    const result = await fetchPage(input);
 
-    expect(result.error).toBeUndefined();
-    expect(result.action_results).toBeDefined();
-    expect(result.action_results!.every(r => r.success)).toBe(true);
+    expect(result.action_results).toMatchObject([
+      { type: 'scroll', success: true },
+      { type: 'wait_for', success: true },
+    ]);
   }, 30000);
 
   it('handles empty actions array identically to no actions', async () => {
@@ -214,10 +281,8 @@ describe('Browser Actions Integration', () => {
       actions: [],
     };
 
-    const __r_result = await handleFetch(input, router);;
-    const result = __r_result.ok ? __r_result.data : ({ ...__r_result } as any);
+    const result = await fetchPage(input);
 
-    expect(result.error).toBeUndefined();
     expect(result.action_results).toBeUndefined();
     expect(result.markdown).toContain('Item List');
   }, 30000);
@@ -231,18 +296,17 @@ describe('Browser Actions Integration', () => {
         { type: 'type', selector: '#username', text: 'admin' },
         { type: 'type', selector: '#password', text: 'pass' },
         { type: 'click', selector: '#submit-btn' },
-        { type: 'wait', ms: 300 },
+        { type: 'wait_for', selector: '#result.visible' },
         { type: 'scroll', direction: 'down', amount: 200 },
         { type: 'screenshot' },
       ],
     };
 
-    const __r_result = await handleFetch(input, router);;
-    const result = __r_result.ok ? __r_result.data : ({ ...__r_result } as any);
+    const result = await fetchPage(input);
 
-    expect(result.error).toBeUndefined();
-    expect(result.action_results).toHaveLength(7);
-    expect(result.action_results!.filter(r => !r.success)).toHaveLength(0);
+    expect(result.action_results).toMatchObject(
+      input.actions!.map(({ type }, action_index) => ({ type, action_index, success: true })),
+    );
     expect(result.markdown).toContain('admin');
     const screenshotResults = result.action_results!.filter(r => r.type === 'screenshot');
     expect(screenshotResults).toHaveLength(1);
