@@ -181,6 +181,8 @@ A one-shot tool exits 1 when it fails and 0 otherwise. A search fails when its `
 wigolo search "zig comptime" --json 2>/dev/null | jq '{status, reason}'
 ```
 
+A command exits as soon as its result is printed; a request it stopped waiting for does not hold it open. Stopped with Ctrl-C or SIGTERM, a command ends the browsers and helper processes it started, then exits 130 or 143.
+
 Note on `watch`: a one-shot process can register and list jobs, but checks only run while a daemon (`wigolo serve`) or MCP session is alive.
 
 ## Interactive shell

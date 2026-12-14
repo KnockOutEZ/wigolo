@@ -21,6 +21,7 @@ export interface BrowserProbeResult {
 }
 
 const DEFAULT_LAUNCH_TIMEOUT_MS = 30_000;
+const LAUNCH_BACKSTOP_MS = 5_000;
 
 function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
   return new Promise<T>((resolve, reject) => {
@@ -82,8 +83,12 @@ export async function probeBrowser(
   }
 
   const timeout = opts.launchTimeoutMs ?? DEFAULT_LAUNCH_TIMEOUT_MS;
+  // The browser engine's own timeout ends a stalled browser; ours is only a
+  // backstop. A launch that lands after it still closes, or the browser
+  // outlives the probe and holds the command open.
+  const launching = api.launch({ headless: true, timeout });
   try {
-    const browser = await withTimeout(api.launch({ headless: true }), timeout);
+    const browser = await withTimeout(launching, timeout + LAUNCH_BACKSTOP_MS);
     try {
       await browser.close();
     } catch {
@@ -91,6 +96,7 @@ export async function probeBrowser(
     }
     return { onDisk: true, launchable: true, execPath };
   } catch (err) {
+    launching.then((b) => b.close()).catch(() => {});
     return {
       onDisk: true,
       launchable: false,

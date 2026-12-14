@@ -45,8 +45,9 @@ describe('probeBrowser', () => {
     expect(r.launchable).toBe(true);
     expect(r.execPath).toBe('/fake/playwright/chromium/chrome');
     expect(r.error).toBeUndefined();
-    // Real smoke-test: launched headless, then closed.
-    expect(chromiumLaunch).toHaveBeenCalledWith({ headless: true });
+    // Real smoke-test: launched headless, then closed. The engine gets the
+    // timeout itself so a stalled launch ends its own browser process.
+    expect(chromiumLaunch).toHaveBeenCalledWith({ headless: true, timeout: 30_000 });
     expect(fakeBrowser.close).toHaveBeenCalled();
   });
 
@@ -87,13 +88,40 @@ describe('probeBrowser', () => {
   });
 
   it('treats a launch that never resolves as a failure (timeout)', async () => {
-    chromiumLaunch.mockReturnValue(new Promise(() => {}));
+    vi.useFakeTimers();
+    try {
+      chromiumLaunch.mockReturnValue(new Promise(() => {}));
 
-    const r = await probeBrowser('chromium', { launchTimeoutMs: 20 });
+      const pending = probeBrowser('chromium', { launchTimeoutMs: 20 });
+      await vi.advanceTimersByTimeAsync(10_000);
+      const r = await pending;
 
-    expect(r.onDisk).toBe(true);
-    expect(r.launchable).toBe(false);
-    expect(r.error).toContain('timed out');
+      expect(r.onDisk).toBe(true);
+      expect(r.launchable).toBe(false);
+      expect(r.error).toContain('timed out');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('closes a browser whose launch lands after the probe gave up', async () => {
+    // WHY: an unclosed browser outlives the probe and keeps doctor/warmup
+    // running after they printed their result, then lingers as an orphan.
+    vi.useFakeTimers();
+    try {
+      let land: (b: typeof fakeBrowser) => void = () => {};
+      chromiumLaunch.mockReturnValue(new Promise((ok) => { land = ok; }));
+
+      const pending = probeBrowser('chromium', { launchTimeoutMs: 20 });
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect((await pending).launchable).toBe(false);
+
+      land(fakeBrowser);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(fakeBrowser.close).toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('still reports launchable=true even if close() throws', async () => {
