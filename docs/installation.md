@@ -21,7 +21,7 @@ wigolo init
 
 ### Linux x64: `Failed to download the binaries: 404`
 
-On Linux x64 the on-device model runtime tries to download optional GPU files during install. Their download location currently returns 404, which stops `npx` and `npm install -g`. wigolo runs its models on the CPU and does not need those files. Skip the download once per machine, then install as above:
+This affects wigolo 0.4.0 and earlier. On Linux x64 the on-device model runtime of those versions tries to download optional GPU files during install. Their download location currently returns 404, which stops `npx` and `npm install -g`. wigolo runs its models on the CPU and does not need those files. Skip the download once per machine, then install as above:
 
 ```bash
 echo "onnxruntime-node-install-cuda=skip" >> ~/.npmrc

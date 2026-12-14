@@ -326,6 +326,7 @@ flowchart TD
 | `better-sqlite3`, `sqlite-vec` | local cache: keyword and vector index |
 | `fastembed` | on-device embeddings |
 | `@huggingface/transformers` | on-device reranker |
+| `onnxruntime-node` (published as `wigolo-onnxruntime-node`) | on-device model runtime for embeddings and the reranker; each platform's native files come in their own package, so an install downloads only its own |
 | `gpt-tokenizer` | token budgets for responses |
 | `tinyld` | language detection for search results |
 | `ajv` | REST request validation |
@@ -339,7 +340,7 @@ Optional, installed when the platform supports them and loaded only if present:
 | Package | Used for |
 |---|---|
 | `@napi-rs/keyring` | storing API keys in the OS keychain |
-| `wreq-js` | TLS-impersonation fetch tier |
+| `wreq-js` | TLS-impersonation fetch tier; each platform's native file comes in its own package |
 | `patchright` | stealth browser driver |
 | `chrome-remote-interface` | direct browser-protocol connection |
 | `@anush008/tokenizers-linux-arm64-gnu` | embedding tokenizer binary on Linux arm64 |
