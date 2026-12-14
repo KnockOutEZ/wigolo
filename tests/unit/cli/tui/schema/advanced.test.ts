@@ -2,9 +2,9 @@ import { describe, it, expect } from 'vitest';
 import { advancedCategory } from '../../../../../src/cli/tui/schema/advanced.js';
 
 describe('advancedCategory', () => {
-  it('has id advanced and eight fields (incl. opt-in escape-hatch URLs)', () => {
+  it('has id advanced and nine fields (incl. opt-in escape-hatch URLs)', () => {
     expect(advancedCategory.id).toBe('advanced');
-    expect(advancedCategory.fields.length).toBe(8);
+    expect(advancedCategory.fields.length).toBe(9);
     const keys = advancedCategory.fields.map((f) => f.key);
     expect(keys).toEqual([
       'WIGOLO_LOG_LEVEL',
@@ -15,7 +15,16 @@ describe('advancedCategory', () => {
       'USER_AGENT',
       'WIGOLO_DAEMON_PORT',
       'WIGOLO_DAEMON_HOST',
+      'WIGOLO_TOOLS',
     ]);
+  });
+
+  // WHY: `wigolo config --set WIGOLO_TOOLS=all` must persist to the key the
+  // server reads (config.mcpTools), or the setting silently does nothing.
+  it('WIGOLO_TOOLS persists to mcpTools and defaults to the four-tool surface', () => {
+    const f = advancedCategory.fields.find((x) => x.key === 'WIGOLO_TOOLS');
+    expect(f?.settingsPath).toBe('mcpTools');
+    expect(f?.default).toBe('default');
   });
 
   it('solver + reader URL fields are opt-in text fields with capability-language help', () => {

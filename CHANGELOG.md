@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+### ⚠️ Breaking
+- **The MCP server lists four tools by default: `search`, `fetch`, `crawl` and `extract`.** `cache`, `find_similar`, `research`, `agent`, `diff` and `watch` are off on MCP unless you turn them on, and a call to one of them returns an error that names the setting. To turn them back on, set `WIGOLO_TOOLS=all` in the MCP client's server entry, run `wigolo config --set WIGOLO_TOOLS=all`, or start the server with `wigolo mcp --tools all`; a comma-separated list such as `WIGOLO_TOOLS=research,cache` adds only those tools. Restart the MCP client afterwards. The CLI, the REST API and the SDKs keep all ten tools. Tool descriptions and the session instructions are shorter, and the MCP tool list leaves out a few tuning parameters, which the tools still accept. The default tool list is now about 6.9 KB, against about 35 KB before. (#1037, #1038)
+
 ## v0.4.0 — 2026-12-14
 
 Search that works. A default search ranks results without a model, opens no result pages unless asked (`read: N`, at most three) and returns five results. It refuses more off-topic result sets: a set matched on one query word no longer passes, the check also runs on the ranked results a search returns, and pages found only through an automatic rewrite, or that only repeat the query, no longer carry a set. Bing and DuckDuckGo are each sent requests as one fixed browser, engine rests survive restarts, requests to an engine are paced, and a search shares one engine deadline and returns once two independent engines agree. When no direct engine gives a usable answer, Bing is searched once through an installed Edge or Chrome. An optional `objective` orders the results. The server stops cleanly on SIGINT and SIGTERM, and `wigolo doctor` exits 1 when a check fails.

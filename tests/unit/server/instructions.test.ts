@@ -3,7 +3,10 @@ import {
   WIGOLO_INSTRUCTIONS,
   WIGOLO_INSTRUCTIONS_FULL,
   TOOL_DESCRIPTIONS,
+  buildInstructions,
 } from '../../../src/instructions.js';
+import { TOOL_SCHEMAS } from '../../../src/server/tool-schemas.js';
+import { resolveMcpTools } from '../../../src/server/tool-surface.js';
 
 function wordCount(s: string): number {
   return s.trim().split(/\s+/).filter(Boolean).length;
@@ -27,8 +30,14 @@ describe('WIGOLO_INSTRUCTIONS (Layer 1 — per-session strategy)', () => {
     }
   });
 
-  it('teaches the cache-first workflow', () => {
-    expect(WIGOLO_INSTRUCTIONS.toLowerCase()).toMatch(/check .*cache|cache.*first|before.*(search|going to the network)/);
+  it('teaches the cache-first workflow when the cache tool is on', () => {
+    expect(buildInstructions(resolveMcpTools('all')).toLowerCase()).toMatch(/before.*going to the network/);
+  });
+
+  it('names how to turn on the tools that are off', () => {
+    // WHY: an agent asked for research on a default server should be able to
+    // tell its user which setting turns the tool on.
+    expect(WIGOLO_INSTRUCTIONS).toContain('WIGOLO_TOOLS');
   });
 
   it('teaches sitemap strategy for documentation sites', () => {
@@ -84,11 +93,13 @@ describe('TOOL_DESCRIPTIONS (Layer 2 — per-tool tactics)', () => {
     }
   });
 
-  it('keeps each description within 50–300 words', () => {
+  it('keeps each description within 20–80 words', () => {
+    // WHY: every listed description is paid in the agent's context on every
+    // session; parameter detail belongs on the schema.
     for (const tool of REQUIRED_TOOLS) {
       const count = wordCount(TOOL_DESCRIPTIONS[tool]);
-      expect(count, `${tool} description word count`).toBeGreaterThanOrEqual(50);
-      expect(count, `${tool} description word count`).toBeLessThanOrEqual(300);
+      expect(count, `${tool} description word count`).toBeGreaterThanOrEqual(20);
+      expect(count, `${tool} description word count`).toBeLessThanOrEqual(80);
     }
   });
 
@@ -97,7 +108,6 @@ describe('TOOL_DESCRIPTIONS (Layer 2 — per-tool tactics)', () => {
     it('names the key parameters', () => {
       expect(d()).toContain('section');
       expect(d()).toContain('use_auth');
-      expect(d()).toContain('render_js');
     });
     it('mentions caching and localhost capability', () => {
       expect(d().toLowerCase()).toMatch(/cache/);
@@ -112,15 +122,11 @@ describe('TOOL_DESCRIPTIONS (Layer 2 — per-tool tactics)', () => {
     const d = () => TOOL_DESCRIPTIONS.search;
     it('names the key parameters', () => {
       expect(d()).toContain('include_domains');
-      expect(d()).toContain('category');
-      expect(d()).toContain('max_results');
+      expect(d()).toContain('read: N');
     });
-    it('describes markdown-in-results output', () => {
-      expect(d()).toMatch(/markdown/);
-    });
-    it('mentions the context and answer format options', () => {
-      expect(d()).toContain('context');
-      expect(d()).toContain('answer');
+    it('describes the default output and the answer format', () => {
+      expect(d()).toMatch(/title, URL and snippet/);
+      expect(d()).toContain("format: 'answer'");
     });
   });
 
@@ -131,10 +137,11 @@ describe('TOOL_DESCRIPTIONS (Layer 2 — per-tool tactics)', () => {
         expect(d()).toContain(s);
       }
     });
-    it('names depth/pages/pattern parameters', () => {
-      expect(d()).toContain('max_depth');
-      expect(d()).toContain('max_pages');
-      expect(d()).toMatch(/include_patterns|exclude_patterns/);
+    it('leaves depth, page and pattern limits to the schema, where they stay documented', () => {
+      const props = TOOL_SCHEMAS.crawl.properties as Record<string, { description?: string }>;
+      for (const p of ['max_depth', 'max_pages', 'include_patterns', 'exclude_patterns']) {
+        expect(props[p]?.description, p).toBeTruthy();
+      }
     });
   });
 

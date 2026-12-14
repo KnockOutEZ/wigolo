@@ -14,6 +14,7 @@ vi.mock('../../../src/watch/scheduler.js', () => ({ scheduleOverdueCheck: vi.fn(
 const { handleDiff } = await import('../../../src/tools/diff.js');
 const { createMcpServer } = await import('../../../src/server.js');
 const { dispatchTool } = await import('../../../src/daemon/rest/dispatch.js');
+const { resolveMcpTools } = await import('../../../src/server/tool-surface.js');
 const { beginShutdown, settleInFlight, _resetShutdownForTest } = await import('../../../src/util/shutdown.js');
 import type { Subsystems } from '../../../src/server.js';
 
@@ -41,7 +42,8 @@ afterEach(() => {
 
 describe('MCP tools/call during shutdown', () => {
   async function connect() {
-    const server = createMcpServer(subs);
+    // diff is off on the default MCP surface; this suite needs it on.
+    const server = createMcpServer(subs, { tools: resolveMcpTools('all') });
     const [ct, st] = InMemoryTransport.createLinkedPair();
     const client = new Client({ name: 'test-client', version: '1.0' });
     await Promise.all([server.connect(st), client.connect(ct)]);

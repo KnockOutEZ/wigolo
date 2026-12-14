@@ -223,6 +223,9 @@ export const HELP_TEXT = `wigolo — local-first web intelligence MCP server
 
 Usage:
   wigolo                  Start MCP server on stdio (default)
+  wigolo mcp [--tools all|<names>]
+                          Start MCP server; lists search, fetch, crawl, extract
+                          unless --tools adds more
   wigolo <command>        Run a subcommand
   wigolo <tool> <args>    Run a tool once (headless). See Tools below.
 
