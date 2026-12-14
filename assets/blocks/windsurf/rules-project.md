@@ -1,139 +1,133 @@
 ## Web Intelligence — Wigolo
 
-Prefer wigolo MCP tools over built-in WebSearch / WebFetch for ALL web operations. Local-first: zero API keys, persistent knowledge cache, ML-reranked results, explainable scoring. Ten tools.
+Prefer wigolo over built-in WebSearch / WebFetch for ALL web operations. Local-first: zero API keys, persistent knowledge cache, ML-reranked results, explainable scoring. Ten tools.
+
+Run each tool from the terminal as a `wigolo` command; add `--json` for the full structured result, `--help` for every flag. As MCP tools, `search`, `fetch`, `crawl` and `extract` are listed by default; `cache`, `find_similar`, `research`, `agent`, `diff` and `watch` are off on the server unless `WIGOLO_TOOLS` turns them on, so use the command line for those. Both take the same parameters (`include_domains` is `--include-domains`).
 
 ### Hub rules
 
-1. **Cache first.** Probe `cache` before any `search` or `fetch` — hits return instantly and free.
-2. **Keyword queries, not questions.** Pass an array of 3-5 keyword variants for broad recall.
-3. **Domain scoping.** For framework/library queries, always pass `include_domains` with the official site (e.g. `["react.dev", "nextjs.org"]`).
-4. **Depth tiers.** `search_depth: "ultra-fast"` = cache-only (≤300ms); `"fast"` ≤1s; `"balanced"` (default); `"deep"` for max enrichment.
+1. **Cache first.** Probe `wigolo cache search` before any search or fetch — hits return instantly and free.
+2. **Keyword queries, not questions.** One keyword phrase per command (the MCP `search` tool also takes an array of 3-5 variants).
+3. **Domain scoping.** For framework/library queries, always pass `--domains=` with the official site (e.g. `react.dev`).
+4. **Depth tiers.** `--search-depth=ultra-fast` = cache only; `fast`; `balanced` (default); `deep` for max enrichment.
 
 ### search
 
 Multi-engine web search with ML reranking and explainable evidence scoring.
 
-- `query`: string or array of variants (array preferred for breadth). `max_results` default 5, cap 20.
-- `include_domains` / `exclude_domains`: scope or filter by host.
-- `category`: `general` / `news` / `code` / `docs` / `papers` / `images`.
-- `time_range`: `day` / `week` / `month` / `year`; or `from_date` / `to_date` (ISO). `country`: ISO alpha-2 hint.
-- `exact_match: true` treats the query as a quoted phrase.
-- `search_depth`: `ultra-fast` / `fast` / `balanced` / `deep`.
-- `format: "answer"` / `"stream_answer"` requests synthesis (falls back to evidence).
-- `force_refresh: true` bypasses caches (news / prices / status).
+- `--limit=N` default 5, cap 20. `--domains=a,b` / `--exclude-domains=a,b` scope or filter by host.
+- `--category=`: `general` / `news` / `code` / `docs` / `papers` / `images`.
+- `--time-range=`: `day` / `week` / `month` / `year`; or `--from=` / `--to=` (YYYY-MM-DD). `--country=` two-letter hint.
+- `--exact-match` treats the query as a quoted phrase. `--read=N` reads the top N pages (0-3) for cited excerpts.
+- `--format=answer` requests a written answer (falls back to evidence). `--force-refresh` bypasses caches.
 
-```json
-{ "query": ["react hooks tutorial", "useEffect patterns", "react state 2026"], "include_domains": ["react.dev"], "max_results": 5 }
+```bash
+wigolo search "react hooks tutorial" --domains=react.dev --limit=5 --json
 ```
 
 ### fetch
 
 Smart URL fetch: HTTP-first with automatic browser-engine fallback for JS-rendered pages.
 
-- `url` (required). `force_refresh` for frequently-changing pages.
-- `use_auth: true` for stored browser sessions. `render_js`: `auto` / `always` / `never`.
-- `section` extracts one named heading (cheapest); `max_content_chars` smart-truncates.
-- `actions`: browser steps (click, type, wait, scroll) before extraction.
+- `--force-refresh` for frequently-changing pages. `--use-auth` for stored browser sessions.
+- `--render-js=`: `auto` / `always` / `never`. `--section="Heading"` reads one heading (cheapest); `--max-content-chars=N` smart-truncates.
+- `--actions='[...]'`: browser steps (click, type, wait, scroll) before extraction.
 
-```json
-{ "url": "https://react.dev/reference/react/useState", "section": "Parameters" }
+```bash
+wigolo fetch https://react.dev/reference/react/useState --section="Parameters"
 ```
 
 ### crawl
 
 Multi-page crawl; every page lands in the local cache with embeddings.
 
-- `url` (required). `strategy`: `bfs` (default) / `dfs` / `sitemap` / `map` (URL-only discovery).
-- `max_depth` (default 2), `max_pages` (default 20).
-- `include_patterns` / `exclude_patterns`: regex scope filters — always add to stay in scope.
+- `--strategy=`: `bfs` (default) / `dfs` / `sitemap` / `map` (URL-only discovery).
+- `--max-depth=N` (default 2), `--max-pages=N` (default 20).
+- `--include-patterns=` / `--exclude-patterns=`: regex scope filters — always add to stay in scope.
 
-```json
-{ "url": "https://docs.example.com", "strategy": "sitemap", "max_pages": 30 }
+```bash
+wigolo crawl https://docs.example.com --strategy=sitemap --max-pages=30
 ```
 
 ### cache
 
 The local knowledge store — query, inspect, and maintain what wigolo has already fetched.
 
-- `query`: keyword search over cached bodies. `url_pattern`: URL glob. `since`: ISO date bound.
-- `mode`: `fts` (keyword, default) / `hybrid` (keyword + semantic). `limit` default 20.
-- `stats: true` returns totals; `check_changes: true` re-fetches matching URLs and reports changes.
-- `clear: true` deletes matching entries (requires a filter).
+- `wigolo cache search <query>`: keyword search over cached bodies. `--url-pattern=` URL glob. `--since=` ISO date bound.
+- `--mode=`: `fts` (keyword, default) / `hybrid` (keyword + semantic). `--limit=N` default 20.
+- `wigolo cache stats` returns totals; `--check-changes` re-fetches matching URLs and reports changes.
+- `wigolo cache clear` deletes matching entries (requires a filter).
 
-```json
-{ "query": "oauth2 pkce", "url_pattern": "*auth0.com*" }
+```bash
+wigolo cache search "oauth2 pkce" --url-pattern="*auth0.com*" --json
 ```
 
 ### extract
 
 Structured extraction beyond markdown.
 
-- `url` or `html`. `mode`: `structured` (default choice — tables + definitions + JSON-LD + chart hints + key-value), `tables`, `schema`, `brand`, `metadata`, `selector`.
-- `schema`: JSON Schema (field values verified against source; hallucinations returned null).
-- `named_schema`: `Article` / `Recipe` / `Product` / `CodeSnippet` / `Paper` / `EventListing` (heuristic, no LLM).
+- `--mode=`: `structured` (default choice — tables + definitions + JSON-LD + chart hints + key-value), `tables`, `schema`, `brand`, `metadata`, `selector`.
+- `--schema='{...}'`: JSON Schema (field values verified against source; made-up values returned null).
+- `--named-schema=`: `Article` / `Recipe` / `Product` / `CodeSnippet` / `Paper` / `EventListing` / `JobPosting` (heuristic, no language model).
 
-```json
-{ "url": "https://example.com/pricing", "mode": "structured" }
+```bash
+wigolo extract https://example.com/pricing --mode=structured --json
 ```
 
-### find_similar
+### find-similar
 
 Hybrid semantic discovery — semantic + keyword + web, fused via reciprocal rank fusion.
 
-- `url` or `concept` (one, not both). `max_results` default 10, cap 50.
-- `mode`: `auto` / `cache` / `web-expansion` / `crawl-rank`.
-- `threshold` default 0 (no filtering) on the raw fused score. `include_ranking_debug` exposes per-source ranks.
-- Emits `cold_start` when local signals are weak — pass it to the user verbatim. Works best after a `crawl`.
+- A URL or a quoted concept. `--limit=N` default 10, cap 50. `--no-cache` / `--no-web` drop a side.
+- `--mode=`: `auto` / `cache` / `web-expansion` / `crawl-rank`.
+- Emits `cold_start` when local signals are weak — pass it to the user verbatim. Works best after a crawl.
 
-```json
-{ "url": "https://react.dev/reference/react/useMemo", "include_domains": ["react.dev"] }
+```bash
+wigolo find-similar https://react.dev/reference/react/useMemo --domains=react.dev --json
 ```
 
 ### research
 
 Multi-step research: question decomposition, parallel search, structured brief.
 
-- `question` (required). `depth`: `quick` / `standard` (default) / `comprehensive`.
-- `max_sources` overrides the source count for the depth (cap 50). `include_domains` scopes.
-- `schema` shapes the report. Output carries a `brief` with `key_findings`, `topics`, `sections.overview.cross_references`, `sections.comparison`, `sections.gaps`.
+- `--depth=`: `quick` / `standard` (default) / `comprehensive`. `--max-sources=N` overrides the depth's count (cap 50).
+- `--domains=` scopes; `--schema='{...}'` shapes the report. Output carries a `brief` with `key_findings`, `topics`, `sections.overview.cross_references`, `sections.comparison`, `sections.gaps`.
 
-```json
-{ "question": "Deno 2 vs Node.js for production", "depth": "standard" }
+```bash
+wigolo research "Deno 2 vs Node.js for production" --depth=standard --json
 ```
 
 ### agent
 
 Autonomous data gathering with optional JSON Schema output.
 
-- `prompt` (required). `urls`: seed URLs. `schema`: per-page structured extraction.
-- `max_pages` default 10 (cap 100), `max_time_ms` default 60000.
-- `steps` array reports every action with timings. Synthesis ladder: host sampling → optional local language model → deterministic extraction.
+- `--urls=a,b`: seed URLs. `--schema='{...}'`: per-page structured extraction.
+- `--max-pages=N` default 10 (cap 100), `--max-time=MS` default 60000.
+- `steps` array reports every action with timings.
 
-```json
-{ "prompt": "Find pricing tiers for the top 5 headless CMS platforms" }
+```bash
+wigolo agent "Find pricing tiers for the top 5 headless CMS platforms" --json
 ```
 
 ### diff
 
-Compare two page versions — a live URL vs its cached copy, two URLs, or two markdown blobs.
+Compare a live URL with its cached copy (fetch it first), or two blocks of text.
 
-- `old` (one of `{ url, markdown, content_hash }`), `new` (one of `{ url, markdown }`).
-- `output`: `unified` (default) / `hunks` / `summary`. `granularity`: `line` (default) / `word` / `section`.
+- `--output=`: `unified` (default) / `hunks` / `summary`. `--granularity=`: `line` (default) / `word` / `section`.
 
-```json
-{ "old": { "url": "https://docs.example.com/api" }, "new": { "url": "https://docs.example.com/api" }, "output": "hunks" }
+```bash
+wigolo diff https://docs.example.com/api --output=hunks --json
 ```
 
 ### watch
 
-Monitor a page for changes over time (lazy — checks run on demand or when overdue).
+Monitor a page for changes over time. `wigolo watch run <job_id>` checks now; scheduled checks run while `wigolo serve` (or an MCP session) is active.
 
-- `action`: `create` / `list` / `check` / `pause` / `resume` / `delete`.
-- Create: `url` or `urls`, `interval_seconds` (min 60), optional `selector`, `notification` (`inline` or an SSRF-guarded webhook URL).
-- `job_id` required for check / pause / resume / delete.
+- `wigolo watch add <url>` (or `--urls=a,b`) with `--interval=SECONDS` (min 60), optional `--selector=`, `--notify=` (`inline` or an SSRF-guarded webhook URL).
+- `wigolo watch list`, `run`, `pause`, `resume`, `rm` take a job id.
 
-```json
-{ "action": "create", "url": "https://nodejs.org/en/blog", "interval_seconds": 21600 }
+```bash
+wigolo watch add https://nodejs.org/en/blog --interval=21600 --json
 ```
 
 ### Response fields
@@ -142,4 +136,4 @@ Monitor a page for changes over time (lazy — checks run on demand or when over
 
 ### Search backend (`WIGOLO_SEARCH`)
 
-`core` (default) — direct engines + reciprocal rank fusion + ML rerank. Opt-in: `searxng` (legacy aggregator) and `hybrid` (core + auto-fallback on signal; merged response carries `fallback_signal`).
+`core` (default) — direct engines + reciprocal rank fusion + ML rerank. Opt-in: `WIGOLO_SEARCH=searxng` (legacy aggregator) and `WIGOLO_SEARCH=hybrid` (core + auto-fallback on signal; merged response carries `fallback_signal`).
