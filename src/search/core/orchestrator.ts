@@ -620,12 +620,14 @@ async function runBatch(input: OrchestratorInput, opts: RunV1SearchOptions): Pro
   };
 
   // The dispatch waits at most the pool budget and never past the call
-  // deadline; a chronically-tripped engine gets the tighter budget. It stops
+  // deadline; a chronically-tripped engine, or one that already missed the
+  // deadline earlier in this call, gets the tighter budget. It stops
   // waiting once two independent engines agree (plus a short grace).
   const dispatchedEntries: EngineEntry[] = [...entries];
   const answered = await runEnginesParallel(entries, primaryDispatchQuery, options, {
     softDeadlineMs: Math.min(ENGINE_POOL_SOFT_DEADLINE_MS, timeLeft()),
     chronicSoftDeadlineMs: ENGINE_POOL_CHRONIC_SOFT_DEADLINE_MS,
+    slowEngines: new Set(priorDirect.filter((o) => o.timedOut === true).map((o) => o.engine)),
     enough: (settled) => {
       const kept = applyCallerFilters(settled.map(checkAnswer));
       return keptCount(kept) >= requestedMax && independentAgreement(query, kept);

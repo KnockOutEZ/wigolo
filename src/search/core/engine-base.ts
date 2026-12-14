@@ -147,6 +147,10 @@ export interface RunEnginesOptions {
    * healthy or transiently-slow-once engine keeps the full pool deadline.
    * Generic and data-driven — keyed on the ledger, never an engine name. */
   chronicSoftDeadlineMs?: number;
+  /** Engines that already missed a soft deadline earlier in the same search
+   * call. They get the chronic budget too: a vertical's fallback to the
+   * general pool would otherwise wait the full pool deadline for them twice. */
+  slowEngines?: ReadonlySet<string>;
   /** Checked each time an engine answers, with every answer so far. Once it
    * holds, the pool waits `graceMs` more, then records engines still in flight
    * as `notAwaited` and stops waiting for them. */
@@ -576,7 +580,8 @@ export async function runEnginesParallel(
     // gets the full pool deadline. Data-driven — no engine name is inspected.
     const budget =
       poolLeftMs !== undefined
-        ? chronicSoftDeadlineMs !== undefined && isEngineChronicallyUnhealthy(name)
+        ? chronicSoftDeadlineMs !== undefined
+          && (isEngineChronicallyUnhealthy(name) || runOptions?.slowEngines?.has(name) === true)
           ? Math.min(chronicSoftDeadlineMs, poolLeftMs)
           : poolLeftMs
         : undefined;

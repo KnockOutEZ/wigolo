@@ -668,6 +668,26 @@ describe('last-resort lane', () => {
     expect(l.spy).toHaveBeenCalledTimes(1);
   });
 
+  // A query classed as a vertical asks a slow web engine there first. When the
+  // vertical falls back to the general pool, waiting the full pool deadline for
+  // that engine again only delays the lane: it gets the short budget instead.
+  it('waits for an engine that missed the deadline in the vertical only briefly on the fallback', async () => {
+    const l = lane();
+    const slowCode = engine('duckduckgo', 'slow');
+    const slowWeb = engine('duckduckgo', 'slow');
+    roster.code = [engine('github-code', 'fail').entry, slowCode.entry];
+    roster.general = [engine('bing', 'fail').entry, slowWeb.entry, l.entry];
+    const started = Date.now();
+    const out = await runV1Search({ query: QUERY, category: 'code' });
+    const elapsed = Date.now() - started;
+    expect(slowWeb.spy).toHaveBeenCalledTimes(1);
+    expect(l.spy).toHaveBeenCalledTimes(1);
+    expect(out.enginesUsed).toEqual(['bing_browser']);
+    // 3.5 s in the vertical plus the 1.2 s short budget, not two 3.5 s waits.
+    expect(elapsed).toBeGreaterThan(4_500);
+    expect(elapsed).toBeLessThan(6_000);
+  }, 15_000);
+
   // The lane starts a browser, which can take longer than the 7 s every
   // direct engine shares. Without the lane the search returns nothing, so the
   // lane keeps its own 16 s wait instead of the search deadline.
