@@ -5,6 +5,9 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 vi.mock('../../../src/tools/cache.js', () => ({ handleCache: vi.fn() }));
 vi.mock('../../../src/tools/find-similar.js', () => ({ handleFindSimilar: vi.fn() }));
@@ -116,6 +119,24 @@ describe('MCP tools/list per setting', () => {
     process.env.WIGOLO_TOOLS = 'all';
     resetConfig();
     expect(await listedNames()).toEqual(ALL_TOOLS);
+  });
+
+  it('uses mcpTools from config.json when no env var is set', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'wigolo-tool-surface-'));
+    try {
+      const configPath = join(dir, 'config.json');
+      writeFileSync(configPath, JSON.stringify({ version: 1, settings: { mcpTools: 'research' } }));
+      process.env.WIGOLO_CONFIG_PATH = configPath;
+      resetConfig();
+      expect(await listedNames()).toEqual(['crawl', 'extract', 'fetch', 'research', 'search']);
+
+      // The env var still wins over the persisted value.
+      process.env.WIGOLO_TOOLS = 'default';
+      resetConfig();
+      expect(await listedNames()).toEqual(['crawl', 'extract', 'fetch', 'search']);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it('adds only the named tools with a WIGOLO_TOOLS list', async () => {

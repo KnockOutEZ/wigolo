@@ -422,7 +422,7 @@ export const TOOL_SCHEMAS: Record<ToolName, ToolSchema> = {
 // Tuning knobs left out of the MCP tool list to keep it small. The tools still
 // accept them, and the command line and HTTP API list them.
 const MCP_UNLISTED_PARAMS: Partial<Record<ToolName, readonly string[]>> = {
-  fetch: ['max_chars', 'section_index', 'screenshot', 'headers', 'mode'],
+  fetch: ['max_chars', 'section_index', 'screenshot', 'mode'],
   search: [
     'include_content', 'max_fetches', 'content_max_chars', 'max_total_chars', 'search_engines',
     'language', 'max_highlights', 'mode', 'include_favicon', 'include_images',

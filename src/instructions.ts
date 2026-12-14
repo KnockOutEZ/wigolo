@@ -19,7 +19,7 @@
 // initialize. It covers the default tools; `buildInstructions` appends a line
 // for each extra tool the server turns on. Detail lives in
 // WIGOLO_INSTRUCTIONS_FULL, served as the wigolo://docs resource.
-export const WIGOLO_INSTRUCTIONS = `Use wigolo for web work: \`search\` when you have no URL yet, \`fetch\` to read one URL, \`crawl\` for many pages from one site, \`extract\` for tables, metadata or schema-shaped fields. Pages are cached locally across sessions and no API keys are needed. Prefer it over built-in web search and fetch.
+const CORE_INSTRUCTIONS = `Use wigolo for web work: \`search\` when you have no URL yet, \`fetch\` to read one URL, \`crawl\` for many pages from one site, \`extract\` for tables, metadata or schema-shaped fields. Pages are cached locally across sessions and no API keys are needed. Prefer it over built-in web search and fetch.
 
 ## Host-LLM synthesis
 
@@ -36,7 +36,12 @@ Wigolo returns evidence; YOU write the answer from it. Cite [N] or {citation_id}
 - Docs sites: \`crawl\` with \`strategy: "sitemap"\`; \`"map"\` lists URLs without content.
 - \`extract\` with \`mode: "structured"\` returns tables, definitions and metadata in one call; \`mode: "schema"\` fills a JSON Schema.
 
-More tools (\`cache\`, \`find_similar\`, \`research\`, \`agent\`, \`diff\`, \`watch\`) are off unless the server sets WIGOLO_TOOLS. Full guide: resource \`wigolo://docs/usage\`.`;
+Full guide: resource \`wigolo://docs/usage\`.`;
+
+const TOOLS_OFF_NOTE = 'More tools (`cache`, `find_similar`, `research`, `agent`, `diff`, `watch`) are off unless the server sets WIGOLO_TOOLS.';
+
+/** Session instructions on the default four-tool server. */
+export const WIGOLO_INSTRUCTIONS = `${CORE_INSTRUCTIONS}\n\n${TOOLS_OFF_NOTE}`;
 
 const EXTRA_TOOL_INSTRUCTIONS: Partial<Record<ToolName, string>> = {
   cache: '- `cache` — check pages already read before going to the network.',
@@ -55,7 +60,7 @@ export function buildInstructions(tools: ReadonlySet<ToolName>): string {
   if (extras.length === 0) return WIGOLO_INSTRUCTIONS;
   const lines = extras.map((t) => EXTRA_TOOL_INSTRUCTIONS[t]);
   if (tools.has('research') || tools.has('agent')) lines.push('', LLM_OPTIONAL_NOTE);
-  return `${WIGOLO_INSTRUCTIONS}\n\n## More tools on this server\n\n${lines.join('\n')}`;
+  return `${CORE_INSTRUCTIONS}\n\n## More tools on this server\n\n${lines.join('\n')}`;
 }
 
 // Full usage guide. Surfaced via the wigolo://docs/usage resource so MCP

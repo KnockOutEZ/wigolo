@@ -38,6 +38,14 @@ describe('WIGOLO_INSTRUCTIONS (Layer 1 — per-session strategy)', () => {
     // WHY: an agent asked for research on a default server should be able to
     // tell its user which setting turns the tool on.
     expect(WIGOLO_INSTRUCTIONS).toContain('WIGOLO_TOOLS');
+    expect(buildInstructions(resolveMcpTools('default'))).toBe(WIGOLO_INSTRUCTIONS);
+  });
+
+  it('does not say the extra tools are off once they are turned on', () => {
+    // WHY: telling an agent a listed tool is off makes it avoid that tool.
+    for (const setting of ['all', 'research']) {
+      expect(buildInstructions(resolveMcpTools(setting))).not.toMatch(/are off unless/);
+    }
   });
 
   it('teaches sitemap strategy for documentation sites', () => {

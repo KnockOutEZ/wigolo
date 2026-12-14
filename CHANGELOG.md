@@ -3,7 +3,7 @@
 ## Unreleased
 
 ### ⚠️ Breaking
-- **The MCP server lists four tools by default: `search`, `fetch`, `crawl` and `extract`.** `cache`, `find_similar`, `research`, `agent`, `diff` and `watch` are off on MCP unless you turn them on, and a call to one of them returns an error that names the setting. To turn them back on, set `WIGOLO_TOOLS=all` in the MCP client's server entry, run `wigolo config --set WIGOLO_TOOLS=all`, or start the server with `wigolo mcp --tools all`; a comma-separated list such as `WIGOLO_TOOLS=research,cache` adds only those tools. Restart the MCP client afterwards. The CLI, the REST API and the SDKs keep all ten tools. Tool descriptions and the session instructions are shorter, and the MCP tool list leaves out a few tuning parameters, which the tools still accept. The default tool list is now about 6.9 KB, against about 35 KB before. (#1037, #1038)
+- **The MCP server lists four tools by default: `search`, `fetch`, `crawl` and `extract`.** `cache`, `find_similar`, `research`, `agent`, `diff` and `watch` are off on MCP unless you turn them on, and a call to one of them returns an error that names the setting. To turn them back on, set `WIGOLO_TOOLS=all` in the MCP client's server entry, run `wigolo config --set WIGOLO_TOOLS=all`, or start the server with `wigolo mcp --tools all`; a comma-separated list such as `WIGOLO_TOOLS=research,cache` adds only those tools. Restart the MCP client afterwards. The CLI, the REST API and the SDKs keep all ten tools. Tool descriptions and the session instructions are shorter, and the MCP tool list leaves out a few tuning parameters, which the tools still accept. The default tool list is now just under 7 KB, against about 35 KB before. (#1037, #1038)
 
 ## v0.4.0 — 2026-12-14
 

@@ -12,7 +12,9 @@ wigolo has ten tools, with identical parameter names on every surface: MCP (stdi
 
 Set it as an environment variable in your MCP client's server entry, persist it with `wigolo config --set WIGOLO_TOOLS=all`, or start the server with `wigolo mcp --tools all`. Restart the MCP client after changing it.
 
-The MCP tool list advertises the parameters an agent needs. A few tuning parameters (for example `headers` on `fetch` or `search_engines` on `search`) are left out of it; the tools still accept them, and REST and the CLI list them.
+`wigolo config --set WIGOLO_TOOLS=…` saves the value in `~/.wigolo/config.json` and also writes it into the `env` of the wigolo entry in each MCP client config it finds.
+
+The MCP tool list advertises the parameters an agent needs. A few tuning parameters (for example `screenshot` on `fetch` or `search_engines` on `search`) are left out of it; the tools still accept them, and REST and the CLI list them.
 
 **Cache first.** Every fetched, crawled, or searched page lands in the local knowledge cache. The `cache` tool answers from disk instantly and free — check it before going to the network, and expect repeat questions in a session to get cheaper as the cache warms.
 
