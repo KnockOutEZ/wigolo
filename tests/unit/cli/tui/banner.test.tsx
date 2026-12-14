@@ -8,13 +8,10 @@ afterEach(() => {
 });
 
 describe('Banner', () => {
-  it('renders ASCII art text', () => {
+  it('renders the product name as plain text', () => {
     const onComplete = vi.fn();
     const { lastFrame } = render(<Banner onComplete={onComplete} />);
-    const frame = lastFrame();
-    // BigText "tiny" font uses box-drawing chars like ╦ ╔ ║
-    expect(frame).toBeTruthy();
-    expect(frame!.length).toBeGreaterThan(50);
+    expect(lastFrame()).toContain('WIGOLO');
   });
 
   it('renders the tagline', () => {

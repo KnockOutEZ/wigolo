@@ -1,5 +1,5 @@
 /**
- * Liveness tests for Header: status-dot pulse + gradient cycle while busy,
+ * Liveness tests for Header: status-dot pulse while busy,
  * and reduced-motion guard that short-circuits all animation.
  */
 import React from 'react';
@@ -120,7 +120,7 @@ describe('Header liveness — reduced motion guard', () => {
     end();
   });
 
-  it('does not cycle gradient when WIGOLO_TUI_REDUCED_MOTION=1', async () => {
+  it('keeps the title static when WIGOLO_TUI_REDUCED_MOTION=1', async () => {
     process.env.WIGOLO_TUI_REDUCED_MOTION = '1';
 
     vi.useFakeTimers();
@@ -136,7 +136,6 @@ describe('Header liveness — reduced motion guard', () => {
     vi.advanceTimersByTime(5000);
     const after = lastFrame() ?? '';
 
-    // No change from timer ticks — gradient animation frozen
     expect(after).toBe(before);
     // Title still present
     expect(after).toContain('wigolo');
