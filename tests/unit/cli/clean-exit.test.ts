@@ -104,6 +104,12 @@ let base = '';
 const held = new Set<Socket>();
 let tunnels = 0;
 
+// A held socket is reset when the command holding its other end is killed.
+function hold(socket: Socket): void {
+  socket.on('error', () => {});
+  held.add(socket);
+}
+
 async function runCli(args: string[], opts: RunOptions = {}): Promise<CliRun> {
   const child = spawn(process.execPath, ['--import', 'tsx', 'src/index.ts', ...args], {
     cwd: REPO, env: { ...env, ...opts.env }, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true,
@@ -113,6 +119,8 @@ async function runCli(args: string[], opts: RunOptions = {}): Promise<CliRun> {
   let lastOutputAt = Date.now();
   child.stdout.on('data', (c) => { w.stdout += c; lastOutputAt = Date.now(); });
   child.stderr.on('data', (c) => { w.stderr += c; lastOutputAt = Date.now(); });
+  // Killing a command resets its pipes (ECONNRESET/EPIPE on Windows); that is expected.
+  for (const stream of [child.stdin, child.stdout, child.stderr]) stream.on('error', () => {});
   if (opts.stdin !== undefined) child.stdin.end(opts.stdin);
   else if (!opts.signal) child.stdin.end();
 
@@ -221,14 +229,15 @@ beforeAll(async () => {
   for (const d of [home, join(home, '.wigolo'), join(root, 'tmp')]) mkdirSync(d, { recursive: true });
 
   server = createServer((req, res) => {
-    if (req.url === '/hang') { held.add(req.socket); return; }
+    if (req.url === '/hang') { hold(req.socket); return; }
     res.setHeader('content-type', 'text/html');
     res.end(`<!doctype html><html><head><title>Clean exit</title></head><body><main><h1>Clean exit page</h1>
       <p>${'A paragraph of plain text so the content extractor has something to keep. '.repeat(8)}</p>
       <a href="/b">next</a></main></body></html>`);
   });
   // As a proxy it accepts every tunnel and never answers: outbound work hangs.
-  server.on('connect', (_req, socket: Socket) => { tunnels++; held.add(socket); });
+  server.on('connect', (_req, socket: Socket) => { tunnels++; hold(socket); });
+  server.on('clientError', (_err, socket) => socket.destroy());
   await new Promise<void>((ok) => server.listen(0, '127.0.0.1', ok));
   base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 }, 30_000);
