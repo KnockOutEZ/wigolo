@@ -1,6 +1,5 @@
 import { Box, Text } from 'ink';
-import Gradient from 'ink-gradient';
-import { semantic, palette } from '../theme/palette.js';
+import { semantic } from '../theme/palette.js';
 import { reducedMotion } from '../theme/motion-guard.js';
 import { spinner } from '../theme/motion.js';
 import type { ActivityStore } from '../state/activity-store.js';
@@ -13,11 +12,6 @@ type Status = 'ok' | 'warn' | 'err';
 export function toastColor(sev: Status): string {
   return sev === 'ok' ? semantic.ok : sev === 'warn' ? semantic.warn : semantic.err;
 }
-
-const GRADIENT_PHASES = [
-  [palette.pink, palette.purple],
-  [palette.purple, palette.pink],
-] as const;
 
 export function Header(props: {
   status: Status;
@@ -33,7 +27,6 @@ export function Header(props: {
 
   const [busy, setBusy] = useState(() => props.activityStore?.busy() ?? false);
   const [pulseFrame, setPulseFrame] = useState(0);
-  const [gradientPhase, setGradientPhase] = useState(0);
 
   // Subscribe to activityStore changes
   useEffect(() => {
@@ -54,16 +47,6 @@ export function Header(props: {
     return () => clearInterval(t);
   }, [rm, busy]);
 
-  // Gradient cycle: advance every 80ms while busy and not reduced motion
-  useEffect(() => {
-    if (rm || !busy) {
-      setGradientPhase(0);
-      return;
-    }
-    const t = setInterval(() => setGradientPhase((p) => (p + 1) % GRADIENT_PHASES.length), 80);
-    return () => clearInterval(t);
-  }, [rm, busy]);
-
   const dotColor =
     props.status === 'ok'
       ? semantic.ok
@@ -73,16 +56,12 @@ export function Header(props: {
 
   const dotChar = busy && !rm ? spinner.pulse[pulseFrame] : spinner.pulse[0];
 
-  const gradientColors = GRADIENT_PHASES[gradientPhase];
-
   const width = props.width ?? 'wide';
 
   const title: ReactNode = width !== 'wide' ? (
     <Text color={semantic.textDim}>{props.breadcrumb ?? 'wigolo'}</Text>
-  ) : rm ? (
-    <Text color={semantic.accent} bold>wigolo</Text>
   ) : (
-    <Gradient colors={[...gradientColors]}><Text bold>wigolo</Text></Gradient>
+    <Text color={semantic.accent} bold>wigolo</Text>
   );
 
   // Unified right-side info: saveLabel > toast > pending (legacy)

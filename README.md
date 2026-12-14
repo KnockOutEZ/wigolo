@@ -307,6 +307,45 @@ flowchart TD
 - **Reads pages the way a browser does.** Tiered fetching waits out interstitial challenges and reuses clearances per domain, politely: robots.txt respected, per-domain rate limits, research-grade volumes. When a wall stays up, the failure is labeled and reported.
 - **Searches Bing as one browser.** Bing requests go out with one fixed browser identity in one session, warmed once and kept in memory only. This uses the optional TLS-impersonation component, pinned to the exact version that was tested. Without it, Bing falls back to plain requests and the engine telemetry marks its transport `degraded`.
 
+### Dependencies
+
+<details>
+<summary>Every package wigolo installs, and what it is for</summary>
+
+| Package | Used for |
+|---|---|
+| `@modelcontextprotocol/sdk` | MCP server (stdio and HTTP) |
+| `undici` | HTTP fetching, proxies, pinned DNS |
+| `playwright` | browser engine for JS-rendered pages |
+| `linkedom` | HTML parsing for engines and extractors |
+| `defuddle`, `@mozilla/readability`, `turndown` | content extraction and HTML-to-Markdown |
+| `pdf-parse` | PDF text extraction |
+| `sharp` | brand colour palette from images |
+| `better-sqlite3`, `sqlite-vec` | local cache: keyword and vector index |
+| `fastembed` | on-device embeddings |
+| `@huggingface/transformers` | on-device reranker |
+| `gpt-tokenizer` | token budgets for responses |
+| `tinyld` | language detection for search results |
+| `ajv` | REST request validation |
+| `@anthropic-ai/sdk`, `openai`, `@google/genai`, `groq-sdk` | optional cloud LLM synthesis |
+| `ink`, `react`, `@inkjs/ui`, `@inquirer/prompts` | setup and settings screens |
+| `chalk`, `ora`, `cli-progress` | CLI colour, spinners and download progress |
+| `@iarna/toml` | reading and writing agent config files in TOML |
+
+Optional, installed when the platform supports them and loaded only if present:
+
+| Package | Used for |
+|---|---|
+| `@napi-rs/keyring` | storing API keys in the OS keychain |
+| `wreq-js` | TLS-impersonation fetch tier |
+| `patchright` | stealth browser driver |
+| `chrome-remote-interface` | direct browser-protocol connection |
+| `@anush008/tokenizers-linux-arm64-gnu` | embedding tokenizer binary on Linux arm64 |
+
+A unit test fails if a runtime dependency is no longer imported anywhere in `src/`.
+
+</details>
+
 ## Configuration
 
 A clean install works out of the box. Three settings raise output quality:
