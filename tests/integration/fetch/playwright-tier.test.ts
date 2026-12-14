@@ -10,6 +10,18 @@ import {
   fetchWithPlaywright,
   closeDaemonBrowser,
 } from '../../../src/fetch/playwright-tier.js';
+import { resetInstalledBrowserForTest } from '../../../src/fetch/browser-acquire.js';
+
+// Lets a test hide the Chrome or Edge installed on this machine.
+const hideInstalled = vi.hoisted(() => ({ on: false }));
+vi.mock('../../../src/fetch/installed-chrome.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../../src/fetch/installed-chrome.js')>();
+  return {
+    ...actual,
+    locateInstalledChrome: async () => (hideInstalled.on ? null : actual.locateInstalledChrome()),
+    locateInstalledEdge: async () => (hideInstalled.on ? null : actual.locateInstalledEdge()),
+  };
+});
 
 ownBrowserProcesses('suite');
 
@@ -55,7 +67,7 @@ describe('detectPlaywrightInstall', () => {
   it('returns { installed: boolean } without throwing', async () => {
     const r = await detectPlaywrightInstall();
     expect(typeof r.installed).toBe('boolean');
-    if (!r.installed) expect(r.hint).toMatch(/playwright install/);
+    if (!r.installed) expect(r.hint).toMatch(/wigolo warmup --browser/);
   });
 });
 
@@ -167,15 +179,18 @@ describe('fetchWithPlaywright hydration', () => {
 });
 
 describe('getDaemonBrowser race safety', () => {
-  it('rejects every concurrent caller consistently when the browser is missing', async () => {
+  it('rejects every concurrent caller consistently when no browser is available', async () => {
     await closeDaemonBrowser();
     const path = vi.spyOn(chromium, 'executablePath').mockReturnValue('');
+    hideInstalled.on = true;
+    resetInstalledBrowserForTest();
     try {
       const results = await Promise.allSettled([getDaemonBrowser(), getDaemonBrowser()]);
       const missing = { status: 'rejected', reason: { message: 'playwright_not_installed' } };
       expect(results).toMatchObject([missing, missing]);
     } finally {
       path.mockRestore();
+      hideInstalled.on = false;
       await closeDaemonBrowser();
     }
   });
