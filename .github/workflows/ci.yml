@@ -204,7 +204,9 @@ jobs:
         run: |
           BASE="$RUNNER_TEMP/base-global"
           npm i -g --prefix "$BASE" wigolo@0.4.0 --no-audit --no-fund > /dev/null
-          npm_config_cache="$RUNNER_TEMP/base-npx" npx -y wigolo@0.4.0 --version
+          # An empty prefix and cwd, so npx cannot reuse the global or repo wigolo (same version number).
+          mkdir -p "$RUNNER_TEMP/empty"
+          (cd "$RUNNER_TEMP/empty" && npm_config_prefix="$RUNNER_TEMP/empty" npm_config_cache="$RUNNER_TEMP/base-npx" npx -y wigolo@0.4.0 --version)
           echo '| install | 0.4.0 | this build | saved |' >> "$GITHUB_STEP_SUMMARY"
           echo '|---|---|---|---|' >> "$GITHUB_STEP_SUMMARY"
           node scripts/native/install-size.mjs "global ($RUNNER_OS $RUNNER_ARCH)" "$(npm root -g --prefix "$BASE")/wigolo" "$(npm root -g)/wigolo" 150
