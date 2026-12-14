@@ -1,0 +1,285 @@
+{
+  "runId": "off-topic-2026-12-14T02-55-10-126Z",
+  "set": "off-topic",
+  "date": "2026-12-14T02:57:11.446Z",
+  "version": "0.4.0+nogit",
+  "build": "/home/runner/work/_temp/wigolo-published/node_modules/wigolo/dist",
+  "machine": {
+    "os": "linux 7.0.0-1018-aws",
+    "arch": "x64",
+    "node": "v22.23.5",
+    "cpus": 4
+  },
+  "summary": {
+    "total": 37,
+    "passed": 23,
+    "failed": 14,
+    "durationMs": 121277,
+    "offtopic.offTopic": 0,
+    "offtopic.onTopic": 23,
+    "offtopic.unjudged": 0,
+    "offtopic.noResults": 14,
+    "offtopic.failed": 0
+  },
+  "tasks": [
+    {
+      "taskId": "ot-api-react-useeffect-cleanup",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 1877,
+      "outcome": "on_topic"
+    },
+    {
+      "taskId": "ot-api-tokio-spawn-blocking",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 1729,
+      "outcome": "on_topic"
+    },
+    {
+      "taskId": "ot-api-asyncio-gather",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 1653,
+      "outcome": "on_topic"
+    },
+    {
+      "taskId": "ot-api-go-context-timeout",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 1581,
+      "outcome": "on_topic"
+    },
+    {
+      "taskId": "ot-api-java-completablefuture",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 1524,
+      "outcome": "on_topic"
+    },
+    {
+      "taskId": "ot-api-ts-satisfies",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 1689,
+      "outcome": "on_topic"
+    },
+    {
+      "taskId": "ot-api-sqlalchemy-scalars",
+      "ok": false,
+      "exitCode": 1,
+      "durationMs": 13236,
+      "outcome": "no_results"
+    },
+    {
+      "taskId": "ot-api-git-rebase-onto",
+      "ok": false,
+      "exitCode": 1,
+      "durationMs": 4529,
+      "outcome": "no_results"
+    },
+    {
+      "taskId": "ot-api-postgres-jsonb-set",
+      "ok": false,
+      "exitCode": 1,
+      "durationMs": 8376,
+      "outcome": "no_results"
+    },
+    {
+      "taskId": "ot-api-pandas-merge-indicator",
+      "ok": false,
+      "exitCode": 1,
+      "durationMs": 4740,
+      "outcome": "no_results"
+    },
+    {
+      "taskId": "ot-err-js-undefined-map",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 1213,
+      "outcome": "on_topic"
+    },
+    {
+      "taskId": "ot-err-py-distutils",
+      "ok": false,
+      "exitCode": 1,
+      "durationMs": 4753,
+      "outcome": "no_results"
+    },
+    {
+      "taskId": "ot-err-rust-e0502",
+      "ok": false,
+      "exitCode": 1,
+      "durationMs": 7898,
+      "outcome": "no_results"
+    },
+    {
+      "taskId": "ot-err-git-unrelated-histories",
+      "ok": false,
+      "exitCode": 1,
+      "durationMs": 4527,
+      "outcome": "no_results"
+    },
+    {
+      "taskId": "ot-err-node-eaddrinuse",
+      "ok": false,
+      "exitCode": 1,
+      "durationMs": 8302,
+      "outcome": "no_results"
+    },
+    {
+      "taskId": "ot-err-java-heap-space",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 5906,
+      "outcome": "on_topic"
+    },
+    {
+      "taskId": "ot-err-postgres-schema-public",
+      "ok": false,
+      "exitCode": 1,
+      "durationMs": 4356,
+      "outcome": "no_results"
+    },
+    {
+      "taskId": "ot-err-npm-eresolve",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 1720,
+      "outcome": "on_topic"
+    },
+    {
+      "taskId": "ot-err-ld-lssl",
+      "ok": false,
+      "exitCode": 1,
+      "durationMs": 1123,
+      "outcome": "no_results"
+    },
+    {
+      "taskId": "ot-err-go-nil-pointer",
+      "ok": false,
+      "exitCode": 1,
+      "durationMs": 4222,
+      "outcome": "no_results"
+    },
+    {
+      "taskId": "ot-rel-postgres-17",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 1549,
+      "outcome": "on_topic"
+    },
+    {
+      "taskId": "ot-rel-node-22",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 1685,
+      "outcome": "on_topic"
+    },
+    {
+      "taskId": "ot-rel-typescript-5-5",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 1544,
+      "outcome": "on_topic"
+    },
+    {
+      "taskId": "ot-rel-django-5-0",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 1636,
+      "outcome": "on_topic"
+    },
+    {
+      "taskId": "ot-rel-go-1-22",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 1587,
+      "outcome": "on_topic"
+    },
+    {
+      "taskId": "ot-ver-python-3-12-3-13",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 1666,
+      "outcome": "on_topic"
+    },
+    {
+      "taskId": "ot-ver-react-18-19",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 1647,
+      "outcome": "on_topic"
+    },
+    {
+      "taskId": "ot-ver-java-17-21",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 1647,
+      "outcome": "on_topic"
+    },
+    {
+      "taskId": "ot-ver-vue-2-3",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 1569,
+      "outcome": "on_topic"
+    },
+    {
+      "taskId": "ot-ver-eslint-8-9",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 1571,
+      "outcome": "on_topic"
+    },
+    {
+      "taskId": "ot-mix-cloud-storage-backups",
+      "ok": false,
+      "exitCode": 1,
+      "durationMs": 4575,
+      "outcome": "no_results"
+    },
+    {
+      "taskId": "ot-mix-windows-installation-python",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 1750,
+      "outcome": "on_topic"
+    },
+    {
+      "taskId": "ot-mix-screen-repair-displays",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 1299,
+      "outcome": "on_topic"
+    },
+    {
+      "taskId": "ot-mix-home-loan-income-tax",
+      "ok": false,
+      "exitCode": 1,
+      "durationMs": 4877,
+      "outcome": "no_results"
+    },
+    {
+      "taskId": "ot-mix-naqvi-birthplace",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 1166,
+      "outcome": "on_topic"
+    },
+    {
+      "taskId": "ot-mix-motavita-founding",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 1255,
+      "outcome": "on_topic"
+    },
+    {
+      "taskId": "ot-mix-van-der-waals-biography",
+      "ok": false,
+      "exitCode": 1,
+      "durationMs": 5300,
+      "outcome": "no_results"
+    }
+  ]
+}

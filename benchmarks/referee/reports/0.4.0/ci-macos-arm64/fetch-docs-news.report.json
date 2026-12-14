@@ -1,0 +1,204 @@
+{
+  "runId": "fetch-docs-news-2026-12-14T03-10-46-641Z",
+  "set": "fetch-docs-news",
+  "date": "2026-12-14T03:13:46.681Z",
+  "version": "0.4.0+nogit",
+  "build": "/Users/runner/work/_temp/wigolo-published/node_modules/wigolo/dist",
+  "machine": {
+    "os": "darwin 25.6.0",
+    "arch": "arm64",
+    "node": "v22.23.5",
+    "cpus": 3
+  },
+  "summary": {
+    "total": 25,
+    "passed": 23,
+    "failed": 2,
+    "durationMs": 173769,
+    "fetch.correct": 13,
+    "fetch.partial": 6,
+    "fetch.honestFailure": 3,
+    "fetch.challengeHonest": 0,
+    "fetch.wrongAsSuccess": 3,
+    "fetch.dead": 0,
+    "fetch.medianMs": 4791,
+    "fetch.p95Ms": 17075
+  },
+  "tasks": [
+    {
+      "taskId": "docs-python-itertools",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 10420,
+      "outcome": "correct"
+    },
+    {
+      "taskId": "docs-postgres-select",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 8517,
+      "outcome": "partial"
+    },
+    {
+      "taskId": "docs-django-sessions",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 8920,
+      "outcome": "correct"
+    },
+    {
+      "taskId": "docs-node-fs",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 12555,
+      "outcome": "partial"
+    },
+    {
+      "taskId": "docs-react18-usestate",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 20027,
+      "outcome": "correct"
+    },
+    {
+      "taskId": "docs-rust-vec",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 12789,
+      "outcome": "partial"
+    },
+    {
+      "taskId": "docs-vue2-computed",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 4306,
+      "outcome": "wrongAsSuccess"
+    },
+    {
+      "taskId": "news-guardian-higgs",
+      "ok": false,
+      "exitCode": 1,
+      "durationMs": 1224,
+      "outcome": "honestFailure"
+    },
+    {
+      "taskId": "news-npr-black-hole",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 2649,
+      "outcome": "honestFailure"
+    },
+    {
+      "taskId": "news-bbc-voyager",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 3516,
+      "outcome": "correct"
+    },
+    {
+      "taskId": "news-ap-webb-launch",
+      "ok": false,
+      "exitCode": 1,
+      "durationMs": 17075,
+      "outcome": "honestFailure"
+    },
+    {
+      "taskId": "news-lwn-log4j",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 3669,
+      "outcome": "correct"
+    },
+    {
+      "taskId": "news-sciencedaily-higgs",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 3162,
+      "outcome": "correct"
+    },
+    {
+      "taskId": "code-github-node-release",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 2671,
+      "outcome": "partial"
+    },
+    {
+      "taskId": "code-github-cpython-textwrap",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 4756,
+      "outcome": "correct"
+    },
+    {
+      "taskId": "code-kernel-git-readme",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 2096,
+      "outcome": "wrongAsSuccess"
+    },
+    {
+      "taskId": "code-gitlab-runner-readme",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 6763,
+      "outcome": "correct"
+    },
+    {
+      "taskId": "code-codeberg-forgejo-readme",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 2608,
+      "outcome": "wrongAsSuccess"
+    },
+    {
+      "taskId": "code-pypi-requests",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 4791,
+      "outcome": "correct"
+    },
+    {
+      "taskId": "pdf-rfc9110-http",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 9567,
+      "outcome": "partial"
+    },
+    {
+      "taskId": "pdf-rfc9293-tcp",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 7964,
+      "outcome": "partial"
+    },
+    {
+      "taskId": "pdf-arxiv-attention",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 4382,
+      "outcome": "correct"
+    },
+    {
+      "taskId": "pdf-nist-fips197-aes",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 9278,
+      "outcome": "correct"
+    },
+    {
+      "taskId": "pdf-bitcoin-whitepaper",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 4096,
+      "outcome": "correct"
+    },
+    {
+      "taskId": "pdf-ecma404-json",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 5968,
+      "outcome": "correct"
+    }
+  ]
+}

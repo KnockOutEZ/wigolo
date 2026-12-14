@@ -1,0 +1,65 @@
+{
+  "runId": "size-2026-12-14T03-15-43-881Z",
+  "set": "size",
+  "date": "2026-12-14T03:15:43.882Z",
+  "version": "0.4.0",
+  "build": "wigolo@0.4.0",
+  "machine": {
+    "os": "darwin 27.2.0",
+    "arch": "arm64",
+    "node": "v22.14.0",
+    "cpus": 12
+  },
+  "summary": {
+    "total": 4,
+    "passed": 4,
+    "failed": 0,
+    "durationMs": 81595,
+    "size.tarballBytes": 2290271,
+    "size.installBytes": 748462666,
+    "size.installMs": 36834,
+    "size.packageCount": 383,
+    "size.homeAfterInstallBytes": 90885217,
+    "size.download.browserBytes": 558506230,
+    "size.download.rerankerBytes": 91705577,
+    "size.download.embeddingsBytes": 67179163,
+    "size.download.browserMs": 29016,
+    "size.download.rerankerMs": 8696,
+    "size.download.embeddingsMs": 7049,
+    "size.firstUseTotalBytes": 717390970
+  },
+  "tasks": [
+    {
+      "taskId": "install",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 36834,
+      "outcome": "ok",
+      "detail": "748.5 MB; 383 packages; npm 11.19.1; ONNXRUNTIME_NODE_INSTALL_CUDA=skip (as CI)"
+    },
+    {
+      "taskId": "browser",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 29016,
+      "outcome": "ok",
+      "detail": "558.5 MB; download only; host dependency installation excluded"
+    },
+    {
+      "taskId": "reranker",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 8696,
+      "outcome": "ok",
+      "detail": "91.7 MB"
+    },
+    {
+      "taskId": "embeddings",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 7049,
+      "outcome": "ok",
+      "detail": "67.2 MB"
+    }
+  ]
+}
