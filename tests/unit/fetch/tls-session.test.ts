@@ -578,7 +578,7 @@ describe('EngineSession with the impersonation tier unavailable', () => {
     // WHY: wreq-js rejects an unknown profile, so with the native module every
     // request would fail, while without it the fallback would invent a browser
     // ("Chrome/999") no real session ever sends. Both machines must agree.
-    for (const browser of ['chrome_999', 'chrome_148', 'chrome_111', 'firefox_150', 'safari_19', 'safari_17.1']) {
+    for (const browser of ['chrome_999', 'chrome_150', 'chrome_111', 'firefox_152', 'safari_19', 'safari_17.1']) {
       expect(profileUserAgent(browser, 'windows'), browser).toBeUndefined();
     }
     for (const [browser, os] of [['chrome_999', undefined], ['safari_19', undefined]] as const) {
@@ -588,8 +588,8 @@ describe('EngineSession with the impersonation tier unavailable', () => {
 
   it('refuses the profiles whose native User-Agent breaks the pattern, and keeps the edges that follow it', () => {
     // WHY: the fallback must name the same browser the native session would.
-    // In wreq-js 2.3.1 these profiles send a string the pattern cannot build
-    // (Edge 134-141 drop the Edg/ token, Edge 146-147 carry a full Edg/ build,
+    // In wreq-js 3.3.0 these profiles send a string the pattern cannot build
+    // (Edge 134-141 drop the Edg/ token, Edge 146+ carry a full Edg/ build,
     // Firefox before 142 on Windows drops "Win64; x64", Firefox 109/117 on
     // macOS use other OS and Gecko tokens, Safari 17.2.1 sends Version/16.0).
     // A machine without the native binary would otherwise present a different

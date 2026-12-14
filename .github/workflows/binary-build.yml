@@ -39,7 +39,7 @@ jobs:
               node_modules/onnxruntime-node/bin/napi-v3/darwin/arm64/libonnxruntime.1.21.0.dylib
               node_modules/sqlite-vec-darwin-arm64/vec0.dylib
               node_modules/@napi-rs/keyring-darwin-arm64/keyring.darwin-arm64.node
-              node_modules/wreq-js/rust/wreq-js.darwin-arm64.node
+              node_modules/@wreq-js/binding-darwin-arm64/**/*
               node_modules/@anush008/tokenizers-darwin-universal/tokenizers.darwin-universal.node
               node_modules/@img/sharp-darwin-arm64/**/*
               node_modules/@img/sharp-libvips-darwin-arm64/**/*
@@ -52,7 +52,7 @@ jobs:
               node_modules/onnxruntime-node/bin/napi-v3/darwin/x64/libonnxruntime.1.21.0.dylib
               node_modules/sqlite-vec-darwin-x64/vec0.dylib
               node_modules/@napi-rs/keyring-darwin-x64/keyring.darwin-x64.node
-              node_modules/wreq-js/rust/wreq-js.darwin-x64.node
+              node_modules/@wreq-js/binding-darwin-x64/**/*
               node_modules/@anush008/tokenizers-darwin-universal/tokenizers.darwin-universal.node
               node_modules/@img/sharp-darwin-x64/**/*
               node_modules/@img/sharp-libvips-darwin-x64/**/*
@@ -65,7 +65,7 @@ jobs:
               node_modules/onnxruntime-node/bin/napi-v3/linux/x64/libonnxruntime.so.1
               node_modules/sqlite-vec-linux-x64/vec0.so
               node_modules/@napi-rs/keyring-linux-x64-gnu/keyring.linux-x64-gnu.node
-              node_modules/wreq-js/rust/wreq-js.linux-x64-gnu.node
+              node_modules/@wreq-js/binding-linux-x64-gnu/**/*
               node_modules/@anush008/tokenizers-linux-x64-gnu/tokenizers.linux-x64-gnu.node
               node_modules/@img/sharp-linux-x64/**/*
               node_modules/@img/sharp-libvips-linux-x64/**/*
@@ -78,7 +78,7 @@ jobs:
               node_modules/onnxruntime-node/bin/napi-v3/linux/arm64/libonnxruntime.so.1
               node_modules/sqlite-vec-linux-arm64/vec0.so
               node_modules/@napi-rs/keyring-linux-arm64-gnu/keyring.linux-arm64-gnu.node
-              node_modules/wreq-js/rust/wreq-js.linux-arm64-gnu.node
+              node_modules/@wreq-js/binding-linux-arm64-gnu/**/*
               node_modules/@anush008/tokenizers-linux-arm64-gnu/tokenizers.linux-arm64-gnu.node
               node_modules/@img/sharp-linux-arm64/**/*
               node_modules/@img/sharp-libvips-linux-arm64/**/*
@@ -91,7 +91,7 @@ jobs:
               node_modules/onnxruntime-node/bin/napi-v3/win32/x64/onnxruntime.dll
               node_modules/sqlite-vec-windows-x64/vec0.dll
               node_modules/@napi-rs/keyring-win32-x64-msvc/keyring.win32-x64-msvc.node
-              node_modules/wreq-js/rust/wreq-js.win32-x64-msvc.node
+              node_modules/@wreq-js/binding-win32-x64-msvc/**/*
               node_modules/@anush008/tokenizers-win32-x64-msvc/tokenizers.win32-x64-msvc.node
               node_modules/@img/sharp-win32-x64/**/*
 
@@ -128,7 +128,7 @@ jobs:
             !a.includes('onnxruntime-node/bin/napi-v3/') &&
             !a.startsWith('node_modules/sqlite-vec-') &&
             !a.includes('/keyring') &&
-            !a.startsWith('node_modules/wreq-js/rust/') &&
+            !a.startsWith('node_modules/@wreq-js/') &&
             !a.includes('/tokenizers') &&
             !a.startsWith('node_modules/@img/'));
           cfg.pkg.assets = [...common, ...assets];
