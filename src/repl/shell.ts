@@ -252,7 +252,7 @@ export async function startShell(deps: ReplDeps, options: ShellOptions = {}): Pr
           break;
         }
         case 'cache': {
-          const result = await executeCache(parsed);
+          const result = await executeCache(parsed, deps);
           emitResult(formatCacheResult(result), result, useJson);
           break;
         }
