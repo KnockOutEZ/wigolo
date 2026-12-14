@@ -76,6 +76,36 @@ jobs:
   # install → download → extract → load → tool-call path is retested on a
   # genuinely clean machine every time (this is what re-exercises the
   # recursive-mkdir and corrupt-archive download-path fixes on every PR).
+  first-fetch-installed-browser:
+    name: first fetch on the installed browser (${{ matrix.os }})
+    # A clean machine with Chrome or Edge and no browser engine: the first fetch
+    # of a script-rendered page must download nothing and finish in 3 s. Ubuntu
+    # is left out: its runner blocks the browser's own sandbox, and wigolo never
+    # starts a browser with the sandbox off.
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install + build
+        shell: bash
+        env:
+          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
+        run: npm ci && npm run build
+
+      - name: First fetch downloads nothing and takes 3 s or less
+        shell: bash
+        run: node scripts/first-fetch-check.mjs --runs 5
+
   clean-machine-smoke:
     name: clean-machine smoke (${{ matrix.os }}, node ${{ matrix.node }})
     # The matrix keeps the `ubuntu-latest` label so the required check names
