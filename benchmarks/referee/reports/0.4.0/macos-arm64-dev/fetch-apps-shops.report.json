@@ -1,0 +1,204 @@
+{
+  "runId": "rel040-fetch-apps-shops",
+  "set": "fetch-apps-shops",
+  "date": "2026-12-14T03:14:19.105Z",
+  "version": "0.4.0+nogit",
+  "build": "/tmp/wigolo-0.4.0/node_modules/wigolo/dist",
+  "machine": {
+    "os": "darwin 27.2.0",
+    "arch": "arm64",
+    "node": "v22.14.0",
+    "cpus": 12
+  },
+  "summary": {
+    "total": 25,
+    "passed": 19,
+    "failed": 6,
+    "durationMs": 144540,
+    "fetch.correct": 16,
+    "fetch.partial": 0,
+    "fetch.honestFailure": 1,
+    "fetch.challengeHonest": 6,
+    "fetch.wrongAsSuccess": 2,
+    "fetch.dead": 0,
+    "fetch.medianMs": 5118,
+    "fetch.p95Ms": 16105
+  },
+  "tasks": [
+    {
+      "taskId": "app-crates-serde",
+      "ok": false,
+      "exitCode": 1,
+      "durationMs": 1116,
+      "outcome": "honestFailure"
+    },
+    {
+      "taskId": "app-dockerhub-nginx",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 8794,
+      "outcome": "correct"
+    },
+    {
+      "taskId": "app-angular-signals",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 3344,
+      "outcome": "correct"
+    },
+    {
+      "taskId": "app-svelte-state",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 4091,
+      "outcome": "correct"
+    },
+    {
+      "taskId": "app-npm-express",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 5118,
+      "outcome": "correct"
+    },
+    {
+      "taskId": "app-flathub-firefox",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 2042,
+      "outcome": "correct"
+    },
+    {
+      "taskId": "app-openvsx-java",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 6007,
+      "outcome": "correct"
+    },
+    {
+      "taskId": "app-vsmarketplace-prettier",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 2623,
+      "outcome": "correct"
+    },
+    {
+      "taskId": "forum-hn-8863",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 5329,
+      "outcome": "correct"
+    },
+    {
+      "taskId": "forum-discuss-python-pep703",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 6963,
+      "outcome": "correct"
+    },
+    {
+      "taskId": "forum-rust-users-glium",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 7126,
+      "outcome": "correct"
+    },
+    {
+      "taskId": "forum-lobsters-sqlite",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 2739,
+      "outcome": "correct"
+    },
+    {
+      "taskId": "forum-arch-bbs-logs",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 2082,
+      "outcome": "correct"
+    },
+    {
+      "taskId": "shop-ikea-billy",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 9770,
+      "outcome": "wrongAsSuccess"
+    },
+    {
+      "taskId": "shop-steam-portal2",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 1929,
+      "outcome": "correct"
+    },
+    {
+      "taskId": "shop-gog-witcher3",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 3603,
+      "outcome": "correct"
+    },
+    {
+      "taskId": "shop-raspberrypi-5",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 4936,
+      "outcome": "correct"
+    },
+    {
+      "taskId": "shop-adafruit-huzzah32",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 2374,
+      "outcome": "correct"
+    },
+    {
+      "taskId": "shop-lego-eiffel",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 8161,
+      "outcome": "wrongAsSuccess"
+    },
+    {
+      "taskId": "challenge-stackoverflow-sorted-array",
+      "ok": false,
+      "exitCode": 1,
+      "durationMs": 16105,
+      "outcome": "challengeHonest"
+    },
+    {
+      "taskId": "challenge-tripadvisor-eiffel",
+      "ok": false,
+      "exitCode": 1,
+      "durationMs": 7540,
+      "outcome": "challengeHonest"
+    },
+    {
+      "taskId": "challenge-g2-slack",
+      "ok": false,
+      "exitCode": 1,
+      "durationMs": 7665,
+      "outcome": "challengeHonest"
+    },
+    {
+      "taskId": "challenge-yelp-katzs",
+      "ok": false,
+      "exitCode": 1,
+      "durationMs": 7129,
+      "outcome": "challengeHonest"
+    },
+    {
+      "taskId": "challenge-walmart-lodge-skillet",
+      "ok": false,
+      "exitCode": 1,
+      "durationMs": 17085,
+      "outcome": "challengeHonest"
+    },
+    {
+      "taskId": "challenge-trustpilot-github",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 869,
+      "outcome": "challengeHonest"
+    }
+  ]
+}

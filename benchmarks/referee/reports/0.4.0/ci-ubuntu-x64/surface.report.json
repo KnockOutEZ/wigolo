@@ -1,0 +1,840 @@
+{
+  "runId": "surface-2026-12-14T02-56-45-750Z",
+  "set": "surface",
+  "date": "2026-12-14T02:56:45.751Z",
+  "version": "0.4.0+nogit",
+  "build": "/home/runner/work/_temp/wigolo-published/node_modules/wigolo/dist",
+  "machine": {
+    "os": "linux 7.0.0-1020-azure",
+    "arch": "x64",
+    "node": "v22.23.5",
+    "cpus": 4
+  },
+  "summary": {
+    "total": 101,
+    "passed": 92,
+    "failed": 9,
+    "durationMs": 97651,
+    "surface.toolsListBytes": 34723,
+    "surface.toolsListTokens": 8681,
+    "surface.toolCount": 10,
+    "surface.search.medianBytes": 6215,
+    "surface.search.p95Bytes": 7090,
+    "surface.search.medianTokens": 1554,
+    "surface.search.p95Tokens": 1773,
+    "surface.search.withResults": 91,
+    "surface.search.engineWarnings": 30,
+    "surface.search.noResults": 0,
+    "surface.search.failed": 9
+  },
+  "tasks": [
+    {
+      "taskId": "tools-list",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 3,
+      "outcome": "ok",
+      "detail": "34723 bytes, ~8681 tokens"
+    },
+    {
+      "taskId": "q001",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 696,
+      "outcome": "ok",
+      "detail": "7280 bytes, ~1820 tokens; engine warnings"
+    },
+    {
+      "taskId": "q002",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 8536,
+      "outcome": "ok",
+      "detail": "6275 bytes, ~1569 tokens; engine warnings"
+    },
+    {
+      "taskId": "q003",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 1436,
+      "outcome": "ok",
+      "detail": "6411 bytes, ~1603 tokens; engine warnings"
+    },
+    {
+      "taskId": "q004",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 247,
+      "outcome": "ok",
+      "detail": "5857 bytes, ~1465 tokens"
+    },
+    {
+      "taskId": "q005",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 1751,
+      "outcome": "ok",
+      "detail": "6441 bytes, ~1611 tokens; engine warnings"
+    },
+    {
+      "taskId": "q006",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 256,
+      "outcome": "ok",
+      "detail": "5720 bytes, ~1430 tokens"
+    },
+    {
+      "taskId": "q007",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 984,
+      "outcome": "ok",
+      "detail": "7031 bytes, ~1758 tokens; engine warnings"
+    },
+    {
+      "taskId": "q008",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 1383,
+      "outcome": "ok",
+      "detail": "6205 bytes, ~1552 tokens; engine warnings"
+    },
+    {
+      "taskId": "q009",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 353,
+      "outcome": "ok",
+      "detail": "7114 bytes, ~1779 tokens"
+    },
+    {
+      "taskId": "q010",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 1690,
+      "outcome": "ok",
+      "detail": "6303 bytes, ~1576 tokens; engine warnings"
+    },
+    {
+      "taskId": "q011",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 502,
+      "outcome": "ok",
+      "detail": "7096 bytes, ~1774 tokens"
+    },
+    {
+      "taskId": "q012",
+      "ok": false,
+      "exitCode": 1,
+      "durationMs": 1531,
+      "outcome": "error",
+      "detail": "2473 bytes, ~619 tokens; engine warnings"
+    },
+    {
+      "taskId": "q013",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 379,
+      "outcome": "ok",
+      "detail": "6729 bytes, ~1683 tokens"
+    },
+    {
+      "taskId": "q014",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 3507,
+      "outcome": "ok",
+      "detail": "8294 bytes, ~2074 tokens; engine warnings"
+    },
+    {
+      "taskId": "q015",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 3503,
+      "outcome": "ok",
+      "detail": "6744 bytes, ~1686 tokens; engine warnings"
+    },
+    {
+      "taskId": "q016",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 1434,
+      "outcome": "ok",
+      "detail": "6024 bytes, ~1506 tokens; engine warnings"
+    },
+    {
+      "taskId": "q017",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 1527,
+      "outcome": "ok",
+      "detail": "5995 bytes, ~1499 tokens; engine warnings"
+    },
+    {
+      "taskId": "q018",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 519,
+      "outcome": "ok",
+      "detail": "6514 bytes, ~1629 tokens; engine warnings"
+    },
+    {
+      "taskId": "q019",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 411,
+      "outcome": "ok",
+      "detail": "6975 bytes, ~1744 tokens"
+    },
+    {
+      "taskId": "q020",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 417,
+      "outcome": "ok",
+      "detail": "6262 bytes, ~1566 tokens"
+    },
+    {
+      "taskId": "q021",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 672,
+      "outcome": "ok",
+      "detail": "5956 bytes, ~1489 tokens"
+    },
+    {
+      "taskId": "q022",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 1661,
+      "outcome": "ok",
+      "detail": "6472 bytes, ~1618 tokens; engine warnings"
+    },
+    {
+      "taskId": "q023",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 265,
+      "outcome": "ok",
+      "detail": "6051 bytes, ~1513 tokens"
+    },
+    {
+      "taskId": "q024",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 508,
+      "outcome": "ok",
+      "detail": "6529 bytes, ~1633 tokens"
+    },
+    {
+      "taskId": "q025",
+      "ok": false,
+      "exitCode": 1,
+      "durationMs": 1883,
+      "outcome": "error",
+      "detail": "2415 bytes, ~604 tokens; engine warnings"
+    },
+    {
+      "taskId": "q026",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 1502,
+      "outcome": "ok",
+      "detail": "7090 bytes, ~1773 tokens; engine warnings"
+    },
+    {
+      "taskId": "q027",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 1515,
+      "outcome": "ok",
+      "detail": "6213 bytes, ~1554 tokens; engine warnings"
+    },
+    {
+      "taskId": "q028",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 658,
+      "outcome": "ok",
+      "detail": "6915 bytes, ~1729 tokens; engine warnings"
+    },
+    {
+      "taskId": "q029",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 1580,
+      "outcome": "ok",
+      "detail": "6701 bytes, ~1676 tokens; engine warnings"
+    },
+    {
+      "taskId": "q030",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 1430,
+      "outcome": "ok",
+      "detail": "6183 bytes, ~1546 tokens; engine warnings"
+    },
+    {
+      "taskId": "q031",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 258,
+      "outcome": "ok",
+      "detail": "5728 bytes, ~1432 tokens"
+    },
+    {
+      "taskId": "q032",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 309,
+      "outcome": "ok",
+      "detail": "5982 bytes, ~1496 tokens"
+    },
+    {
+      "taskId": "q033",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 703,
+      "outcome": "ok",
+      "detail": "5842 bytes, ~1461 tokens"
+    },
+    {
+      "taskId": "q034",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 683,
+      "outcome": "ok",
+      "detail": "5747 bytes, ~1437 tokens"
+    },
+    {
+      "taskId": "q035",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 525,
+      "outcome": "ok",
+      "detail": "6825 bytes, ~1707 tokens"
+    },
+    {
+      "taskId": "q036",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 353,
+      "outcome": "ok",
+      "detail": "6549 bytes, ~1638 tokens"
+    },
+    {
+      "taskId": "q037",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 654,
+      "outcome": "ok",
+      "detail": "6104 bytes, ~1526 tokens"
+    },
+    {
+      "taskId": "q038",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 171,
+      "outcome": "ok",
+      "detail": "5737 bytes, ~1435 tokens"
+    },
+    {
+      "taskId": "q039",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 687,
+      "outcome": "ok",
+      "detail": "6215 bytes, ~1554 tokens"
+    },
+    {
+      "taskId": "q040",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 288,
+      "outcome": "ok",
+      "detail": "6172 bytes, ~1543 tokens"
+    },
+    {
+      "taskId": "q041",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 663,
+      "outcome": "ok",
+      "detail": "5817 bytes, ~1455 tokens"
+    },
+    {
+      "taskId": "q042",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 205,
+      "outcome": "ok",
+      "detail": "6469 bytes, ~1618 tokens"
+    },
+    {
+      "taskId": "q043",
+      "ok": false,
+      "exitCode": 1,
+      "durationMs": 1425,
+      "outcome": "error",
+      "detail": "2783 bytes, ~696 tokens; engine warnings"
+    },
+    {
+      "taskId": "q044",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 1322,
+      "outcome": "ok",
+      "detail": "6071 bytes, ~1518 tokens; engine warnings"
+    },
+    {
+      "taskId": "q045",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 287,
+      "outcome": "ok",
+      "detail": "6485 bytes, ~1622 tokens"
+    },
+    {
+      "taskId": "q046",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 362,
+      "outcome": "ok",
+      "detail": "5517 bytes, ~1380 tokens"
+    },
+    {
+      "taskId": "q047",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 1709,
+      "outcome": "ok",
+      "detail": "6249 bytes, ~1563 tokens; engine warnings"
+    },
+    {
+      "taskId": "q048",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 328,
+      "outcome": "ok",
+      "detail": "6264 bytes, ~1566 tokens"
+    },
+    {
+      "taskId": "q049",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 312,
+      "outcome": "ok",
+      "detail": "6751 bytes, ~1688 tokens"
+    },
+    {
+      "taskId": "q050",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 422,
+      "outcome": "ok",
+      "detail": "6182 bytes, ~1546 tokens"
+    },
+    {
+      "taskId": "q051",
+      "ok": false,
+      "exitCode": 1,
+      "durationMs": 3442,
+      "outcome": "error",
+      "detail": "3936 bytes, ~984 tokens; engine warnings"
+    },
+    {
+      "taskId": "q052",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 165,
+      "outcome": "ok",
+      "detail": "5781 bytes, ~1446 tokens"
+    },
+    {
+      "taskId": "q053",
+      "ok": false,
+      "exitCode": 1,
+      "durationMs": 1884,
+      "outcome": "error",
+      "detail": "2463 bytes, ~616 tokens; engine warnings"
+    },
+    {
+      "taskId": "q054",
+      "ok": false,
+      "exitCode": 1,
+      "durationMs": 1381,
+      "outcome": "error",
+      "detail": "2571 bytes, ~643 tokens; engine warnings"
+    },
+    {
+      "taskId": "q055",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 368,
+      "outcome": "ok",
+      "detail": "5680 bytes, ~1420 tokens"
+    },
+    {
+      "taskId": "q056",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 311,
+      "outcome": "ok",
+      "detail": "6737 bytes, ~1685 tokens"
+    },
+    {
+      "taskId": "q057",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 365,
+      "outcome": "ok",
+      "detail": "6008 bytes, ~1502 tokens"
+    },
+    {
+      "taskId": "q058",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 674,
+      "outcome": "ok",
+      "detail": "5848 bytes, ~1462 tokens"
+    },
+    {
+      "taskId": "q059",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 1161,
+      "outcome": "ok",
+      "detail": "6714 bytes, ~1679 tokens"
+    },
+    {
+      "taskId": "q060",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 340,
+      "outcome": "ok",
+      "detail": "5896 bytes, ~1474 tokens"
+    },
+    {
+      "taskId": "q061",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 1772,
+      "outcome": "ok",
+      "detail": "6551 bytes, ~1638 tokens; engine warnings"
+    },
+    {
+      "taskId": "q062",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 285,
+      "outcome": "ok",
+      "detail": "5676 bytes, ~1419 tokens"
+    },
+    {
+      "taskId": "q063",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 1437,
+      "outcome": "ok",
+      "detail": "6670 bytes, ~1668 tokens; engine warnings"
+    },
+    {
+      "taskId": "q064",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 284,
+      "outcome": "ok",
+      "detail": "6490 bytes, ~1623 tokens"
+    },
+    {
+      "taskId": "q065",
+      "ok": false,
+      "exitCode": 1,
+      "durationMs": 1560,
+      "outcome": "error",
+      "detail": "2450 bytes, ~613 tokens; engine warnings"
+    },
+    {
+      "taskId": "q066",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 469,
+      "outcome": "ok",
+      "detail": "6091 bytes, ~1523 tokens"
+    },
+    {
+      "taskId": "q067",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 204,
+      "outcome": "ok",
+      "detail": "6201 bytes, ~1551 tokens"
+    },
+    {
+      "taskId": "q068",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 1740,
+      "outcome": "ok",
+      "detail": "5955 bytes, ~1489 tokens; engine warnings"
+    },
+    {
+      "taskId": "q069",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 318,
+      "outcome": "ok",
+      "detail": "6067 bytes, ~1517 tokens"
+    },
+    {
+      "taskId": "q070",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 521,
+      "outcome": "ok",
+      "detail": "6171 bytes, ~1543 tokens"
+    },
+    {
+      "taskId": "q071",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 390,
+      "outcome": "ok",
+      "detail": "5874 bytes, ~1469 tokens"
+    },
+    {
+      "taskId": "q072",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 691,
+      "outcome": "ok",
+      "detail": "6145 bytes, ~1537 tokens"
+    },
+    {
+      "taskId": "q073",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 1149,
+      "outcome": "ok",
+      "detail": "6874 bytes, ~1719 tokens"
+    },
+    {
+      "taskId": "q074",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 377,
+      "outcome": "ok",
+      "detail": "6776 bytes, ~1694 tokens"
+    },
+    {
+      "taskId": "q075",
+      "ok": false,
+      "exitCode": 1,
+      "durationMs": 1656,
+      "outcome": "error",
+      "detail": "2544 bytes, ~636 tokens; engine warnings"
+    },
+    {
+      "taskId": "q076",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 1535,
+      "outcome": "ok",
+      "detail": "6267 bytes, ~1567 tokens; engine warnings"
+    },
+    {
+      "taskId": "q077",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 251,
+      "outcome": "ok",
+      "detail": "6130 bytes, ~1533 tokens"
+    },
+    {
+      "taskId": "q078",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 1149,
+      "outcome": "ok",
+      "detail": "6329 bytes, ~1583 tokens; engine warnings"
+    },
+    {
+      "taskId": "q079",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 281,
+      "outcome": "ok",
+      "detail": "5918 bytes, ~1480 tokens"
+    },
+    {
+      "taskId": "q080",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 536,
+      "outcome": "ok",
+      "detail": "6759 bytes, ~1690 tokens"
+    },
+    {
+      "taskId": "q081",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 421,
+      "outcome": "ok",
+      "detail": "6510 bytes, ~1628 tokens"
+    },
+    {
+      "taskId": "q082",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 1379,
+      "outcome": "ok",
+      "detail": "7070 bytes, ~1768 tokens; engine warnings"
+    },
+    {
+      "taskId": "q083",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 348,
+      "outcome": "ok",
+      "detail": "5854 bytes, ~1464 tokens"
+    },
+    {
+      "taskId": "q084",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 275,
+      "outcome": "ok",
+      "detail": "6241 bytes, ~1561 tokens"
+    },
+    {
+      "taskId": "q085",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 629,
+      "outcome": "ok",
+      "detail": "6079 bytes, ~1520 tokens"
+    },
+    {
+      "taskId": "q086",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 681,
+      "outcome": "ok",
+      "detail": "5595 bytes, ~1399 tokens"
+    },
+    {
+      "taskId": "q087",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 779,
+      "outcome": "ok",
+      "detail": "6750 bytes, ~1688 tokens"
+    },
+    {
+      "taskId": "q088",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 1697,
+      "outcome": "ok",
+      "detail": "6451 bytes, ~1613 tokens; engine warnings"
+    },
+    {
+      "taskId": "q089",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 353,
+      "outcome": "ok",
+      "detail": "5973 bytes, ~1494 tokens"
+    },
+    {
+      "taskId": "q090",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 287,
+      "outcome": "ok",
+      "detail": "6053 bytes, ~1514 tokens"
+    },
+    {
+      "taskId": "q091",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 1746,
+      "outcome": "ok",
+      "detail": "6202 bytes, ~1551 tokens; engine warnings"
+    },
+    {
+      "taskId": "q092",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 1513,
+      "outcome": "ok",
+      "detail": "6513 bytes, ~1629 tokens; engine warnings"
+    },
+    {
+      "taskId": "q093",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 244,
+      "outcome": "ok",
+      "detail": "5769 bytes, ~1443 tokens"
+    },
+    {
+      "taskId": "q094",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 581,
+      "outcome": "ok",
+      "detail": "5720 bytes, ~1430 tokens"
+    },
+    {
+      "taskId": "q095",
+      "ok": false,
+      "exitCode": 1,
+      "durationMs": 611,
+      "outcome": "error",
+      "detail": "1675 bytes, ~419 tokens"
+    },
+    {
+      "taskId": "q096",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 512,
+      "outcome": "ok",
+      "detail": "5836 bytes, ~1459 tokens"
+    },
+    {
+      "taskId": "q097",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 287,
+      "outcome": "ok",
+      "detail": "6377 bytes, ~1595 tokens"
+    },
+    {
+      "taskId": "q098",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 311,
+      "outcome": "ok",
+      "detail": "6946 bytes, ~1737 tokens"
+    },
+    {
+      "taskId": "q099",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 153,
+      "outcome": "ok",
+      "detail": "5831 bytes, ~1458 tokens"
+    },
+    {
+      "taskId": "q100",
+      "ok": true,
+      "exitCode": 0,
+      "durationMs": 3743,
+      "outcome": "ok",
+      "detail": "7035 bytes, ~1759 tokens; engine warnings"
+    }
+  ]
+}
