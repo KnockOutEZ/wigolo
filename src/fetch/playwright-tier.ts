@@ -1,27 +1,24 @@
 import { chromium, type Browser, type BrowserContext } from 'playwright';
-import { existsSync } from 'node:fs';
 import { createLogger } from '../logger.js';
 import { abortRejection, anySignal } from '../util/abort.js';
 import { isShuttingDown, shutdownSignal, throwIfShuttingDown } from '../util/shutdown.js';
 import { settlePage, POST_GOTO_CAP_MS } from './settle.js';
 import type { ContentCompleteness } from '../types.js';
 import { BrowserLaunchError, PLAYWRIGHT_NOT_INSTALLED } from './machine-failure.js';
+import { BROWSER_UNAVAILABLE_HINT, chromiumLaunchOverrides } from './browser-acquire.js';
 
 const log = createLogger('playwright-tier');
 
 export interface InstallStatus {
   installed: boolean;
   hint?: string;
+  launch?: { executablePath?: string; chromiumSandbox?: true };
 }
 
+/** The bundled engine when on disk, else the installed Chrome or Edge. Never downloads one. */
 export async function detectPlaywrightInstall(): Promise<InstallStatus> {
-  try {
-    const exec = chromium.executablePath();
-    if (exec && existsSync(exec)) return { installed: true };
-    return { installed: false, hint: 'npx playwright install chromium' };
-  } catch {
-    return { installed: false, hint: 'npx playwright install chromium' };
-  }
+  const launch = await chromiumLaunchOverrides();
+  return launch ? { installed: true, launch } : { installed: false, hint: BROWSER_UNAVAILABLE_HINT };
 }
 
 export function shouldEscalate(body: string): boolean {
@@ -49,7 +46,7 @@ export async function getDaemonBrowser(): Promise<{ browser: Browser; context: B
         throw err;
       }
       throwIfShuttingDown();
-      const browser = await chromium.launch({ headless: true }).catch((err: unknown) => {
+      const browser = await chromium.launch({ headless: true, ...status.launch }).catch((err: unknown) => {
         throw new BrowserLaunchError(err);
       });
       if (isShuttingDown()) {

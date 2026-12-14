@@ -8,9 +8,8 @@ vi.mock('../../../src/fetch/auth.js', () => ({
 }));
 
 // Browser-acquire mock — every router (injected or the internal default) reports
-// the engine "ready" without a real install. On a browserless CI runner the real
-// BrowserAcquirer.ensureBrowser() attempts an install and hangs past the test
-// timeout; here browser-tier paths reach the mocked browserPool instead. Tests
+// the engine "ready". On a browserless CI runner the real gate reports no
+// browser; here browser-tier paths reach the mocked browserPool instead. Tests
 // that need the "unavailable" branch spy on their own instance to override this.
 vi.mock('../../../src/fetch/browser-acquire.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../../src/fetch/browser-acquire.js')>();
@@ -28,7 +27,7 @@ import type { RawFetchResult } from '../../../src/types.js';
 import { getAuthOptions } from '../../../src/fetch/auth.js';
 import { ChallengeBlockedError } from '../../../src/fetch/browser-pool.js';
 import { ResponseTooLargeError } from '../../../src/fetch/read-capped.js';
-import { BrowserAcquirer, BROWSER_INSTALLING_NOTE } from '../../../src/fetch/browser-acquire.js';
+import { BrowserAcquirer, BROWSER_UNAVAILABLE_NOTE } from '../../../src/fetch/browser-acquire.js';
 
 const FULL_HTML = `
 <html><head><title>Test</title></head>
@@ -800,11 +799,11 @@ describe('SmartRouter: browser-unavailable fallback must not leak a challenge sh
     expect(JSON.stringify(result)).not.toContain('cf-browser-verification');
   });
 
-  it('MUST-NOT-FIRE: browser unavailable + legit lower-tier content → content returned WITH installing warning', async () => {
+  it('MUST-NOT-FIRE: browser unavailable + legit lower-tier content → content returned WITH the no-browser warning', async () => {
     // A known-SPA domain returns thin-but-legit content (empty SPA shell, no
     // challenge markers): the SPA escalation fires, the browser is unavailable,
     // and the fallback (the lower-tier content) must pass through untouched
-    // with the installing note — the guard must not intercept it.
+    // with the no-browser note — the guard must not intercept it.
     const httpClient: HttpClient = {
       fetch: vi.fn(async () => makeHttpResult(SPA_SHELL_HTML)),
     };
@@ -821,7 +820,7 @@ describe('SmartRouter: browser-unavailable fallback must not leak a challenge sh
     expect('error' in result).toBe(false);
     const raw = result as RawFetchResult;
     expect(raw.html).toBe(SPA_SHELL_HTML);
-    expect(raw.warning).toBe(BROWSER_INSTALLING_NOTE);
+    expect(raw.warning).toBe(BROWSER_UNAVAILABLE_NOTE);
   });
 });
 

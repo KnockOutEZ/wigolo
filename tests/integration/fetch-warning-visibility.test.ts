@@ -4,12 +4,12 @@ import { initDatabase, closeDatabase } from '../../src/cache/db.js';
 import { resetConfig } from '../../src/config.js';
 import { SmartRouter, type HttpClient, type BrowserPoolInterface } from '../../src/fetch/router.js';
 import type { BrowserAcquirer, AcquireOutcome } from '../../src/fetch/browser-acquire.js';
-import { BROWSER_INSTALLING_NOTE } from '../../src/fetch/browser-acquire.js';
+import { BROWSER_UNAVAILABLE_NOTE } from '../../src/fetch/browser-acquire.js';
 
 /**
- * WHY: when the browser engine is still installing, the router deliberately
- * returns the best lower-tier body it already has plus an advisory note, rather
- * than blocking the call for minutes. handleFetch rebuilt the response field by
+ * WHY: when no browser is available, the router deliberately returns the best
+ * lower-tier body it already has plus an advisory note naming the install
+ * command. handleFetch rebuilt the response field by
  * field and never copied `raw.warning`, so that degraded capture reached the
  * caller as a plain 200. An agent then trusted a JS shell as real content. These
  * tests pin the end-to-end contract: the note survives to FetchOutput, a shell
@@ -79,7 +79,7 @@ describe('handleFetch: router warning visibility', () => {
     expect(out.ok).toBe(true);
     if (!out.ok) return;
     // The note is what tells the caller the body is a placeholder.
-    expect(out.data.warning).toBe(BROWSER_INSTALLING_NOTE);
+    expect(out.data.warning).toBe(BROWSER_UNAVAILABLE_NOTE);
     // And the flag lets a caller branch without parsing the note text.
     expect(out.data.js_required).toBe(true);
     // It is still an honest success: the bytes are the best available.
@@ -105,7 +105,7 @@ describe('handleFetch: router warning visibility', () => {
     expect(out.ok).toBe(true);
     if (!out.ok) return;
     // The advisory still applies: the browser was wanted and is not ready.
-    expect(out.data.warning).toBe(BROWSER_INSTALLING_NOTE);
+    expect(out.data.warning).toBe(BROWSER_UNAVAILABLE_NOTE);
     // But the body is complete, so it must not be flagged as a JS shell.
     expect('js_required' in out.data).toBe(false);
     expect(out.data.markdown).toContain('All systems operational');
@@ -143,7 +143,7 @@ describe('handleFetch: router warning visibility', () => {
     const first = await handleFetch({ url, force_refresh: true } as any, router);
     expect(first.ok).toBe(true);
     if (!first.ok) return;
-    expect(first.data.warning).toBe(BROWSER_INSTALLING_NOTE);
+    expect(first.data.warning).toBe(BROWSER_UNAVAILABLE_NOTE);
 
     // A cached capture is a different response shape; the note describes the
     // live routing decision, so it must not be resurrected from the cache row.

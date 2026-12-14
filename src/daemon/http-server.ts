@@ -10,7 +10,7 @@ import { getConfig } from '../config.js';
 import { searxngConfigured } from '../searxng/enabled.js';
 import { createLogger } from '../logger.js';
 import { ensureAdminToken, readAdminToken, tokenMatches } from './admin-token.js';
-import { browserReadyForWork } from '../fetch/browser-acquire.js';
+import { browserReadyForWork, findInstalledBrowser } from '../fetch/browser-acquire.js';
 import { resetBreakers } from '../search/core/engine-base.js';
 import { listEngineRecords } from '../search/core/engine-ledger.js';
 import { resolveApiToken } from './rest/auth.js';
@@ -187,6 +187,8 @@ export class DaemonHttpServer {
       log.error('Failed to initialize subsystems', { error: String(err) });
       throw err;
     }
+    // Health reads the installed Chrome/Edge from this lookup's cache.
+    if (this.subsystems?.browserPool) await findInstalledBrowser();
 
     // Admin control routes (breaker reset) are gated by a random bearer token
     // written owner-only to disk at start. doctor --fix reads it back to
@@ -303,10 +305,10 @@ export class DaemonHttpServer {
         searxngConfigured: searxngConfigured(getConfig()),
         // #673: pool presence does not prove an engine is installed. The probe is
         // a single `existsSync` per engine, and it runs only when a pool exists.
-        // The value is not cached, so a lazy install shows up in the next
+        // The value is not cached, so a `wigolo warmup` install shows up in the next
         // `/health` response. Probe every engine browser work needs (#694): the
         // pool's configured types plus Chromium, which the acquisition gate
-        // checks before the pool launches.
+        // checks before the pool launches; an installed Chrome/Edge counts.
         browserInstalled: browserPool ? browserReadyForWork(browserPool.getConfiguredTypes()) : undefined,
       });
 

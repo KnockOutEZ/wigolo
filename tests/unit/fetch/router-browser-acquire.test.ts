@@ -12,11 +12,11 @@ import type { BrowserAcquirer, AcquireOutcome } from '../../../src/fetch/browser
 import { getAuthOptions } from '../../../src/fetch/auth.js';
 
 /**
- * WHY: D3 — every browser-tier escalation must flow through the acquiring
- * wrapper so a missing browser lazily installs instead of hard-failing, and no
- * HTTP-only fetch ever touches the installer. These tests pin the threading
- * (call-site sweep), the wait-budget fallback-to-lower-tier behaviour, and the
- * negative: HTTP success never invokes acquisition.
+ * WHY: every browser-tier escalation must flow through the availability gate
+ * so a missing browser degrades to lower-tier content with an actionable note
+ * instead of hard-failing, and no HTTP-only fetch ever touches the gate. These
+ * tests pin the threading (call-site sweep), the fallback-to-lower-tier
+ * behaviour, and the negative: HTTP success never invokes the gate.
  */
 
 const FULL_HTML = `
@@ -171,7 +171,7 @@ describe('SmartRouter — lazy browser acquisition threading (D3)', () => {
     });
   });
 
-  describe('acquisition unavailable (budget exceeded / failed)', () => {
+  describe('no browser available', () => {
     it('returns the lower-tier HTTP content with an actionable note when a fallback exists (SPA-shell path)', async () => {
       vi.mocked(httpClient.fetch).mockResolvedValue(makeHttpResult(SPA_SHELL_HTML));
       const { acquirer } = makeAcquirer('unavailable');
@@ -185,7 +185,7 @@ describe('SmartRouter — lazy browser acquisition threading (D3)', () => {
       expect(result.method).toBe('http');
       expect(result.html).toBe(SPA_SHELL_HTML);
       // With the actionable, capability-language note.
-      expect(result.warning).toMatch(/browser engine installing/);
+      expect(result.warning).toMatch(/no browser available.*wigolo warmup --browser/);
       expect(result.warning).toMatch(/wigolo warmup --browser/);
     });
 
@@ -227,7 +227,7 @@ describe('SmartRouter — lazy browser acquisition threading (D3)', () => {
       expect(playwrightFetcher).not.toHaveBeenCalled();
       expect(result.method).toBe('http');
       expect(result.html).toBe(thinHtml);
-      expect(result.warning).toMatch(/browser engine installing/);
+      expect(result.warning).toMatch(/no browser available.*wigolo warmup --browser/);
     });
 
     it('stealth-mode escalation proceeds to the browser tier when acquisition is ready', async () => {

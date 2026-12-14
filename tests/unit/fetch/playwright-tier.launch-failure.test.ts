@@ -11,6 +11,8 @@ const launch = vi.fn(async () => {
 vi.mock('playwright', () => ({
   // An executable that exists, so the install check passes and the launch runs.
   chromium: { launch, executablePath: () => process.execPath },
+  firefox: { executablePath: () => '' },
+  webkit: { executablePath: () => '' },
 }));
 
 const { fetchWithPlaywright, closeDaemonBrowser } = await import('../../../src/fetch/playwright-tier.js');
