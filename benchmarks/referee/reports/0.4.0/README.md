@@ -122,7 +122,7 @@ The 0.3.5 reports have no developer-Mac `search-qa`, `off-topic` or `surface` re
 ## Where compare marks a gated number as worse
 
 - **`search-qa` tasks passed went down on every CI machine.** A failed task is a search that returned no results. In 0.3.5 the off-topic check let more sets through, and a search whose set is refused now returns none. `searchqa.found`, the gated quality number, rose on every machine.
-- **`off-topic` on CI Ubuntu: on-topic went from 24 to 19, and 11 searches returned no results.** No off-topic set was returned on any machine. The Ubuntu runner cannot start Edge for the browser search (see Notes), so a search that every direct engine refused returns nothing there.
+- **`off-topic` on CI Ubuntu: on-topic went from 24 to 23 of a larger set (37 queries, 30 in 0.3.5), and 14 searches returned no results.** No off-topic set was returned on any machine. The Ubuntu runner cannot start Edge for the browser search (see Notes), so a search that every direct engine refused returns nothing there.
 - **`surface`: failed searches went from 5 to 9 on CI Ubuntu, and were 52 on CI Windows (86 in 0.3.5).** In 0.4.0 these are searches that returned an error result with engine warnings, which is how a refused set or an all-engines refusal comes back. In 0.3.5 most such searches returned the off-topic set as a success.
 - **`fetch-apps-shops` on CI macOS: tasks passed went from 18 to 16.** `fetch.correct` rose from 13 to 14 and `fetch.wrongAsSuccess` fell from 2 to 1. Of the pages that changed, `shop-lego-eiffel` went from wrong-as-success to an honest failure. `challenge-walmart-lodge-skillet` (now an honest challenge) and `shop-raspberrypi-5` (now an honest failure) were refused by the live sites in this run.
 
