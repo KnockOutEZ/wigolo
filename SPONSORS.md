@@ -11,14 +11,14 @@ keep it that way.
 
 ### TestMu AI
 
-<a href="https://wigolo.app/go/testmu/?ref=sponsors-page">
+<a href="https://go.wigolo.app/testmu?ref=sponsors-page">
 <picture>
 <source media="(prefers-color-scheme: dark)" srcset="assets/sponsors/testmu-ai-dark.svg">
 <img alt="TestMu AI" src="assets/sponsors/testmu-ai.svg" height="40">
 </picture>
 </a>
 
-[TestMu AI](https://wigolo.app/go/testmu/?ref=sponsors-page)
+[TestMu AI](https://go.wigolo.app/testmu?ref=sponsors-page)
 (formerly LambdaTest) is the world's first full-stack agentic AI quality
 engineering platform, trusted by 18,000+ enterprises.
 
@@ -26,27 +26,27 @@ TestMu AI is wigolo's first sponsor. Thanks for the support.
 
 ### AgentAPIGate
 
-<a href="https://wigolo.app/go/agentapigate/?ref=sponsors-page">
+<a href="https://go.wigolo.app/agentapigate?ref=sponsors-page">
 <picture>
 <source media="(prefers-color-scheme: dark)" srcset="assets/sponsors/agentapigate-dark.svg">
 <img alt="AgentAPIGate" src="assets/sponsors/agentapigate.svg" height="40">
 </picture>
 </a>
 
-[AgentAPIGate](https://wigolo.app/go/agentapigate/?ref=sponsors-page) — Real-time
+[AgentAPIGate](https://go.wigolo.app/agentapigate?ref=sponsors-page) — Real-time
 X/Twitter, LinkedIn and TikTok data over MCP: 300+ APIs for platforms that need a
 login. $5 free credit with code WIGOLO.
 
 ### Byteful
 
-<a href="https://wigolo.app/go/byteful/?ref=sponsors-page">
+<a href="https://go.wigolo.app/byteful?ref=sponsors-page">
 <picture>
 <source media="(prefers-color-scheme: dark)" srcset="assets/sponsors/byteful-dark.svg">
 <img alt="Byteful" src="assets/sponsors/byteful.svg" height="40">
 </picture>
 </a>
 
-[Byteful](https://wigolo.app/go/byteful/?ref=sponsors-page) supplies ethical
+[Byteful](https://go.wigolo.app/byteful?ref=sponsors-page) supplies ethical
 residential, mobile, ISP, and datacenter proxies, plus scraping and AI automation
 tools. Use code WIGOLO10: 10% off residential proxies.
 
@@ -126,15 +126,21 @@ Sponsor placements are measured, so there are real figures behind them rather
 than a vague claim of exposure. The method is public here; the numbers are
 shared on request.
 
-Every sponsor link on every surface points at a **`/go/<slug>/` link on the
-wigolo site** rather than straight at the sponsor. That hop counts the click,
-then forwards to the sponsor's own URL with a `utm_content` tag naming the
-placement it came from, so each placement can be told apart.
+Every sponsor link on every surface points at a **`go.wigolo.app/<slug>`
+link** rather than straight at the sponsor. It answers with a single redirect
+to the sponsor's own URL, with a `utm_content` tag naming the placement it came
+from, so each placement can be told apart. The visitor goes straight to the
+sponsor's site; the click is counted on the server after the redirect is sent.
 
 What is measured:
 
-- **Clicks, by placement, over time** — each hop records a `sponsor_click`
-  event (sponsor and placement) in the site's analytics.
+- **Clicks, by placement, over time** — each redirect records a
+  `sponsor_click` event (sponsor and placement) in the site's analytics.
+  `HEAD` requests, requests with no user agent, and visitors who send Do Not
+  Track or Global Privacy Control are not counted. A link checker that sends a
+  normal `GET` with a user agent is counted. The visitor's IP address is not
+  passed on to analytics, so visitor and session figures for sponsor clicks are
+  approximate; click counts are not affected.
 - **Reach, as a proxy for impressions** — repository traffic, the site's
   pageviews, and Google Search Console impressions for the site's pages. README
   impressions can't be counted accurately, because GitHub proxies and caches
@@ -145,20 +151,22 @@ What is measured:
   [live site stats](https://cloud.umami.is/share/PPqf7cwX1Qzh3n2D). The wigolo
   tool itself sends nothing to the site; this covers the website only.
 
-The implementation is in [`site/src/lib/sponsors.ts`](site/src/lib/sponsors.ts),
-[`site/src/lib/analytics.ts`](site/src/lib/analytics.ts) and the interstitial in
-[`site/src/app/go/[slug]/`](site/src/app/go/) — read it if you'd like to know
-exactly what is recorded.
+The implementation is in [`site/src/lib/sponsors.ts`](site/src/lib/sponsors.ts)
+and the redirect in [`site/go-worker/`](site/go-worker/) — read it if you'd
+like to know exactly what is recorded. The older `wigolo.app/go/<slug>/` pages
+stay up so existing links keep working.
 
 ## Notes for contributors
 
 - Sponsors live in one place: the `SPONSORS` array in
   [`site/src/lib/sponsors.ts`](site/src/lib/sponsors.ts). Adding one there
-  generates its `/go/<slug>/` page and its card on the website.
+  gives it a `go.wigolo.app/<slug>` link and its card on the website; redeploy
+  the redirect (`npx wrangler deploy` in `site/go-worker/`) so the link works.
 - Logos go in `assets/sponsors/` (for the README) and `site/public/sponsors/`
   (for the site), with a **light and a dark variant** — a single-theme logo goes
   invisible on one of GitHub's two themes.
-- Sponsor links must always go through `/go/<slug>/`, never directly to the
-  sponsor, or the click goes uncounted and the placement becomes unreportable.
+- Sponsor links must always go through `go.wigolo.app/<slug>?ref=<placement>`,
+  never directly to the sponsor, or the click goes uncounted and the placement
+  becomes unreportable.
 - The tracked-link contract is covered by
   [`tests/unit/sponsors-links.test.ts`](tests/unit/sponsors-links.test.ts).

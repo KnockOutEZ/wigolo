@@ -8,8 +8,8 @@ import {
   UNKNOWN_PLACEMENT,
   getSponsor,
   normalizePlacement,
-  sponsorGoPath,
-  sponsorGoUrl,
+  sponsorLink,
+  legacyHopScript,
   sponsorReleaseLine,
   sponsorTargetUrl,
   type Sponsor,
@@ -182,25 +182,12 @@ describe('normalizePlacement', () => {
   });
 });
 
-describe('hop URLs', () => {
-  it('builds a site-relative path carrying the placement', () => {
-    expect(sponsorGoPath('testmu', 'readme')).toBe('/go/testmu/?ref=readme');
+describe('sponsor links', () => {
+  it('point at the one-hop redirect, tagged with the placement', () => {
+    // go.wigolo.app answers with a single redirect to the sponsor. The link
+    // is absolute so it works on GitHub-served surfaces as well as the site.
+    expect(sponsorLink('testmu', 'readme')).toBe('https://go.wigolo.app/testmu?ref=readme');
   });
-
-  it('builds an absolute URL for surfaces GitHub serves', () => {
-    // A relative link in the README would resolve against github.com and 404,
-    // so README links must be absolute.
-    expect(sponsorGoUrl('testmu', 'readme', 'https://wigolo.app')).toBe(
-      'https://wigolo.app/go/testmu/?ref=readme',
-    );
-  });
-
-  it('does not double the slash when the site URL has a trailing one', () => {
-    expect(sponsorGoUrl('testmu', 'readme', 'https://wigolo.app/')).toBe(
-      'https://wigolo.app/go/testmu/?ref=readme',
-    );
-  });
-
 });
 
 describe('published sponsor links', () => {
@@ -208,7 +195,7 @@ describe('published sponsor links', () => {
     // A typo'd ref would pass the redirect but collapse that surface into
     // "unknown" — its clicks would vanish from the sponsor's report.
     const hops = ['README.md', 'SPONSORS.md'].flatMap((f) =>
-      [...readFileSync(join(process.cwd(), f), 'utf8').matchAll(/\/go\/([a-z0-9-]+)\/\?ref=([a-z0-9-]+)/g)].map(
+      [...readFileSync(join(process.cwd(), f), 'utf8').matchAll(/go\.wigolo\.app\/([a-z0-9-]+)\?ref=([a-z0-9-]+)/g)].map(
         (m) => ({ file: f, slug: m[1], ref: m[2] }),
       ),
     );
@@ -225,7 +212,7 @@ describe('published sponsor links', () => {
     const readme = readFileSync(join(process.cwd(), 'README.md'), 'utf8');
     const firstSection = readme.indexOf('\n## ');
     for (const s of SPONSORS) {
-      const strip = readme.indexOf(`/go/${s.slug}/?ref=readme-top`);
+      const strip = readme.indexOf(sponsorLink(s.slug, 'readme-top'));
       expect(strip, s.slug).toBeGreaterThan(-1);
       expect(strip, s.slug).toBeLessThan(firstSection);
     }
@@ -238,7 +225,7 @@ describe('published sponsor links', () => {
       .split('\0')
       // tests/ is skipped: this file names bare hop paths in its own prose.
       .filter((f) => /\.(md|mdx|tsx?|json|sh|html)$/.test(f) && !f.startsWith('tests/') && existsSync(join(process.cwd(), f)));
-    const hop = new RegExp(`/go/(${SPONSORS.map((s) => s.slug).join('|')})/(\\?ref=([a-z0-9-]+))?`, 'g');
+    const hop = new RegExp(`go\\.wigolo\\.app/(${SPONSORS.map((s) => s.slug).join('|')})(\\?ref=([a-z0-9-]+))?`, 'g');
     const hops = files.flatMap((f) =>
       [...readFileSync(join(process.cwd(), f), 'utf8').matchAll(hop)].map(
         (m) => ({ file: f, slug: m[1], ref: m[3] }),
@@ -246,17 +233,61 @@ describe('published sponsor links', () => {
     );
     expect(hops.some((h) => h.slug === 'agentapigate' && h.file.startsWith('docs/'))).toBe(true);
     for (const h of hops) {
-      expect(h.ref, `${h.file}: /go/${h.slug}/ without a ref`).toBeDefined();
+      expect(h.ref, `${h.file}: ${h.slug} link without a ref`).toBeDefined();
       expect(normalizePlacement(h.ref), `${h.file}: ${h.ref}`).toBe(h.ref);
     }
+  });
+
+  it('never send a visitor through the old two-hop interstitial', () => {
+    // wigolo.app/go/<slug>/ is a page that loads, waits on analytics and then
+    // forwards. It stays up only so old links keep working; nothing we publish
+    // may point at it.
+    const files = execFileSync('git', ['ls-files', '-z'], { encoding: 'utf8' })
+      .split('\0')
+      .filter((f) => /\.(md|mdx|tsx?|json|sh|html)$/.test(f) && !f.startsWith('tests/') && existsSync(join(process.cwd(), f)));
+    const old = new RegExp(`wigolo\\.app/go/(${SPONSORS.map((s) => s.slug).join('|')})`);
+    for (const f of files) {
+      expect(readFileSync(join(process.cwd(), f), 'utf8'), f).not.toMatch(old);
+    }
+    expect(sponsorReleaseLine()).not.toMatch(old);
+  });
+});
+
+describe('legacyHopScript', () => {
+  // Runs the inline script the old wigolo.app/go/<slug>/ page ships, against a
+  // fake location, and returns where it sent the visitor.
+  const forward = (slug: string, search: string): string => {
+    let to = '';
+    const location = { search, replace: (url: string) => { to = url; } };
+    new Function('location', legacyHopScript(slug))(location);
+    return to;
+  };
+
+  it('sends an old link straight on to the one-hop redirect, placement intact', () => {
+    // Old links live in past release notes and wherever sponsors copied them.
+    // They must forward at once (no waiting on analytics) and keep their
+    // placement, which go.wigolo.app counts.
+    expect(forward('byteful', '?ref=release')).toBe('https://go.wigolo.app/byteful?ref=release');
+  });
+
+  it('forwards an old link that has no ref', () => {
+    expect(forward('testmu', '')).toBe('https://go.wigolo.app/testmu');
+  });
+
+  it('cannot be steered off go.wigolo.app by the query string', () => {
+    // The query is passed through for the redirect to validate; it must never
+    // change the host or the sponsor.
+    const to = new URL(forward('testmu', '?ref=x@evil.example/'));
+    expect(to.origin).toBe('https://go.wigolo.app');
+    expect(to.pathname).toBe('/testmu');
   });
 });
 
 describe('sponsorReleaseLine', () => {
-  it('links each sponsor through the hop tagged as a release placement', () => {
-    const line = sponsorReleaseLine('https://wigolo.app');
+  it('links each sponsor through the one-hop redirect tagged as a release placement', () => {
+    const line = sponsorReleaseLine();
     for (const s of SPONSORS) {
-      expect(line).toContain(`[${s.name}](https://wigolo.app/go/${s.slug}/?ref=release)`);
+      expect(line).toContain(`[${s.name}](https://go.wigolo.app/${s.slug}?ref=release)`);
     }
   });
 });

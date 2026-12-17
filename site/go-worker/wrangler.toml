@@ -1,0 +1,11 @@
+# Sponsor links: https://go.wigolo.app/<slug>?ref=<placement>
+# Deploy from this folder: npx wrangler deploy
+name = "wigolo-go"
+main = "src/index.ts"
+compatibility_date = "2026-12-01"
+workers_dev = false
+routes = [{ pattern = "go.wigolo.app", custom_domain = true }]
+
+[vars]
+# Public: the same id ships in the site's client bundle.
+UMAMI_WEBSITE_ID = "61b6e9ac-34d8-49b1-b1d5-172f6e767903"

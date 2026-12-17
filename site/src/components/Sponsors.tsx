@@ -1,5 +1,5 @@
 import { asset, BASE_PATH } from "@/lib/site";
-import { SPONSORS, logoHeight, logoWidth, sponsorGoPath } from "@/lib/sponsors";
+import { SPONSORS, logoHeight, logoWidth, sponsorLink } from "@/lib/sponsors";
 import styles from "./Sponsors.module.css";
 
 const LOGO_H = 24;
@@ -26,7 +26,7 @@ export default function Sponsors() {
 
         <ul className={styles.list}>
           {SPONSORS.map((s) => {
-            const href = asset(sponsorGoPath(s.slug, "site-home"));
+            const href = sponsorLink(s.slug, "site-home");
             return (
               <li key={s.slug} className={styles.row}>
                 <a className={styles.logoLink} href={href} rel="sponsored noopener" aria-label={s.name}>

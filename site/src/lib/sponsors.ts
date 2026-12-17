@@ -1,11 +1,12 @@
 /**
  * Sponsor registry and the tracked-link layer.
  *
- * Every sponsor link in the README, the site, and the docs points at our own
- * `/go/<slug>/` hop rather than straight at the sponsor. The hop counts the
- * click and then forwards to the sponsor's canonical URL with a `utm_content`
- * tag naming the placement it came from — so a click is attributable to the
- * README vs the landing page in both our numbers and the sponsor's.
+ * Every sponsor link in the README, the site, and the docs points at
+ * go.wigolo.app (site/go-worker), which counts the click server-side and
+ * answers with one redirect to the sponsor's canonical URL, plus a
+ * `utm_content` tag naming the placement it came from — so a click is
+ * attributable to the README vs the landing page in both our numbers and the
+ * sponsor's. The old `/go/<slug>/` pages stay only so existing links work.
  *
  * Framework-free on purpose: this module is imported by the root vitest suite
  * (tests/unit/sponsors-links.test.ts), so it must not pull in React or Next.
@@ -127,34 +128,32 @@ export const sponsorTargetUrl = (
   return url.toString();
 };
 
-/** Site-relative path of the tracked hop, e.g. `/go/testmu/?ref=readme`. */
-export const sponsorGoPath = (
+/**
+ * The tracked link for a sponsor, e.g. `https://go.wigolo.app/testmu?ref=readme`.
+ * Absolute, so it works in the README and anything else GitHub serves.
+ */
+export const sponsorLink = (
   slug: string,
   placement: Placement | typeof UNKNOWN_PLACEMENT,
-): string => `/go/${slug}/?ref=${placement}`;
+): string => `https://go.wigolo.app/${slug}?ref=${placement}`;
 
 /**
- * Absolute tracked-hop URL, for surfaces rendered outside the site — the
- * README and anything else GitHub serves, where a relative path would resolve
- * against github.com.
+ * Inline script for the old `wigolo.app/go/<slug>/` page: forward at once to
+ * the one-hop redirect, query string and all. go.wigolo.app validates `ref` and
+ * counts the click, so this page neither waits on analytics nor trusts input.
  */
-export const sponsorGoUrl = (
-  slug: string,
-  placement: Placement | typeof UNKNOWN_PLACEMENT,
-  siteUrl: string,
-): string =>
-  `${siteUrl.replace(/\/$/, "")}${sponsorGoPath(slug, placement)}`;
-
+export const legacyHopScript = (slug: string): string =>
+  `location.replace(${JSON.stringify(`https://go.wigolo.app/${slug}`)}+location.search)`;
 
 /**
  * One markdown line thanking every sponsor, prepended to each GitHub Release's
  * generated notes (see .github/workflows/release.yml). Empty with no sponsors.
  */
-export const sponsorReleaseLine = (siteUrl: string): string =>
+export const sponsorReleaseLine = (): string =>
   SPONSORS.length === 0
     ? ""
     : `**Sponsored by** ${SPONSORS.map(
-        (s) => `[${s.name}](${sponsorGoUrl(s.slug, "release", siteUrl)})`,
+        (s) => `[${s.name}](${sponsorLink(s.slug, "release")})`,
       ).join(" · ")} — thank you for keeping wigolo free for everyone.`;
 
 /** Every sponsor logo renders at the same height; kept as a helper so call sites stay uniform. */
