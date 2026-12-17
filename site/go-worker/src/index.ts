@@ -39,6 +39,7 @@ const recordClick = async (
 ): Promise<void> => {
   const userAgent = request.headers.get("user-agent");
   if (!env.UMAMI_WEBSITE_ID || !userAgent || request.method !== "GET") return;
+  if (request.headers.get("dnt") === "1" || request.headers.get("sec-gpc") === "1") return;
   const language = (request.headers.get("accept-language") ?? "").split(/[,;]/)[0].trim();
   try {
     await fetch(env.UMAMI_ENDPOINT || DEFAULT_ENDPOINT, {

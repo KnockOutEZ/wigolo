@@ -140,4 +140,16 @@ describe('click counting', () => {
     await run('/byteful?ref=readme', { env: {} });
     expect(fetchMock).not.toHaveBeenCalled();
   });
+
+  it('honours Do Not Track and Global Privacy Control', async () => {
+    // SPONSORS.md promises the site honours Do Not Track; moving the count to
+    // the server must not quietly break that promise. The visitor still gets
+    // the redirect.
+    const fetchMock = vi.fn().mockResolvedValue(new Response(null));
+    vi.stubGlobal('fetch', fetchMock);
+    const { res } = await run('/byteful?ref=readme', { headers: { 'user-agent': UA, dnt: '1' } });
+    await run('/byteful?ref=readme', { headers: { 'user-agent': UA, 'sec-gpc': '1' } });
+    expect(res.status).toBe(302);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
 });
