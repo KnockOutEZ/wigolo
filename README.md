@@ -23,9 +23,9 @@ Local-first web intelligence for AI agents — **no keys, no cloud, no metered b
 <a href="https://trendshift.io/repositories/79424?utm_source=trendshift-badge&utm_medium=badge&utm_campaign=badge-trendshift-79424" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/trendshift/repositories/79424/daily?language=TypeScript" alt="KnockOutEZ%2Fwigolo | Trendshift" width="250" height="55"/></a>
 
 <sub>sponsored by</sub><br>
-<a href="https://wigolo.app/go/testmu/?ref=readme-top"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/sponsors/testmu-ai-dark.svg"><img alt="TestMu AI" src="assets/sponsors/testmu-ai.svg" height="20"></picture></a>&nbsp;&nbsp;&nbsp;
-<a href="https://wigolo.app/go/agentapigate/?ref=readme-top"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/sponsors/agentapigate-dark.svg"><img alt="AgentAPIGate" src="assets/sponsors/agentapigate.svg" height="20"></picture></a>&nbsp;&nbsp;&nbsp;
-<a href="https://wigolo.app/go/byteful/?ref=readme-top"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/sponsors/byteful-dark.svg"><img alt="Byteful" src="assets/sponsors/byteful.svg" height="20"></picture></a>
+<a href="https://go.wigolo.app/testmu?ref=readme-top"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/sponsors/testmu-ai-dark.svg"><img alt="TestMu AI" src="assets/sponsors/testmu-ai.svg" height="20"></picture></a>&nbsp;&nbsp;&nbsp;
+<a href="https://go.wigolo.app/agentapigate?ref=readme-top"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/sponsors/agentapigate-dark.svg"><img alt="AgentAPIGate" src="assets/sponsors/agentapigate.svg" height="20"></picture></a>&nbsp;&nbsp;&nbsp;
+<a href="https://go.wigolo.app/byteful?ref=readme-top"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/sponsors/byteful-dark.svg"><img alt="Byteful" src="assets/sponsors/byteful.svg" height="20"></picture></a>
 
 [Quickstart](#quickstart) · [Tools](#tools) · [Why wigolo](#why-its-different) · [Discord](https://discord.gg/BkUUgz2bNF) · [Sponsors](#sponsors) · [Benchmark](#benchmark) · [Docs](docs/README.md) · [Examples](examples/README.md) · [Licensing](LICENSING.md) · [Feedback](#beta--feedback) · [FAQ](#faq)
 
@@ -457,36 +457,36 @@ Thank you to the sponsors below, who help keep wigolo maintained and free for ev
 
 <div align="center">
 
-<a href="https://wigolo.app/go/testmu/?ref=readme">
+<a href="https://go.wigolo.app/testmu?ref=readme">
 <picture>
 <source media="(prefers-color-scheme: dark)" srcset="assets/sponsors/testmu-ai-dark.svg">
 <img alt="TestMu AI" src="assets/sponsors/testmu-ai.svg" height="32">
 </picture>
 </a>
 
-<sub>**[TestMu AI](https://wigolo.app/go/testmu/?ref=readme)** (formerly LambdaTest) is the world's first full-stack agentic AI quality engineering platform, trusted by 18,000+ enterprises.</sub>
+<sub>**[TestMu AI](https://go.wigolo.app/testmu?ref=readme)** (formerly LambdaTest) is the world's first full-stack agentic AI quality engineering platform, trusted by 18,000+ enterprises.</sub>
 
 <br>
 
-<a href="https://wigolo.app/go/agentapigate/?ref=readme">
+<a href="https://go.wigolo.app/agentapigate?ref=readme">
 <picture>
 <source media="(prefers-color-scheme: dark)" srcset="assets/sponsors/agentapigate-dark.svg">
 <img alt="AgentAPIGate" src="assets/sponsors/agentapigate.svg" height="32">
 </picture>
 </a>
 
-<sub>**[AgentAPIGate](https://wigolo.app/go/agentapigate/?ref=readme)** — Real-time X/Twitter, LinkedIn and TikTok data over MCP: 300+ APIs for platforms that need a login. $5 free credit with code WIGOLO.</sub>
+<sub>**[AgentAPIGate](https://go.wigolo.app/agentapigate?ref=readme)** — Real-time X/Twitter, LinkedIn and TikTok data over MCP: 300+ APIs for platforms that need a login. $5 free credit with code WIGOLO.</sub>
 
 <br>
 
-<a href="https://wigolo.app/go/byteful/?ref=readme">
+<a href="https://go.wigolo.app/byteful?ref=readme">
 <picture>
 <source media="(prefers-color-scheme: dark)" srcset="assets/sponsors/byteful-dark.svg">
 <img alt="Byteful" src="assets/sponsors/byteful.svg" height="32">
 </picture>
 </a>
 
-<sub>**[Byteful](https://wigolo.app/go/byteful/?ref=readme)** supplies ethical residential, mobile, ISP, and datacenter proxies, plus scraping and AI automation tools. Use code WIGOLO10: 10% off residential proxies.</sub>
+<sub>**[Byteful](https://go.wigolo.app/byteful?ref=readme)** supplies ethical residential, mobile, ISP, and datacenter proxies, plus scraping and AI automation tools. Use code WIGOLO10: 10% off residential proxies.</sub>
 
 </div>
 

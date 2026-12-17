@@ -4,7 +4,7 @@ import Footer from "@/components/Footer";
 import alt from "@/components/alternatives/Alternatives.module.css";
 import { starCount } from "@/lib/logo-wall";
 import { asset, BASE_PATH, GH, SOCIAL_IMAGE } from "@/lib/site";
-import { SPONSORS, logoHeight, logoWidth, sponsorGoPath } from "@/lib/sponsors";
+import { SPONSORS, logoHeight, logoWidth, sponsorLink } from "@/lib/sponsors";
 import { compact, npmMonthlyDownloads } from "@/lib/stats";
 import styles from "./sponsors.module.css";
 
@@ -124,7 +124,7 @@ export default async function SponsorsPage() {
               <h2 className={alt.h2}>Current sponsors</h2>
               {SPONSORS.map((s) => (
                 <div key={s.slug} className={styles.sponsor}>
-                  <a href={asset(sponsorGoPath(s.slug, "sponsors-page"))} rel="sponsored noopener" aria-label={s.name}>
+                  <a href={sponsorLink(s.slug, "sponsors-page")} rel="sponsored noopener" aria-label={s.name}>
                     <img className={styles.sponsorLogo} src={asset(s.logo.light)} alt={s.name} width={logoWidth(s, 30)} height={logoHeight(s, 30)} style={{ height: logoHeight(s, 30) }} loading="lazy" decoding="async" />
                   </a>
                   <p className={styles.sponsorText}>{s.description}</p>

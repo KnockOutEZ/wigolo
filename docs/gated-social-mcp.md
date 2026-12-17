@@ -1,6 +1,6 @@
 # Pairing wigolo with a second MCP server for sites that need a login
 
-> **Sponsored setup example.** [AgentAPIGate](https://wigolo.app/go/agentapigate/?ref=docs) sponsors wigolo. The same setup works with any other MCP server; see [the last section](#pairing-any-other-mcp-server-instead).
+> **Sponsored setup example.** [AgentAPIGate](https://go.wigolo.app/agentapigate?ref=docs) sponsors wigolo. The same setup works with any other MCP server; see [the last section](#pairing-any-other-mcp-server-instead).
 
 AgentAPIGate is a third-party cloud service. Calls to it leave your machine and are billed by AgentAPIGate. The wigolo project does not operate or audit it. Core wigolo needs no key and sends nothing to AgentAPIGate.
 
