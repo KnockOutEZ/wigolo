@@ -1,14 +1,13 @@
-import { Suspense } from "react";
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import {
   SPONSORS,
   UNKNOWN_PLACEMENT,
   getSponsor,
-  sponsorTargetUrl,
+  legacyHopScript,
+  sponsorLink,
 } from "@/lib/sponsors";
 import SponsorCard from "./SponsorCard";
-import SponsorRedirect from "./SponsorRedirect";
 
 // Static export: only the sponsor slugs returned here are built; anything else 404s.
 export const dynamicParams = false;
@@ -33,6 +32,11 @@ export async function generateMetadata({
   };
 }
 
+/**
+ * The old sponsor link, kept so links already published keep working. An
+ * inline script forwards to go.wigolo.app while the HTML is still parsing; the
+ * card is only seen without JS, and its link goes the same way.
+ */
 export default async function SponsorGoPage({
   params,
 }: {
@@ -42,20 +46,10 @@ export default async function SponsorGoPage({
   const sponsor = getSponsor(slug);
   if (!sponsor) notFound();
 
-  // The child reads `?ref=`, which a static export cannot know at build time,
-  // so it needs a boundary to suspend against during prerender. The fallback is
-  // the same card with an untagged link — that is what ships in the exported
-  // HTML, so a visitor with no JS still sees the page and can click through.
   return (
-    <Suspense
-      fallback={
-        <SponsorCard
-          sponsor={sponsor}
-          target={sponsorTargetUrl(sponsor, UNKNOWN_PLACEMENT)}
-        />
-      }
-    >
-      <SponsorRedirect sponsor={sponsor} />
-    </Suspense>
+    <>
+      <script dangerouslySetInnerHTML={{ __html: legacyHopScript(sponsor.slug) }} />
+      <SponsorCard sponsor={sponsor} target={sponsorLink(sponsor.slug, UNKNOWN_PLACEMENT)} />
+    </>
   );
 }

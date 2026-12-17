@@ -9,6 +9,7 @@ import {
   getSponsor,
   normalizePlacement,
   sponsorLink,
+  legacyHopScript,
   sponsorReleaseLine,
   sponsorTargetUrl,
   type Sponsor,
@@ -249,6 +250,36 @@ describe('published sponsor links', () => {
       expect(readFileSync(join(process.cwd(), f), 'utf8'), f).not.toMatch(old);
     }
     expect(sponsorReleaseLine()).not.toMatch(old);
+  });
+});
+
+describe('legacyHopScript', () => {
+  // Runs the inline script the old wigolo.app/go/<slug>/ page ships, against a
+  // fake location, and returns where it sent the visitor.
+  const forward = (slug: string, search: string): string => {
+    let to = '';
+    const location = { search, replace: (url: string) => { to = url; } };
+    new Function('location', legacyHopScript(slug))(location);
+    return to;
+  };
+
+  it('sends an old link straight on to the one-hop redirect, placement intact', () => {
+    // Old links live in past release notes and wherever sponsors copied them.
+    // They must forward at once (no waiting on analytics) and keep their
+    // placement, which go.wigolo.app counts.
+    expect(forward('byteful', '?ref=release')).toBe('https://go.wigolo.app/byteful?ref=release');
+  });
+
+  it('forwards an old link that has no ref', () => {
+    expect(forward('testmu', '')).toBe('https://go.wigolo.app/testmu');
+  });
+
+  it('cannot be steered off go.wigolo.app by the query string', () => {
+    // The query is passed through for the redirect to validate; it must never
+    // change the host or the sponsor.
+    const to = new URL(forward('testmu', '?ref=x@evil.example/'));
+    expect(to.origin).toBe('https://go.wigolo.app');
+    expect(to.pathname).toBe('/testmu');
   });
 });
 

@@ -138,6 +138,14 @@ export const sponsorLink = (
 ): string => `https://go.wigolo.app/${slug}?ref=${placement}`;
 
 /**
+ * Inline script for the old `wigolo.app/go/<slug>/` page: forward at once to
+ * the one-hop redirect, query string and all. go.wigolo.app validates `ref` and
+ * counts the click, so this page neither waits on analytics nor trusts input.
+ */
+export const legacyHopScript = (slug: string): string =>
+  `location.replace(${JSON.stringify(`https://go.wigolo.app/${slug}`)}+location.search)`;
+
+/**
  * One markdown line thanking every sponsor, prepended to each GitHub Release's
  * generated notes (see .github/workflows/release.yml). Empty with no sponsors.
  */
