@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import type { CacheOutput } from '../../../../src/types.js';
+import type { ReplDeps } from '../../../../src/repl/commands/types.js';
 
 vi.mock('../../../../src/tools/cache.js', () => ({
   handleCache: vi.fn(),
@@ -40,6 +41,18 @@ describe('executeCache', () => {
     vi.mocked(handleCache).mockResolvedValue(output);
     await executeCache({ command: 'cache', positional: [], flags: {} });
     expect(handleCache).toHaveBeenCalledWith(expect.objectContaining({ stats: true }));
+  });
+
+  // Without the router every page in a --check-changes run reports
+  // "no router available for re-fetch" instead of whether it changed.
+  it('passes the router so --check-changes can re-fetch cached pages', async () => {
+    vi.mocked(handleCache).mockResolvedValue({ changes: [] });
+    const deps = { router: {}, engines: [], backendStatus: {} } as unknown as ReplDeps;
+    await executeCache(
+      { command: 'cache', positional: ['search', 'docs'], flags: { 'check-changes': 'true' } },
+      deps,
+    );
+    expect(handleCache).toHaveBeenCalledWith(expect.objectContaining({ check_changes: true }), deps.router);
   });
 
   it('handles handler exceptions', async () => {

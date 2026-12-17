@@ -9,32 +9,32 @@ Wigolo returns structured evidence — you (the host LLM) write the final answer
 
 ## From search evidence (default shape)
 
-`search` returns scored `evidence[]` (title/url/section_heading/excerpt/score/citation_id/source_span) plus `citations[]`.
+`wigolo search <query> --json` returns scored `evidence[]` (title/url/section_heading/excerpt/score/citation_id/source_span) plus `citations[]`.
 
 1. Read the excerpts — already ranked by ML rerank.
 2. Group overlapping themes across sources.
 3. Write your answer citing `[N]` or `{citation_id}`.
 4. The `citations` array maps indices to URLs.
 
-```json
-search({ "query": "react server components patterns" })
-// Returns: { results: [...], evidence: [{title, url, excerpt, score, citation_id, source_span}], citations: [{index, url, title}] }
-// → Write answer citing [1], [2], etc.
+```bash
+wigolo search "react server components patterns" --json
+# Returns: { results: [...], evidence: [{title, url, excerpt, score, citation_id, source_span}], citations: [{index, url, title}] }
+# → Write answer citing [1], [2], etc.
 ```
 
-## From sampling synthesis (`format: "answer"` / `"stream_answer"`)
+## From answer synthesis (`--format=answer` / `stream_answer`)
 
-When the MCP client supports sampling, wigolo returns a pre-synthesized `answer` (or streams it). Falls back to evidence shape otherwise.
+When a language model is available (MCP client sampling, or a configured provider), wigolo returns a pre-synthesized `answer` (or streams it). Falls back to evidence shape otherwise.
 
-```json
-search({ "query": "react server components patterns", "format": "answer" })
-// Sampling-supported: { answer: "...", citations: [...] }
-// No sampling:        { evidence: [...], citations: [...] }  // synthesize yourself
+```bash
+wigolo search "react server components patterns" --format=answer --json
+# Model available: { answer: "...", citations: [...] }
+# No model:        { evidence: [...], citations: [...] }  -> synthesize yourself
 ```
 
-## From research briefs (`research` tool)
+## From research briefs (`wigolo research`)
 
-When MCP sampling is unavailable (common), the output carries a `brief`:
+When no language model is available for synthesis (common), the `--json` output carries a `brief`:
 
 | Field | Use |
 |-------|-----|

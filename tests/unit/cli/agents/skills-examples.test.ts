@@ -1,0 +1,249 @@
+import { describe, it, expect, vi, beforeAll, afterAll } from 'vitest';
+import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs';
+import { join, relative } from 'node:path';
+import { tmpdir } from 'node:os';
+
+// WHY: agents copy skill examples into a shell and run them. A skill that names
+// a command or flag the installed CLI does not have teaches the agent a call
+// that fails every time. Each `wigolo …` example in a skill is run here through
+// the real CLI entry for one-shot tools (argument parsing, flag coercion and the
+// per-tool executor) with the tool's work replaced by a stub that records the
+// input, so a missing command, an unknown flag, a bad enum value or a missing
+// argument fails this test.
+
+const calls = vi.hoisted(() => [] as Array<{ tool: string; input: Record<string, unknown> }>);
+
+function stub(tool: string, raw = false) {
+  return async (input: Record<string, unknown>) => {
+    calls.push({ tool, input });
+    return raw ? {} : { ok: true, data: { markdown: '' } };
+  };
+}
+
+vi.mock('../../../../src/tools/search.js', () => ({ handleSearch: stub('search') }));
+vi.mock('../../../../src/tools/fetch.js', () => ({ handleFetch: stub('fetch') }));
+vi.mock('../../../../src/tools/crawl.js', () => ({ handleCrawl: stub('crawl', true) }));
+vi.mock('../../../../src/tools/extract.js', () => ({ handleExtract: stub('extract') }));
+vi.mock('../../../../src/tools/cache.js', () => ({ handleCache: stub('cache', true) }));
+vi.mock('../../../../src/tools/find-similar.js', () => ({ handleFindSimilar: stub('find_similar') }));
+vi.mock('../../../../src/tools/research.js', () => ({ handleResearch: stub('research') }));
+vi.mock('../../../../src/tools/agent.js', () => ({ handleAgent: stub('agent') }));
+vi.mock('../../../../src/tools/diff.js', () => ({ handleDiff: stub('diff') }));
+vi.mock('../../../../src/tools/watch.js', () => ({ handleWatch: stub('watch') }));
+
+const REPO_ROOT = join(import.meta.dirname, '..', '..', '..', '..');
+const SKILLS_DIR = join(REPO_ROOT, 'skills');
+const WINDSURF_DIR = join(REPO_ROOT, 'assets', 'blocks', 'windsurf');
+
+const TOOL_COMMANDS = ['search', 'fetch', 'crawl', 'extract', 'cache', 'find-similar', 'research', 'agent', 'diff', 'watch'];
+
+interface Example {
+  file: string;
+  line: string;
+}
+
+/** Split a shell command line into words, honouring quotes; stops at a pipe, redirect or comment. */
+function shellWords(line: string): string[] {
+  const words: string[] = [];
+  let cur = '';
+  let started = false;
+  let quote: '"' | "'" | null = null;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (quote === "'") {
+      if (ch === "'") quote = null;
+      else cur += ch;
+      continue;
+    }
+    if (quote === '"') {
+      if (ch === '"') quote = null;
+      else if (ch === '\\' && i + 1 < line.length && '"\\$`'.includes(line[i + 1])) cur += line[++i];
+      else cur += ch;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      started = true;
+    } else if (ch === ' ' || ch === '\t') {
+      if (started) words.push(cur);
+      cur = '';
+      started = false;
+    } else if ('|;&>'.includes(ch) || (ch === '#' && !started)) {
+      break;
+    } else {
+      cur += ch;
+      started = true;
+    }
+  }
+  if (quote) throw new Error(`unclosed quote in: ${line}`);
+  if (started) words.push(cur);
+  return words;
+}
+
+function walkMd(dir: string, acc: string[]): string[] {
+  for (const name of readdirSync(dir)) {
+    const full = join(dir, name);
+    if (statSync(full).isDirectory()) walkMd(full, acc);
+    else if (name.endsWith('.md')) acc.push(full);
+  }
+  return acc;
+}
+
+/** Every `wigolo …` line inside a fenced bash block, with line continuations joined. */
+function examplesIn(file: string): Example[] {
+  const text = readFileSync(file, 'utf-8').replace(/\r\n/g, '\n');
+  const out: Example[] = [];
+  for (const m of text.matchAll(/```(?:bash|sh|shell)\n([\s\S]*?)```/g)) {
+    for (const line of m[1].replace(/\\\n\s*/g, ' ').split('\n')) {
+      const trimmed = line.trim();
+      if (trimmed.startsWith('wigolo ') || trimmed === 'wigolo') {
+        out.push({ file: relative(REPO_ROOT, file), line: trimmed });
+      }
+    }
+  }
+  return out;
+}
+
+function allExamples(): Example[] {
+  const files = [...walkMd(SKILLS_DIR, []), ...walkMd(WINDSURF_DIR, [])];
+  return files.flatMap(examplesIn);
+}
+
+type SchemaProp = { type?: string; enum?: string[]; oneOf?: unknown[] };
+
+/** The recorded input must use only the tool's own parameters, with valid enum values and real numbers. */
+async function schemaProblems(tool: string, input: Record<string, unknown>): Promise<string[]> {
+  const { TOOL_SCHEMAS } = await import('../../../../src/server/tool-schemas.js');
+  const schema = TOOL_SCHEMAS[tool as keyof typeof TOOL_SCHEMAS];
+  const problems: string[] = [];
+  for (const [key, value] of Object.entries(input)) {
+    if (value === undefined) continue;
+    const prop = schema.properties[key] as SchemaProp | undefined;
+    if (!prop) {
+      problems.push(`${tool} has no parameter '${key}'`);
+      continue;
+    }
+    if (prop.enum && !prop.enum.includes(String(value))) {
+      problems.push(`${tool}.${key}: '${String(value)}' is not one of ${prop.enum.join(', ')}`);
+    }
+    if ((prop.type === 'number' || prop.type === 'integer') && (typeof value !== 'number' || Number.isNaN(value))) {
+      problems.push(`${tool}.${key}: '${String(value)}' is not a number`);
+    }
+  }
+  return problems;
+}
+
+/** Run one example against the stubbed CLI; returns why it fails, or an empty list. */
+async function validate(line: string): Promise<string[]> {
+  const words = shellWords(line);
+  if (words[0] !== 'wigolo') return [`does not start with wigolo`];
+  const [command, ...args] = words.slice(1);
+  const { parseCommand } = await import('../../../../src/cli/index.js');
+  const parsed = parseCommand([command ?? '', ...args]);
+  if (parsed.command === 'unknown') return [`unknown command '${command}'`];
+
+  if (parsed.command === 'mcp') {
+    const { parseToolsFlag } = await import('../../../../src/cli/mcp.js');
+    const { isKnownTool } = await import('../../../../src/server/tool-surface.js');
+    const tools = parseToolsFlag(args);
+    const extra = args.filter((a) => a !== '--tools' && !a.startsWith('--tools=') && a !== tools);
+    const bad = (tools ?? '').split(',').filter((t) => t && t !== 'all' && !isKnownTool(t.replace(/-/g, '_')));
+    return [...extra.map((a) => `mcp does not take '${a}'`), ...bad.map((t) => `unknown tool '${t}' in --tools`)];
+  }
+  if (!TOOL_COMMANDS.includes(parsed.command) && parsed.command !== 'find_similar') {
+    return [`'${parsed.command}' examples are not checked here; use a one-shot tool command or teach this test to check it`];
+  }
+  if (args.includes('--help') || args.includes('-h')) return [];
+
+  const { runTool } = await import('../../../../src/cli/tool-run.js');
+  calls.length = 0;
+  const out: string[] = [];
+  const write = vi.spyOn(process.stdout, 'write').mockImplementation((chunk) => {
+    out.push(String(chunk));
+    return true;
+  });
+  let code: number;
+  try {
+    code = await runTool(parsed.command, [...parsed.args.filter((a) => a !== '--json'), '--json']);
+  } finally {
+    write.mockRestore();
+  }
+  if (code !== 0) {
+    const body = out.join('');
+    let reason = body.trim();
+    try {
+      reason = String((JSON.parse(body) as { error?: string }).error ?? reason);
+    } catch {
+      // keep the raw output
+    }
+    return [`exit ${code}: ${reason}`];
+  }
+  if (calls.length === 0) return ['the command ran no tool'];
+  const problems: string[] = [];
+  for (const c of calls) problems.push(...(await schemaProblems(c.tool, c.input)));
+  return problems;
+}
+
+let dataDir: string;
+const priorDataDir = process.env.WIGOLO_DATA_DIR;
+
+beforeAll(async () => {
+  dataDir = mkdtempSync(join(tmpdir(), 'wigolo-skill-examples-'));
+  process.env.WIGOLO_DATA_DIR = dataDir;
+  const { resetConfig } = await import('../../../../src/config.js');
+  resetConfig();
+});
+
+afterAll(async () => {
+  if (priorDataDir === undefined) delete process.env.WIGOLO_DATA_DIR;
+  else process.env.WIGOLO_DATA_DIR = priorDataDir;
+  const { resetConfig } = await import('../../../../src/config.js');
+  resetConfig();
+  rmSync(dataDir, { recursive: true, force: true });
+});
+
+describe('skill examples run as written against the CLI', () => {
+  const examples = allExamples();
+
+  it('every one-shot tool command has at least one example', () => {
+    const used = new Set(examples.map((e) => shellWords(e.line)[1]));
+    const missing = TOOL_COMMANDS.filter((c) => !used.has(c));
+    expect(missing, 'tool commands no skill shows').toEqual([]);
+  });
+
+  for (const ex of examples) {
+    it(`${ex.file}: ${ex.line}`, async () => {
+      expect(await validate(ex.line)).toEqual([]);
+    });
+  }
+});
+
+describe('the example check rejects what the CLI rejects', () => {
+  it('an unknown command', async () => {
+    expect((await validate('wigolo serch "react hooks"')).join()).toMatch(/unknown command/);
+  });
+
+  it('an unknown flag', async () => {
+    expect((await validate('wigolo research "deno vs node" --depthh=quick')).join()).toMatch(/unknown flag --depthh/);
+  });
+
+  it('a value outside a flag enum', async () => {
+    expect((await validate('wigolo research "deno vs node" --depth=deep')).join()).toMatch(/not valid/);
+  });
+
+  it('a missing required argument', async () => {
+    expect((await validate('wigolo fetch --section=Install')).join()).toMatch(/Usage: fetch/);
+  });
+
+  it('a value the executor passes through but the tool does not accept', async () => {
+    expect((await validate('wigolo diff --old="a" --new="b" --output=patch')).join()).toMatch(/not one of/);
+  });
+
+  it('an unknown tool in mcp --tools', async () => {
+    expect((await validate('wigolo mcp --tools research,reserch')).join()).toMatch(/unknown tool 'reserch'/);
+  });
+
+  it('a valid example passes', async () => {
+    expect(await validate("wigolo search 'react hooks' --domains=react.dev --limit=3")).toEqual([]);
+  });
+});

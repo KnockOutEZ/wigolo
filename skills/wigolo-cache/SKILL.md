@@ -1,7 +1,7 @@
 ---
 name: wigolo-cache
 description: |
-  Local-first knowledge cache — full-text and hybrid semantic search over every page wigolo has already fetched, crawled, or searched. Use before any web request: cached hits return instantly and free. Triggers when the user says "check the cache", "have we seen this", "what's on disk", "search what I've already fetched", "cache stats", or "what changed since I last looked". Also clears matching entries and re-checks cached URLs for changes.
+  Local-first knowledge cache — full-text and hybrid semantic search over every page wigolo has already fetched, crawled, or searched. Run it with `wigolo cache search <query>`. Use before any web request: cached hits return instantly and free. Triggers when the user says "check the cache", "have we seen this", "what's on disk", "search what I've already fetched", "cache stats", or "what changed since I last looked". Also clears matching entries and re-checks cached URLs for changes.
 license: AGPL-3.0-only
 metadata:
   author: KnockOutEZ
@@ -12,79 +12,82 @@ metadata:
 
 # wigolo cache
 
-The local knowledge store. Every page wigolo fetches, crawls, or searches lands here with clean markdown and embeddings, so the second read is instant and free. **Check the cache before any `search` or `fetch`.**
+The local knowledge store. Every page wigolo fetches, crawls, or searches lands here with clean markdown and embeddings, so the second read is instant and free. **Check the cache before any search or fetch.**
+
+Run it with `wigolo cache <stats|search|clear> [flags]`; add `--json` for the full structured result. The MCP `cache` tool is off on the server unless it was turned on with `WIGOLO_TOOLS` — use the command line.
 
 ## Quick Reference
 
-```json
-// Keyword search over cached content
-{ "query": "oauth2 pkce" }
+```bash
+# Keyword search over cached content
+wigolo cache search "oauth2 pkce" --json
 
-// Scope to a URL glob
-{ "query": "pkce", "url_pattern": "*auth0.com*" }
+# Scope to a URL glob
+wigolo cache search pkce --url-pattern="*auth0.com*" --json
 
-// Higher-recall hybrid (keyword + semantic) lookup
-{ "query": "token refresh rotation", "mode": "hybrid" }
+# Higher-recall hybrid (keyword + semantic) lookup
+wigolo cache search "token refresh rotation" --mode=hybrid --json
 
-// Only entries cached after a date
-{ "query": "release notes", "since": "2026-06-01" }
+# Only entries cached after a date
+wigolo cache search "release notes" --since=2026-06-01 --json
 
-// Cache statistics (no query needed)
-{ "stats": true }
+# Cache statistics
+wigolo cache stats --json
 
-// Re-fetch matching cached URLs and report what changed
-{ "url_pattern": "*docs.example.com*", "check_changes": true }
+# Re-fetch matching cached URLs and report what changed
+wigolo cache search docs --url-pattern="*docs.example.com*" --check-changes --json
 
-// Clear matching entries (requires at least one filter)
-{ "url_pattern": "*staging.example.com*", "clear": true }
+# Clear matching entries (needs at least one filter)
+wigolo cache clear --url-pattern="*staging.example.com*"
 ```
 
-## Parameters
+## Subcommands and Flags
 
-| Parameter | Type | Default | When to use |
-|-----------|------|---------|-------------|
-| `query` | string | none | Full-text keyword search over cached bodies |
-| `url_pattern` | string | none | URL glob filter, e.g. `"*example.com*"` |
-| `since` | string | none | ISO date — only entries cached after this date |
-| `clear` | boolean | false | Delete matching entries (needs query, url_pattern, or since) |
-| `stats` | boolean | false | Return total URLs, size, and date range |
-| `check_changes` | boolean | false | Re-fetch matching URLs, report changed/unchanged + diff summary |
-| `mode` | string | "fts" | "fts" (keyword BM25) or "hybrid" (keyword + semantic, fused) |
-| `limit` | number | 20 | Max results to return |
-| `max_tokens_out` | number | none | Token-budget cap on returned bodies (cl100k-base) |
+| Form | What it does |
+|------|--------------|
+| `wigolo cache search <query>` | Full-text keyword search over cached bodies |
+| `wigolo cache stats` | Total URLs, on-disk size, and cached date range |
+| `wigolo cache clear` | Delete matching entries (needs `--query`, `--url-pattern` or `--since`) |
+| `--url-pattern=GLOB` | URL glob filter, e.g. `"*example.com*"` |
+| `--since=DATE` | ISO date — only entries cached after this date |
+| `--query=Q` | Keyword filter for `clear` |
+| `--check-changes` | Re-fetch matching URLs, report changed/unchanged + diff summary |
+| `--mode=VALUE` | `fts` (keyword, default) or `hybrid` (keyword + semantic, fused) |
+| `--limit=N` | Max results to return (default 20) |
+| `--max-tokens-out=N` | Token-budget cap on returned bodies |
 
 ## The Cache-First Workflow
 
-Cached content is instant (0ms network), free (no engine query), and already extracted (clean markdown). A miss costs nothing; a redundant fetch wastes 5-15 seconds. So the first move is always:
+Cached content is instant (no network), free (no engine query), and already extracted (clean markdown). A miss costs nothing; a redundant fetch wastes 5-15 seconds. So the first move is always:
 
-```json
-// Step 1 — probe the cache
-cache({ "query": "server islands hydration", "url_pattern": "*docs.astro.build*" })
+```bash
+# Step 1 — probe the cache
+wigolo cache search "server islands hydration" --url-pattern="*docs.astro.build*" --json
 
-// Step 2 — miss? fall through to search or fetch
-search({ "query": "astro server islands", "include_domains": ["docs.astro.build"] })
+# Step 2 — miss? fall through to search or fetch
+wigolo search "astro server islands" --domains=docs.astro.build --json
 ```
 
 ## Modes
 
-- **`fts`** (default) — keyword BM25 over the local full-text index. Fast, exact-term.
-- **`hybrid`** — additionally runs semantic vector search and fuses both rankings with reciprocal rank fusion for higher recall. Falls back to keyword search when the embedding index is empty or unavailable.
+- **`fts`** (default) — keyword ranking over the local full-text index. Fast, exact-term.
+- **`hybrid`** — additionally runs semantic vector search and fuses both rankings for higher recall. Falls back to keyword search when the embedding index is empty or unavailable.
 
 ## Stats and Change Detection
 
-`stats: true` reports total URLs, on-disk size, and the cached date range — useful to gauge whether `find_similar` has enough local signal yet.
+`wigolo cache stats` reports total URLs, on-disk size, and the cached date range — useful to gauge whether find-similar has enough local signal yet.
 
-`check_changes: true` re-fetches the matching cached URLs and reports which ones changed, with a per-URL diff summary. Scope it with `query` or `url_pattern` so you only re-check what matters.
+`--check-changes` re-fetches the matching cached URLs and reports which ones changed, with a per-URL diff summary. Scope it with a query or `--url-pattern` so you only re-check what matters.
 
 ## Anti-Patterns
 
 - DON'T search or fetch before probing the cache — you may already have it.
-- DON'T pass `clear: true` without a filter — the handler refuses an unscoped wipe.
-- DON'T expect `mode: "hybrid"` to help on a cold cache — warm it with `crawl` first.
+- DON'T run `wigolo cache clear` without a filter — an unscoped wipe is refused.
+- DON'T expect `--mode=hybrid` to help on a cold cache — warm it with `wigolo crawl` first.
 
 ## When NOT to use wigolo-cache
 
-- **Content you have never fetched** — the cache only holds what wigolo has already read; use `search` or `fetch` to bring it in first.
+- **Content you have never fetched** — the cache only holds what wigolo has already read; use `wigolo search` or `wigolo fetch` to bring it in first.
 
 ## See Also
 
