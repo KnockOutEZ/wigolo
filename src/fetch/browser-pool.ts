@@ -22,7 +22,7 @@ import { aiSolveChallenge, type ImageSolveSubType, type WidgetImage } from './ai
 import { humanSolveChallenge } from './human-solve.js';
 import { connectScrapingBrowser } from './scraping-browser.js';
 import { cdpDirectFetch } from './cdp-direct.js';
-import { browserInstalledOnDisk } from './browser-acquire.js';
+import { browserInstalledOnDisk, chromiumLaunchOverrides } from './browser-acquire.js';
 import { resolveStealthUA, stealthLaunchArgs, stealthContextOptions, parseChromeMajor, resolveStealthLauncher, recordLaunchedChromeMajor, STEALTH_INIT_SCRIPT } from './stealth.js';
 import { humanizePage } from './behavior.js';
 import { recordDomainClearance, clearDomainClearance } from '../cache/store.js';
@@ -389,13 +389,17 @@ export class MultiBrowserPool {
     const launcher = getLauncher(type);
     const cfg = getConfig();
     const proxy = playwrightProxyOption(cfg.proxyUrl, cfg.useProxy);
-    log.debug('launching browser', { type, proxied: proxy !== undefined });
+    // Chromium runs on the bundled engine when it is on disk, otherwise on the
+    // installed Chrome or Edge. Never downloads one.
+    const installed = type === 'chromium' ? await chromiumLaunchOverrides() : {};
+    log.debug('launching browser', { type, proxied: proxy !== undefined, installed: Boolean(installed?.executablePath) });
     let browser: Browser;
     try {
       browser = await launcher.launch({
         headless: true,
         env: sanitizedChildEnv({ stripProxy: true }),
         ...(proxy ? { proxy } : {}),
+        ...installed,
       });
     } catch (err) {
       throw new BrowserLaunchError(err);
@@ -583,6 +587,7 @@ export class MultiBrowserPool {
       args: stealthLaunchArgs(type),
       env: sanitizedChildEnv({ stripProxy: true }),
       ...(proxy ? { proxy } : {}),
+      ...(type === 'chromium' ? await chromiumLaunchOverrides() : {}),
     };
 
     /**
@@ -629,7 +634,7 @@ export class MultiBrowserPool {
       return launchWithFallback(baseOpts);
     }
     if (this.resolvedStealthChannel === 'chrome') {
-      return launchWithFallback({ ...baseOpts, channel: 'chrome' });
+      return launchWithFallback({ ...baseOpts, executablePath: undefined, chromiumSandbox: true, channel: 'chrome' });
     }
 
     // First probe this process. Try the authentic browser; on ANY launch
@@ -638,7 +643,7 @@ export class MultiBrowserPool {
     // driver that cannot launch AT ALL is caught one level down, so a channel
     // failure and a driver failure cannot be confused for one another.
     try {
-      const browser = await launchWithFallback({ ...baseOpts, channel: 'chrome' });
+      const browser = await launchWithFallback({ ...baseOpts, executablePath: undefined, chromiumSandbox: true, channel: 'chrome' });
       this.resolvedStealthChannel = 'chrome';
       log.info('anti-bot stealth launch using authentic installed browser', { type });
       return browser;

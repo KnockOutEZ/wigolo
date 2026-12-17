@@ -13,6 +13,8 @@ import { extractHighlights } from './highlights.js';
 import { countTokens, truncateByTokens } from './tokens.js';
 import { applyOutputBudget } from './truncate.js';
 import { createLogger } from '../logger.js';
+import { getConfig } from '../config.js';
+import { rerankerReady } from './core/single-engine-judge.js';
 
 export { escapeXml, renderCitationsXml, stableCitationId } from './citations.js';
 
@@ -50,7 +52,10 @@ export async function buildEvidenceFromMarkdown(
 
   let result;
   try {
-    result = await extractHighlights(query, synthetic, Math.max(maxItems, 1));
+    // A page read never downloads the ranking model: without it on disk the
+    // passage is picked by keyword overlap, as search does.
+    const useModel = getConfig().reranker === 'remote' || await rerankerReady();
+    result = await extractHighlights(query, synthetic, Math.max(maxItems, 1), useModel);
   } catch (err) {
     log.debug('buildEvidenceFromMarkdown: extractHighlights failed', { error: String(err) });
     return [];

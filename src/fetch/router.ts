@@ -43,7 +43,7 @@ import { ChallengeBlockedError } from './browser-pool.js';
 import { isBlockPageAfterPass } from './blocked-page.js';
 import { isResponseTooLarge } from './read-capped.js';
 import { classifyChallenge } from './challenge-classify.js';
-import { BrowserAcquirer, BROWSER_INSTALLING_NOTE, BROWSER_UNAVAILABLE_ERROR } from './browser-acquire.js';
+import { BrowserAcquirer, BROWSER_UNAVAILABLE_NOTE, BROWSER_UNAVAILABLE_ERROR, BROWSER_UNAVAILABLE_HINT } from './browser-acquire.js';
 import { BrowserLaunchError, BROWSER_ENGINE_UNAVAILABLE, PLAYWRIGHT_NOT_INSTALLED } from './machine-failure.js';
 import { anySignal } from '../util/abort.js';
 import { throwIfShuttingDown } from '../util/shutdown.js';
@@ -234,9 +234,8 @@ export interface SmartRouterOptions {
   /** Overrides the default HEAD/magic-bytes PDF probe (tests inject a stub). */
   pdfProbe?: PdfProbe;
   /**
-   * Coordinates lazy browser-engine acquisition when the browser tier is
-   * entered on a machine without the browser installed. Injectable so router
-   * tests can control the acquisition outcome without touching the installer.
+   * Gates the browser tier on a browser being available (the bundled engine or
+   * an installed Chrome/Edge). Injectable so router tests control the outcome.
    * Defaults to a shared {@link BrowserAcquirer}.
    */
   browserAcquirer?: BrowserAcquirer;
@@ -704,13 +703,13 @@ export class SmartRouter {
    * propagate as an unhandled throw. All other errors propagate unchanged.
    * Every browser-tier call site routes through here so the mapping is uniform.
    *
-   * This is ALSO the single lazy-acquisition choke point (D3): before touching
-   * the browser pool we ensure the browser engine is installed. When it is not,
-   * a memoized background install is joined for a bounded budget; if it hasn't
-   * finished in time we DON'T block the tool call for minutes — we fall back to
-   * the best lower-tier content the caller already has (`fallback`, when the
-   * escalation site captured an HTTP/TLS response) with an actionable note, or,
-   * when no lower-tier content exists, return an actionable stage error.
+   * This is ALSO the single browser-availability choke point: before touching
+   * the browser pool we check that a browser can run (the bundled engine or an
+   * installed Chrome/Edge). Nothing is downloaded. When none is available we
+   * fall back to the best lower-tier content the caller already has
+   * (`fallback`, when the escalation site captured an HTTP/TLS response) with
+   * an actionable note, or, when no lower-tier content exists, return an
+   * actionable stage error naming the install command.
    */
   private async browserFetch(
     url: string,
@@ -723,7 +722,7 @@ export class SmartRouter {
     if (acquired !== 'ready') {
       const logger = createLogger('fetch');
       if (fallback) {
-        logger.info('browser engine not ready within budget — returning lower-tier content with note', { url });
+        logger.info('no browser available — returning lower-tier content with note', { url });
         // The browser was the escalation target because the lower tier returned
         // a challenge shell (or an anti-bot-status challenge body). If we cannot
         // acquire it, we must NOT fall back to returning that shell as content —
@@ -731,7 +730,7 @@ export class SmartRouter {
         // legit lower-tier content passes through unchanged with the note.
         return this.guardChallengeShell({
           ...fallback,
-          warning: BROWSER_INSTALLING_NOTE,
+          warning: BROWSER_UNAVAILABLE_NOTE,
           // The escalation happened because the browser was the only tier that
           // could render this page. When the lower-tier body carries shell
           // markers, say so: the note explains why the fetch degraded, and this
@@ -741,12 +740,12 @@ export class SmartRouter {
           ...(looksLikeShell(fallback.html) ? { jsRequired: true } : {}),
         });
       }
-      logger.info('browser engine not ready within budget and no lower-tier content — failing with actionable error', { url });
+      logger.info('no browser available and no lower-tier content — failing with actionable error', { url });
       return {
         error: BROWSER_ENGINE_UNAVAILABLE,
         error_reason: BROWSER_UNAVAILABLE_ERROR,
         stage: 'fetch',
-        hint: 'run `wigolo warmup --browser` to install the browser engine now, then retry',
+        hint: BROWSER_UNAVAILABLE_HINT,
       };
     }
 
@@ -1030,13 +1029,13 @@ export class SmartRouter {
       }
       // The stealth escalation uses the daemon browser helper
       // (playwright-tier.ts), which is a browser-tier entry outside browserFetch.
-      // Thread lazy acquisition here too so no escalation call site is left
-      // unthreaded — when the browser can't be acquired within budget, return the
+      // Gate it on browser availability too so no escalation call site is left
+      // unthreaded — when no browser is available, return the
       // static content already in hand with the actionable note rather than a
       // hard failure or a minutes-long block.
       const acquired = await this.browserAcquirer.ensureBrowser();
       if (acquired !== 'ready') {
-        logger.info('stealth escalation: browser engine not ready within budget — returning static content with note', { url });
+        logger.info('stealth escalation: no browser available — returning static content with note', { url });
         // If the static body is itself a challenge shell we cannot fall back to
         // returning it — surface the structured challenge error instead of the
         // interstitial markdown.
@@ -1049,9 +1048,9 @@ export class SmartRouter {
           statusUnknown: true,
           method: 'http',
           headers: {},
-          warning: BROWSER_INSTALLING_NOTE,
+          warning: BROWSER_UNAVAILABLE_NOTE,
           // Same contract as the browserFetch fallback: a shell body returned
-          // because the engine is still installing must not read as content.
+          // because no browser is available must not read as content.
           ...(looksLikeShell(staticResult.html) ? { jsRequired: true } : {}),
         });
       }
@@ -1072,10 +1071,10 @@ export class SmartRouter {
       } catch (err) {
         if (err instanceof BrowserLaunchError) return browserStartFailure(err.message);
         if (err instanceof Error && err.message === PLAYWRIGHT_NOT_INSTALLED) {
-          const hint = (err as Error & { hint?: string }).hint ?? 'npx playwright install chromium';
+          const hint = (err as Error & { hint?: string }).hint ?? BROWSER_UNAVAILABLE_HINT;
           return {
             error: PLAYWRIGHT_NOT_INSTALLED,
-            error_reason: 'Stealth mode requested but Playwright chromium is not installed',
+            error_reason: 'Stealth mode needs a browser and none is available',
             stage: 'fetch',
             hint,
           };

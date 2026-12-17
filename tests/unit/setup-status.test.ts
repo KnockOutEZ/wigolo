@@ -86,16 +86,16 @@ describe('probeSetupStatus', () => {
     expect(search.label).toContain('core');
   });
 
-  it('missing browser → lazy (self-installs on first use), not a setup failure', async () => {
-    // WHY (updated for wave-2 S8): the probe must still surface a missing
-    // browser distinctly — but a missing browser now triggers a background
-    // install on first fetch use, so it renders ○ lazy with the warmup hint
-    // and must not fail setup or flip the exit code.
+  it('missing browser engine → lazy (installed Chrome/Edge serves pages), not a setup failure', async () => {
+    // WHY: the probe must still surface a missing browser engine distinctly,
+    // but pages run on an installed Chrome or Edge and nothing downloads on
+    // first use, so it renders ○ lazy with both ways to get a browser and must
+    // not fail setup or flip the exit code.
     const comps = await probeSetupStatus({ ...deps, browserInstalled: () => false });
     const b = comps.find(c => c.id === 'browser')!;
     expect(b.required).toBe(true);
     expect(b.status).toBe('lazy');
-    expect(b.detail).toMatch(/first use/);
+    expect(b.detail).toMatch(/Chrome or Edge/);
     expect(b.detail).toMatch(/wigolo warmup --browser/);
     const summary = summarizeSetup(comps);
     expect(summary.requiredFailed).toBe(false);

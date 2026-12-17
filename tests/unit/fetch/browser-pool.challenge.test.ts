@@ -168,6 +168,13 @@ vi.mock('node:dns', () => ({
   ) => callback(null, [{ address: '203.0.113.10', family: 4 }]),
 }));
 
+// Same reason: the launch looks for an installed Chrome on disk when the
+// bundled engine is absent, a real async gap. Report the bundled engine present.
+vi.mock('../../../src/fetch/browser-acquire.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../../src/fetch/browser-acquire.js')>()),
+  chromiumLaunchOverrides: async () => ({}),
+}));
+
 import { MultiBrowserPool, ChallengeBlockedError } from '../../../src/fetch/browser-pool.js';
 
 const CHALLENGE_INTERSTITIAL =

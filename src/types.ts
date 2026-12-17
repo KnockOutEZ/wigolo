@@ -98,10 +98,10 @@ export interface FetchOutput {
   js_required?: boolean;
   /**
    * Non-fatal advisory from the router about how this response was produced.
-   * Today the only producer is the lazy browser-acquisition budget: when a
-   * browser-tier escalation cannot acquire the engine in time, the router
-   * returns the best lower-tier content it already had and attaches a note
-   * saying the engine is still installing. Without this field the caller
+   * Today the only producer is the browser-availability gate: when a
+   * browser-tier escalation finds no browser available, the router returns the
+   * best lower-tier content it already had and attaches a note naming the
+   * install command. Without this field the caller
    * receives a plain 200 and cannot tell a placeholder body from a real page.
    * Absent on responses that have nothing to report.
    */

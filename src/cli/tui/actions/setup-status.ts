@@ -147,14 +147,14 @@ export async function probeSetupStatus(
     {
       id: 'browser',
       label: 'browser',
-      // Still required for operation, but lazily acquired: a missing browser
-      // triggers a background install on first fetch use (browser-acquire), so
-      // absence at init time is 'lazy', not a setup failure.
+      // Not a setup failure when absent: pages that need a browser use an
+      // installed Chrome or Edge, and `wigolo warmup --browser` downloads the
+      // engine on request. Nothing downloads it on first use.
       required: true,
       status: deps.browserInstalled() ? 'ok' : 'lazy',
       detail: deps.browserInstalled()
         ? undefined
-        : 'downloads on first use — `wigolo warmup --browser` pre-caches',
+        : 'not downloaded — uses an installed Chrome or Edge; `wigolo warmup --browser` downloads it',
     },
     {
       id: 'agents',

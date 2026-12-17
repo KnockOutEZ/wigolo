@@ -7,6 +7,7 @@ import { rerankCacheDir } from '../providers/rerank-cache.js';
 import { fileURLToPath } from 'node:url';
 import { resolvePythonExe } from '../python-env.js';
 import { probeBrowser, type BrowserName, type BrowserProbeResult } from '../fetch/browser-probe.js';
+import { findInstalledBrowser } from '../fetch/browser-acquire.js';
 import { getBootstrapState, type BootstrapState } from '../searxng/bootstrap.js';
 import { isProcessAlive } from '../searxng/process.js';
 import { resolveContainerCli } from '../searxng/docker.js';
@@ -544,15 +545,20 @@ export async function runDoctorColdChecks(dataDir: string): Promise<DoctorCheck[
   const checks: DoctorCheck[] = [];
 
   const pw = await checkPlaywright();
+  // Without the bundled engine, an installed Chrome or Edge serves browser
+  // pages, so `--fix` has nothing to download.
+  const installed = !pw.browsers.chromium && !pw.chromiumOnDisk ? await findInstalledBrowser() : null;
   checks.push({
     name: 'browser',
-    status: pw.browsers.chromium ? 'ok' : pw.chromiumOnDisk ? 'failed' : 'warning',
+    status: pw.browsers.chromium || installed ? 'ok' : pw.chromiumOnDisk ? 'failed' : 'warning',
     fixable: true,
     detail: pw.browsers.chromium
       ? 'chromium launchable'
       : pw.chromiumOnDisk
         ? `chromium installed but failed to launch: ${errorLine(pw.chromiumError ?? 'unknown error')}`
-        : 'chromium not installed',
+        : installed
+          ? `using the installed ${installed.name}`
+          : 'no browser: chromium not installed and no Chrome or Edge found',
   });
 
   const embedCfg = getConfig();
@@ -774,9 +780,12 @@ async function runDoctorInner(dataDir: string, opts?: DoctorOptions): Promise<nu
       // can still clear this.
       degraded = true;
     } else {
-      // Not on disk at all — lazily acquired on first fetch use. Absence at
-      // diagnosis time is expected on a fresh install, not a failure.
-      out('  Status:        lazy — downloads on first use (`wigolo warmup --browser` pre-caches)');
+      // Not on disk: pages that need a browser use the installed Chrome or
+      // Edge. Nothing downloads without `wigolo warmup --browser`.
+      const installed = await findInstalledBrowser();
+      out(installed
+        ? `  Status:        using the installed ${installed.name} (headless, temporary profile)`
+        : '  Status:        no browser — install Chrome or Edge, or run `wigolo warmup --browser`');
     }
   }
 

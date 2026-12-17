@@ -41,6 +41,13 @@ vi.mock('../../../src/cli/warmup.js', () => ({
   wipeSearxngState: (...a: unknown[]) => wipeSearxngStateMock(...(a as [])),
 }));
 
+// Whether this machine has Chrome or Edge installed, for the browser check.
+const installedBrowser = vi.hoisted(() => ({ value: null as { name: 'Chrome' | 'Edge'; executablePath: string } | null }));
+vi.mock('../../../src/fetch/browser-acquire.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../../src/fetch/browser-acquire.js')>()),
+  findInstalledBrowser: async () => installedBrowser.value,
+}));
+
 import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { runDoctor, runDoctorColdChecks } from '../../../src/cli/doctor.js';
@@ -100,6 +107,24 @@ function mockHealthy(): void {
 }
 
 describe('doctor --fix', () => {
+  it('downloads nothing when an installed Chrome serves browser pages', async () => {
+    // WHY: --fix used to fetch the browser engine whenever it was not on disk,
+    // even with Chrome installed. The installed Chrome is a working browser.
+    vi.mocked(spawnSync).mockImplementation(() => okProc('Python 3.12.4'));
+    vi.mocked(existsSync).mockImplementation((p) => !String(p).includes('/fake/playwright/'));
+    vi.mocked(readdirSync).mockReturnValue(['model'] as never);
+    vi.mocked(readFileSync).mockImplementation(() => '');
+    installedBrowser.value = { name: 'Chrome', executablePath: '/apps/chrome' };
+    try {
+      await runDoctor('/tmp/.wigolo', { fix: true });
+      const checks = await runDoctorColdChecks('/tmp/.wigolo');
+      expect(checks.find((c) => c.name === 'browser')).toMatchObject({ status: 'ok', detail: 'using the installed Chrome' });
+      expect(installBrowserMock).not.toHaveBeenCalled();
+    } finally {
+      installedBrowser.value = null;
+    }
+  });
+
   it('installs the missing browser and reports before/after (exit 0 when repaired)', async () => {
     // Browser on disk path resolves but file is missing → chromium missing.
     vi.mocked(spawnSync).mockImplementation((cmd, args) => {

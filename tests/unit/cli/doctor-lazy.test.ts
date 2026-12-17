@@ -53,6 +53,12 @@ vi.mock('../../../src/cache/db.js', () => {
 });
 vi.mock('../../../src/search/core/rss/feed-config.js', () => ({ loadFeedConfig: vi.fn(() => ({ feeds: [], sources: [] })) }));
 
+// No Chrome or Edge on this machine, so the result does not depend on the host.
+vi.mock('../../../src/fetch/browser-acquire.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../../src/fetch/browser-acquire.js')>()),
+  findInstalledBrowser: async () => null,
+}));
+
 import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, readdirSync, writeFileSync, unlinkSync } from 'node:fs';
 import { runDoctor } from '../../../src/cli/doctor.js';
@@ -160,10 +166,10 @@ describe('doctor — fresh-install lazy contract', () => {
     expect(outBuffer).toMatch(/Overall: OK/);
   });
 
-  it('reports the missing browser as lazy, not a failure', async () => {
+  it('reports the missing browser with the way to get one, not a failure', async () => {
     mockFreshInstall();
     await runDoctor('/tmp/.wigolo-fresh');
-    expect(outBuffer).toMatch(/downloads on first use/i);
+    expect(outBuffer).toMatch(/no browser — install Chrome or Edge, or run `wigolo warmup --browser`/);
     expect(outBuffer).not.toMatch(/Overall: DEGRADED/);
   });
 

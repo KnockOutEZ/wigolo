@@ -32,7 +32,7 @@ wigolo init [--agents=<csv>] [--no-warmup] [--interactive] [--wizard]
             [--provider=anthropic|openai|gemini|ollama] [--search=core|searxng|hybrid]
 ```
 
-Unattended by default: wires the agents you name, persists settings, downloads the browser engine and on-device models, verifies them, and prints a per-component report. `--no-warmup` skips all downloads (lazy-load on first use). `--interactive` gives a plain-text prompt flow; `--wizard` the full TUI. An LLM key is only ever read from the `WIGOLO_LLM_API_KEY` env var, never from a flag. See [getting started](./getting-started.md).
+Unattended by default: wires the agents you name, persists settings, downloads the on-device models, verifies them, and prints a per-component report. Pages that need a browser use your installed Chrome or Edge; unattended `init` never downloads the browser engine, and `--interactive` or `--wizard` asks before downloading it when neither is installed. `--no-warmup` skips all downloads (models lazy-load on first use). `--interactive` gives a plain-text prompt flow; `--wizard` the full TUI. An LLM key is only ever read from the `WIGOLO_LLM_API_KEY` env var, never from a flag. See [getting started](./getting-started.md).
 
 ### doctor
 
@@ -40,7 +40,7 @@ Unattended by default: wires the agents you name, persists settings, downloads t
 wigolo doctor [--fix] [--json]
 ```
 
-Diagnoses the installation: data dir writability, browser engine, fetch tiers, on-device models, LLM provider status, search backend, per-engine health (with the exact env var that enables each keyed engine), cache stats, and telemetry state. `--fix` repairs known failures.
+Diagnoses the installation: data dir writability, browser engine, fetch tiers, on-device models, LLM provider status, search backend, per-engine health (with the exact env var that enables each keyed engine), cache stats, and telemetry state. `--fix` repairs known failures. It downloads the browser engine only when neither the engine nor an installed Chrome or Edge is available.
 
 `--json` prints one report object on stdout. The `status` field reports one of three states. `ok` means every check passed. `ok_with_warnings` means at least one check reports `warning` with no `failed` reports. Examples: a fresh install reports the browser or the embeddings model as lazily absent, or the search engine is enabled with a `ready` bootstrap state and its lock file is stale. `degraded` means at least one check reports `failed` (or doctor found another fault it cannot ignore). The `exitCode` field matches the process exit code: 0 for `ok` and `ok_with_warnings`, and 1 whenever any check is `failed` or the run is degraded.
 
@@ -124,12 +124,12 @@ Computes embeddings for cached pages that don't have them yet (e.g. pages cached
 ### warmup
 
 ```text
-wigolo warmup [--all|--browser|--reranker|--embeddings]
+wigolo warmup [--all|--browser|--reranker|--embeddings] [--no-browser]
 ```
 
 Re-runs component downloads — for CI images or repairing a broken component. `init` already does this; you rarely need it directly.
 
-With no component flag it installs the browser engine. Naming components installs only those: `warmup --embeddings` fetches the embedding model without the browser engine; add `--browser` to get both. `--all` installs everything. `wigolo warmup --help` lists every option, and an unknown option is rejected.
+With no component flag it installs the browser engine. Naming components installs only those: `warmup --embeddings` fetches the embedding model without the browser engine; add `--browser` to get both. `--all` installs everything; add `--no-browser` to leave the browser engines out. You only need the browser engine on a machine without Chrome or Edge. `wigolo warmup --help` lists every option, and an unknown option is rejected.
 
 Warmup exits 1 when any component you asked for failed, and 0 when every one of them is ready. An unknown option exits 2. A component that is skipped on purpose does not count as a failure: one you did not ask for, a reranker that is turned off, or a search engine sidecar that falls back to the built-in search backend. A sidecar you asked for that cannot find Python 3 counts as failed. `--json` still prints the full result on a failure, so you can read which component failed and why:
 
