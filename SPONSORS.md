@@ -135,8 +135,12 @@ sponsor's site; the click is counted on the server after the redirect is sent.
 What is measured:
 
 - **Clicks, by placement, over time** — each redirect records a
-  `sponsor_click` event (sponsor and placement) in the site's analytics. Link
-  checkers and requests without a browser user agent are not counted.
+  `sponsor_click` event (sponsor and placement) in the site's analytics.
+  `HEAD` requests, requests with no user agent, and visitors who send Do Not
+  Track or Global Privacy Control are not counted. A link checker that sends a
+  normal `GET` with a user agent is counted. The visitor's IP address is not
+  passed on to analytics, so visitor and session figures for sponsor clicks are
+  approximate; click counts are not affected.
 - **Reach, as a proxy for impressions** — repository traffic, the site's
   pageviews, and Google Search Console impressions for the site's pages. README
   impressions can't be counted accurately, because GitHub proxies and caches
