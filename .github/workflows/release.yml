@@ -59,6 +59,28 @@ jobs:
       # Idempotent: skip if this exact version is already on npm, so a re-run
       # after a partial-publish failure (e.g. a downstream sub-package error)
       # doesn't abort on the root that already landed.
+      # The native inference runtime ships as one package per OS/CPU plus a
+      # loader that the published wigolo installs under the onnxruntime-node
+      # name. Platform packages go first, then the loader, then wigolo, so no
+      # published manifest ever names a package that is not on npm yet.
+      # Idempotent: versions already on npm are skipped.
+      - name: Publish per-platform runtime packages (npm)
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          node scripts/native/onnxruntime-packages.mjs build "$RUNNER_TEMP/native"
+          node -e "for (const p of require(process.argv[1]).packages) console.log(p.manifest.name, p.manifest.version, p.tarball)" "$RUNNER_TEMP/native/index.json" |
+          while read -r NAME VER FILE; do
+            if npm view "$NAME@$VER" version >/dev/null 2>&1; then
+              echo "$NAME@$VER already on npm — skipping"
+            else
+              npm publish --provenance --access public "$RUNNER_TEMP/native/$FILE"
+            fi
+          done
+
+      - name: Point onnxruntime-node at the per-platform loader
+        run: node scripts/native/onnxruntime-packages.mjs apply package.json
+
       - name: Publish wigolo (npm)
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
@@ -69,6 +91,17 @@ jobs:
           else
             npm publish --provenance --access public
           fi
+
+      # The first install from the real registry: the CI smoke ran against a
+      # local copy of the runtime packages, this checks the published ones.
+      - name: Verify the published package installs only this platform's runtime
+        env:
+          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
+        run: |
+          VER="$(node -p "require('./package.json').version")"
+          for i in $(seq 1 30); do npm view "wigolo@$VER" version >/dev/null 2>&1 && break; sleep 10; done
+          npm i -g --prefix "$RUNNER_TEMP/verify" "wigolo@$VER" --no-audit --no-fund
+          node scripts/native/smoke.mjs "$RUNNER_TEMP/verify/lib/node_modules/wigolo"
 
       # Publish as a normal GitHub Release so the newest version earns the Latest
       # badge and shows in the repo sidebar. Idempotent: skip if the release
