@@ -206,6 +206,37 @@ describe('engine rests in one process', () => {
     await expect(wrapped.search('q')).rejects.toBeInstanceOf(BreakerOpenError);
   });
 
+  it('a search challenged on one of its two requests rests the engine, whichever answer lands last', async () => {
+    // One search sends the query and its bare error token 250 ms apart. A success
+    // that lands last must not clear the rest the challenged request earned.
+    // Zero jitter keeps the paced send gap fixed, so the inner delay decides order.
+    const jitter = vi.spyOn(Math, 'random').mockReturnValue(0);
+    try {
+      for (const challengeLandsFirst of [true, false]) {
+        resetBreakers();
+        const wrapped = wrapWithRetryAndBreaker(
+          {
+            name: 'challenge-pair',
+            async search(query: string): Promise<RawSearchResult[]> {
+              const challenged = query === 'E0502';
+              await new Promise((r) => setTimeout(r, challenged === challengeLandsFirst ? 10 : 40));
+              if (challenged) throw new Error('Challenge-pair returned 202 captcha challenge');
+              return [];
+            },
+          },
+          { retryAttempts: 1, minIntervalMs: 0 },
+        );
+        const outcomes = await Promise.allSettled([wrapped.search('rust borrow checker'), wrapped.search('E0502')]);
+        expect(outcomes.map((o) => o.status).sort()).toEqual(['fulfilled', 'rejected']);
+        const resting = readEngineRecord('challenge-pair')!.restingUntil - Date.now();
+        expect(resting).toBeGreaterThan(9 * MIN);
+        expect(resting).toBeLessThanOrEqual(10 * MIN);
+      }
+    } finally {
+      jitter.mockRestore();
+    }
+  });
+
   it('a call made after a rest ends and fails again escalates the rest', async () => {
     mkdirSync(join(dataDir, 'engine-health'), { recursive: true });
     const now = Date.now();
