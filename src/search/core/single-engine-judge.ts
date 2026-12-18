@@ -106,7 +106,7 @@ function retailUrl(url: URL): boolean {
     if (seg === 'product' || seg === 'products') return next !== undefined;
     if (seg === 'p') return /^\d+$/u.test(next ?? '');
     if (seg === 'shop' || seg === 'store') {
-      return next !== undefined && (PRODUCT_SEGMENTS.has(next) || /\d{3,}/u.test(next));
+      return next !== undefined && (PRODUCT_SEGMENTS.has(next) || /^\d{3,}$/u.test(next));
     }
     return false;
   });
@@ -118,7 +118,8 @@ const SHOP_HOST_LABELS: ReadonlySet<string> = new Set([
   'hotels', 'hotel', 'tours', 'tour', 'jobs', 'job', 'rentals', 'rental', 'homes', 'realty', 'realestate',
   'tickets', 'booking', 'flights',
 ]);
-const SHOP_SEGMENTS: ReadonlySet<string> = new Set(['offers', 'deals', 'sale', 'coupons', 'promo', 'shop', 'store']);
+// Publishers also file articles under /deals/ and /store/. Those paths alone do not identify a shop.
+const SHOP_SEGMENTS: ReadonlySet<string> = new Set(['offers', 'sale', 'coupons', 'promo', 'shop']);
 // Selling calls to action. A price alone, or a bare "buy" or "sale", is not
 // evidence: forum threads quote prices and ask whether to buy.
 const SELLING_TEXT = /\b(?:add to cart|buy now|shop now|free shipping|in stock|order now)\b|\b\d+\s?% off\b|\bfrom [$€£]\s?\d/iu;
