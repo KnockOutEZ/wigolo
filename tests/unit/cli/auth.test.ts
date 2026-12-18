@@ -170,15 +170,25 @@ describe('runAuth', () => {
       expect(code).toBe(0);
     });
 
-    it('shows configured Chrome profile path', async () => {
-      process.env.WIGOLO_CHROME_PROFILE_PATH = '/home/user/.config/google-chrome/Default';
-      resetConfig();
+    it('omits chromeProfile and lists storageState then cdp in --json output', async () => {
+      const stdoutOutput: string[] = [];
+      const stdoutSpy = vi.spyOn(process.stdout, 'write').mockImplementation((chunk: string | Uint8Array) => {
+        stdoutOutput.push(typeof chunk === 'string' ? chunk : chunk.toString());
+        return true;
+      });
+      try {
+        process.env.WIGOLO_CHROME_PROFILE_PATH = '/home/user/.config/google-chrome/Default';
+        resetConfig();
 
-      const code = await runAuth(['status']);
+        const code = await runAuth(['status', '--json']);
 
-      const output = stderrOutput.join('');
-      expect(output).toContain('/home/user/.config/google-chrome/Default');
-      expect(code).toBe(0);
+        expect(code).toBe(0);
+        const parsed = JSON.parse(stdoutOutput.join('')) as Record<string, unknown>;
+        expect(Object.prototype.hasOwnProperty.call(parsed, 'chromeProfile')).toBe(false);
+        expect(parsed.fallbackOrder).toEqual(['storageState', 'cdp']);
+      } finally {
+        stdoutSpy.mockRestore();
+      }
     });
 
     it('shows "not configured" for unconfigured methods', async () => {

@@ -64,9 +64,8 @@ async function statusCommand(useJson: boolean): Promise<number> {
     process.stdout.write(`${JSON.stringify({
       status: 'ok',
       storageState: { configured: Boolean(config.authStatePath), path: config.authStatePath ?? null },
-      chromeProfile: { configured: Boolean(config.chromeProfilePath), path: config.chromeProfilePath ?? null },
       cdp: { configured: Boolean(config.cdpUrl), url: config.cdpUrl ?? null },
-      fallbackOrder: ['storageState', 'chromeProfile', 'cdp'],
+      fallbackOrder: ['storageState', 'cdp'],
     })}\n`);
     return 0;
   }
@@ -79,25 +78,23 @@ async function statusCommand(useJson: boolean): Promise<number> {
     write('  Storage State: not configured (WIGOLO_AUTH_STATE_PATH)');
   }
 
-  if (config.chromeProfilePath) {
-    write(`  Chrome Profile: ${config.chromeProfilePath}`);
-  } else {
-    write('  Chrome Profile: not configured (WIGOLO_CHROME_PROFILE_PATH)');
-  }
-
   if (config.cdpUrl) {
     write(`  CDP URL: ${config.cdpUrl}`);
   } else {
     write('  CDP URL: not configured (WIGOLO_CDP_URL)');
   }
 
+  if (process.env.WIGOLO_CHROME_PROFILE_PATH) {
+    write('  Note: WIGOLO_CHROME_PROFILE_PATH is no longer supported; set WIGOLO_AUTH_STATE_PATH instead.');
+  }
+
   write('');
 
-  const hasAny = config.authStatePath || config.chromeProfilePath || config.cdpUrl;
+  const hasAny = config.authStatePath || config.cdpUrl;
   if (!hasAny) {
-    write('  No auth methods configured. Set one of the above env vars.');
+    write('  No auth methods configured. Set WIGOLO_AUTH_STATE_PATH (Storage State) or WIGOLO_CDP_URL (CDP).');
   } else {
-    write('  Fallback order: Storage State > Chrome Profile > CDP');
+    write('  Fallback order: Storage State > CDP');
   }
 
   return 0;

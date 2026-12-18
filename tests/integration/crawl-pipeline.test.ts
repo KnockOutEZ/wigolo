@@ -22,7 +22,6 @@ vi.mock('../../src/config.js', () => ({
     browserIdleTimeoutMs: 5000,
     browserFallbackThreshold: 3,
     authStatePath: null,
-    chromeProfilePath: null,
     dataDir: '/tmp/wigolo-test',
     validateLinks: false,
   }),
