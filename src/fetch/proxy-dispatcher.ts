@@ -76,6 +76,32 @@ function resolveProxySettings(): { settings: ProxySettings; source: string } | n
   return null;
 }
 
+export interface BrowserProxy {
+  url: string;
+  /** NO_PROXY as a browser bypass list (comma-separated), or null when empty. */
+  bypass: string | null;
+}
+
+/**
+ * The proxy a spawned browser should use, resolved the same way as the
+ * dispatcher, or null for none. A browser takes one proxy for every scheme,
+ * so the https proxy wins over the http one. Each NO_PROXY host is listed
+ * bare and with a leading dot, because a browser bypass rule `host` matches
+ * only that host while undici also skips its subdomains.
+ */
+export function resolveBrowserProxy(): BrowserProxy | null {
+  const resolved = resolveProxySettings();
+  if (!resolved) return null;
+  const url = resolved.settings.https ?? resolved.settings.http;
+  if (!url || resolved.settings.noProxy === '*') return null;
+  const rules = parseNoProxy(resolved.settings.noProxy).flatMap(({ hostname, port }) => {
+    const suffix = port ? `:${port}` : '';
+    const isIp = /^[\d.]+$/.test(hostname) || hostname.startsWith('[');
+    return isIp ? [`${hostname}${suffix}`] : [`${hostname}${suffix}`, `.${hostname}${suffix}`];
+  });
+  return { url, bypass: rules.length > 0 ? rules.join(',') : null };
+}
+
 /** Parse a NO_PROXY value the way undici's `EnvHttpProxyAgent` does. */
 function parseNoProxy(value: string): NoProxyEntry[] {
   const entries: NoProxyEntry[] = [];

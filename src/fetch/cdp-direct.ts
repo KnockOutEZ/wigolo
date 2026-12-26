@@ -1,6 +1,7 @@
 import { createLogger } from '../logger.js';
 import { getConfig } from '../config.js';
 import { stealthLaunchArgs } from './stealth.js';
+import { resolveBrowserProxy } from './proxy-dispatcher.js';
 import { discoverSessions } from './cdp-client.js';
 import { launchInstalledChrome, type InstalledChrome, type LaunchOptions, type LaunchResult } from './installed-chrome.js';
 import { classifyChallenge } from './challenge-classify.js';
@@ -616,8 +617,8 @@ function isIpLiteralHost(host: string): boolean {
  * `fetchAllowPrivate` policy the rest of the fetch path uses.
  */
 /**
- * The `--proxy-server` argument this rung must launch with so it egresses the
- * SAME way as every other tier, or a refusal.
+ * The `--proxy-server` (and `--proxy-bypass-list`) arguments this rung must
+ * launch with so it egresses the SAME way as every other tier, or a refusal.
  *
  * This rung spawns its own browser, so unlike the Playwright tiers it does not
  * inherit the configured proxy for free — and its env is proxy-stripped. Left
@@ -631,11 +632,12 @@ function isIpLiteralHost(host: string): boolean {
  */
 export function proxyArgFor(cfg: { useProxy: boolean; proxyUrl: string | null }):
   | { refuse: true }
-  | { refuse: false; arg: string | null } {
-  if (!cfg.useProxy || !cfg.proxyUrl) return { refuse: false, arg: null };
+  | { refuse: false; args: string[] } {
+  const proxy = cfg.useProxy && cfg.proxyUrl ? { url: cfg.proxyUrl, bypass: null } : resolveBrowserProxy();
+  if (!proxy) return { refuse: false, args: [] };
   let parsed: URL;
   try {
-    parsed = new URL(cfg.proxyUrl);
+    parsed = new URL(proxy.url);
   } catch {
     // An unparseable proxy URL cannot be honoured — refuse rather than leak.
     return { refuse: true };
@@ -643,7 +645,9 @@ export function proxyArgFor(cfg: { useProxy: boolean; proxyUrl: string | null })
   if (parsed.username || parsed.password) return { refuse: true };
   // Rebuild from parts so nothing beyond scheme/host/port reaches the flag.
   const port = parsed.port ? `:${parsed.port}` : '';
-  return { refuse: false, arg: `--proxy-server=${parsed.protocol}//${parsed.hostname}${port}` };
+  const args = [`--proxy-server=${parsed.protocol}//${parsed.hostname}${port}`];
+  if (proxy.bypass) args.push(`--proxy-bypass-list=${proxy.bypass}`);
+  return { refuse: false, args };
 }
 
 /** True when `value` parses as an http(s) URL. Used to decide whether a
@@ -754,7 +758,7 @@ export async function cdpDirectFetch(
         ...stealthLaunchArgs('chromium'),
         // Route through the operator's proxy when one is configured, so this rung
         // egresses the same way every other tier does.
-        ...(proxyDecision.arg ? [proxyDecision.arg] : []),
+        ...proxyDecision.args,
       ],
       timeoutMs: Math.max(1, Math.min(budgetMs, LAUNCH_TIMEOUT_MS)),
       signal: opts.signal,

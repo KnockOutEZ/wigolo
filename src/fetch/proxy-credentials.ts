@@ -10,6 +10,8 @@
  * config (resolve path) so those seams stay testable with an injected keychain.
  */
 
+import type { BrowserProxy } from './proxy-dispatcher.js';
+
 /** Settings keys whose values are URLs that may carry inline credentials. */
 export const CREDENTIAL_URL_KEYS = new Set<string>(['proxyUrl', 'solverUrl', 'hostedReaderUrl']);
 
@@ -23,6 +25,7 @@ export interface PlaywrightProxyOption {
   server: string;
   username?: string;
   password?: string;
+  bypass?: string;
 }
 
 /** One `%XX` escape plus any UTF-8 continuation escapes after it. */
@@ -48,19 +51,22 @@ function decodeUserinfo(value: string): string {
 
 /**
  * Build Playwright's structured `proxy` launch option from the resolved proxy
- * URL. Credentials are passed as `username`/`password` fields — NEVER inline in
- * the `server` string — so they don't leak into the browser child's process
- * args / environment. Returns undefined when the proxy is off, unset, or
+ * URL, else from `fallback` (the standard proxy variables, from
+ * `resolveBrowserProxy()`). Credentials are passed as `username`/`password`
+ * fields — NEVER inline in the `server` string — so they don't leak into the
+ * browser child's process args / environment. Returns undefined when no proxy is set or it is
  * unparseable (fail-safe: no proxy rather than a broken launch).
  */
 export function playwrightProxyOption(
   proxyUrl: string | null,
   useProxy: boolean,
+  fallback: BrowserProxy | null = null,
 ): PlaywrightProxyOption | undefined {
-  if (!useProxy || !proxyUrl) return undefined;
+  const proxy = useProxy && proxyUrl ? { url: proxyUrl, bypass: null } : fallback;
+  if (!proxy) return undefined;
   let parsed: URL;
   try {
-    parsed = new URL(proxyUrl);
+    parsed = new URL(proxy.url);
   } catch {
     return undefined;
   }
@@ -70,6 +76,7 @@ export function playwrightProxyOption(
   const opt: PlaywrightProxyOption = { server: parsed.toString() };
   if (username) opt.username = decodeUserinfo(username);
   if (password) opt.password = decodeUserinfo(password);
+  if (proxy.bypass) opt.bypass = proxy.bypass;
   return opt;
 }
 

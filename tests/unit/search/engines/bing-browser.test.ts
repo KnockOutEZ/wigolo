@@ -764,6 +764,25 @@ describe('BingBrowserEngine', () => {
     }
   });
 
+  it('starts the browser through HTTPS_PROXY when PROXY_URL is not set', async () => {
+    const names = ['USE_PROXY', 'PROXY_URL', 'HTTPS_PROXY', 'https_proxy', 'HTTP_PROXY', 'http_proxy', 'ALL_PROXY', 'all_proxy'];
+    const saved = names.map((k) => [k, process.env[k]] as const);
+    for (const k of names) delete process.env[k];
+    process.env.HTTPS_PROXY = 'http://envproxy.local:3128';
+    resetConfig();
+    try {
+      const h = harness();
+      await new BingBrowserEngine(h.deps).search('rust ownership');
+      expect(h.launched[0].opts.args).toContain('--proxy-server=http://envproxy.local:3128');
+    } finally {
+      for (const [k, v] of saved) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+      resetConfig();
+    }
+  });
+
   // A browser that stops answering must not hold the one-at-a-time lane, or
   // every later search would wait behind it with that browser still running.
   it('gives up on a browser that stops answering, and the next search runs', async () => {

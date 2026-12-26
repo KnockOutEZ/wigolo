@@ -87,6 +87,25 @@ describe('browser-pool proxy launch option', () => {
     expect(proxy.server).toContain('proxy.example.com:8080');
   });
 
+  it('launches through HTTPS_PROXY when PROXY_URL is not set', async () => {
+    process.env.HTTPS_PROXY = 'http://envproxy.local:3128';
+    resetConfig();
+    const pool = new MultiBrowserPool();
+    await pool.fetchWithBrowser('https://example.com', {});
+    expect(launchCalls.length).toBeGreaterThan(0);
+    for (const c of launchCalls) expect(c.proxy).toEqual({ server: 'http://envproxy.local:3128/' });
+  });
+
+  it('forceNoProxy launches WITHOUT the HTTPS_PROXY proxy', async () => {
+    process.env.HTTPS_PROXY = 'http://envproxy.local:3128';
+    process.env.WIGOLO_BROWSER_CHANNEL = 'chromium';
+    resetConfig();
+    const pool = new MultiBrowserPool();
+    await pool.fetchWithBrowser('https://example.com', { stealth: true, forceNoProxy: true });
+    expect(launchCalls.length).toBeGreaterThan(0);
+    for (const c of launchCalls) expect(c.proxy).toBeUndefined();
+  });
+
   it('launches with the proxy when its password holds a stray %', async () => {
     process.env.USE_PROXY = 'true';
     process.env.PROXY_URL = 'http://alice:s3%cret@proxy.example.com:8080';

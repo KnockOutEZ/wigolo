@@ -280,7 +280,7 @@ export class BingBrowserEngine implements SearchEngine {
   private async start(deadline: number): Promise<InstalledChrome> {
     const proxy = proxyArgFor(getConfig());
     if (proxy.refuse) throw new Error('browser lane: the configured proxy cannot be applied to the browser');
-    const args = [...LAUNCH_ARGS, ...(proxy.arg ? [proxy.arg] : [])];
+    const args = [...LAUNCH_ARGS, ...proxy.args];
     const failures: string[] = [];
     for (const [name, locate] of [
       ['Edge', this.deps.locateEdge],

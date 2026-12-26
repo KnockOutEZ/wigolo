@@ -11,6 +11,7 @@ import { DOM_VERDICT_SOURCE, type DomVerdict } from './hydration-probe.js';
 import type { ContentCompleteness } from '../types.js';
 import { sanitizedChildEnv } from '../util/child-env.js';
 import { playwrightProxyOption } from './proxy-credentials.js';
+import { resolveBrowserProxy } from './proxy-dispatcher.js';
 import { redactUrl } from '../util/redact-url.js';
 import { isAntiBotStatus, hasBrowserChallengeBody, isChallengeShell, isChallengeResponse, stillShowingChallenge, hasChallengeHeader, isNearEmptyBody } from './tls-tier.js';
 import { pollUntilCleared, type ClearanceCookie } from './challenge-completion.js';
@@ -388,7 +389,7 @@ export class MultiBrowserPool {
   private async startBrowser(type: BrowserType, typePool: TypePool): Promise<Browser> {
     const launcher = getLauncher(type);
     const cfg = getConfig();
-    const proxy = playwrightProxyOption(cfg.proxyUrl, cfg.useProxy);
+    const proxy = playwrightProxyOption(cfg.proxyUrl, cfg.useProxy, resolveBrowserProxy());
     log.debug('launching browser', { type, proxied: proxy !== undefined });
     let browser: Browser;
     try {
@@ -573,7 +574,7 @@ export class MultiBrowserPool {
     const usingHardened = hardened !== standard;
     // A managed-challenge direct-retry forces a proxy-free launch even when a
     // proxy is configured (a datacenter proxy blocks many managed challenges).
-    const proxy = forceNoProxy ? undefined : playwrightProxyOption(cfg.proxyUrl, cfg.useProxy);
+    const proxy = forceNoProxy ? undefined : playwrightProxyOption(cfg.proxyUrl, cfg.useProxy, resolveBrowserProxy());
     // headless:false = a real visible window (opt-in). Default headless:true is
     // the engine's windowless new headless — headful-grade fingerprint, no
     // window ever pops for a background server.

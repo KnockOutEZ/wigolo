@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { resetConfig } from '../../../src/config.js';
 import {
   cdpDirectFetch,
+  proxyArgFor,
   _setCdpDirectFetchDepsForTests,
   type CdpDirectFetchDeps,
   type CdpTransport,
@@ -110,6 +111,84 @@ describe('cdp-direct honours the configured egress policy (H1)', () => {
     const res = await cdpDirectFetch('https://example.com/', { lookup: publicLookup });
     expect(res).not.toBeNull();
     expect(h.spawnedArgs.some((a) => a.startsWith('--proxy-server'))).toBe(false);
+  });
+});
+
+// The standard proxy variables route fetch and the direct engines, so the
+// spawned browser takes them too, with PROXY_URL (and USE_PROXY) first.
+describe('proxyArgFor reads the standard proxy variables', () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    resetConfig();
+  });
+  const fromEnv = () => proxyArgFor({ useProxy: false, proxyUrl: null });
+
+  it('uses HTTPS_PROXY alone', () => {
+    vi.stubEnv('HTTPS_PROXY', 'http://envproxy.local:3128');
+    expect(fromEnv()).toEqual({ refuse: false, args: ['--proxy-server=http://envproxy.local:3128'] });
+  });
+
+  it('uses HTTP_PROXY alone', () => {
+    vi.stubEnv('HTTP_PROXY', 'http://plain.local:3128');
+    expect(fromEnv()).toEqual({ refuse: false, args: ['--proxy-server=http://plain.local:3128'] });
+  });
+
+  it('uses ALL_PROXY, keeping loopback direct', () => {
+    vi.stubEnv('ALL_PROXY', 'socks5://all.local:1080');
+    expect(fromEnv()).toEqual({
+      refuse: false,
+      args: ['--proxy-server=socks5://all.local:1080', '--proxy-bypass-list=localhost,.localhost,127.0.0.1,[::1]'],
+    });
+  });
+
+  it('lets PROXY_URL with USE_PROXY win over HTTPS_PROXY', () => {
+    vi.stubEnv('HTTPS_PROXY', 'http://envproxy.local:3128');
+    expect(proxyArgFor({ useProxy: true, proxyUrl: 'http://proxy.example.com:8080' })).toEqual({
+      refuse: false,
+      args: ['--proxy-server=http://proxy.example.com:8080'],
+    });
+  });
+
+  it('passes NO_PROXY on as the bypass list, subdomains included', () => {
+    vi.stubEnv('HTTPS_PROXY', 'http://envproxy.local:3128');
+    vi.stubEnv('NO_PROXY', 'bing.com, .internal.test:8443');
+    expect(fromEnv()).toEqual({
+      refuse: false,
+      args: [
+        '--proxy-server=http://envproxy.local:3128',
+        '--proxy-bypass-list=bing.com,.bing.com,internal.test:8443,.internal.test:8443',
+      ],
+    });
+  });
+
+  it('goes direct when NO_PROXY is *', () => {
+    vi.stubEnv('HTTPS_PROXY', 'http://envproxy.local:3128');
+    vi.stubEnv('NO_PROXY', '*');
+    expect(fromEnv()).toEqual({ refuse: false, args: [] });
+  });
+
+  it('refuses a standard-variable proxy with credentials', () => {
+    vi.stubEnv('HTTPS_PROXY', 'http://user:pass@envproxy.local:3128');
+    expect(fromEnv()).toEqual({ refuse: true });
+  });
+
+  it('refuses a standard-variable proxy it cannot parse', () => {
+    vi.stubEnv('HTTPS_PROXY', 'http://[not-a-host');
+    expect(fromEnv()).toEqual({ refuse: true });
+  });
+
+  it('starts the fetch rung through HTTPS_PROXY', async () => {
+    const h: Harness = { spawnedArgs: [], navigatedTo: [], locationHref: 'https://example.com/' };
+    _setCdpDirectFetchDepsForTests(harness(h));
+    vi.stubEnv('WIGOLO_BROWSER_CHANNEL', 'chrome');
+    vi.stubEnv('HTTPS_PROXY', 'http://envproxy.local:3128');
+    resetConfig();
+    try {
+      expect(await cdpDirectFetch('https://example.com/', { lookup: publicLookup })).not.toBeNull();
+      expect(h.spawnedArgs).toContain('--proxy-server=http://envproxy.local:3128');
+    } finally {
+      _setCdpDirectFetchDepsForTests(undefined);
+    }
   });
 });
 
