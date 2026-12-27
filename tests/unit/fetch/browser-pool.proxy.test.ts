@@ -106,6 +106,18 @@ describe('browser-pool proxy launch option', () => {
     for (const c of launchCalls) expect(c.proxy).toBeUndefined();
   });
 
+  it('forceNoProxy without stealth still launches a browser WITHOUT the proxy', async () => {
+    process.env.HTTPS_PROXY = 'http://envproxy.local:3128';
+    process.env.WIGOLO_BROWSER_CHANNEL = 'chromium';
+    resetConfig();
+    const pool = new MultiBrowserPool();
+    await pool.fetchWithBrowser('https://example.com', {});
+    const before = launchCalls.length;
+    await pool.fetchWithBrowser('https://example.com', { forceNoProxy: true });
+    expect(launchCalls.length).toBeGreaterThan(before);
+    for (const c of launchCalls.slice(before)) expect(c.proxy).toBeUndefined();
+  });
+
   it('launches with the proxy when its password holds a stray %', async () => {
     process.env.USE_PROXY = 'true';
     process.env.PROXY_URL = 'http://alice:s3%cret@proxy.example.com:8080';

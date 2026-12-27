@@ -738,6 +738,7 @@ export class MultiBrowserPool {
         !options.storageStatePath &&
         !options.userDataDir &&
         !options.screenshot &&
+        !options.forceNoProxy &&
         !config.scrapingBrowserWss;
       const engage = config.cdpDirect === 'on' || (config.cdpDirect === 'auto' && options.stealth === true);
       if (contentOnly && engage) {
@@ -808,7 +809,8 @@ export class MultiBrowserPool {
     // Stealth applies only to the launch path — the CDP path connects to an
     // external browser that owns its own fingerprint. The hosted scraping-browser
     // rung is likewise external, so it also disables the local stealth launch.
-    const useStealth = options.stealth === true && !options.cdpUrl && !scrapingWss;
+    // A forced-direct retry needs its own launch: the pooled browser keeps the proxy.
+    const useStealth = (options.stealth === true || options.forceNoProxy === true) && !options.cdpUrl && !scrapingWss;
 
     if (options.cdpUrl) {
       // CDP is always Chromium
