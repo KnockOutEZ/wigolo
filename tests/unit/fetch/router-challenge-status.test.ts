@@ -142,6 +142,24 @@ describe('SmartRouter — Part 2: proxy-bypass direct-retry on managed challenge
     expect(calls.filter((c) => c.forceNoProxy === true)).toHaveLength(1);
   });
 
+  it('a browser proxied through HTTPS_PROXY alone also gets the direct retry', async () => {
+    process.env.HTTPS_PROXY = 'http://envproxy.local:3128';
+    process.env.WIGOLO_PROXY_BYPASS_ON_CHALLENGE = 'true';
+    resetConfig();
+    const calls: BrowserFetchArgs[] = [];
+    const fetchWithBrowser = vi.fn(async (url: string, opts: BrowserFetchArgs = {}) => {
+      calls.push(opts);
+      throw new ChallengeBlockedError(url, undefined, undefined, 403);
+    });
+    const router = new SmartRouter({
+      httpClient,
+      browserPool: { fetchWithBrowser } as unknown as BrowserPoolInterface,
+      pdfProbe: async () => false,
+    });
+    await router.fetch('https://blocked.example.com/x', { renderJs: 'always' });
+    expect(calls.filter((c) => c.forceNoProxy === true)).toHaveLength(1);
+  });
+
   it('a direct-retry that CLEARS returns content (not blocked_by_challenge)', async () => {
     proxyEnv();
     let attempt = 0;

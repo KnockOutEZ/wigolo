@@ -40,6 +40,7 @@ import {
   type ClearanceTier,
 } from './clearance-reuse.js';
 import { ChallengeBlockedError } from './browser-pool.js';
+import { resolveBrowserProxy } from './proxy-dispatcher.js';
 import { isBlockPageAfterPass } from './blocked-page.js';
 import { isResponseTooLarge } from './read-capped.js';
 import { classifyChallenge } from './challenge-classify.js';
@@ -595,7 +596,7 @@ export class SmartRouter {
     // cf_clearance is bound to the {IP + UA + TLS} of the egress it was solved
     // on (FlareSolverr #871): a mismatch hard-refuses reuse but does NOT clear —
     // the clearance may still be valid for its own route.
-    const currentRoute = getConfig().proxyUrl ?? 'direct';
+    const currentRoute = getConfig().proxyUrl ?? resolveBrowserProxy()?.url ?? 'direct';
     if (!isClearanceReusable(stored, tier, currentRoute, now)) return null;
     return stored;
   }
@@ -835,8 +836,7 @@ export class SmartRouter {
       !this.browserPool ||
       browserOptions.forceNoProxy ||
       !cfg.proxyBypassOnChallenge ||
-      !cfg.useProxy ||
-      !cfg.proxyUrl ||
+      (!(cfg.useProxy && cfg.proxyUrl) && !resolveBrowserProxy()) ||
       browserOptions.cdpUrl
     ) {
       return null;

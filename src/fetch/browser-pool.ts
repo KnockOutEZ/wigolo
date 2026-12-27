@@ -1256,7 +1256,7 @@ export class MultiBrowserPool {
                       ua,
                       tier: 'browser',
                       expiresAt: clearanceExpiresIso(cf.expires),
-                      solvedRoute: getConfig().proxyUrl ?? 'direct',
+                      solvedRoute: getConfig().proxyUrl ?? resolveBrowserProxy()?.url ?? 'direct',
                     });
                   } catch { /* best-effort — never block the fetch */ }
                 }
@@ -1328,7 +1328,7 @@ export class MultiBrowserPool {
                   expiresAt: clearanceExpiresIso(outcome.cfClearance.expires),
                   // A cf_clearance is IP/UA/TLS-bound; record the egress route it
                   // was solved on so reuse can refuse a route-identity mismatch.
-                  solvedRoute: getConfig().proxyUrl ?? 'direct',
+                  solvedRoute: getConfig().proxyUrl ?? resolveBrowserProxy()?.url ?? 'direct',
                 });
               } catch { /* best-effort — never block the fetch */ }
             }
