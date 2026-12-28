@@ -230,6 +230,19 @@ describe('runInit --non-interactive: skills engine wiring', () => {
     expect(installSkillsMock).not.toHaveBeenCalled();
   });
 
+  it('does not report a refused skill install as up to date', async () => {
+    installSkillsMock.mockReturnValue({ written: [], removed: [], refused: [{ reason: 'conflict' }], notices: [] });
+    const output = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+    try {
+      await runInit(['--non-interactive', '--agents=cursor', '--skip-verify']);
+      const text = output.mock.calls.map(([line]) => String(line)).join('');
+      expect(text).not.toContain('Skills up to date');
+      expect(text).toContain('1 skill');
+    } finally {
+      output.mockRestore();
+    }
+  });
+
   it('summary line reflects the engine ApplyResult (files written), not a hardcoded count', async () => {
     installSkillsMock.mockReturnValue({
       written: ['/h/.claude/skills/wigolo/SKILL.md', '/h/.claude/skills/wigolo-search/SKILL.md'],

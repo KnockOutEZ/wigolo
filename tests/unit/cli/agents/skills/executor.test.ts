@@ -9,7 +9,7 @@ import {
   symlinkSync,
   lstatSync,
 } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createHash } from 'node:crypto';
 
@@ -22,11 +22,16 @@ let tmpCwd: string;
 // mock node:fs and route writeFileSync through this mutable hook.
 let writeHook: ((p: unknown, data: unknown, opts: unknown) => void) | null = null;
 const writeCalls: unknown[][] = [];
+let beforeLink: ((dest: string) => void) | undefined;
 
 vi.mock('node:fs', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs')>();
   return {
     ...actual,
+    linkSync: (source: string, dest: string) => {
+      beforeLink?.(dest);
+      actual.linkSync(source, dest);
+    },
     writeFileSync: (p: unknown, data: unknown, opts: unknown) => {
       writeCalls.push([p, data, opts]);
       if (writeHook) return writeHook(p, data, opts);
@@ -61,6 +66,7 @@ beforeEach(() => {
   tmpCwd = join(tmpdir(), `wigolo-exec-cwd-${stamp}`);
   for (const d of [tmpHome, tmpData, tmpCwd]) mkdirSync(d, { recursive: true });
   writeHook = null;
+  beforeLink = undefined;
   writeCalls.length = 0;
   vi.resetModules();
 });
@@ -101,8 +107,74 @@ describe('applySkillsPlan — fresh install', () => {
   });
 });
 
-describe('applySkillsPlan — rollback injection', () => {
-  it('mid-apply write failure rolls back files created THIS run, receipt not written', async () => {
+describe('publishing new skill files', () => {
+  it.each(['project', 'global'] as const)('preserves a competing %s Windsurf file created after the plan', async (scope) => {
+    const { planSkills } = await loadPlan();
+    const { applySkillsPlan } = await loadExec();
+    const plan = planSkills({ scope, agents: ['windsurf'], cwd: tmpCwd });
+    const path = plan.actions[0].path;
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, 'Personal rules', { flag: 'wx' });
+    const result = applySkillsPlan(plan);
+    expect(readFileSync(path, 'utf-8')).toBe('Personal rules');
+    expect(result.refused).toHaveLength(1);
+    expect(result.written).toEqual([]);
+    expect(existsSync(join(tmpData, 'skills', 'receipts.json'))).toBe(false);
+  });
+
+  it.each(['windsurf', 'codex'])('does not overwrite a later edit when only adopting %s content', async (agent) => {
+    const { planSkills } = await loadPlan();
+    const { applySkillsPlan } = await loadExec();
+    const opts = { scope: 'project' as const, agents: [agent], packs: ['wigolo-search'], cwd: tmpCwd };
+    const initial = planSkills(opts).actions[0];
+    const path = initial.files[0]?.absPath ?? initial.path;
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, initial.files[0]?.content ?? initial.ownedContent!);
+    const plan = planSkills(opts);
+    expect(plan.actions[0].status).toBe('adopt');
+    writeFileSync(path, 'Saved during adoption');
+    const result = applySkillsPlan(plan);
+    expect(readFileSync(path, 'utf-8')).toBe('Saved during adoption');
+    expect(result.refused).toHaveLength(1);
+    expect(existsSync(join(tmpData, 'skills', 'receipts.json'))).toBe(false);
+  });
+
+  it('never unlinks an edited earlier leaf after a later creation conflict, even with force', async () => {
+    const { planSkills } = await loadPlan();
+    const { applySkillsPlan } = await loadExec();
+    const plan = planSkills({ scope: 'global', agents: ['claude-code'], packs: ['wigolo'], cwd: tmpCwd, force: true });
+    const published: string[] = [];
+    beforeLink = (dest) => {
+      if (published.length === 1) {
+        writeFileSync(published[0], 'Saved after publication');
+        writeFileSync(dest, 'Competing file', { flag: 'wx' });
+      }
+      published.push(dest);
+    };
+    const result = applySkillsPlan(plan);
+    expect(published).toHaveLength(2);
+    expect(readFileSync(published[0], 'utf-8')).toBe('Saved after publication');
+    expect(readFileSync(published[1], 'utf-8')).toBe('Competing file');
+    expect(existsSync(join(plan.actions[0].path, 'SKILL.md'))).toBe(false);
+    expect(result.refused).toHaveLength(1);
+    expect(result.written).toEqual([published[0]]);
+    expect(existsSync(join(tmpData, 'skills', 'receipts.json'))).toBe(false);
+  });
+
+  it('fails closed on a filesystem without hard links', async () => {
+    const { planSkills } = await loadPlan();
+    const { applySkillsPlan } = await loadExec();
+    const plan = planSkills({ scope: 'project', agents: ['codex'], packs: ['wigolo-search'], cwd: tmpCwd });
+    beforeLink = () => { throw Object.assign(new Error('unsupported'), { code: 'ENOTSUP' }); };
+    const result = applySkillsPlan(plan);
+    expect(result.refused).toHaveLength(1);
+    expect(readdirSync(plan.actions[0].path)).toEqual([]);
+    expect(existsSync(join(tmpData, 'skills', 'receipts.json'))).toBe(false);
+  });
+});
+
+describe('applySkillsPlan — staging failure', () => {
+  it('a staging write failure publishes no files and records no receipt', async () => {
     const { planSkills } = await loadPlan();
     const { applySkillsPlan } = await loadExec();
     const plan = planSkills({ scope: 'global', agents: ['claude-code'], packs: ['wigolo'], cwd: tmpCwd });
@@ -123,8 +195,7 @@ describe('applySkillsPlan — rollback injection', () => {
     expect(() => applySkillsPlan(plan)).toThrow(/disk full/);
     writeHook = null;
 
-    // First created file must have been rolled back (unlinked); an empty pack
-    // dir may also have been pruned.
+    // Staging failed before any file became visible at its final name.
     const written = existsSync(packDir)
       ? readdirSync(packDir, { recursive: true, withFileTypes: true }).filter((d) => d.isFile()).length
       : 0;
@@ -369,6 +440,25 @@ describe('applySkillsPlan — symlink write-path guard (F1)', () => {
     // The link TARGET tree is untouched.
     expect(existsSync(sentinel)).toBe(true);
     expect(readFileSync(sentinel, 'utf-8')).toBe('do not touch');
+  });
+
+  it('creates an independent copy when force replaces a linked pack containing canonical files', async () => {
+    const { planSkills } = await loadPlan();
+    const { applySkillsPlan, listSkills } = await loadExec();
+    const { loadPack } = await loadCat();
+    const opts = { scope: 'project' as const, agents: ['codex'], packs: ['wigolo-search'], cwd: tmpCwd };
+    const dest = join(tmpCwd, '.agents', 'skills', 'wigolo-search');
+    const target = join(tmpHome, 'external-pack');
+    const content = loadPack('wigolo-search').files['SKILL.md'];
+    mkdirSync(dirname(dest), { recursive: true });
+    mkdirSync(target);
+    writeFileSync(join(target, 'SKILL.md'), content);
+    symlinkSync(target, dest, 'dir');
+    const result = applySkillsPlan(planSkills({ ...opts, force: true }));
+    expect(result.written).toContain(join(dest, 'SKILL.md'));
+    expect(readFileSync(join(dest, 'SKILL.md'), 'utf-8')).toBe(content);
+    expect(readFileSync(join(target, 'SKILL.md'), 'utf-8')).toBe(content);
+    expect(listSkills(opts)[0].state).toBe('installed');
   });
 
   it('a symlink LEAF planted AFTER planning (TOCTOU) is refused; target untouched', async () => {

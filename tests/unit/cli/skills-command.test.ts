@@ -403,6 +403,29 @@ describe('runSkills — --json envelope on refusal paths', () => {
     expect(jsonEnvelope().status).toBe('error');
   });
 
+  it('reports a late conflict as a refusal instead of the original create plan', async () => {
+    const planner = await import('../../../src/cli/agents/skills/planner.js');
+    const { writeFileSync } = await import('node:fs');
+    const plan = planner.planSkills;
+    const spy = vi.spyOn(planner, 'planSkills').mockImplementationOnce((opts) => {
+      const result = plan(opts);
+      const action = result.actions[0];
+      mkdirSync(action.path, { recursive: true });
+      writeFileSync(action.files[0].absPath, 'Editor save', { flag: 'wx' });
+      return result;
+    });
+    try {
+      expect(await runSkills(['add', 'wigolo-search', '--agent', 'codex', '--force', '--json'])).toBe(2);
+      const env = jsonEnvelope();
+      expect(env.status).toBe('error');
+      expect(env.actions[0].status).toBe('refuse');
+      expect(env.actions[0].reason).toContain('after planning');
+      expect(readFileSync(join(tmpProject, '.agents', 'skills', 'wigolo-search', 'SKILL.md'), 'utf8')).toBe('Editor save');
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   it('a modified-file refusal surfaces status:error via engine (exit 2)', async () => {
     withDetected(['claude-code']);
     await runSkills(['add', 'wigolo-search']);

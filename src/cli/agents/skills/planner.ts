@@ -38,11 +38,8 @@ function groupTargetsByBase(targets: Target[]): Map<string, Target[]> {
 /**
  * Aggregate per-file statuses into a single pack-dir status (worst-wins).
  *
- * Pack application is ATOMIC: one refused file makes the whole pack action
- * 'refuse', and the executor skips the entire action (never a partial write).
- * This is consistent with the engine's refuse-over-guess stance — force is the
- * single escape hatch. (The executor therefore never sees a file-level 'refuse';
- * its only per-file skip is a symlink planted AFTER planning — a TOCTOU guard.)
+ * A known conflict refuses the whole pack before any writes. A conflict
+ * discovered during publication may leave earlier files in place.
  */
 function aggregateStatus(files: FileResolution[]): PlanStatus {
   const order: PlanStatus[] = ['unchanged', 'adopt', 'update', 'create', 'remove', 'refuse'];
@@ -180,14 +177,17 @@ function planSkillDirsPack(
     }
   }
 
-  // A symlinked pack DIR under force: authorize replacing the LINK with a real
-  // dir. Files under it lstat as absent (the link resolves elsewhere), so they
-  // resolve to `create`; the executor unlinks the dir symlink first.
+  // A forced directory replacement creates a new pack. Files seen through
+  // the old link belong to the external target and cannot be adopted.
   const packDirIsSymlink = dirSlot?.kind === 'symlink';
 
   const files: FileResolution[] = [];
   for (const [rel, content] of Object.entries(pack.files)) {
     const abs = join(packDir, rel);
+    if (packDirIsSymlink) {
+      files.push({ relPath: rel, absPath: abs, status: 'create', content });
+      continue;
+    }
     const legacyKey = `${pack.name}/${rel}`;
     files.push(
       resolveFileAdd(
@@ -210,7 +210,7 @@ function planSkillDirsPack(
     status: aggregateStatus(files),
     kind: 'skill-dirs',
     scope,
-    canonicalKey: canonicalKey(packDir),
+    canonicalKey: packDirIsSymlink ? join(canonicalKey(base), pack.name) : canonicalKey(packDir),
     files,
     reason: files.find((f) => f.reason)?.reason,
     replaceSymlink: packDirIsSymlink,
@@ -316,7 +316,7 @@ function planWindsurf(
       canonicalKey: key,
       files: [],
       ownedContent: block,
-      currentContent: current,
+      currentContent: entry.kind === 'absent' ? undefined : current,
     };
   }
 

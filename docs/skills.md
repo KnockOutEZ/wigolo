@@ -69,7 +69,19 @@ wigolo skills add wigolo-search --agent codex --dry-run
 wigolo skills add --global --agent windsurf --dry-run
 ```
 
-The preview does not show a text diff. Save your edits, close other writers and keep a copy of any custom rules. To apply an update, repeat the command without `--dry-run`. Explicit setup (`wigolo init`) and installation can write files and cannot coordinate with independent editors. Installing global Windsurf rules can replace edits inside the managed block and adjust adjacent whitespace.
+### Before writing to an agent folder
+
+1. Save pending edits. Close editors and pause other tools that write to the same files. If another writer must stay active, stop at the preview.
+2. Keep a separate copy of your skill folders and rules. Before `wigolo init`, also back up the selected agents’ configuration and instruction files.
+3. Run the preview again after writers have stopped. It shows planned actions and paths only. Compare the files yourself before replacing custom content. Global Windsurf installation can replace the marked block and adjust nearby whitespace.
+4. To install the reviewed skills, repeat the scoped command without `--dry-run`. Use `wigolo init` only for broader setup. A skills preview does not cover all setup changes.
+5. Compare the result with your backup before resuming other writers. If an install was refused, inspect the folder and run the preview again. Avoid a blind retry with `--force`.
+
+### Limits of concurrent saves
+
+Both commands prepare new skill files before publishing them. On a filesystem with hard links and stable parent directories, a file that appears at a previously absent destination wins the race, even with `--force`. If linking fails, wigolo refuses that action. Earlier files in a partially published pack can remain in place. Wigolo leaves the pack receipt unchanged and keeps published files because deleting them could erase a later save. If you force replacement of a linked skill directory, the link can already be gone when a later step fails. Record its target before proceeding.
+
+This protection covers new skill files only. Explicit updates to existing files, including inserting a new block into an existing rules file, can still overwrite a save made after the last check. The same risk applies to other setup writes. Recording an identical copy as installed does not rewrite its contents.
 
 ## Interop with the skills ecosystem
 
