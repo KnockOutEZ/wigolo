@@ -29,7 +29,7 @@ const USAGE = [
   '  --agent <id,...>   Target specific agents (default: detected agents)',
   '  --dry-run          Show the plan without touching the filesystem',
   '  --json             Emit machine-readable JSON',
-  '  --force            Overwrite user-modified files / replace symlinks',
+  '  --force            Overwrite modified files or file links. Linked pack directories are refused.',
   '',
   'Examples:',
   '  wigolo skills add',

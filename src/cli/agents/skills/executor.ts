@@ -24,7 +24,7 @@ import {
 } from './receipts.js';
 import type { ReceiptEntry as RcptEntry } from './receipts.js';
 import { resolveTarget, SUPPORTED_AGENTS, WINDSURF_DIGEST_PACK } from './targets.js';
-import { planSkills, windsurfBlock } from './planner.js';
+import { LINKED_PACK_REASON, planSkills, windsurfBlock } from './planner.js';
 import type {
   ApplyResult,
   ListEntry,
@@ -39,8 +39,9 @@ import type {
 function isSymlinkNow(path: string): boolean {
   try {
     return lstatSync(path).isSymbolicLink();
-  } catch {
-    return false;
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return false;
+    throw err;
   }
 }
 
@@ -129,6 +130,13 @@ export function applySkillsPlan(plan: SkillsPlan): ApplyResult {
     }
     if (action.status === 'unchanged') continue;
 
+    // Reject stale replacement plans and links introduced since planning.
+    // Unlinking first would make rollback race a new occupant of the path.
+    if (action.kind === 'skill-dirs' && (action.replaceSymlink || isSymlinkNow(action.path))) {
+      result.refused.push({ ...action, status: 'refuse', reason: LINKED_PACK_REASON });
+      continue;
+    }
+
     // Adoption authorizes a receipt only, never a replacement write.
     const changedAdoption = action.kind === 'skill-dirs'
       ? action.files.some((f) => f.status === 'adopt' && snapshotPath(f.absPath).sha256 !== sha256(f.content ?? ''))
@@ -149,16 +157,6 @@ export function applySkillsPlan(plan: SkillsPlan): ApplyResult {
 
 function applySkillDirsAction(action: PlanAction, result: ApplyResult): void {
   const packName = action.packs[0];
-
-  // If the plan authorized replacing a symlinked pack DIR (force), unlink the
-  // link now so a real dir can be created under it. Files then write as usual.
-  if (action.replaceSymlink) {
-    if (!isSymlinkNow(action.path)) {
-      result.refused.push({ ...action, status: 'refuse', reason: 'pack link changed after planning' });
-      return;
-    }
-    unlinkSync(action.path);
-  }
 
   const additions = action.files.filter((f) => f.status === 'create')
     .sort((a, b) => Number(a.relPath === 'SKILL.md') - Number(b.relPath === 'SKILL.md'))

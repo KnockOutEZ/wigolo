@@ -30,7 +30,7 @@ wigolo skills list                         # install state per agent
 wigolo skills remove --dry-run             # show the removal plan first
 ```
 
-Flags: `--global` (user scope; default is the current project), `--agent <id,...>` (default: detected agents), `--dry-run` (print the plan, touch nothing), `--json`, `--force` (overwrite user-modified files / replace symlinks).
+Flags: `--global` (user scope; default is the current project), `--agent <id,...>` (default: detected agents), `--dry-run` (print the plan, touch nothing), `--json`, `--force` (overwrite user-modified files or replace individual file links).
 
 ## Supported hosts
 
@@ -79,9 +79,19 @@ wigolo skills add --global --agent windsurf --dry-run
 
 ### Limits of concurrent saves
 
-Both commands prepare new skill files before publishing them. On a filesystem with hard links and stable parent directories, a file that appears at a previously absent destination wins the race, even with `--force`. If linking fails, wigolo refuses that action. Earlier files in a partially published pack can remain in place. Wigolo leaves the pack receipt unchanged and keeps published files because deleting them could erase a later save. If you force replacement of a linked skill directory, the link can already be gone when a later step fails. Record its target before proceeding.
+Both commands prepare new skill files before publishing them. On a filesystem with hard links and stable parent directories, a file that appears at a previously absent destination wins the race, even with `--force`. If linking fails, wigolo refuses that action. Earlier files in a partially published pack can remain in place. Wigolo leaves the pack receipt unchanged and keeps published files because deleting them could erase a later save.
 
 This protection covers new skill files only. Explicit updates to existing files, including inserting a new block into an existing rules file, can still overwrite a save made after the last check. The same risk applies to other setup writes. Recording an identical copy as installed does not rewrite its contents.
+
+### Linked pack directories
+
+If the pack directory itself is a symbolic link, `wigolo skills add` refuses that pack even with `--force`. This includes dangling links. The preview and the install both return exit code 2 for a refusal. Other selected packs can still install. The skills step in `wigolo init` uses the same check.
+
+Removing the link first would leave a gap where another writer could create files. Restoring the link over that directory could destroy those files. Wigolo leaves the link, its target and the pack receipt alone. The check cannot prevent another process from swapping directories after the final inspection. Keep the directory tree stable during installation.
+
+1. Use `wigolo skills list` in the project, or add `--global` for a user-level pack. A linked pack appears as `managed-externally`.
+2. Update the linked pack through the tool that owns it. For an independent copy, choose a different project with an unused pack path. Preview only the intended pack there, for example with `wigolo skills add wigolo-search --agent codex --dry-run`.
+3. If the preview shows a new pack and other writers are paused, repeat the command without `--dry-run`. If you cannot keep writers paused or the path already contains a partial install, stop and review the files and receipts. Do not delete published files to restore an earlier link.
 
 ## Interop with the skills ecosystem
 

@@ -7,6 +7,8 @@ import {
   existsSync,
   readdirSync,
   symlinkSync,
+  readlinkSync,
+  renameSync,
   lstatSync,
 } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -415,52 +417,74 @@ describe('listSkills', () => {
   });
 });
 
-// F1 — executor must never write through a symlink; force replaces the LINK.
-describe('applySkillsPlan — symlink write-path guard (F1)', () => {
-  it('force + symlinked pack dir replaces the link with a real dir; target tree untouched', async () => {
+describe('applySkillsPlan — linked pack directories', () => {
+  it.each(['staging', 'publication'])('refuses force before a %s failure could strand the pack', async (failure) => {
     const { planSkills } = await loadPlan();
     const { applySkillsPlan } = await loadExec();
-    const skillsBase = join(tmpHome, '.claude', 'skills');
-    mkdirSync(skillsBase, { recursive: true });
-    // The symlink target holds a sentinel that must survive.
-    const target = join(tmpHome, 'external-target');
-    mkdirSync(target, { recursive: true });
-    const sentinel = join(target, 'sentinel.txt');
-    writeFileSync(sentinel, 'do not touch', 'utf-8');
-    const packLink = join(skillsBase, 'wigolo');
-    symlinkSync(target, packLink);
+    const opts = { scope: 'global' as const, agents: ['claude-code'], packs: ['wigolo'], cwd: tmpCwd };
+    const initial = planSkills(opts);
+    applySkillsPlan(initial);
+    const dest = initial.actions[0].path;
+    const target = join(dirname(dest), 'external');
+    renameSync(dest, target);
+    symlinkSync('external', dest, 'dir');
+    const note = join(target, 'rules', 'cache-first.md');
+    writeFileSync(note, 'Saved by editor');
+    const receipt = join(tmpData, 'skills', 'receipts.json');
+    const prior = readFileSync(receipt);
+    const inode = lstatSync(dest).ino;
+    const injected = vi.fn(() => { throw new Error('injected failure'); });
+    if (failure === 'staging') writeHook = injected;
+    else beforeLink = injected;
 
-    const plan = planSkills({ scope: 'global', agents: ['claude-code'], packs: ['wigolo'], cwd: tmpCwd, force: true });
-    applySkillsPlan(plan);
-
-    // The link is gone; a real dir now sits there with the pack's SKILL.md.
-    expect(lstatSync(packLink).isSymbolicLink()).toBe(false);
-    expect(lstatSync(packLink).isDirectory()).toBe(true);
-    expect(existsSync(join(packLink, 'SKILL.md'))).toBe(true);
-    // The link TARGET tree is untouched.
-    expect(existsSync(sentinel)).toBe(true);
-    expect(readFileSync(sentinel, 'utf-8')).toBe('do not touch');
+    const plan = planSkills({ ...opts, force: true });
+    const result = applySkillsPlan(plan);
+    expect(injected).not.toHaveBeenCalled();
+    expect(plan.actions[0]).toMatchObject({ status: 'refuse', files: [] });
+    expect(result.refused).toHaveLength(1);
+    expect(result.written).toEqual([]);
+    expect(lstatSync(dest).ino).toBe(inode);
+    expect(readlinkSync(dest)).toBe('external');
+    expect(readFileSync(note, 'utf-8')).toBe('Saved by editor');
+    expect(readFileSync(receipt)).toEqual(prior);
   });
 
-  it('creates an independent copy when force replaces a linked pack containing canonical files', async () => {
+  it('refuses a directory link introduced after planning', async () => {
     const { planSkills } = await loadPlan();
-    const { applySkillsPlan, listSkills } = await loadExec();
-    const { loadPack } = await loadCat();
-    const opts = { scope: 'project' as const, agents: ['codex'], packs: ['wigolo-search'], cwd: tmpCwd };
-    const dest = join(tmpCwd, '.agents', 'skills', 'wigolo-search');
-    const target = join(tmpHome, 'external-pack');
-    const content = loadPack('wigolo-search').files['SKILL.md'];
+    const { applySkillsPlan } = await loadExec();
+    const plan = planSkills({ scope: 'project', agents: ['codex'], packs: ['wigolo-search'], cwd: tmpCwd, force: true });
+    const dest = plan.actions[0].path;
+    const target = join(tmpHome, 'external');
     mkdirSync(dirname(dest), { recursive: true });
     mkdirSync(target);
-    writeFileSync(join(target, 'SKILL.md'), content);
     symlinkSync(target, dest, 'dir');
-    const result = applySkillsPlan(planSkills({ ...opts, force: true }));
-    expect(result.written).toContain(join(dest, 'SKILL.md'));
-    expect(readFileSync(join(dest, 'SKILL.md'), 'utf-8')).toBe(content);
-    expect(readFileSync(join(target, 'SKILL.md'), 'utf-8')).toBe(content);
-    expect(listSkills(opts)[0].state).toBe('installed');
+    const result = applySkillsPlan(plan);
+    expect(result.refused).toHaveLength(1);
+    expect(result.written).toEqual([]);
+    expect(readlinkSync(dest)).toBe(target);
+    expect(readdirSync(target)).toEqual([]);
+    expect(existsSync(join(tmpData, 'skills', 'receipts.json'))).toBe(false);
   });
 
+  it('rejects a stale replacement plan when a writer has already published a real directory', async () => {
+    const { planSkills } = await loadPlan();
+    const { applySkillsPlan } = await loadExec();
+    const plan = planSkills({ scope: 'project', agents: ['codex'], packs: ['wigolo'], cwd: tmpCwd, force: true });
+    const action = plan.actions[0];
+    action.replaceSymlink = true;
+    mkdirSync(action.path, { recursive: true });
+    const note = join(action.path, 'editor.md');
+    writeFileSync(note, 'Keep this');
+    const result = applySkillsPlan(plan);
+    expect(result.refused).toHaveLength(1);
+    expect(result.written).toEqual([]);
+    expect(readdirSync(action.path)).toEqual(['editor.md']);
+    expect(readFileSync(note, 'utf-8')).toBe('Keep this');
+    expect(existsSync(join(tmpData, 'skills', 'receipts.json'))).toBe(false);
+  });
+});
+
+describe('applySkillsPlan — symlink leaf guards', () => {
   it('a symlink LEAF planted AFTER planning (TOCTOU) is refused; target untouched', async () => {
     const { planSkills } = await loadPlan();
     const { applySkillsPlan } = await loadExec();

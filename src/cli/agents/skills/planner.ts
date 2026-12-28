@@ -8,7 +8,7 @@ import {
   normalizeEol,
 } from './catalog.js';
 import { resolveTarget, WINDSURF_DIGEST_PACK, SUPPORTED_AGENTS } from './targets.js';
-import { gatherSnapshot, sha256 } from './snapshot.js';
+import { gatherSnapshot, sha256, snapshotPath } from './snapshot.js';
 import { canonicalKey, readReceipts } from './receipts.js';
 import type {
   FileResolution,
@@ -23,6 +23,9 @@ import type {
 } from './types.js';
 
 const GLOBAL_RULES_MAX = 6000;
+
+export const LINKED_PACK_REASON =
+  'This pack is managed through a linked directory. --force cannot replace a directory symlink. Use the original installer or a separate project.';
 
 /** Which agents share the same skill-dirs base at a given scope. */
 function groupTargetsByBase(targets: Target[]): Map<string, Target[]> {
@@ -143,10 +146,8 @@ function planSkillDirsPack(
 ): PlanAction {
   const packDir = join(base, pack.name);
 
-  // Dest-is-regular-file where the pack DIR must go: refuse, force never
-  // overrides this one (writing through would clobber a user file).
-  const dirSlot = snap[packDir];
-  if (dirSlot && dirSlot.kind === 'file') {
+  const slot = snap[packDir];
+  if (slot?.kind === 'file' || slot?.kind === 'symlink') {
     return {
       agents: [...agents].sort(),
       packs: [pack.name],
@@ -155,39 +156,16 @@ function planSkillDirsPack(
       status: 'refuse',
       kind: 'skill-dirs',
       scope,
-      canonicalKey: canonicalKey(packDir),
+      canonicalKey: join(canonicalKey(base), pack.name),
       files: [],
-      reason: 'a regular file exists where the pack directory must go — remove it first (force does not override this)',
+      reason: slot.kind === 'symlink' ? LINKED_PACK_REASON
+        : 'a regular file exists where the pack directory must go — remove it first (force does not override this)',
     };
   }
-  if (dirSlot && dirSlot.kind === 'symlink') {
-    if (!force) {
-      return {
-        agents: [...agents].sort(),
-        packs: [pack.name],
-        path: packDir,
-        relPath: `${relLabel}/${pack.name}`,
-        status: 'refuse',
-        kind: 'skill-dirs',
-        scope,
-        canonicalKey: canonicalKey(packDir),
-        files: [],
-        reason: `symlink pack dir → ${dirSlot.linkTarget ?? '?'} — managed by another skills installer — remove it there, or use force to replace the link`,
-      };
-    }
-  }
-
-  // A forced directory replacement creates a new pack. Files seen through
-  // the old link belong to the external target and cannot be adopted.
-  const packDirIsSymlink = dirSlot?.kind === 'symlink';
 
   const files: FileResolution[] = [];
   for (const [rel, content] of Object.entries(pack.files)) {
     const abs = join(packDir, rel);
-    if (packDirIsSymlink) {
-      files.push({ relPath: rel, absPath: abs, status: 'create', content });
-      continue;
-    }
     const legacyKey = `${pack.name}/${rel}`;
     files.push(
       resolveFileAdd(
@@ -210,10 +188,9 @@ function planSkillDirsPack(
     status: aggregateStatus(files),
     kind: 'skill-dirs',
     scope,
-    canonicalKey: packDirIsSymlink ? join(canonicalKey(base), pack.name) : canonicalKey(packDir),
+    canonicalKey: canonicalKey(packDir),
     files,
     reason: files.find((f) => f.reason)?.reason,
-    replaceSymlink: packDirIsSymlink,
   };
 }
 
@@ -384,13 +361,17 @@ export function planSkills(opts: PlanOptions): SkillsPlan {
 
   const actions: PlanAction[] = [];
 
-  // Gather snapshot for all candidate paths in one pass.
+  // Inspect the pack slot before reading files under it. A linked pack
+  // belongs to another location, even when the caller requested force.
+  const slots: Snapshot = {};
   const candidatePaths: string[] = [];
   const captureContent = new Set<string>();
   const byBase = groupTargetsByBase(skillDirTargets);
   for (const [base] of byBase) {
     for (const pack of catalog.values()) {
-      candidatePaths.push(join(base, pack.name)); // the pack-dir slot itself
+      const dir = join(base, pack.name);
+      slots[dir] = snapshotPath(dir);
+      if (slots[dir].kind !== 'dir') continue;
       for (const rel of Object.keys(pack.files)) {
         candidatePaths.push(join(base, pack.name, rel));
       }
@@ -400,15 +381,16 @@ export function planSkills(opts: PlanOptions): SkillsPlan {
     candidatePaths.push(windsurfTarget.basePath);
     captureContent.add(windsurfTarget.basePath);
   }
-  const snap = gatherSnapshot(candidatePaths, captureContent);
+  const snap = { ...slots, ...gatherSnapshot(candidatePaths, captureContent) };
 
   // Skill-dirs packs (deduped by shared base).
   for (const [base, group] of byBase) {
     const relLabel = group[0].relLabel;
     for (const pack of catalog.values()) {
       const packDir = join(base, pack.name);
-      const key = canonicalKey(packDir);
-      const receiptFiles = receipts[key]?.packs[pack.name]?.files;
+      const receiptFiles = slots[packDir].kind === 'symlink'
+        ? undefined
+        : receipts[canonicalKey(packDir)]?.packs[pack.name]?.files;
       actions.push(
         planSkillDirsPack(
           base,

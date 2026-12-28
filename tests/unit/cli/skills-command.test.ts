@@ -403,6 +403,22 @@ describe('runSkills — --json envelope on refusal paths', () => {
     expect(jsonEnvelope().status).toBe('error');
   });
 
+  it.each([true, false])('refuses even a dangling pack link with --force (dry run %s)', async (preview) => {
+    const { symlinkSync, readlinkSync } = await import('node:fs');
+    const base = join(tmpProject, '.agents', 'skills');
+    mkdirSync(base, { recursive: true });
+    const link = join(base, 'wigolo-search');
+    const missing = join(tmpHome, 'missing-target');
+    symlinkSync(missing, link, 'dir');
+    const args = ['add', 'wigolo-search', '--agent', 'codex', '--force', '--json'];
+    if (preview) args.push('--dry-run');
+    expect(await runSkills(args)).toBe(2);
+    expect(jsonEnvelope().actions[0]).toMatchObject({ status: 'refuse', reason: expect.stringContaining('linked') });
+    expect(readlinkSync(link)).toBe(missing);
+    expect(existsSync(missing)).toBe(false);
+    expect(existsSync(join(tmpData, 'skills', 'receipts.json'))).toBe(false);
+  });
+
   it('reports a late conflict as a refusal instead of the original create plan', async () => {
     const planner = await import('../../../src/cli/agents/skills/planner.js');
     const { writeFileSync } = await import('node:fs');
