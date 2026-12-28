@@ -22,7 +22,7 @@ import {
 } from './receipts.js';
 import type { ReceiptEntry as RcptEntry } from './receipts.js';
 import { resolveTarget, SUPPORTED_AGENTS, WINDSURF_DIGEST_PACK } from './targets.js';
-import { GLOBAL_RULES_MAX, planSkills } from './planner.js';
+import { planSkills } from './planner.js';
 import type {
   ApplyResult,
   ListEntry,
@@ -230,9 +230,9 @@ function extractWigoloBlock(content: string): string | undefined {
   return content.slice(s, e + BLOCK_END.length);
 }
 
-// Startup may only replace one verified block. The installer's merge also
-// repairs markers and trims adjacent user text, which requires explicit setup.
-export function refreshWindsurfBlock(action: PlanAction, receiptHash: string | undefined, result: ApplyResult): void {
+// A non-cooperating editor can save after any hash check. Even an atomic
+// rename would replace that save. Startup may update only the receipt.
+export function checkWindsurfBlock(action: PlanAction, receiptHash: string | undefined, result: ApplyResult): void {
   if (action.status === 'refuse') {
     result.refused.push(action);
     return;
@@ -253,10 +253,7 @@ export function refreshWindsurfBlock(action: PlanAction, receiptHash: string | u
     return refuse('Windsurf block was edited or its markers are ambiguous');
   }
   if (normalizeEol(block) !== replacement) {
-    const after = before.replace(block, () => replacement);
-    if (normalizeEol(after).length > GLOBAL_RULES_MAX) return refuse('Windsurf rules would exceed the size limit');
-    writeFileSync(action.path, after, 'utf-8');
-    result.written.push(action.path);
+    return refuse('shared Windsurf rules require review before an explicit update');
   }
   recordReceipt(action, WINDSURF_DIGEST_PACK);
 }

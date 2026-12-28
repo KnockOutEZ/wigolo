@@ -4,7 +4,7 @@ import { homedir } from 'node:os';
 import { createLogger } from '../../../logger.js';
 import { getVersion } from '../utils.js';
 import { listPackNames } from './catalog.js';
-import { applySkillsPlan, refreshWindsurfBlock } from './executor.js';
+import { applySkillsPlan, checkWindsurfBlock } from './executor.js';
 import { planSkills } from './planner.js';
 import { readReceipts, withReceiptsLock, canonicalKey } from './receipts.js';
 import type { ReceiptEntry } from './receipts.js';
@@ -51,7 +51,7 @@ function stillInstalled(a: PlanAction): boolean {
 }
 
 /**
- * Bring every skill install wigolo recorded up to the running version.
+ * Refresh recorded skills, leaving shared global Windsurf rules read-only.
  *
  * Skills are copied into each agent's own folder, so an upgrade would leave the
  * agent reading the old text. Every wigolo start calls this: any install whose
@@ -85,7 +85,7 @@ export function refreshInstalledSkills(): ApplyResult | undefined {
         if (action.canonicalKey !== key || !stillInstalled(action)) continue;
         if (action.kind === 'fenced-block') {
           const hash = entry.packs[WINDSURF_DIGEST_PACK]?.files[WINDSURF_DIGEST_PACK];
-          refreshWindsurfBlock(action, hash, total);
+          checkWindsurfBlock(action, hash, total);
         } else {
           actions.push(action);
         }
@@ -116,7 +116,7 @@ export function refreshInstalledSkills(): ApplyResult | undefined {
       log.info('updated installed skills to this version', { version, files: total.written.length });
     }
     if (total.refused.length > 0) {
-      log.debug('left edited skill files unchanged; run `wigolo skills add --force` to replace them', {
+      log.debug('left shared or modified skill files unchanged for manual review', {
         paths: total.refused.map((r) => r.relPath ?? r.path),
       });
     }

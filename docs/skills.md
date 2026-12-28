@@ -58,7 +58,13 @@ Receipts are claims, not authority: every recorded path is bounds-checked agains
 
 ## Updates follow the installed version
 
-Each time wigolo starts — the MCP server an agent launches, or any `wigolo` command — it compares the receipts with its own version. An install recorded by another version is brought up to the running one: files that still match what wigolo wrote are replaced with this version's skills, files you edited are left alone, and a pack you deleted by hand stays deleted. This works the same for a global install and for `npx`, since whichever wigolo runs carries its own skills. `wigolo skills list` shows any file left behind as modified; `wigolo skills add --force` replaces it.
+When the MCP server or a tool command starts, wigolo checks installed skills against the running version. It updates copies that match their receipts, leaves edited files alone and skips packs you deleted. This also applies to project-level Windsurf rules. The `skills` and `uninstall` commands handle their own changes.
+
+### Reviewing shared Windsurf rules
+
+Automatic refresh never writes to `global_rules.md`. Another editor could save after wigolo checks the file, even if wigolo replaced the file in one operation. When the managed block needs an update, wigolo leaves the old receipt in place and checks again on later starts. An older block can still show as `installed` in `wigolo skills list --global` because it matches its receipt.
+
+To preview the planned action, run `wigolo skills add --global --agent windsurf --dry-run`. The preview shows the action and path only. Explicit installation can replace edits inside the managed block and adjust adjacent whitespace. Before updating, close other editors, save a copy of the file and review your changes. Run `wigolo skills add --global --agent windsurf` only when ready to replace the block.
 
 ## Interop with the skills ecosystem
 

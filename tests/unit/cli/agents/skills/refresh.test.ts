@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { mkdirSync, rmSync, writeFileSync, readFileSync, existsSync } from 'node:fs';
+import { mkdirSync, renameSync, rmSync, writeFileSync, readFileSync, existsSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { join, sep } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -214,14 +214,47 @@ describe('refreshInstalledSkills', () => {
       expect(readStore()).toEqual(store);
     });
 
-    it('updates only a verified block and records the replacement once', async () => {
-      const { key, canonicalBlock } = await setup(old.replaceAll('\n', '\r\n'));
-      const { sha256 } = await import('../../../../../src/cli/agents/skills/snapshot.js');
-      const run = await refresh();
-      expect(run()?.written).toHaveLength(1);
-      expect(readFileSync(key, 'utf-8')).toBe(prefix + canonicalBlock + suffix);
-      expect(readStore()[key].packs[pack].files[pack]).toBe(sha256(canonicalBlock));
-      expect(run()).toBeUndefined();
+    it('defers even a matching older block to explicit review without advancing its receipt', async () => {
+      const block = old.replaceAll('\n', '\r\n');
+      const { key, store } = await setup(block);
+      const result = (await refresh())();
+      expect(readFileSync(key, 'utf-8')).toBe(prefix + block + suffix);
+      expect(readStore()).toEqual(store);
+      expect(result?.written).toEqual([]);
+      expect(result?.refused[0]?.reason).toContain('review');
+    });
+
+    it.each(['in-place', 'rename'])('preserves an external %s save after the last block hash', async (mode) => {
+      const { key, store } = await setup(old);
+      const saved = prefix + old.replace('Old rules', 'Editor change') + suffix + '\nNew personal rule';
+      const snapshot = await import('../../../../../src/cli/agents/skills/snapshot.js');
+      const hash = snapshot.sha256;
+      let edited = false;
+      const spy = vi.spyOn(snapshot, 'sha256').mockImplementation((text) => {
+        const digest = hash(text);
+        // The editor ignores Wigolo's locks. Its save finishes after the
+        // verified bytes have been read but before refresh can use them.
+        if (!edited && text === old) {
+          edited = true;
+          if (mode === 'rename') {
+            writeFileSync(key + '.editor', saved);
+            renameSync(key + '.editor', key);
+          } else {
+            writeFileSync(key, saved);
+          }
+        }
+        return digest;
+      });
+      try {
+        const result = (await refresh())();
+        expect(edited).toBe(true);
+        expect(readFileSync(key, 'utf-8')).toBe(saved);
+        expect(readStore()).toEqual(store);
+        expect(result?.written).toEqual([]);
+        expect(result?.refused).toHaveLength(1);
+      } finally {
+        spy.mockRestore();
+      }
     });
   });
 
