@@ -7,8 +7,7 @@
 
 ### Changed
 - **The agent skills are written for the `wigolo` command line.** Each skill shows the CLI command (`wigolo search …`, `wigolo cache search …`, `wigolo research …`) with its real flags, and names the MCP tool as the alternative where the server lists it by default, so a skill no longer points an agent at an MCP tool that is off. The Windsurf rules digest follows the same wording. A test runs every `wigolo` example in the skills through the CLI and fails on a command, flag or value the CLI does not accept. (#1042)
-- **Installed skills follow the wigolo version that runs.** On startup, wigolo checks for skill copies recorded by another version, except during `skills` and `uninstall` commands. Files still matching what wigolo wrote are replaced; files you edited, and packs you deleted by hand, are left alone. Unedited copies that an earlier release installed without a receipt are still recognised and upgraded by `wigolo skills add` and `wigolo init`. (#1042)
-- **Windsurf global rules require manual review.** Automatic refresh leaves `global_rules.md` untouched to preserve concurrent edits. Project rules still refresh automatically. See [reviewing shared Windsurf rules](docs/skills.md#reviewing-shared-windsurf-rules). (#1042)
+- **Skill updates require review when files change.** Startup checks existing copies and updates receipts for identical content. It leaves skill files and Windsurf rules untouched so a concurrent editor save survives. Use `wigolo skills list` to check for outdated copies and [preview updates](docs/skills.md#reviewing-updates) before installing. (#1042)
 
 ### Fixed
 - **`wigolo cache … --check-changes` re-fetches the cached pages.** On the CLI and in the shell, every page reported that it could not be re-fetched. (#1042)

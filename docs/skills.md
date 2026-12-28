@@ -56,15 +56,20 @@ Every install is recorded in a receipt store (`~/.wigolo/skills/receipts.json`) 
 
 Receipts are claims, not authority: every recorded path is bounds-checked against the known target layout before any delete, so a hand-edited receipts file can't direct a deletion outside skill directories.
 
-## Updates follow the installed version
+## Reviewing updates
 
-When the MCP server or a tool command starts, wigolo checks installed skills against the running version. It updates copies that match their receipts, leaves edited files alone and skips packs you deleted. This also applies to project-level Windsurf rules. The `skills` and `uninstall` commands handle their own changes.
+On startup, wigolo checks skill copies recorded by another version. If the contents already match, it can update the receipt version. It leaves installed files alone, including project and global Windsurf rules, skill packs and their supporting files. An editor can save after the last check, even when a program replaces a file in one operation.
 
-### Reviewing shared Windsurf rules
+Changed packs keep their previous receipt and are checked again on later starts. Agents continue reading the existing copies until you update them. Run `wigolo skills list` in the project or use `--global` for user-level installs. An older copy matching its receipt can appear as `outdated`. A file with local changes can appear as `modified`.
 
-Automatic refresh never writes to `global_rules.md`. Another editor could save after wigolo checks the file, even if wigolo replaced the file in one operation. When the managed block needs an update, wigolo leaves the old receipt in place and checks again on later starts. An older block can still show as `installed` in `wigolo skills list --global` because it matches its receipt.
+Preview the action and destination for the pack and scope you want to update. For example, these commands preview a project pack and global Windsurf rules.
 
-To preview the planned action, run `wigolo skills add --global --agent windsurf --dry-run`. The preview shows the action and path only. Explicit installation can replace edits inside the managed block and adjust adjacent whitespace. Before updating, close other editors, save a copy of the file and review your changes. Run `wigolo skills add --global --agent windsurf` only when ready to replace the block.
+```bash
+wigolo skills add wigolo-search --agent codex --dry-run
+wigolo skills add --global --agent windsurf --dry-run
+```
+
+The preview does not show a text diff. Save your edits, close other writers and keep a copy of any custom rules. To apply an update, repeat the command without `--dry-run`. Explicit setup (`wigolo init`) and installation can write files and cannot coordinate with independent editors. Installing global Windsurf rules can replace edits inside the managed block and adjust adjacent whitespace.
 
 ## Interop with the skills ecosystem
 

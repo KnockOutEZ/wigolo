@@ -22,7 +22,7 @@ import {
 } from './receipts.js';
 import type { ReceiptEntry as RcptEntry } from './receipts.js';
 import { resolveTarget, SUPPORTED_AGENTS, WINDSURF_DIGEST_PACK } from './targets.js';
-import { planSkills } from './planner.js';
+import { planSkills, windsurfBlock } from './planner.js';
 import type {
   ApplyResult,
   ListEntry,
@@ -232,17 +232,10 @@ function extractWigoloBlock(content: string): string | undefined {
 
 // A non-cooperating editor can save after any hash check. Even an atomic
 // rename would replace that save. Startup may update only the receipt.
-export function checkWindsurfBlock(action: PlanAction, receiptHash: string | undefined, result: ApplyResult): void {
-  if (action.status === 'refuse') {
-    result.refused.push(action);
-    return;
-  }
-  const refuse = (reason: string) => {
-    result.refused.push({ ...action, status: 'refuse', reason });
-  };
+export function windsurfBlockRefusal(action: PlanAction, receiptHash: string | undefined): string | undefined {
   const replacement = action.ownedContent;
   if (!receiptHash || !replacement || isSymlinkNow(action.path)) {
-    return refuse('cannot verify the installed Windsurf block');
+    return 'cannot verify the installed Windsurf block';
   }
   const raw = readFileSync(action.path);
   const before = raw.toString('utf-8');
@@ -250,12 +243,12 @@ export function checkWindsurfBlock(action: PlanAction, receiptHash: string | und
   if (!block || !raw.equals(Buffer.from(before)) || sha256(block) !== receiptHash ||
       before.indexOf(BLOCK_START) !== before.lastIndexOf(BLOCK_START) ||
       before.indexOf(BLOCK_END) !== before.lastIndexOf(BLOCK_END)) {
-    return refuse('Windsurf block was edited or its markers are ambiguous');
+    return 'Windsurf block was edited or its markers are ambiguous';
   }
   if (normalizeEol(block) !== replacement) {
-    return refuse('shared Windsurf rules require review before an explicit update');
+    return 'shared Windsurf rules require review before an explicit update';
   }
-  recordReceipt(action, WINDSURF_DIGEST_PACK);
+  return undefined;
 }
 
 function recordReceipt(action: PlanAction, packName: string, skipRels?: Set<string>): void {
@@ -821,7 +814,8 @@ export function listSkills(opts: PlanOptions): ListEntry[] {
     if (t.kind !== 'skill-dirs') {
       const key = canonicalKey(t.basePath);
       const snap = snapshotPath(t.basePath, true);
-      const receiptHash = store[key]?.packs[WINDSURF_DIGEST_PACK]?.files[WINDSURF_DIGEST_PACK];
+      const receipt = store[key]?.packs[WINDSURF_DIGEST_PACK];
+      const receiptHash = receipt?.files[WINDSURF_DIGEST_PACK];
       let state: ListState = 'absent';
       if (snap.kind === 'symlink') {
         state = 'managed-externally';
@@ -848,6 +842,12 @@ export function listSkills(opts: PlanOptions): ListEntry[] {
         }
       } else if (receiptHash) {
         state = 'stale';
+      }
+      if (state === 'installed' && receipt && receipt.version !== version) {
+        const digest = t.kind === 'fenced-block'
+          ? windsurfBlock(safeAsset('blocks/windsurf/rules-global.md'))
+          : safeAsset('blocks/windsurf/rules-project.md');
+        if (sha256(digest) !== receiptHash) state = 'outdated';
       }
       out.push({ agent, scope: opts.scope, pack: WINDSURF_DIGEST_PACK, path: t.basePath, state });
       continue;

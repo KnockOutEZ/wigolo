@@ -4,12 +4,8 @@ import { spawnSync } from 'node:child_process';
 import { join, sep } from 'node:path';
 import { tmpdir } from 'node:os';
 
-// WHY: skills are copied into each agent's own folder. Without a refresh, an
-// upgraded wigolo keeps serving the agent the skill text of the version that
-// first installed it — commands and flags that may no longer exist. These
-// tests age an install to look like an older version left it, then check that
-// starting wigolo brings it to this version with no extra step, while never
-// overwriting a user's edit or bringing back a skill the user removed.
+// An editor can save after the install plan is built. Startup may confirm
+// identical copies, but only explicit installation may replace skill files.
 
 let tmpHome: string;
 let tmpData: string;
@@ -83,19 +79,73 @@ afterEach(() => {
 });
 
 describe('refreshInstalledSkills', () => {
-  it('replaces an untouched older copy with this version and records the new version', async () => {
-    const { installSkills } = await engine();
-    installSkills({ scope: 'global', agents: ['claude-code'], packs: ['wigolo-search'], cwd: tmpCwd });
+  it('defers an older copy until an explicit upgrade, which still works without force', async () => {
+    const { installSkills, listSkills, planSkills } = await engine();
+    const opts = { scope: 'global' as const, agents: ['claude-code'], packs: ['wigolo-search'], cwd: tmpCwd };
+    installSkills(opts);
     const key = keyEndingWith(readStore(), '.claude', 'skills', 'wigolo-search');
     await age(key, 'wigolo-search', 'SKILL.md', OLD_TEXT);
-
+    const before = readStore();
     const result = (await refresh())();
-
+    expect(result?.written).toEqual([]);
+    expect(result?.refused[0]?.reason).toContain('review');
+    expect(listSkills(opts)[0].state).toBe('outdated');
+    expect(planSkills(opts).actions[0].status).toBe('update');
+    expect(readFileSync(join(key, 'SKILL.md'), 'utf-8')).toBe(OLD_TEXT);
+    expect(readStore()).toEqual(before);
+    expect(installSkills(opts).written).toHaveLength(1);
     expect(readFileSync(join(key, 'SKILL.md'), 'utf-8')).toBe(canonical('wigolo-search'));
-    expect(result?.written).toContain(join(tmpHome, '.claude', 'skills', 'wigolo-search', 'SKILL.md'));
-    const { getVersion } = await import('../../../../../src/cli/agents/utils.js');
-    expect(readStore()[key].packs['wigolo-search'].version).toBe(getVersion());
+    expect(listSkills(opts)[0].state).toBe('installed');
   });
+
+  it.each(['SKILL.md', 'rules/synthesis.md', 'missing leaf', 'project rules'])(
+    'keeps a concurrent save to %s and defers the entire install',
+    async (target) => {
+      const { installSkills } = await engine();
+      const winds = target === 'project rules';
+      const pack = winds ? 'wigolo-digest' : 'wigolo';
+      installSkills({ scope: 'project', agents: [winds ? 'windsurf' : 'codex'], cwd: tmpCwd });
+      const key = keyEndingWith(readStore(), winds ? 'wigolo.md' : 'wigolo');
+      const rel = target === 'missing leaf' ? 'rules/cache-first.md' : target;
+      const dest = winds ? key : join(key, rel);
+      if (winds) {
+        const { sha256 } = await import('../../../../../src/cli/agents/skills/snapshot.js');
+        const store = readStore();
+        writeFileSync(key, OLD_TEXT);
+        store[key].packs[pack] = { version: OLD_VERSION, files: { [pack]: sha256(OLD_TEXT) } };
+        writeFileSync(receiptsFile(), JSON.stringify(store));
+      } else {
+        await age(key, pack, 'SKILL.md', OLD_TEXT);
+        if (target === 'missing leaf') renameSync(dest, dest + '.old');
+        else if (rel !== 'SKILL.md') await age(key, pack, rel, 'Older supporting rule');
+      }
+      const before = readStore();
+      const planner = await import('../../../../../src/cli/agents/skills/planner.js');
+      const plan = planner.planSkills;
+      const saved = 'External edit\r\n';
+      const spy = vi.spyOn(planner, 'planSkills').mockImplementationOnce((opts) => {
+        const snapshot = plan(opts);
+        if (winds) {
+          writeFileSync(dest + '.editor', saved);
+          renameSync(dest + '.editor', dest);
+        } else {
+          writeFileSync(dest, saved, { flag: target === 'missing leaf' ? 'wx' : 'w' });
+        }
+        return snapshot;
+      });
+      try {
+        const result = (await refresh())();
+        expect(spy).toHaveBeenCalledOnce();
+        expect(readFileSync(dest, 'utf-8')).toBe(saved);
+        if (!winds && target !== 'SKILL.md') expect(readFileSync(join(key, 'SKILL.md'), 'utf-8')).toBe(OLD_TEXT);
+        expect(result?.written).toEqual([]);
+        expect(result?.refused).toHaveLength(1);
+        expect(readStore()).toEqual(before);
+      } finally {
+        spy.mockRestore();
+      }
+    },
+  );
 
   it('leaves a file the user edited alone', async () => {
     const { installSkills } = await engine();
@@ -134,7 +184,30 @@ describe('refreshInstalledSkills', () => {
     expect(run()).toBeUndefined();
   });
 
-  it('refreshes a project install in its own project, wherever wigolo starts', async () => {
+  it('does not stamp a newer installer receipt that arrived after planning', async () => {
+    const { installSkills } = await engine();
+    installSkills({ scope: 'global', agents: ['claude-code'], packs: ['wigolo-fetch'], cwd: tmpCwd });
+    const key = keyEndingWith(readStore(), '.claude', 'skills', 'wigolo-fetch');
+    await age(key, 'wigolo-fetch', 'SKILL.md', null);
+    const concurrent = readStore();
+    concurrent[key].packs['wigolo-fetch'].version = '9.9.9';
+    const planner = await import('../../../../../src/cli/agents/skills/planner.js');
+    const plan = planner.planSkills;
+    const spy = vi.spyOn(planner, 'planSkills').mockImplementationOnce((opts) => {
+      const snapshot = plan(opts);
+      writeFileSync(receiptsFile(), JSON.stringify(concurrent));
+      return snapshot;
+    });
+    try {
+      expect((await refresh())()?.written).toEqual([]);
+      expect(spy).toHaveBeenCalledOnce();
+      expect(readStore()).toEqual(concurrent);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('leaves a shared project pack and other agent folders alone', async () => {
     const { installSkills } = await engine();
     installSkills({ scope: 'project', agents: ['codex', 'cursor', 'gemini-cli'], packs: ['wigolo-research'], cwd: tmpCwd });
     const key = keyEndingWith(readStore(), '.agents', 'skills', 'wigolo-research');
@@ -142,8 +215,7 @@ describe('refreshInstalledSkills', () => {
 
     (await refresh())();
 
-    expect(readFileSync(join(key, 'SKILL.md'), 'utf-8')).toBe(canonical('wigolo-research'));
-    // Only the recorded install is touched: no new per-agent folders appear.
+    expect(readFileSync(join(key, 'SKILL.md'), 'utf-8')).toBe(OLD_TEXT.replace('wigolo-search', 'wigolo-research'));
     expect(existsSync(join(tmpCwd, '.cursor'))).toBe(false);
     expect(existsSync(join(tmpHome, '.agents'))).toBe(false);
   });
@@ -222,6 +294,8 @@ describe('refreshInstalledSkills', () => {
       expect(readStore()).toEqual(store);
       expect(result?.written).toEqual([]);
       expect(result?.refused[0]?.reason).toContain('review');
+      const { listSkills } = await engine();
+      expect(listSkills({ scope: 'global', agents: ['windsurf'], cwd: tmpCwd })[0].state).toBe('outdated');
     });
 
     it.each(['in-place', 'rename'])('preserves an external %s save after the last block hash', async (mode) => {
@@ -258,7 +332,7 @@ describe('refreshInstalledSkills', () => {
     });
   });
 
-  it('refreshes the windsurf rules file', async () => {
+  it('defers project Windsurf changes until explicit installation', async () => {
     const { installSkills } = await engine();
     installSkills({ scope: 'project', agents: ['windsurf'], cwd: tmpCwd });
     const store = readStore();
@@ -268,8 +342,12 @@ describe('refreshInstalledSkills', () => {
     store[key].packs['wigolo-digest'] = { version: OLD_VERSION, files: { 'wigolo-digest': sha256('old digest\n') } };
     writeFileSync(receiptsFile(), JSON.stringify(store), 'utf-8');
 
-    (await refresh())();
-
+    expect((await refresh())()?.written).toEqual([]);
+    expect(readFileSync(key, 'utf-8')).toBe('old digest\n');
+    expect(readStore()).toEqual(store);
+    const { listSkills } = await engine();
+    expect(listSkills({ scope: 'project', agents: ['windsurf'], cwd: tmpCwd })[0].state).toBe('outdated');
+    installSkills({ scope: 'project', agents: ['windsurf'], cwd: tmpCwd });
     expect(readFileSync(key, 'utf-8')).toContain('wigolo search');
   });
 
@@ -280,7 +358,7 @@ describe('refreshInstalledSkills', () => {
 });
 
 describe('starting wigolo after an upgrade', () => {
-  it('updates the installed skills before the command runs', async () => {
+  it('runs the command without silently replacing an older skill', async () => {
     const { installSkills } = await engine();
     installSkills({ scope: 'global', agents: ['claude-code'], packs: ['wigolo-research'], cwd: tmpCwd });
     const key = keyEndingWith(readStore(), '.claude', 'skills', 'wigolo-research');
@@ -301,6 +379,6 @@ describe('starting wigolo after an upgrade', () => {
 
     expect(r.status, r.stderr).toBe(0);
     expect(r.stdout).toContain('wigolo research <question>');
-    expect(readFileSync(join(key, 'SKILL.md'), 'utf-8')).toBe(canonical('wigolo-research'));
+    expect(readFileSync(join(key, 'SKILL.md'), 'utf-8')).toBe(OLD_TEXT.replace('wigolo-search', 'wigolo-research'));
   }, 60_000);
 });

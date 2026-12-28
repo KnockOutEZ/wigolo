@@ -1,10 +1,11 @@
+import { isDeepStrictEqual } from 'node:util';
 import { existsSync } from 'node:fs';
 import { dirname, relative, sep } from 'node:path';
 import { homedir } from 'node:os';
 import { createLogger } from '../../../logger.js';
 import { getVersion } from '../utils.js';
 import { listPackNames } from './catalog.js';
-import { applySkillsPlan, checkWindsurfBlock } from './executor.js';
+import { windsurfBlockRefusal } from './executor.js';
 import { planSkills } from './planner.js';
 import { readReceipts, withReceiptsLock, canonicalKey } from './receipts.js';
 import type { ReceiptEntry } from './receipts.js';
@@ -51,13 +52,8 @@ function stillInstalled(a: PlanAction): boolean {
 }
 
 /**
- * Refresh recorded skills, leaving shared global Windsurf rules read-only.
- *
- * Skills are copied into each agent's own folder, so an upgrade would leave the
- * agent reading the old text. Every wigolo start calls this: any install whose
- * receipt names another version is re-planned against this package's skills.
- * Files the user edited are refused by the planner and left alone; only files
- * still matching what wigolo wrote are replaced. Never throws.
+ * Startup may advance receipts for identical copies only. An editor can
+ * save after the last read, so never apply an install plan here.
  */
 export function refreshInstalledSkills(): ApplyResult | undefined {
   try {
@@ -80,21 +76,17 @@ export function refreshInstalledSkills(): ApplyResult | undefined {
       const where = locate(key, entry, home);
       if (packs.length === 0 || !where) continue;
       const plan = planSkills({ packs, scope: entry.scope, agents: where.agents, cwd: where.cwd });
-      const actions: PlanAction[] = [];
       for (const action of plan.actions) {
         if (action.canonicalKey !== key || !stillInstalled(action)) continue;
-        if (action.kind === 'fenced-block') {
-          const hash = entry.packs[WINDSURF_DIGEST_PACK]?.files[WINDSURF_DIGEST_PACK];
-          checkWindsurfBlock(action, hash, total);
-        } else {
-          actions.push(action);
+        if (action.status === 'refuse') {
+          total.refused.push(action);
+          continue;
         }
-      }
-      const result = applySkillsPlan({ ...plan, actions });
-      total.written.push(...result.written);
-      total.refused.push(...result.refused);
-      for (const a of actions) {
-        if (a.status === 'unchanged') current.push({ key, packs: a.packs });
+        const reason = action.kind === 'fenced-block'
+          ? windsurfBlockRefusal(action, entry.packs[WINDSURF_DIGEST_PACK]?.files[WINDSURF_DIGEST_PACK])
+          : action.status === 'unchanged' ? undefined : 'skill changes require review before explicit installation';
+        if (reason) total.refused.push({ ...action, status: 'refuse', reason });
+        else current.push({ key, packs: action.packs });
       }
     }
 
@@ -105,18 +97,16 @@ export function refreshInstalledSkills(): ApplyResult | undefined {
         for (const { key, packs } of current) {
           for (const pack of packs) {
             const p = store[key]?.packs[pack];
-            if (p) p.version = version;
+            // Another installer may have committed a new receipt since planning.
+            if (p && isDeepStrictEqual(p, receipts[key].packs[pack])) p.version = version;
           }
         }
         return { store, result: undefined };
       });
     }
 
-    if (total.written.length > 0) {
-      log.info('updated installed skills to this version', { version, files: total.written.length });
-    }
     if (total.refused.length > 0) {
-      log.debug('left shared or modified skill files unchanged for manual review', {
+      log.debug('left skill files unchanged for review with wigolo skills add --dry-run', {
         paths: total.refused.map((r) => r.relPath ?? r.path),
       });
     }

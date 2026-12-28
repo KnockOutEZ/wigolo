@@ -217,6 +217,10 @@ function planSkillDirsPack(
   };
 }
 
+export function windsurfBlock(content: string): string {
+  return `<!-- wigolo:start -->\n${content.trimEnd()}\n<!-- wigolo:end -->`;
+}
+
 /** Plan the windsurf owned-file / fenced-block digest action. */
 function planWindsurf(
   scope: Scope,
@@ -265,7 +269,7 @@ function planWindsurf(
     const current = entry.kind === 'file' ? (entry.content ?? '') : '';
     const START = '<!-- wigolo:start';
     const END = '<!-- wigolo:end -->';
-    const block = `${START} -->\n${canonical.trimEnd()}\n${END}`;
+    const block = windsurfBlock(canonical);
     // Simulate the merged length (replace existing block or append).
     let merged: string;
     const sIdx = current.indexOf(START);

@@ -60,9 +60,7 @@ export async function main(): Promise<void> {
     }
   }
 
-  // Agents read skills from their own folders, so bring the copies wigolo
-  // installed there up to this version before anything else runs. `skills`
-  // and `uninstall` manage those copies themselves.
+  // Check installed copies without rewriting files an editor may be saving.
   if (command !== 'skills' && command !== 'uninstall') {
     const { refreshInstalledSkills } = await import('./cli/agents/skills/refresh.js');
     refreshInstalledSkills();
