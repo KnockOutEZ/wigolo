@@ -4,6 +4,7 @@ import {
   normalizeUrl,
   cacheContent,
   getCachedContent,
+  getCachedContentByHash,
   isExpired,
   isCacheUsable,
   searchCache,
@@ -785,5 +786,43 @@ describe('timezone-independent expiry (issue #208)', () => {
       staleMaxSeconds: 24 * 3600,
     });
     expect(out).toEqual({ usable: false, stale: false });
+  });
+});
+
+describe('getCachedContentByHash', () => {
+  beforeEach(() => {
+    initDatabase(':memory:');
+  });
+
+  afterEach(() => {
+    closeDatabase();
+  });
+
+  it('returns the cached row matching a stored content_hash', () => {
+    cacheContent(makeRaw('https://example.com/hashed'), makeExtraction({ markdown: '# Version 1\nbody' }));
+    const byUrl = getCachedContent('https://example.com/hashed');
+    expect(byUrl).not.toBeNull();
+
+    const byHash = getCachedContentByHash(byUrl!.contentHash);
+    expect(byHash).not.toBeNull();
+    expect(byHash!.url).toBe('https://example.com/hashed');
+    expect(byHash!.markdown).toBe('# Version 1\nbody');
+  });
+
+  it('returns null when no cached entry has the requested hash', () => {
+    cacheContent(makeRaw('https://example.com/other'), makeExtraction({ markdown: 'other body' }));
+    expect(getCachedContentByHash('nonexistent-hash')).toBeNull();
+  });
+
+  it('returns the freshest row when multiple URLs share the same content_hash', () => {
+    const shared = makeExtraction({ markdown: '# Identical body' });
+    cacheContent(makeRaw('https://example.com/older'), shared);
+    cacheContent(makeRaw('https://example.com/newer'), shared);
+
+    const hash = getCachedContent('https://example.com/older')!.contentHash;
+    const result = getCachedContentByHash(hash);
+    expect(result).not.toBeNull();
+    expect(result!.url).toBe('https://example.com/newer');
+    expect(result!.markdown).toBe('# Identical body');
   });
 });

@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 vi.mock('../../../src/cache/store.js', () => ({
   getCachedContent: vi.fn(),
+  getCachedContentByHash: vi.fn(),
   isExpired: vi.fn(),
 }));
 
@@ -15,12 +16,13 @@ vi.mock('../../../src/logger.js', () => ({
 }));
 
 import { handleDiff } from '../../../src/tools/diff.js';
-import { getCachedContent, isExpired } from '../../../src/cache/store.js';
+import { getCachedContent, getCachedContentByHash, isExpired } from '../../../src/cache/store.js';
 
 describe('handleDiff', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     vi.mocked(getCachedContent).mockReturnValue(null);
+    vi.mocked(getCachedContentByHash).mockReturnValue(null);
     vi.mocked(isExpired).mockReturnValue(false);
   });
 
@@ -313,6 +315,122 @@ describe('handleDiff', () => {
       if (!r.ok) {
         expect(r.error).toBe('cache_miss');
       }
+    });
+  });
+
+  describe('content_hash inputs resolving via cache', () => {
+    it('reads cached markdown when old.content_hash hits the cache', async () => {
+      const targetHash = '5640a79e67895cb1b64af45ffcc017861dcf7619bb9c9eba57a32fdf7971a8af';
+      vi.mocked(getCachedContentByHash).mockImplementation((hash: string) => {
+        if (hash === targetHash) {
+          return {
+            id: 1,
+            url: 'https://example.com/watched',
+            normalizedUrl: 'https://example.com/watched',
+            title: 'watched',
+            markdown: 'cached old snapshot\n',
+            rawHtml: '',
+            metadata: '{}',
+            links: '[]',
+            images: '[]',
+            fetchMethod: 'http',
+            extractorUsed: 'defuddle',
+            contentHash: targetHash,
+            fetchedAt: new Date().toISOString(),
+            expiresAt: null,
+          };
+        }
+        return null;
+      });
+      vi.mocked(isExpired).mockReturnValue(false);
+
+      const r = await handleDiff({
+        old: { content_hash: targetHash },
+        new: { markdown: 'fresh new snapshot\n' },
+        output: 'unified',
+      });
+
+      expect(r.ok).toBe(true);
+      if (r.ok) {
+        expect(r.data.changed).toBe(true);
+        expect(r.data.unified_diff).toContain('-cached old snapshot');
+        expect(r.data.unified_diff).toContain('+fresh new snapshot');
+      }
+      expect(getCachedContentByHash).toHaveBeenCalledWith(targetHash);
+    });
+
+    it('returns cache_miss when no cached entry matches old.content_hash', async () => {
+      vi.mocked(getCachedContentByHash).mockReturnValue(null);
+      const missingHash = '0000000000000000000000000000000000000000000000000000000000000000';
+      const r = await handleDiff({
+        old: { content_hash: missingHash },
+        new: { markdown: 'something\n' },
+        output: 'summary',
+      });
+      expect(r.ok).toBe(false);
+      if (!r.ok) {
+        expect(r.error).toBe('cache_miss');
+        expect(r.error_reason).toContain(missingHash);
+      }
+    });
+
+    it('treats expired cache entries matched by content_hash as cache_miss', async () => {
+      vi.mocked(getCachedContentByHash).mockReturnValue({
+        id: 1,
+        url: 'https://example.com/stale',
+        normalizedUrl: 'https://example.com/stale',
+        title: 's',
+        markdown: 'stale\n',
+        rawHtml: '',
+        metadata: '{}',
+        links: '[]',
+        images: '[]',
+        fetchMethod: 'http',
+        extractorUsed: 'defuddle',
+        contentHash: 'expired-hash',
+        fetchedAt: new Date().toISOString(),
+        expiresAt: new Date(Date.now() - 1000).toISOString(),
+      });
+      vi.mocked(isExpired).mockReturnValue(true);
+
+      const r = await handleDiff({
+        old: { content_hash: 'expired-hash' },
+        new: { markdown: 'something\n' },
+        output: 'unified',
+      });
+      expect(r.ok).toBe(false);
+      if (!r.ok) {
+        expect(r.error).toBe('cache_miss');
+      }
+    });
+
+    it('returns invalid_input when old.content_hash is empty or whitespace', async () => {
+      const r = await handleDiff({
+        old: { content_hash: '   ' },
+        new: { markdown: 'something\n' },
+        output: 'unified',
+      });
+      expect(r.ok).toBe(false);
+      if (!r.ok) {
+        expect(r.error).toBe('invalid_input');
+        expect(r.error_reason).toMatch(/old\.content_hash/i);
+      }
+      expect(getCachedContentByHash).not.toHaveBeenCalled();
+    });
+
+    it('rejects content_hash on the new side (scoped to old by schema)', async () => {
+      const r = await handleDiff({
+        old: { markdown: 'a\n' },
+        // @ts-expect-error — content_hash is only valid on old
+        new: { content_hash: 'abc123' },
+        output: 'unified',
+      });
+      expect(r.ok).toBe(false);
+      if (!r.ok) {
+        expect(r.error).toBe('invalid_input');
+        expect(r.error_reason).toMatch(/new\.markdown or new\.url/i);
+      }
+      expect(getCachedContentByHash).not.toHaveBeenCalled();
     });
   });
 

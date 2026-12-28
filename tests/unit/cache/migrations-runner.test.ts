@@ -228,4 +228,37 @@ describe('applyMigrations', () => {
     expect(applied).toContain('009-content-completeness');
     db.close();
   });
+
+  it('migration 011 indexes url_cache.content_hash when the column exists', () => {
+    const db = new Database(dbPath);
+    db.exec(`
+      CREATE TABLE url_cache (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        url TEXT UNIQUE NOT NULL,
+        normalized_url TEXT NOT NULL,
+        content_hash TEXT,
+        fetched_at TEXT NOT NULL
+      );
+    `);
+
+    applyMigrations(db, { vecLoaded: false });
+
+    const applied = (db.prepare('SELECT name FROM schema_migrations').all() as Array<{ name: string }>)
+      .map((r) => r.name);
+    expect(applied).toContain('011-url-cache-content-hash-index');
+
+    const indexes = (db.prepare("PRAGMA index_list('url_cache')").all() as Array<{ name: string }>)
+      .map((i) => i.name);
+    expect(indexes).toContain('idx_url_cache_content_hash');
+    db.close();
+  });
+
+  it('migration 011 is a no-op when url_cache or content_hash is absent', () => {
+    const db = new Database(dbPath);
+    expect(() => applyMigrations(db, { vecLoaded: false })).not.toThrow();
+    const applied = (db.prepare('SELECT name FROM schema_migrations').all() as Array<{ name: string }>)
+      .map((r) => r.name);
+    expect(applied).toContain('011-url-cache-content-hash-index');
+    db.close();
+  });
 });
