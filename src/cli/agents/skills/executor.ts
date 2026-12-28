@@ -22,7 +22,7 @@ import {
 } from './receipts.js';
 import type { ReceiptEntry as RcptEntry } from './receipts.js';
 import { resolveTarget, SUPPORTED_AGENTS, WINDSURF_DIGEST_PACK } from './targets.js';
-import { planSkills } from './planner.js';
+import { GLOBAL_RULES_MAX, planSkills } from './planner.js';
 import type {
   ApplyResult,
   ListEntry,
@@ -212,6 +212,51 @@ function applyOwnedOrFencedAction(action: PlanAction, result: ApplyResult): void
     if (writeIfChanged(action.path, content, false) === 'written') {
       result.written.push(action.path);
     }
+  }
+  recordReceipt(action, WINDSURF_DIGEST_PACK);
+}
+
+const BLOCK_START = '<!-- wigolo:start';
+const BLOCK_END = '<!-- wigolo:end -->';
+
+/**
+ * Extract the wigolo fenced block from a shared file — the exact byte range the
+ * receipt hashes. Returns undefined when no complete block is present.
+ */
+function extractWigoloBlock(content: string): string | undefined {
+  const s = content.indexOf(BLOCK_START);
+  const e = content.indexOf(BLOCK_END);
+  if (s === -1 || e === -1 || e < s) return undefined;
+  return content.slice(s, e + BLOCK_END.length);
+}
+
+// Startup may only replace one verified block. The installer's merge also
+// repairs markers and trims adjacent user text, which requires explicit setup.
+export function refreshWindsurfBlock(action: PlanAction, receiptHash: string | undefined, result: ApplyResult): void {
+  if (action.status === 'refuse') {
+    result.refused.push(action);
+    return;
+  }
+  const refuse = (reason: string) => {
+    result.refused.push({ ...action, status: 'refuse', reason });
+  };
+  const replacement = action.ownedContent;
+  if (!receiptHash || !replacement || isSymlinkNow(action.path)) {
+    return refuse('cannot verify the installed Windsurf block');
+  }
+  const raw = readFileSync(action.path);
+  const before = raw.toString('utf-8');
+  const block = extractWigoloBlock(before);
+  if (!block || !raw.equals(Buffer.from(before)) || sha256(block) !== receiptHash ||
+      before.indexOf(BLOCK_START) !== before.lastIndexOf(BLOCK_START) ||
+      before.indexOf(BLOCK_END) !== before.lastIndexOf(BLOCK_END)) {
+    return refuse('Windsurf block was edited or its markers are ambiguous');
+  }
+  if (normalizeEol(block) !== replacement) {
+    const after = before.replace(block, () => replacement);
+    if (normalizeEol(after).length > GLOBAL_RULES_MAX) return refuse('Windsurf rules would exceed the size limit');
+    writeFileSync(action.path, after, 'utf-8');
+    result.written.push(action.path);
   }
   recordReceipt(action, WINDSURF_DIGEST_PACK);
 }
@@ -761,19 +806,6 @@ function pruneStaleReceipts(): void {
 // ---------------------------------------------------------------------------
 // listSkills
 // ---------------------------------------------------------------------------
-
-/**
- * Extract the wigolo fenced block from a shared file — the exact byte range the
- * receipt hashes. Returns undefined when no complete block is present.
- */
-function extractWigoloBlock(content: string): string | undefined {
-  const START = '<!-- wigolo:start';
-  const END = '<!-- wigolo:end -->';
-  const s = content.indexOf(START);
-  const e = content.indexOf(END);
-  if (s === -1 || e === -1 || e < s) return undefined;
-  return content.slice(s, e + END.length);
-}
 
 /** Report install state per (agent, scope, pack). NEVER writes. */
 export function listSkills(opts: PlanOptions): ListEntry[] {

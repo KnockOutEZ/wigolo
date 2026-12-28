@@ -4,7 +4,7 @@ import { homedir } from 'node:os';
 import { createLogger } from '../../../logger.js';
 import { getVersion } from '../utils.js';
 import { listPackNames } from './catalog.js';
-import { applySkillsPlan } from './executor.js';
+import { applySkillsPlan, refreshWindsurfBlock } from './executor.js';
 import { planSkills } from './planner.js';
 import { readReceipts, withReceiptsLock, canonicalKey } from './receipts.js';
 import type { ReceiptEntry } from './receipts.js';
@@ -80,7 +80,16 @@ export function refreshInstalledSkills(): ApplyResult | undefined {
       const where = locate(key, entry, home);
       if (packs.length === 0 || !where) continue;
       const plan = planSkills({ packs, scope: entry.scope, agents: where.agents, cwd: where.cwd });
-      const actions = plan.actions.filter((a) => a.canonicalKey === key && stillInstalled(a));
+      const actions: PlanAction[] = [];
+      for (const action of plan.actions) {
+        if (action.canonicalKey !== key || !stillInstalled(action)) continue;
+        if (action.kind === 'fenced-block') {
+          const hash = entry.packs[WINDSURF_DIGEST_PACK]?.files[WINDSURF_DIGEST_PACK];
+          refreshWindsurfBlock(action, hash, total);
+        } else {
+          actions.push(action);
+        }
+      }
       const result = applySkillsPlan({ ...plan, actions });
       total.written.push(...result.written);
       total.refused.push(...result.refused);

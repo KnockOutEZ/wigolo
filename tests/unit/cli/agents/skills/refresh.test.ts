@@ -148,6 +148,83 @@ describe('refreshInstalledSkills', () => {
     expect(existsSync(join(tmpHome, '.agents'))).toBe(false);
   });
 
+  describe('global Windsurf rules', () => {
+    const pack = 'wigolo-digest';
+    const old = '<!-- wigolo:start -->\nOld rules\n<!-- wigolo:end -->';
+    const prefix = '# Personal rules  \r\n\r\n';
+    const suffix = '\r\n    keep this indentation  ';
+
+    async function setup(block: string, withHash = true) {
+      const { installSkills } = await engine();
+      const { sha256 } = await import('../../../../../src/cli/agents/skills/snapshot.js');
+      installSkills({ scope: 'global', agents: ['windsurf'], cwd: tmpCwd });
+      const store = readStore();
+      const key = keyEndingWith(store, 'global_rules.md');
+      const canonicalBlock = readFileSync(key, 'utf-8').trimEnd();
+      store[key].packs[pack] = { version: OLD_VERSION, files: withHash ? { [pack]: sha256(old) } : {} };
+      writeFileSync(receiptsFile(), JSON.stringify(store));
+      writeFileSync(key, prefix + block + suffix);
+      return { key, store, canonicalBlock };
+    }
+
+    it.each([
+      { reason: 'user edits inside the block', block: old.replace('Old rules', 'My own notes') },
+      { reason: 'a missing end marker', block: old.split('<!-- wigolo:end')[0] },
+      { reason: 'reversed markers', block: '<!-- wigolo:end -->\n<!-- wigolo:start -->' },
+      { reason: 'duplicate blocks', block: old + '\n' + old },
+      { reason: 'a missing receipt hash', block: old, withHash: false },
+    ])('refuses $reason without changing the file or receipt', async ({ block, withHash }) => {
+      const { key, store } = await setup(block, withHash);
+      const run = await refresh();
+      for (let i = 0; i < 2; i++) {
+        const result = run();
+        expect(readFileSync(key, 'utf-8')).toBe(prefix + block + suffix);
+        expect(readStore()).toEqual(store);
+        expect(result?.written).toEqual([]);
+        expect(result?.refused).toHaveLength(1);
+      }
+    });
+
+    it('preserves non-UTF-8 bytes outside the block by refusing the update', async () => {
+      const { key, store } = await setup(old);
+      const bytes = Buffer.concat([Buffer.of(0xff), readFileSync(key)]);
+      writeFileSync(key, bytes);
+      expect((await refresh())()?.refused).toHaveLength(1);
+      expect(readFileSync(key)).toEqual(bytes);
+      expect(readStore()).toEqual(store);
+    });
+
+    it('marks a verified current block up to date without rewriting the shared file', async () => {
+      const { key, store, canonicalBlock } = await setup(old);
+      const { sha256 } = await import('../../../../../src/cli/agents/skills/snapshot.js');
+      const bytes = prefix + canonicalBlock.replaceAll('\n', '\r\n') + suffix;
+      writeFileSync(key, bytes);
+      store[key].packs[pack].files[pack] = sha256(canonicalBlock);
+      writeFileSync(receiptsFile(), JSON.stringify(store));
+      const run = await refresh();
+      expect(run()?.written).toEqual([]);
+      expect(readFileSync(key, 'utf-8')).toBe(bytes);
+      expect(run()).toBeUndefined();
+    });
+
+    it('leaves a removed block absent', async () => {
+      const { key, store } = await setup('');
+      expect((await refresh())()?.written).toEqual([]);
+      expect(readFileSync(key, 'utf-8')).toBe(prefix + suffix);
+      expect(readStore()).toEqual(store);
+    });
+
+    it('updates only a verified block and records the replacement once', async () => {
+      const { key, canonicalBlock } = await setup(old.replaceAll('\n', '\r\n'));
+      const { sha256 } = await import('../../../../../src/cli/agents/skills/snapshot.js');
+      const run = await refresh();
+      expect(run()?.written).toHaveLength(1);
+      expect(readFileSync(key, 'utf-8')).toBe(prefix + canonicalBlock + suffix);
+      expect(readStore()[key].packs[pack].files[pack]).toBe(sha256(canonicalBlock));
+      expect(run()).toBeUndefined();
+    });
+  });
+
   it('refreshes the windsurf rules file', async () => {
     const { installSkills } = await engine();
     installSkills({ scope: 'project', agents: ['windsurf'], cwd: tmpCwd });
