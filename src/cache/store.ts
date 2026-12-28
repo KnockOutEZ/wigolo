@@ -244,19 +244,21 @@ export function getCachedContentByNormalizedUrl(normalizedUrl: string): CachedCo
  */
 export function getCachedContentByHash(contentHash: string): CachedContent | null {
   const db = getDatabase();
-  const candidates = db.prepare(
-    'SELECT id, expires_at FROM url_cache WHERE content_hash = ? ORDER BY fetched_at DESC, id DESC',
-  );
-  const nowMs = Date.now();
-  let matchedId: number | null = null;
-  for (const row of candidates.iterate(contentHash) as IterableIterator<{ id: number; expires_at: string | null }>) {
-    if (row.expires_at && parseUtcTimestamp(row.expires_at) < nowMs) continue;
-    matchedId = row.id;
-    break;
-  }
-  if (matchedId === null) return null;
-  const fullRow = db.prepare('SELECT * FROM url_cache WHERE id = ? LIMIT 1').get(matchedId) as DbRow | undefined;
-  return fullRow ? rowToCachedContent(fullRow) : null;
+  return db.transaction((): CachedContent | null => {
+    const candidates = db.prepare(
+      'SELECT id, expires_at FROM url_cache WHERE content_hash = ? ORDER BY fetched_at DESC, id DESC',
+    );
+    const nowMs = Date.now();
+    let matchedId: number | null = null;
+    for (const row of candidates.iterate(contentHash) as IterableIterator<{ id: number; expires_at: string | null }>) {
+      if (row.expires_at && parseUtcTimestamp(row.expires_at) < nowMs) continue;
+      matchedId = row.id;
+      break;
+    }
+    if (matchedId === null) return null;
+    const fullRow = db.prepare('SELECT * FROM url_cache WHERE id = ? LIMIT 1').get(matchedId) as DbRow | undefined;
+    return fullRow ? rowToCachedContent(fullRow) : null;
+  })();
 }
 
 export function getHashForNormalizedUrl(normalizedUrl: string): string | null {

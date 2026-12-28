@@ -819,6 +819,15 @@ describe('getCachedContentByHash', () => {
     cacheContent(makeRaw('https://example.com/older'), shared);
     cacheContent(makeRaw('https://example.com/newer'), shared);
 
+    // Pin equal fetched_at values so this test deterministically exercises the
+    // id DESC tie-break rather than depending on sub-second write timing.
+    const db = getDatabase();
+    db.prepare('UPDATE url_cache SET fetched_at = ? WHERE url IN (?, ?)').run(
+      '2026-01-01 00:00:00',
+      'https://example.com/older',
+      'https://example.com/newer',
+    );
+
     const hash = getCachedContent('https://example.com/older')!.contentHash;
     const result = getCachedContentByHash(hash);
     expect(result).not.toBeNull();
