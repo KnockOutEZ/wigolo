@@ -303,7 +303,19 @@ describe('handleAgent', () => {
       expect(hasContent).toBe(true);
     });
 
-    it('schema path leaves evidence absent', async () => {
+    const schemaRouter = {
+      fetch: vi.fn().mockResolvedValue({
+        url: 'https://example.com/topic',
+        finalUrl: 'https://example.com/topic',
+        html: `<html><body><h1>Widget</h1><span class="name">Widget</span><p>${longMd}</p></body></html>`,
+        contentType: 'text/html',
+        statusCode: 200,
+        method: 'http' as const,
+        headers: {},
+      }),
+    } as unknown as SmartRouter;
+
+    it('schema path leaves evidence absent and strips source markdown by default', async () => {
       extractMock.mockResolvedValue({
         title: 'Topic',
         markdown: longMd,
@@ -318,11 +330,42 @@ describe('handleAgent', () => {
         urls: ['https://example.com/topic'],
         schema: { type: 'object', properties: { name: { type: 'string' } } },
       };
-      const __r_result = await handleAgent(input, [stubEngine], richRouter);;
+      const __r_result = await handleAgent(input, [stubEngine], schemaRouter);
       const result = __r_result.ok ? __r_result.data : ({ ...__r_result } as any);
 
-      // When schema is provided, evidence is not populated.
+      // When schema succeeds, evidence is not populated and bodies are stripped
+      // unless the caller explicitly asks for full markdown.
+      expect(typeof result.result).toBe('object');
       expect(result.evidence).toBeUndefined();
+      expect(result.sources.length).toBeGreaterThan(0);
+      for (const s of result.sources) {
+        expect(s.markdown_content).toBe('');
+      }
+    });
+
+    it('schema path preserves source markdown_content when include_full_markdown=true', async () => {
+      extractMock.mockResolvedValue({
+        title: 'Topic',
+        markdown: longMd,
+        metadata: {},
+        links: [],
+        images: [],
+        extractor: 'defuddle' as const,
+      });
+
+      const input: AgentInput = {
+        prompt: 'Extract types',
+        urls: ['https://example.com/topic'],
+        max_pages: 1,
+        include_full_markdown: true,
+        schema: { type: 'object', properties: { name: { type: 'string' } } },
+      };
+      const __r_result = await handleAgent(input, [stubEngine], schemaRouter);
+      const result = __r_result.ok ? __r_result.data : ({ ...__r_result } as any);
+
+      expect(typeof result.result).toBe('object');
+      expect(result.evidence).toBeUndefined();
+      expect(result.sources.some((s: { markdown_content: string }) => s.markdown_content.length > 0)).toBe(true);
     });
   });
 
@@ -371,6 +414,121 @@ describe('handleAgent', () => {
       // Allow a small overhead for the structural skeleton (steps, timings)
       // that cannot be trimmed without dropping observability fields.
       expect(total).toBeLessThanOrEqual(2000);
+    });
+
+    it('schema fallback to free text applies evidence stripping and max_tokens_out', async () => {
+      const cards = Array.from({ length: 30 }, (_, i) =>
+        `<div class="addon"><h3>Add-on ${i + 1}</h3><span class="price">$${i + 1}</span></div>`,
+      ).join('');
+      const html =
+        `<html><body><main><section class="marketplace"><h2>Add-ons</h2>` +
+        `<div class="addons">${cards}</div></section>` +
+        `<p>These add-ons extend the base plan.</p></main></body></html>`;
+      const fallbackRouter = {
+        fetch: vi.fn().mockResolvedValue({
+          url: 'https://vendor.example/pricing',
+          finalUrl: 'https://vendor.example/pricing',
+          html,
+          contentType: 'text/html',
+          statusCode: 200,
+          method: 'http' as const,
+          headers: {},
+        }),
+      } as unknown as SmartRouter;
+      const hugeMarkdown = '# Pricing\n\n' + 'Add-on pricing details for every plan tier. '.repeat(400);
+      extractMock.mockResolvedValue({
+        title: 'Pricing',
+        markdown: hugeMarkdown,
+        metadata: {},
+        links: [],
+        images: [],
+        extractor: 'defuddle' as const,
+      });
+
+      const fallbackInput: AgentInput = {
+        prompt: 'Extract the pricing tiers',
+        urls: ['https://vendor.example/pricing'],
+        max_pages: 1,
+        schema: {
+          type: 'object',
+          properties: {
+            tiers: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  name: { type: 'string' },
+                  price: { type: 'string' },
+                  key_features: { type: 'array', items: { type: 'string' } },
+                },
+              },
+            },
+          },
+        },
+      };
+      const unbounded = await handleAgent(fallbackInput, [stubEngine], fallbackRouter);
+      expect(unbounded.ok).toBe(true);
+      if (!unbounded.ok) return;
+      expect(typeof unbounded.data.result).toBe('string');
+      expect(unbounded.data.warning).toContain('schema');
+      expect(unbounded.data.evidence?.length ?? 0).toBeGreaterThan(0);
+      for (const s of unbounded.data.sources) {
+        expect(s.markdown_content).toBe('');
+      }
+
+      const bounded = await handleAgent(
+        { ...fallbackInput, max_tokens_out: 500 },
+        [stubEngine],
+        fallbackRouter,
+      );
+      expect(bounded.ok).toBe(true);
+      if (!bounded.ok) return;
+      expect(typeof bounded.data.result).toBe('string');
+      for (const s of bounded.data.sources) {
+        expect(s.markdown_content).toBe('');
+      }
+      const { countTokens } = await import('../../../src/search/tokens.js');
+      expect(countTokens(JSON.stringify(bounded.data))).toBeLessThanOrEqual(1500);
+    });
+
+    it('schema result honours max_tokens_out across the full response', async () => {
+      const urls = Array.from({ length: 40 }, (_, i) => `https://example.com/widget-${i}`);
+      const longMarkdown = '# Heading\n\n' + 'Lorem ipsum dolor sit amet. '.repeat(80);
+      extractMock.mockResolvedValue({
+        title: 'Schema source for the budget envelope test',
+        markdown: longMarkdown,
+        metadata: {},
+        links: [],
+        images: [],
+        extractor: 'defuddle' as const,
+      });
+      const schemaEnvelopeRouter = {
+        fetch: vi.fn().mockImplementation(async (url: string) => ({
+          url,
+          finalUrl: url,
+          html: '<html><body><span class="name">Widget</span></body></html>',
+          contentType: 'text/html',
+          statusCode: 200,
+          method: 'http' as const,
+          headers: {},
+        })),
+      } as unknown as SmartRouter;
+
+      const input: AgentInput = {
+        prompt: 'Extract widget names',
+        urls,
+        max_pages: 40,
+        max_tokens_out: 500,
+        schema: { type: 'object', properties: { name: { type: 'string' } } },
+      };
+      const __r = await handleAgent(input, [stubEngine], schemaEnvelopeRouter);
+      expect(__r.ok).toBe(true);
+      if (!__r.ok) return;
+      const result = __r.data;
+
+      expect(typeof result.result).toBe('object');
+      const { countTokens } = await import('../../../src/search/tokens.js');
+      expect(countTokens(JSON.stringify(result))).toBeLessThanOrEqual(2000);
     });
   });
 });
