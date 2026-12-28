@@ -6,8 +6,12 @@ import { computeDiffSummary } from '../cache/diff-summary.js';
 import { handleFetch } from '../tools/fetch.js';
 import { getOverdueJobs, recordCheck, getJob } from './store.js';
 import { guardUrl } from './ssrf.js';
+import { anySignal, timeoutSignal } from '../util/abort.js';
+import { isShuttingDown, shutdownSignal, trackInFlight } from '../util/shutdown.js';
 
 const log = createLogger('cache');
+
+export const WEBHOOK_TIMEOUT_MS = 10_000;
 
 /**
  * Run a single watch job. Fetches the URL (re-using the existing fetch
@@ -116,7 +120,7 @@ export async function runCheck(
     // Webhook delivery. Minimal — POST the change report, fire-and-forget.
     // No retry / backoff / queue — those belong to a follow-up batch.
     if (job.notification && job.notification !== 'inline') {
-      void deliverWebhook(job.notification, { job_id: job.id, ...report }).catch((err) => {
+      void trackInFlight(deliverWebhook(job.notification, { job_id: job.id, ...report })).catch((err) => {
         log.warn('watch webhook delivery failed', {
           id: job.id,
           url: job.notification,
@@ -162,6 +166,7 @@ export async function triggerOverdueJobs(router: SmartRouter): Promise<void> {
     if (overdue.length === 0) return;
     log.debug('watch lazy fire', { count: overdue.length });
     for (const job of overdue) {
+      if (isShuttingDown()) break;
       // Re-read to make sure status didn't flip after getOverdueJobs but
       // before we ran the check (paused while we were enumerating, say).
       const fresh = getJob(job.id);
@@ -182,7 +187,8 @@ export async function triggerOverdueJobs(router: SmartRouter): Promise<void> {
  */
 export function scheduleOverdueCheck(router: SmartRouter): void {
   setImmediate(() => {
-    void triggerOverdueJobs(router).catch((err) => {
+    if (isShuttingDown()) return;
+    void trackInFlight(triggerOverdueJobs(router)).catch((err) => {
       // Swallow at debug — the hook is best-effort and must never noise
       // the operator log when the DB has been torn down underneath it.
       log.debug('watch overdue trigger failed', { error: String(err) });
@@ -190,9 +196,10 @@ export function scheduleOverdueCheck(router: SmartRouter): void {
   });
 }
 
-async function deliverWebhook(
+export async function deliverWebhook(
   webhookUrl: string,
   payload: Record<string, unknown>,
+  timeoutMs: number = WEBHOOK_TIMEOUT_MS,
 ): Promise<void> {
   // Minimal POST. We rely on the runtime's built-in fetch (Node 20+) so
   // there's no extra dependency. Failures are swallowed by the caller's
@@ -205,12 +212,25 @@ async function deliverWebhook(
   // fetch would silently re-issue the POST against the loopback target,
   // bypassing the SSRF guard at delivery time. We treat any 3xx as a hard
   // delivery error and never chase the Location.
-  const res = await fetch(webhookUrl, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(payload),
-    redirect: 'manual',
-  });
+  // A target that never answers must not hold the process open: the delivery
+  // ends at its own timeout, or at once when the server stops.
+  const timeout = timeoutSignal(timeoutMs, 'webhook delivery timed out');
+  const scope = anySignal([timeout.signal, shutdownSignal()]);
+  let res: Response;
+  try {
+    res = await fetch(webhookUrl, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(payload),
+      redirect: 'manual',
+      signal: scope.signal,
+    });
+    // The body is never read; cancel it so the connection does not outlive the delivery.
+    res.body?.cancel().catch(() => {});
+  } finally {
+    timeout.cancel();
+    scope.cleanup();
+  }
   if (res.status >= 300 && res.status < 400) {
     log.debug('webhook redirect refused', {
       url: webhookUrl,
