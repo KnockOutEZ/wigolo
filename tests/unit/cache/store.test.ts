@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { initDatabase, closeDatabase } from '../../../src/cache/db.js';
+import { initDatabase, closeDatabase, getDatabase } from '../../../src/cache/db.js';
 import {
   normalizeUrl,
   cacheContent,
@@ -824,5 +824,56 @@ describe('getCachedContentByHash', () => {
     expect(result).not.toBeNull();
     expect(result!.url).toBe('https://example.com/newer');
     expect(result!.markdown).toBe('# Identical body');
+  });
+
+  it('prefers a later fetched_at over a higher id when two URLs share a content_hash', () => {
+    const shared = makeExtraction({ markdown: '# Same content' });
+    cacheContent(makeRaw('https://example.com/first'), shared);
+    cacheContent(makeRaw('https://example.com/second'), shared);
+
+    const db = getDatabase();
+    db.prepare('UPDATE url_cache SET fetched_at = ? WHERE url = ?').run(
+      '2099-01-01 00:00:00',
+      'https://example.com/first',
+    );
+
+    const hash = getCachedContent('https://example.com/first')!.contentHash;
+    const result = getCachedContentByHash(hash);
+    expect(result).not.toBeNull();
+    expect(result!.url).toBe('https://example.com/first');
+  });
+
+  it('skips expired rows and falls back to a valid or non-expiring match', () => {
+    const shared = makeExtraction({ markdown: '# Shared live body' });
+    cacheContent(makeRaw('https://example.com/no-expiry'), shared);
+    cacheContent(makeRaw('https://example.com/expired-newer'), shared);
+
+    const db = getDatabase();
+    db.prepare('UPDATE url_cache SET expires_at = NULL WHERE url = ?').run(
+      'https://example.com/no-expiry',
+    );
+    db.prepare('UPDATE url_cache SET fetched_at = ?, expires_at = ? WHERE url = ?').run(
+      '2099-01-01 00:00:00',
+      '2000-01-01 00:00:00',
+      'https://example.com/expired-newer',
+    );
+
+    const hash = getCachedContent('https://example.com/no-expiry')!.contentHash;
+    const result = getCachedContentByHash(hash);
+    expect(result).not.toBeNull();
+    expect(result!.url).toBe('https://example.com/no-expiry');
+    expect(result!.expiresAt).toBeNull();
+  });
+
+  it('returns null when every cached row matching the content_hash is expired', () => {
+    cacheContent(makeRaw('https://example.com/only-expired'), makeExtraction({ markdown: '# Stale' }));
+    const db = getDatabase();
+    db.prepare('UPDATE url_cache SET expires_at = ? WHERE url = ?').run(
+      '2000-01-01 00:00:00',
+      'https://example.com/only-expired',
+    );
+
+    const hash = getCachedContent('https://example.com/only-expired')!.contentHash;
+    expect(getCachedContentByHash(hash)).toBeNull();
   });
 });

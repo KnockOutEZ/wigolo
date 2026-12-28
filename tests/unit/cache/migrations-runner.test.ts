@@ -247,9 +247,18 @@ describe('applyMigrations', () => {
       .map((r) => r.name);
     expect(applied).toContain('011-url-cache-content-hash-index');
 
-    const indexes = (db.prepare("PRAGMA index_list('url_cache')").all() as Array<{ name: string }>)
-      .map((i) => i.name);
-    expect(indexes).toContain('idx_url_cache_content_hash');
+    const indexes = db.prepare("PRAGMA index_list('url_cache')").all() as Array<{
+      name: string;
+      unique: number;
+    }>;
+    const hashIdx = indexes.find((i) => i.name === 'idx_url_cache_content_hash');
+    expect(hashIdx).toBeDefined();
+    expect(hashIdx!.unique).toBe(0);
+
+    const indexedCols = (
+      db.prepare("PRAGMA index_info('idx_url_cache_content_hash')").all() as Array<{ name: string }>
+    ).map((c) => c.name);
+    expect(indexedCols).toEqual(['content_hash']);
     db.close();
   });
 

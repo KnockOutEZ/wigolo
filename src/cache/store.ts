@@ -236,16 +236,22 @@ export function getCachedContentByNormalizedUrl(normalizedUrl: string): CachedCo
 /**
  * Reverse lookup by content fingerprint (`content_hash`) for `diff`'s
  * `old.content_hash` input. `url_cache` is unique on `normalized_url` only,
- * so multiple URLs with identical markdown may share one hash; ordering by
- * `fetched_at DESC, id DESC` picks the freshest copy deterministically so an
- * older expired row does not shadow a newer live entry.
+ * so multiple URLs with identical markdown may share one hash. Walks matches
+ * ordered by `fetched_at DESC, id DESC` and skips expired rows via `isExpired`
+ * (retaining rows with `expires_at IS NULL`), so a newer expired row cannot
+ * shadow an older live entry and JS timestamp parsing stays consistent across
+ * stored formats.
  */
 export function getCachedContentByHash(contentHash: string): CachedContent | null {
   const db = getDatabase();
-  const row = db.prepare(
-    'SELECT * FROM url_cache WHERE content_hash = ? ORDER BY fetched_at DESC, id DESC LIMIT 1',
-  ).get(contentHash) as DbRow | undefined;
-  return row ? rowToCachedContent(row) : null;
+  const stmt = db.prepare(
+    'SELECT * FROM url_cache WHERE content_hash = ? ORDER BY fetched_at DESC, id DESC',
+  );
+  for (const row of stmt.iterate(contentHash) as IterableIterator<DbRow>) {
+    const cached = rowToCachedContent(row);
+    if (!isExpired(cached)) return cached;
+  }
+  return null;
 }
 
 export function getHashForNormalizedUrl(normalizedUrl: string): string | null {
