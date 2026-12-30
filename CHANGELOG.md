@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+## v0.4.1 — 2026-12-31
+
+A maintenance release. Every feature that opens a connection now follows one set of address rules, on the first request and on every redirect. Upgrade as soon as you can, above all if you run `wigolo serve` for other machines.
+
+### Changed
+- **A page, redirect, sitemap or search result can no longer lead wigolo to an address on your own machine.** Ask for a local address directly and it still works, so local dev servers are unaffected. Private network addresses still need `WIGOLO_FETCH_ALLOW_PRIVATE=1`. Cloud metadata addresses are always refused.
+- A host name that does not resolve is refused before any connection. A name that resolves to both this machine and another address is refused too.
+- Browser pages connect through a filter that wigolo runs on your machine. It uses your configured proxy, and now `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY` and `NO_PROXY` as well. If your browser relied on a proxy set only in the operating system's settings, set `PROXY_URL` with `USE_PROXY=1` instead.
+- In the WebKit engine, public pages run without WebSockets and workers. Pages from your own machine keep them.
+- With a browser you attach through a CDP URL, page requests are checked in the page and pop-ups are not opened. This does not cover everything such a browser can do: WebSockets, service workers and early redirects inside a frame from another site are not checked. Attach only a browser you use for sites you trust.
+- `wigolo serve` on a non-loopback address refuses this machine's addresses on every surface: REST, MCP, redirects and background jobs. `WIGOLO_SERVE_ALLOW_LOCAL_TARGETS=1` allows them again.
+- Watch webhooks and brand images must use public addresses.
+- `cache` with `check_changes` re-reads a page on this machine only when its URL says so (`localhost`, `127.0.0.1`), not through a custom local name such as `myapp.test`.
+- `wigolo plugin add` accepts HTTPS and SSH repository URLs only.
+- The optional legacy search backend is downloaded at a pinned version and checked against a checksum.
+- Text from web pages is fenced more strictly in prompts for `research`, `agent` and answers, and a page cannot add its own numbered citations.
+- MCP requests over HTTP are limited to 5 MB, and a list in a tool call to 10,000 items.
+
+### Dependencies
+- Updated the MCP SDK to 1.32, undici to 7.30 and linkedom to 0.18.15.
+
 ## v0.4.0 — 2026-12-14
 
 Search that works. A default search ranks results without a model, opens no result pages unless asked (`read: N`, at most three) and returns five results. It refuses more off-topic result sets: a set matched on one query word no longer passes, the check also runs on the ranked results a search returns, and pages found only through an automatic rewrite, or that only repeat the query, no longer carry a set. Bing and DuckDuckGo are each sent requests as one fixed browser, engine rests survive restarts, requests to an engine are paced, and a search shares one engine deadline and returns once two independent engines agree. When no direct engine gives a usable answer, Bing is searched once through an installed Edge or Chrome. An optional `objective` orders the results. The server stops cleanly on SIGINT and SIGTERM, and `wigolo doctor` exits 1 when a check fails.
