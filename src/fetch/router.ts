@@ -95,6 +95,11 @@ const ANTI_BOT_TLS_DOMAINS = new Set<string>([
 ]);
 
 export interface RouterFetchOptions {
+  /**
+   * Whether this machine's own addresses are permitted. Defaults to true, for a URL
+   * the caller asked for; pass false for one a page or a search result supplied.
+   */
+  allowLoopback?: boolean;
   renderJs?: 'auto' | 'always' | 'never';
   useAuth?: boolean;
   headers?: Record<string, string>;

@@ -1,34 +1,18 @@
 /**
- * SSRF guard for the `watch` tool — applied to both the watched URL and any
- * webhook notification URL. Pre-merge review on A1 (the stub PR) flagged
- * that the schema allowed unguarded URLs of either field; B3 closes that
- * gap before any real fetch fires.
+ * Outbound address policy, shared by every feature that opens a connection to a
+ * URL it was given: fetch, crawl, the browser tiers, watch jobs, webhooks and
+ * page images.
  *
- * Reject:
- *   - non-http(s) schemes (file://, ftp://, gopher://, data:, javascript:, ...)
- *   - loopback (localhost, 127.0.0.0/8, ::1)
- *   - all-zeros (0.0.0.0)
- *   - RFC 1918 private ranges (10/8, 172.16/12, 192.168/16)
- *   - link-local (169.254/16, fe80::/10)
- *   - IPv6 unique-local (fc00::/7) and IPv6 loopback
- *
- * Accept ordinary public hostnames + their IPs. DNS rebinding is out of
- * scope — we never actually resolve here. This guard is the gate before a
- * job is persisted; a follow-up tier could re-check at fetch time, but for
- * the v0.3.0 surface the input-side guard is the documented contract.
+ * A URL is checked twice. The host text is checked first (`guardUrl`,
+ * `guardFetchUrl`). A name is then resolved and every address is held to the same
+ * rules (`guardResolvedPublicHost`, `guardResolvedHost`). Callers connect only to
+ * the addresses the second check returned, and repeat both checks on each redirect.
  */
 
 import { lookup as nodeLookup } from 'node:dns';
+import { isIP } from 'node:net';
 
 const ALLOWED_PROTOCOLS = new Set(['http:', 'https:']);
-
-const PRIVATE_HOSTNAMES = new Set([
-  'localhost',
-  'localhost.localdomain',
-  // Common SSRF metadata hostnames; cheap to reject by name even though the
-  // IPv4 guards below would catch the canonical addresses.
-  'metadata.google.internal',
-]);
 
 /**
  * Stable machine-readable reason codes for a rejection. The REST error adapter
@@ -60,310 +44,252 @@ export interface SsrfAllowed {
 
 export type SsrfResult = SsrfAllowed | SsrfRejection;
 
-function isLoopbackIpv4(host: string): boolean {
-  // Anything in 127.0.0.0/8 — `127.x.y.z`. Also catch the broken `127.1`
-  // / `2130706433` shortforms by parsing the first octet.
-  if (host === '0.0.0.0') return true;
-  const m = host.match(/^(\d+)\.(\d+)\.(\d+)\.(\d+)$/);
-  if (!m) return false;
-  const o1 = Number(m[1]);
-  const o2 = Number(m[2]);
-  if (o1 === 127) return true;
-  if (o1 === 0) return true; // 0.0.0.0/8 is reserved + commonly routes to local
-  if (o1 === 10) return true; // 10.0.0.0/8
-  if (o1 === 192 && o2 === 168) return true; // 192.168.0.0/16
-  if (o1 === 172 && o2 >= 16 && o2 <= 31) return true; // 172.16.0.0/12
-  if (o1 === 169 && o2 === 254) return true; // link-local 169.254.0.0/16
-  return false;
+/** What an address is, before any policy decides whether it may be contacted. */
+export type AddressClass =
+  | 'public'
+  | 'loopback'
+  | 'unspecified'
+  | 'metadata'
+  | 'link-local'
+  | 'private'
+  | 'cgn'
+  | 'reserved';
+
+/** Cloud metadata services that live outside the link-local ranges. */
+const METADATA_IPV4 = new Set(['100.100.100.200', '192.0.0.192']);
+const METADATA_IPV6 = new Set(['fd00:ec2:0:0:0:0:0:254', 'fd20:ce:0:0:0:0:0:254']);
+
+const LOOPBACK_HOSTNAMES = new Set(['localhost', 'localhost.localdomain']);
+const METADATA_HOSTNAMES = new Set(['metadata', 'metadata.google.internal', 'metadata.goog']);
+
+function classifyIpv4(ip: string): AddressClass {
+  const [o1, o2, o3] = ip.split('.').map(Number);
+  if (METADATA_IPV4.has(ip)) return 'metadata';
+  if (o1 === 127) return 'loopback';
+  if (o1 === 0) return 'unspecified';
+  if (o1 === 169 && o2 === 254) return 'metadata';
+  if (o1 === 10 || (o1 === 192 && o2 === 168) || (o1 === 172 && o2 >= 16 && o2 <= 31)) return 'private';
+  if (o1 === 100 && o2 >= 64 && o2 <= 127) return 'cgn';
+  if (o1 === 192 && o2 === 0 && o3 === 0) return 'reserved';
+  // 198.18/15 stays public: local tunnel clients answer every DNS query from it.
+  if (o1 >= 224) return 'reserved';
+  return 'public';
 }
 
-function isPrivateIpv6(host: string): boolean {
-  // strip brackets if present
-  const h = host.replace(/^\[|\]$/g, '').toLowerCase();
-  if (h === '::1') return true;
-  if (h === '::') return true;
-  if (h === '0:0:0:0:0:0:0:1') return true;
-  if (h === '0:0:0:0:0:0:0:0') return true;
-  // link-local fe80::/10
-  if (h.startsWith('fe80:') || h.startsWith('fe8') || h.startsWith('fe9') ||
-      h.startsWith('fea') || h.startsWith('feb')) return true;
-  // unique-local fc00::/7 — fc.. or fd..
-  if (h.startsWith('fc') || h.startsWith('fd')) return true;
-  // IPv4-mapped IPv6: literal dotted form (::ffff:127.0.0.1) or the
-  // URL-normalized hex form Node emits (::ffff:7f00:1 for 127.0.0.1).
-  const v4mappedDotted = h.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/);
-  if (v4mappedDotted && isLoopbackIpv4(v4mappedDotted[1])) return true;
-
-  const v4mappedHex = h.match(/^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
-  if (v4mappedHex) {
-    const high = parseInt(v4mappedHex[1], 16);
-    const low = parseInt(v4mappedHex[2], 16);
-    if (!Number.isNaN(high) && !Number.isNaN(low)) {
-      const dotted = `${(high >> 8) & 0xff}.${high & 0xff}.${(low >> 8) & 0xff}.${low & 0xff}`;
-      if (isLoopbackIpv4(dotted)) return true;
-    }
+/** Expand an IPv6 literal to its eight hextets, or null when it is not one. */
+function ipv6Hextets(ip: string): number[] | null {
+  if (isIP(ip) !== 6 || ip.includes('%')) return null;
+  let text = ip;
+  const dotted = text.match(/^(.*:)(\d+)\.(\d+)\.(\d+)\.(\d+)$/);
+  if (dotted) {
+    const [a, b, c, d] = dotted.slice(2).map(Number);
+    text = `${dotted[1]}${((a << 8) | b).toString(16)}:${((c << 8) | d).toString(16)}`;
   }
+  const [head, tail] = text.split('::');
+  const left = head ? head.split(':') : [];
+  const right = tail ? tail.split(':') : [];
+  const gap = tail === undefined ? 0 : 8 - left.length - right.length;
+  return [...left, ...Array<string>(gap).fill('0'), ...right].map((h) => parseInt(h, 16));
+}
 
-  // IPv4-compatible IPv6: deprecated `::a.b.c.d` form (no `ffff:` segment).
-  // WHATWG URL parsing normalizes `[::127.0.0.1]` to `[::7f00:1]`, so the
-  // guard must decode the bare two-hextet trailer the same way it decodes
-  // the `::ffff:...` variant above. Some Linux kernels still route this
-  // form to the embedded IPv4 — documented SSRF bypass class.
-  const v4compatDotted = h.match(/^::(\d+\.\d+\.\d+\.\d+)$/);
-  if (v4compatDotted && isLoopbackIpv4(v4compatDotted[1])) return true;
-
-  const v4compatHex = h.match(/^::([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
-  if (v4compatHex) {
-    const high = parseInt(v4compatHex[1], 16);
-    const low = parseInt(v4compatHex[2], 16);
-    if (!Number.isNaN(high) && !Number.isNaN(low)) {
-      const dotted = `${(high >> 8) & 0xff}.${high & 0xff}.${(low >> 8) & 0xff}.${low & 0xff}`;
-      if (isLoopbackIpv4(dotted)) return true;
-    }
+/** The IPv4 address a transition or mapped IPv6 form carries, if it carries one. */
+function embeddedIpv4(h: number[]): string | null {
+  const v4 = (hi: number, lo: number): string => `${hi >> 8}.${hi & 255}.${lo >> 8}.${lo & 255}`;
+  const zero = (from: number, to: number): boolean => h.slice(from, to).every((x) => x === 0);
+  // Compatible ::/96, mapped ::ffff:0:0/96, translated ::ffff:0:0:0/96, NAT64 64:ff9b::/96.
+  if (zero(0, 6) || (zero(0, 5) && h[5] === 0xffff) || (zero(0, 4) && h[4] === 0xffff && h[5] === 0)) {
+    return v4(h[6], h[7]);
   }
-  return false;
+  if (h[0] === 0x64 && h[1] === 0xff9b && zero(2, 6)) return v4(h[6], h[7]);
+  // 6to4 2002::/16.
+  if (h[0] === 0x2002) return v4(h[1], h[2]);
+  return null;
+}
+
+function classifyIpv6(h: number[]): AddressClass {
+  if (h.slice(0, 7).every((x) => x === 0) && h[7] <= 1) return h[7] === 1 ? 'loopback' : 'unspecified';
+  if (METADATA_IPV6.has(h.map((x) => x.toString(16)).join(':'))) return 'metadata';
+  const inner = embeddedIpv4(h);
+  if (inner) {
+    const cls = classifyIpv4(inner);
+    // A wrapped address is never the documented way to reach a local server or
+    // a LAN device, so neither the loopback nor the private-LAN allowance applies.
+    return cls === 'public' || cls === 'metadata' ? cls : 'reserved';
+  }
+  if ((h[0] & 0xffc0) === 0xfe80) return 'link-local';
+  // Unique-local fc00::/7, site-local fec0::/10, multicast ff00::/8, Teredo
+  // 2001::/32, local NAT64 64:ff9b:1::/48.
+  if ((h[0] & 0xfe00) === 0xfc00 || (h[0] & 0xffc0) === 0xfec0 || (h[0] & 0xff00) === 0xff00) return 'reserved';
+  if ((h[0] === 0x2001 && h[1] === 0) || (h[0] === 0x64 && h[1] === 0xff9b)) return 'reserved';
+  return 'public';
+}
+
+/** Classify an IP address. Anything that does not parse as one is refused as `reserved`. */
+export function classifyAddress(address: string): AddressClass {
+  const ip = address.replace(/^\[|\]$/g, '').toLowerCase();
+  if (isIP(ip) === 4) return classifyIpv4(ip);
+  const hextets = ipv6Hextets(ip);
+  return hextets ? classifyIpv6(hextets) : 'reserved';
+}
+
+/** Lowercase, unbracketed, without the root dot: `LOCALHOST.` and `localhost` are one host. */
+export function canonicalHost(hostname: string): string {
+  return hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '');
+}
+
+/** What the host text alone says: an IP literal's class, a known local name, or null for a name to resolve. */
+function classifyHostText(hostname: string): AddressClass | null {
+  const host = canonicalHost(hostname);
+  if (host === '') return 'reserved';
+  if (isIP(host)) return classifyAddress(host);
+  if (LOOPBACK_HOSTNAMES.has(host) || host.endsWith('.localhost')) return 'loopback';
+  if (METADATA_HOSTNAMES.has(host)) return 'metadata';
+  return null;
+}
+
+/** Is the host an IP literal, so there is no name to resolve? */
+export function isIpLiteralHost(hostname: string): boolean {
+  return isIP(canonicalHost(hostname)) !== 0;
+}
+
+/** Does the host text name this machine (127/8, ::1, localhost, *.localhost)? */
+export function isLoopbackHost(hostname: string): boolean {
+  return classifyHostText(hostname) === 'loopback';
+}
+
+// Set while a server is reachable from other machines. Held per process, not per
+// request, so background work and every fetch tier follow the same rule.
+let remotelyExposedServers = 0;
+
+/**
+ * Refuse this machine's own addresses as fetch targets until the returned
+ * function is called. `WIGOLO_SERVE_ALLOW_LOCAL_TARGETS=1` restores them.
+ */
+export function refuseLoopbackTargets(): () => void {
+  remotelyExposedServers++;
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    remotelyExposedServers--;
+  };
+}
+
+export function loopbackTargetsRefused(): boolean {
+  return remotelyExposedServers > 0 && process.env.WIGOLO_SERVE_ALLOW_LOCAL_TARGETS !== '1';
+}
+
+export interface FetchGuardOptions {
+  /** Permit LAN ranges (WIGOLO_FETCH_ALLOW_PRIVATE). Metadata addresses stay refused. */
+  allowPrivate?: boolean;
+  /**
+   * Permit this machine's own addresses. Defaults to true, for a URL the caller
+   * asked for. Pass false for a URL that came from a page, a redirect or a search
+   * result, unless the fetch started on this machine.
+   */
+  allowLoopback?: boolean;
+  /** A service address the operator configured, not a fetch target: the server-exposure rule does not apply. */
+  operatorEndpoint?: boolean;
+}
+
+type AddressPolicy = FetchGuardOptions & { strict?: boolean };
+
+const RANGE_HINT = 'Public addresses only: loopback, private, link-local and reserved ranges are blocked.';
+const PRIVATE_HINT =
+  'Private LAN addresses are blocked by default. Set WIGOLO_FETCH_ALLOW_PRIVATE=1 if you need to fetch a home LAN device.';
+
+/** The one decision every URL, resolved address and redirect hop goes through. */
+function refuseAddress(cls: AddressClass, shown: string, fieldLabel: string, policy: AddressPolicy): SsrfRejection | null {
+  const refuse = (code: SsrfRejection['code'], what: string, hint: string): SsrfRejection => ({
+    ok: false,
+    code,
+    reason: `${fieldLabel} resolves to ${what} (${shown})`,
+    hint,
+  });
+  const family = shown.includes(':') ? 'IPv6' : 'IPv4';
+  switch (cls) {
+    case 'public':
+      return null;
+    case 'metadata':
+      return refuse(SSRF_CODES.METADATA, `a link-local ${family} or cloud metadata address`, 'Link-local and cloud metadata addresses are always blocked.');
+    case 'loopback':
+      if (policy.strict || policy.allowLoopback === false) {
+        return refuse(SSRF_CODES.PRIVATE_TARGET, `a loopback / private ${family}`, RANGE_HINT);
+      }
+      if (!policy.operatorEndpoint && loopbackTargetsRefused()) {
+        return refuse(
+          SSRF_CODES.PRIVATE_TARGET,
+          'a loopback address while the server is bound to a non-loopback interface',
+          'Remote-exposed serve mode blocks loopback/localhost targets. Set WIGOLO_SERVE_ALLOW_LOCAL_TARGETS=1 to allow them.',
+        );
+      }
+      return null;
+    case 'private':
+    case 'cgn':
+      if (!policy.strict && policy.allowPrivate) return null;
+      return refuse(
+        SSRF_CODES.PRIVATE_TARGET,
+        policy.strict ? `a loopback / private ${family}` : `a private ${family}`,
+        policy.strict ? RANGE_HINT : PRIVATE_HINT,
+      );
+    case 'unspecified':
+      return refuse(SSRF_CODES.PRIVATE_TARGET, `an unspecified ${family}, not a loopback / private host`, 'Specify a real host.');
+    default:
+      return refuse(SSRF_CODES.PRIVATE_TARGET, `a loopback / private ${family} or a reserved range`, RANGE_HINT);
+  }
+}
+
+function guardWith(raw: string, fieldLabel: string, policy: AddressPolicy): SsrfResult {
+  if (typeof raw !== 'string' || raw.trim() === '') {
+    return {
+      ok: false,
+      code: SSRF_CODES.INVALID_URL,
+      reason: `${fieldLabel} is required and must be a non-empty string`,
+      hint: 'Pass a fully qualified http(s) URL.',
+    };
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    return {
+      ok: false,
+      code: SSRF_CODES.INVALID_URL,
+      reason: `${fieldLabel} is not a valid URL`,
+      hint: 'Pass a fully qualified http(s) URL (e.g. "https://example.com/path").',
+    };
+  }
+  if (!ALLOWED_PROTOCOLS.has(parsed.protocol)) {
+    return {
+      ok: false,
+      code: SSRF_CODES.BAD_PROTOCOL,
+      reason: `${fieldLabel} uses a forbidden protocol (${parsed.protocol})`,
+      hint: 'Only http: and https: are allowed.',
+    };
+  }
+  const cls = classifyHostText(parsed.hostname);
+  const refused = cls === null ? null : refuseAddress(cls, canonicalHost(parsed.hostname), fieldLabel, policy);
+  return refused ?? { ok: true, url: parsed };
 }
 
 /**
- * Guard a single URL string. Returns `{ ok:true, url }` on accept, or
- * `{ ok:false, reason, hint }` on reject. Callers should pipe the reject
- * payload straight into a StageError envelope.
+ * Guard a URL the server contacts on its own (watch jobs, webhooks, page images):
+ * public http(s) hosts only, with no loopback or private-LAN allowance.
  */
 export function guardUrl(raw: string, fieldLabel: string): SsrfResult {
-  if (typeof raw !== 'string' || raw.trim() === '') {
-    return {
-      ok: false,
-      code: SSRF_CODES.INVALID_URL,
-      reason: `${fieldLabel} is required and must be a non-empty string`,
-      hint: 'Pass a fully qualified http(s) URL.',
-    };
-  }
-
-  let parsed: URL;
-  try {
-    parsed = new URL(raw);
-  } catch {
-    return {
-      ok: false,
-      code: SSRF_CODES.INVALID_URL,
-      reason: `${fieldLabel} is not a valid URL`,
-      hint: 'Pass a fully qualified http(s) URL (e.g. "https://example.com/path").',
-    };
-  }
-
-  if (!ALLOWED_PROTOCOLS.has(parsed.protocol)) {
-    return {
-      ok: false,
-      code: SSRF_CODES.BAD_PROTOCOL,
-      reason: `${fieldLabel} uses a forbidden protocol (${parsed.protocol})`,
-      hint: 'Only http: and https: are allowed.',
-    };
-  }
-
-  const host = parsed.hostname.toLowerCase();
-  if (PRIVATE_HOSTNAMES.has(host)) {
-    return {
-      ok: false,
-      code: host === 'metadata.google.internal' ? SSRF_CODES.METADATA : SSRF_CODES.PRIVATE_TARGET,
-      reason: `${fieldLabel} hostname is a loopback/private alias (${host})`,
-      hint: 'Use a public hostname; localhost / metadata aliases are blocked.',
-    };
-  }
-
-  if (isLoopbackIpv4(host)) {
-    return {
-      ok: false,
-      code: /^169\.254\./.test(host) ? SSRF_CODES.METADATA : SSRF_CODES.PRIVATE_TARGET,
-      reason: `${fieldLabel} resolves to a loopback / private IPv4 (${host})`,
-      hint: 'Public addresses only — 10/8, 127/8, 172.16/12, 192.168/16, 169.254/16, 0.0.0.0 are blocked.',
-    };
-  }
-
-  if (host.includes(':') || /^\[/.test(parsed.host)) {
-    if (isPrivateIpv6(host)) {
-      return {
-        ok: false,
-        code: SSRF_CODES.PRIVATE_TARGET,
-        reason: `${fieldLabel} resolves to a loopback / private IPv6 (${host})`,
-        hint: 'Public addresses only — ::1, fe80::/10, fc00::/7 are blocked.',
-      };
-    }
-  }
-
-  return { ok: true, url: parsed };
+  return guardWith(raw, fieldLabel, { strict: true });
 }
 
 /**
- * Fetch/crawl-friendly URL guard. Same as `guardUrl` but EXEMPTS loopback
- * (127.0.0.0/8, ::1) and link-local IPv6 (fe80::/10) so local dev servers
- * (localhost:3000) keep working — the `fetch` tool explicitly documents this.
+ * Guard a fetch/crawl URL. Loopback is allowed so local dev servers work, and
+ * `allowPrivate` admits LAN ranges. Metadata, link-local and reserved addresses
+ * are refused in every mode.
  *
- * Still blocks:
- *   - non-http(s) schemes (file://, ftp://, gopher://, data:, javascript:, ...)
- *   - 0.0.0.0/8 (unspecified / commonly routes to local)
- *   - RFC 1918 private ranges (10/8, 172.16/12, 192.168/16)
- *   - CGN (100.64/10) — ISP-grade NAT, often used by ISPs to share IPv4
- *   - link-local IPv4 (169.254/16) — covers AWS/GCP/Azure metadata endpoints
- *   - IPv6 unique-local (fc00::/7)
- *   - IPv6 IPv4-mapped / IPv4-compatible forms of any of the above
- *
- * When `allowPrivate` is true (e.g. WIGOLO_FETCH_ALLOW_PRIVATE=1), private
- * LAN ranges are permitted so home users can still fetch NAS / IoT / dev
- * boxes on 192.168.x.x. Metadata IPs (169.254/16) remain blocked in all
- * modes because they're never a legitimate target for a generic fetch.
+ * This reads only the host text. A name must also pass `guardResolvedHost`
+ * before a connection is opened.
  */
-export function guardFetchUrl(
-  raw: string,
-  fieldLabel: string,
-  opts: { allowPrivate?: boolean } = {},
-): SsrfResult {
-  if (typeof raw !== 'string' || raw.trim() === '') {
-    return {
-      ok: false,
-      code: SSRF_CODES.INVALID_URL,
-      reason: `${fieldLabel} is required and must be a non-empty string`,
-      hint: 'Pass a fully qualified http(s) URL.',
-    };
-  }
-
-  let parsed: URL;
-  try {
-    parsed = new URL(raw);
-  } catch {
-    return {
-      ok: false,
-      code: SSRF_CODES.INVALID_URL,
-      reason: `${fieldLabel} is not a valid URL`,
-      hint: 'Pass a fully qualified http(s) URL (e.g. "https://example.com/path").',
-    };
-  }
-
-  if (!ALLOWED_PROTOCOLS.has(parsed.protocol)) {
-    return {
-      ok: false,
-      code: SSRF_CODES.BAD_PROTOCOL,
-      reason: `${fieldLabel} uses a forbidden protocol (${parsed.protocol})`,
-      hint: 'Only http: and https: are allowed.',
-    };
-  }
-
-  const host = parsed.hostname.toLowerCase();
-  if (PRIVATE_HOSTNAMES.has(host)) {
-    // Loopback aliases (localhost, localhost.localdomain) are exempted
-    // for fetch/crawl — the docs promise local dev servers work. Metadata
-    // hostnames (metadata.google.internal etc.) stay blocked unconditionally.
-    if (
-      host === 'localhost' ||
-      host === 'localhost.localdomain'
-    ) {
-      return { ok: true, url: parsed };
-    }
-    return {
-      ok: false,
-      code: SSRF_CODES.METADATA,
-      reason: `${fieldLabel} hostname is a private / metadata alias (${host})`,
-      hint: 'Use a public hostname; cloud-metadata aliases are blocked.',
-    };
-  }
-
-  // 0.0.0.0 — unspecified address. Always blocked (binds to all local
-  // interfaces and commonly routes to localhost when used client-side).
-  if (host === '0.0.0.0') {
-    return {
-      ok: false,
-      code: SSRF_CODES.PRIVATE_TARGET,
-      reason: `${fieldLabel} resolves to an unspecified IPv4 (${host})`,
-      hint: 'Specify a real host; 0.0.0.0 is the unspecified address.',
-    };
-  }
-
-  // Loopback 127.0.0.0/8 — explicitly allowed for fetch/crawl (local dev).
-  // We can't reuse isLoopbackIpv4 here because it also matches private +
-  // link-local ranges; check just the 127/8 octet ourselves.
-  if (/^127\./.test(host)) {
-    return { ok: true, url: parsed };
-  }
-
-  // Link-local IPv4 (169.254/16) — ALWAYS blocked. Covers AWS / GCP / Azure
-  // instance metadata endpoints (169.254.169.254). Never a legitimate
-  // target for a generic fetch — even when allowPrivate=true.
-  if (/^169\.254\./.test(host)) {
-    return {
-      ok: false,
-      code: SSRF_CODES.METADATA,
-      reason: `${fieldLabel} resolves to a link-local IPv4 (${host})`,
-      hint: 'Link-local addresses (169.254/16, incl. cloud metadata endpoints) are always blocked.',
-    };
-  }
-
-  if (!opts.allowPrivate) {
-    // RFC 1918 + CGN.
-    const m = host.match(/^(\d+)\.(\d+)\.(\d+)\.(\d+)$/);
-    if (m) {
-      const o1 = Number(m[1]);
-      const o2 = Number(m[2]);
-      if (o1 === 10) {
-        return {
-          ok: false,
-          code: SSRF_CODES.PRIVATE_TARGET,
-          reason: `${fieldLabel} resolves to a private IPv4 (${host}, 10/8)`,
-          hint: 'Private LAN addresses are blocked by default. Set WIGOLO_FETCH_ALLOW_PRIVATE=1 if you need to fetch a home LAN device.',
-        };
-      }
-      if (o1 === 192 && o2 === 168) {
-        return {
-          ok: false,
-          code: SSRF_CODES.PRIVATE_TARGET,
-          reason: `${fieldLabel} resolves to a private IPv4 (${host}, 192.168/16)`,
-          hint: 'Private LAN addresses are blocked by default. Set WIGOLO_FETCH_ALLOW_PRIVATE=1 if you need to fetch a home LAN device.',
-        };
-      }
-      if (o1 === 172 && o2 >= 16 && o2 <= 31) {
-        return {
-          ok: false,
-          code: SSRF_CODES.PRIVATE_TARGET,
-          reason: `${fieldLabel} resolves to a private IPv4 (${host}, 172.16/12)`,
-          hint: 'Private LAN addresses are blocked by default. Set WIGOLO_FETCH_ALLOW_PRIVATE=1 if you need to fetch a home LAN device.',
-        };
-      }
-      if (o1 === 100 && o2 >= 64 && o2 <= 127) {
-        return {
-          ok: false,
-          code: SSRF_CODES.PRIVATE_TARGET,
-          reason: `${fieldLabel} resolves to a CGN IPv4 (${host}, 100.64/10)`,
-          hint: 'Carrier-grade NAT addresses are blocked by default. Set WIGOLO_FETCH_ALLOW_PRIVATE=1 if you need to fetch a CGN address.',
-        };
-      }
-    }
-  }
-
-  if (host.includes(':') || /^\[/.test(parsed.host)) {
-    // IPv6 loopback (::1) — explicitly allowed for fetch/crawl (local dev),
-    // mirroring the 127.0.0.0/8 IPv4 exemption above. This function's own
-    // docstring already promised this ("EXEMPTS loopback (127.0.0.0/8,
-    // ::1)"), but the exemption was never implemented for the IPv6 form — it
-    // fell through to the unconditional isPrivateIpv6 check below, which
-    // blocked ::1 even with allowPrivate:true. That silently broke any
-    // dual-stack "localhost" (resolves to both 127.0.0.1 AND ::1 on a typical
-    // host) once a caller reaches this guard with the resolved ::1 address —
-    // surfaced by the fetch-time DNS-resolved re-check (guardResolvedHost /
-    // guardResolvedServeTarget), which runs every resolved address back
-    // through this function. Restoring the documented exemption here.
-    const bracketless = host.replace(/^\[|\]$/g, '');
-    if (bracketless === '::1' || bracketless === '0:0:0:0:0:0:0:1') {
-      return { ok: true, url: parsed };
-    }
-    if (isPrivateIpv6(host)) {
-      return {
-        ok: false,
-        code: SSRF_CODES.PRIVATE_TARGET,
-        reason: `${fieldLabel} resolves to a loopback / private IPv6 (${host})`,
-        hint: 'Public IPv6 addresses only — ::1, fe80::/10, fc00::/7 are blocked.',
-      };
-    }
-  }
-
-  return { ok: true, url: parsed };
+export function guardFetchUrl(raw: string, fieldLabel: string, opts: FetchGuardOptions = {}): SsrfResult {
+  return guardWith(raw, fieldLabel, opts);
 }
 
 /** DNS lookup shape used by {@link guardResolvedHost}; the Node default is injected in prod. */
@@ -382,21 +308,6 @@ export type ResolveGuardResult =
   | { ok: true; addresses?: { address: string; family: number }[] }
   | SsrfRejection;
 
-/**
- * Fetch-time SSRF re-check. `guardFetchUrl` validates only the LITERAL hostname,
- * so a public hostname whose DNS record points at a blocked address (cloud
- * metadata / RFC-1918 / loopback in serve mode) passes the input guard and is
- * only caught once we resolve. This resolves the host and runs EVERY resolved
- * address back through `guardFetchUrl` (an `http://<ip>/` literal), so the
- * resolved-IP policy is identical to the literal-IP policy — no drift.
- *
- * Call this right before the actual fetch (and on each redirect hop) for any
- * non-IP-literal host. On success it returns the validated `addresses`; pass them to
- * `createPinnedAgent` (src/fetch/pinned-dispatcher.ts) so the socket dials one of those
- * addresses instead of re-resolving, which is what closes the rebinding (TOCTOU) window.
- * Without pinning this guard still closes the static-record bypass (the
- * metadata-credential-theft case) on its own.
- */
 /** Resolve every A/AAAA record for a host, or null on NXDOMAIN / timeout / empty. */
 async function resolveAll(
   hostname: string,
@@ -415,39 +326,20 @@ async function resolveAll(
   }
 }
 
-/** Is a resolved IP a loopback address (127.0.0.0/8 or ::1)? Used for serve-mode refusal. */
-function isResolvedLoopback(address: string): boolean {
-  const a = address.toLowerCase().replace(/^\[|\]$/g, '');
-  return /^127\./.test(a) || a === '::1' || a === '::ffff:127.0.0.1' || a === '0:0:0:0:0:0:0:1';
-}
-
-/**
- * Fetch-time SSRF re-check for the plain fetch/crawl policy. Resolves the host and runs EVERY
- * resolved address back through `guardFetchUrl` (as an `http://<ip>/` literal), so the resolved-IP
- * policy is identical to the literal-IP one (metadata/RFC-1918 blocked, loopback allowed for the
- * local-dev promise).
- *
- * A host that does not resolve returns `ok: true` with NO `addresses`. That is not an allow —
- * it means there was nothing to validate, and therefore nothing to pin to. **Callers that go on to
- * open a connection MUST fail closed in that case.** The lookup done here and the lookup done by
- * the socket are two separate queries, so an attacker controlling the authority can answer this
- * one with NXDOMAIN or an empty set and the connect one with a private address; proceeding
- * unpinned would hand them exactly the rebinding window pinning is meant to remove.
- */
-export async function guardResolvedHost(
+async function guardResolved(
   hostname: string,
   fieldLabel: string,
-  opts: { allowPrivate?: boolean; lookup?: LookupAll } = {},
+  policy: AddressPolicy,
+  lookup?: LookupAll,
 ): Promise<ResolveGuardResult> {
-  const addresses = await resolveAll(hostname, opts.lookup);
+  const addresses = await resolveAll(hostname, lookup);
   if (!addresses) return { ok: true };
-  for (const { address, family } of addresses) {
-    const ipUrl = family === 6 ? `http://[${address}]/` : `http://${address}/`;
-    const res = guardFetchUrl(ipUrl, fieldLabel, { allowPrivate: opts.allowPrivate });
-    if (!res.ok) {
+  for (const { address } of addresses) {
+    const refused = refuseAddress(classifyAddress(address), address, fieldLabel, policy);
+    if (refused) {
       return {
-        ...res,
-        reason: `${fieldLabel} hostname (${hostname}) resolves to a blocked address (${address}) — ${res.reason}`,
+        ...refused,
+        reason: `${fieldLabel} hostname (${hostname}) resolves to a blocked address (${address}) — ${refused.reason}`,
       };
     }
   }
@@ -455,39 +347,43 @@ export async function guardResolvedHost(
 }
 
 /**
- * Fetch-time SSRF re-check for serve mode. Same as {@link guardResolvedHost} but ALSO applies the
- * serve-mode loopback refusal to the resolved IPs (the resolved-IP counterpart of
- * `guardServeTarget`'s literal loopback check): under a non-loopback bind, a hostname that resolves
- * to 127.0.0.0/8 or ::1 is refused so a remote caller cannot reach the box's own services by name.
- * Unresolvable hosts fall through (no IP to connect to). `WIGOLO_SERVE_ALLOW_LOCAL_TARGETS=1`
- * restores the loopback allowance, matching `guardServeTarget`.
+ * Resolve a host and hold every address to the same policy as a literal one.
+ *
+ * A host that does not resolve returns `ok: true` with NO `addresses`. That is not an allow: there
+ * was nothing to validate and nothing to pin to. **A caller that goes on to open a connection MUST
+ * fail closed in that case**, because the socket's own lookup is a second query that may answer
+ * differently. Pass `addresses` to `createPinnedAgent` so no second lookup happens.
+ */
+export async function guardResolvedHost(
+  hostname: string,
+  fieldLabel: string,
+  opts: FetchGuardOptions & { lookup?: LookupAll } = {},
+): Promise<ResolveGuardResult> {
+  return guardResolved(hostname, fieldLabel, opts, opts.lookup);
+}
+
+/** The resolved-address counterpart of `guardUrl`: public addresses only. */
+export async function guardResolvedPublicHost(
+  hostname: string,
+  fieldLabel: string,
+  opts: { lookup?: LookupAll } = {},
+): Promise<ResolveGuardResult> {
+  return guardResolved(hostname, fieldLabel, { strict: true }, opts.lookup);
+}
+
+/**
+ * `guardResolvedHost` for a request that arrived over REST: under a non-loopback bind, a hostname
+ * that resolves to this machine is refused, matching `guardServeTarget`.
  */
 export async function guardResolvedServeTarget(
   hostname: string,
   fieldLabel: string,
   opts: { allowPrivate?: boolean; bindIsLoopback: boolean; lookup?: LookupAll },
 ): Promise<ResolveGuardResult> {
-  const addresses = await resolveAll(hostname, opts.lookup);
-  if (!addresses) return { ok: true };
-  const refuseLoopback =
-    !opts.bindIsLoopback && process.env.WIGOLO_SERVE_ALLOW_LOCAL_TARGETS !== '1';
-  for (const { address, family } of addresses) {
-    const ipUrl = family === 6 ? `http://[${address}]/` : `http://${address}/`;
-    const res = guardFetchUrl(ipUrl, fieldLabel, { allowPrivate: opts.allowPrivate });
-    if (!res.ok) {
-      return {
-        ...res,
-        reason: `${fieldLabel} hostname (${hostname}) resolves to a blocked address (${address}) — ${res.reason}`,
-      };
-    }
-    if (refuseLoopback && isResolvedLoopback(address)) {
-      return {
-        ok: false,
-        code: SSRF_CODES.PRIVATE_TARGET,
-        reason: `${fieldLabel} hostname (${hostname}) resolves to a loopback address (${address}) while the server is bound to a non-loopback interface`,
-        hint: 'Remote-exposed serve mode blocks loopback/localhost targets. Set WIGOLO_SERVE_ALLOW_LOCAL_TARGETS=1 to allow them.',
-      };
-    }
+  const release = opts.bindIsLoopback ? undefined : refuseLoopbackTargets();
+  try {
+    return await guardResolved(hostname, fieldLabel, { allowPrivate: opts.allowPrivate }, opts.lookup);
+  } finally {
+    release?.();
   }
-  return { ok: true, addresses };
 }

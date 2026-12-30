@@ -9,6 +9,11 @@ import { readCapped } from './read-capped.js';
 import type { Dispatcher } from 'undici';
 
 export interface HttpFetchOptions {
+  /**
+   * Whether this machine's own addresses are permitted. Defaults to true, for a URL
+   * the caller asked for; pass false for one a page or a search result supplied.
+   */
+  allowLoopback?: boolean;
   headers?: Record<string, string>;
   timeoutMs?: number;
   conditionalHeaders?: {

@@ -75,7 +75,17 @@ export async function closeDaemonBrowser(): Promise<void> {
   if (_browser) { await _browser.close(); _browser = null; }
 }
 
-export async function fetchWithPlaywright(url: string, opts: { timeoutMs?: number; signal?: AbortSignal } = {}): Promise<{ html: string; text: string; completeness: ContentCompleteness }> {
+export interface PageFetchOptions {
+  timeoutMs?: number;
+  signal?: AbortSignal;
+  /**
+   * Whether this machine's own addresses are permitted. Defaults to true, for a URL
+   * the caller asked for; pass false for one a page or a search result supplied.
+   */
+  allowLoopback?: boolean;
+}
+
+export async function fetchWithPlaywright(url: string, opts: PageFetchOptions = {}): Promise<{ html: string; text: string; completeness: ContentCompleteness }> {
   // A server shutdown cancels the page like the caller's own signal does.
   const scope = anySignal(opts.signal ? [opts.signal, shutdownSignal()] : [shutdownSignal()]);
   try {
@@ -85,7 +95,7 @@ export async function fetchWithPlaywright(url: string, opts: { timeoutMs?: numbe
   }
 }
 
-async function fetchPage(url: string, opts: { timeoutMs?: number; signal?: AbortSignal }): Promise<{ html: string; text: string; completeness: ContentCompleteness }> {
+async function fetchPage(url: string, opts: PageFetchOptions): Promise<{ html: string; text: string; completeness: ContentCompleteness }> {
   // Bail out immediately if the caller's budget is already exhausted.
   if (opts.signal?.aborted) throw opts.signal.reason;
 

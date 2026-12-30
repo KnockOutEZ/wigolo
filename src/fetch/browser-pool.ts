@@ -147,6 +147,11 @@ export class ChallengeBlockedError extends Error {
 }
 
 export interface BrowserFetchOptions {
+  /**
+   * Whether this machine's own addresses are permitted. Defaults to true, for a URL
+   * the caller asked for; pass false for one a page or a search result supplied.
+   */
+  allowLoopback?: boolean;
   timeoutMs?: number;
   storageStatePath?: string;
   userDataDir?: string;
