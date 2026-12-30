@@ -27,6 +27,7 @@ import { createServer, type Server, type Socket } from 'node:net';
 import { createServer as createHttpServer, type Server as HttpServer, type ServerResponse } from 'node:http';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { publicNamesFor } from '../helpers/outbound-origin.js';
 
 const projectRoot = join(import.meta.dirname, '..', '..');
 const distDir = join(projectRoot, 'dist');
@@ -422,7 +423,10 @@ async function pageCallAndStop(
       resolve(typeof addr === 'object' && addr ? addr.port : 0);
     });
   });
-  const pageUrl = `http://127.0.0.1:${pagePort}/anvils`;
+  // Research reads a search result, and a result may not point at this machine,
+  // so its page is served under a public name.
+  const names = tool === 'research' ? await publicNamesFor(pagePort) : undefined;
+  const pageUrl = names ? 'http://anvils.example.com/anvils' : `http://127.0.0.1:${pagePort}/anvils`;
   const args = tool === 'agent'
     ? { prompt: 'what does acme make', urls: [pageUrl], max_pages: 1 }
     : { question: 'what does acme make', depth: 'quick', max_sources: 1 };
@@ -480,6 +484,7 @@ async function pageCallAndStop(
       });
     });
   } finally {
+    await names?.close();
     page.closeAllConnections();
     await new Promise((r) => page.close(r));
   }

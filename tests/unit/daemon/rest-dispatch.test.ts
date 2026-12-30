@@ -1,4 +1,9 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+
+vi.mock('node:dns', () => ({
+  lookup: (_host: string, _options: unknown, cb: (err: null, addresses: { address: string; family: number }[]) => void) =>
+    cb(null, [{ address: '93.184.216.34', family: 4 }]),
+}));
 import { dispatchTool, type DispatchContext } from '../../../src/daemon/rest/dispatch.js';
 import type { Subsystems } from '../../../src/server.js';
 

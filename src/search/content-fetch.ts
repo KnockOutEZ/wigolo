@@ -162,6 +162,7 @@ async function doFetchAndExtract(
 ): Promise<SingleFetch> {
   const raw: RawFetchResult | StageError = await router.fetch(url, {
     renderJs: renderModeFor(ctx),
+    allowLoopback: false,
     signal,
     ...(ctx.forceRefresh && { force_refresh: true }),
   });

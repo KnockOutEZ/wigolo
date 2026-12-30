@@ -1,5 +1,6 @@
 import { createLogger } from '../logger.js';
 import { runAgentPipeline } from '../agent/pipeline.js';
+import { extractUrlsFromText } from '../agent/planner.js';
 import {
   buildEvidenceFromMarkdown,
   applyTokenBudget,
@@ -57,12 +58,13 @@ export async function handleAgent(
       }
     }
 
-    if (input.urls && input.urls.length > 0) {
-      for (const url of input.urls) {
+    const callerUrls = [...(input.urls ?? []), ...extractUrlsFromText(input.prompt)];
+    if (callerUrls.length > 0) {
+      for (const url of callerUrls) {
         try {
           new URL(url);
         } catch {
-          return invalidInput(`Invalid url in urls array: "${url}"`);
+          return invalidInput(`Invalid url: "${url}"`);
         }
         // SSRF guard — same policy as `fetch`. The agent pipeline will
         // fetch these URLs through the router, so the guard must run before

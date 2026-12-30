@@ -802,3 +802,14 @@ describe('handleExtract mode=brand', () => {
     expect(provenance.colors).toBe('unknown');
   });
 });
+
+
+describe('extract URL policy before mode selection', () => {
+  beforeEach(() => vi.clearAllMocks());
+  it.each(['file:///tmp/page.html', 'http://0.0.0.0/'])('refuses %s before starting the browser engine', async (url) => {
+    const result = await handleExtract({ url, execution_mode: 'stealth' }, mockRouter());
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.error_reason).toMatch(/forbidden protocol|unspecified/);
+    expect(fetchWithPlaywright).not.toHaveBeenCalled();
+  });
+});

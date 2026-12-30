@@ -108,7 +108,7 @@ export async function crawlRank(
   // single hostile link doesn't fail the whole discovery run.
   const allowPrivate = getConfig().fetchAllowPrivate;
   const allowedLinks = filteredLinks.filter((link) => {
-    const g = guardFetchUrl(link, 'link', { allowPrivate });
+    const g = guardFetchUrl(link, 'link', { allowPrivate, allowLoopback: false });
     if (!g.ok) {
       log.debug('crawl-rank skipping SSRF-refused discovered link', { link, reason: g.reason });
       return false;
@@ -285,7 +285,7 @@ async function fetchPagesInChunks(
     const settled = await Promise.allSettled(
       chunk.map(async u => {
         const raw = await withTimeout(
-          router.fetch(u, { renderJs: 'auto' }),
+          router.fetch(u, { renderJs: 'auto', allowLoopback: false }),
           fetchTimeoutMs,
         );
         if (

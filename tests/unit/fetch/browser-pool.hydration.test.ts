@@ -10,6 +10,7 @@ const calls = {
   waitForFunction: 0,
 };
 
+vi.mock('node:dns', () => import('../../helpers/public-dns.js'));
 vi.mock('playwright', () => {
   const launch = vi.fn().mockResolvedValue({
     newContext: vi.fn().mockResolvedValue({

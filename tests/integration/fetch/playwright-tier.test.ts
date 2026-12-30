@@ -1,5 +1,6 @@
 import { ownBrowserProcesses } from '../browser-process.js';
 import { HYDRATION_PROBE_SOURCE } from '../../../src/fetch/hydration-probe.js';
+import { publicNamesFor } from '../../helpers/outbound-origin.js';
 import { chromium } from 'playwright';
 import { createServer, type Server } from 'node:http';
 import { describe, it, expect, inject, vi, beforeAll, beforeEach, afterAll, type TestContext } from 'vitest';
@@ -61,6 +62,7 @@ describe('detectPlaywrightInstall', () => {
 
 describe('fetchWithPlaywright hydration', () => {
   let server: Server;
+  let names: Awaited<ReturnType<typeof publicNamesFor>> | undefined;
   let baseUrl: string;
   let skipReason: string | undefined;
   const links = Array.from({ length: 30 }, (_, i) => `<a href="/${i}">Section ${i} navigation entry</a>`).join(' ');
@@ -95,7 +97,9 @@ describe('fetchWithPlaywright hydration', () => {
     }
     const address = server.address();
     if (!address || typeof address === 'string') throw new Error('Missing fixture port');
-    baseUrl = `http://127.0.0.1:${address.port}`;
+    // A public page uses the shared context these tests control.
+    names = await publicNamesFor(address.port);
+    baseUrl = 'http://spa.example.test';
     const { context } = await getDaemonBrowser();
     await context.clock.install({ time: 0 });
     await context.clock.pauseAt(60_000);
@@ -105,6 +109,7 @@ describe('fetchWithPlaywright hydration', () => {
 
   afterAll(async () => {
     await closeDaemonBrowser();
+    await names?.close();
     if (server?.listening) await new Promise<void>(resolve => server.close(() => resolve()));
   });
 

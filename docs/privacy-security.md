@@ -58,11 +58,11 @@ The HTTP daemon assumes the network is hostile:
 
 ## SSRF guards
 
-URL-taking surfaces refuse targets that resolve to private or loopback address space:
+You can fetch a local dev server by asking for its URL directly. Pages cannot redirect or link to this machine unless the original request also targeted this machine. Private LAN ranges need `WIGOLO_FETCH_ALLOW_PRIVATE=1`; metadata addresses are always refused.
 
-- `fetch` / `crawl` / every URL-bearing REST route — private targets blocked unless you opt in for local dev (`WIGOLO_FETCH_ALLOW_PRIVATE=true`).
-- `watch` **webhook destinations** — a watch notification can't be pointed at your internal network.
-- Remote-exposed daemons additionally refuse loopback-literal targets outright, so a remote caller can't use wigolo to probe services on its own host ([posture](./self-hosting.md#network-posture)).
+Watch pages, webhook destinations and page images must use public addresses. The host text and every resolved address are checked before connecting, and direct connections use the validated addresses. With an outbound proxy configured, the proxy resolves the name itself, so restrict what the proxy can reach if it runs inside a private or cloud network. Redirects are checked at each hop. If you attach your own running browser through a CDP URL, wigolo checks page requests inside the page, which does not cover WebSockets, service workers or every redirect in a frame from another site; attach only a browser you use for sites you trust.
+
+A daemon bound beyond loopback refuses this machine's addresses by text and by DNS on every surface, including MCP, REST, redirects and background jobs. `WIGOLO_SERVE_ALLOW_LOCAL_TARGETS=1` permits those local fetch targets. Operator-configured search engines, model servers and daemon admin calls remain reachable. See [network posture](./self-hosting.md#network-posture).
 
 ## Responsible disclosure
 

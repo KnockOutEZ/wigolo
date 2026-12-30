@@ -56,7 +56,7 @@ export type AddressClass =
   | 'reserved';
 
 /** Cloud metadata services that live outside the link-local ranges. */
-const METADATA_IPV4 = new Set(['100.100.100.200', '192.0.0.192']);
+const METADATA_IPV4 = new Set(['100.100.100.200', '192.0.0.192', '168.63.129.16']);
 const METADATA_IPV6 = new Set(['fd00:ec2:0:0:0:0:0:254', 'fd20:ce:0:0:0:0:0:254']);
 
 const LOOPBACK_HOSTNAMES = new Set(['localhost', 'localhost.localdomain']);
@@ -342,6 +342,17 @@ async function guardResolved(
         reason: `${fieldLabel} hostname (${hostname}) resolves to a blocked address (${address}) — ${refused.reason}`,
       };
     }
+  }
+  // A real local name gives only loopback records. A mix would let a remote server
+  // answer for a name that counts as this machine.
+  const local = addresses.filter(({ address }) => classifyAddress(address) === 'loopback');
+  if (local.length > 0 && local.length < addresses.length) {
+    return {
+      ok: false,
+      code: SSRF_CODES.PRIVATE_TARGET,
+      reason: `${fieldLabel} hostname (${hostname}) resolves to both this machine and another address`,
+      hint: RANGE_HINT,
+    };
   }
   return { ok: true, addresses };
 }

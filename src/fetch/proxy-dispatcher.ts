@@ -172,6 +172,12 @@ export function shouldProxyHop(target: string | URL): boolean {
   return settings.http !== null;
 }
 
+/** The proxy URL the installed dispatcher uses for this hop, or null when the hop goes direct. */
+export function proxyForHop(url: URL): string | null {
+  if (!settings || !shouldProxyHop(url)) return null;
+  return url.protocol === 'https:' ? settings.https ?? settings.http : settings.http;
+}
+
 /** Restore the dispatcher that was in place before installation (tests only). */
 export function resetProxyDispatcher(): void {
   if (installed && previous) setGlobalDispatcher(previous);

@@ -4,10 +4,12 @@ import { handleSearch } from '../../src/tools/search.js';
 import type { SearchEngine, RawSearchResult } from '../../src/types.js';
 import { initDatabase, closeDatabase } from '../../src/cache/db.js';
 import { resetConfig } from '../../src/config.js';
+import { publicNamesFor } from '../helpers/outbound-origin.js';
 
 describe('search pipeline integration', () => {
   let contentServer: Server;
   let contentPort: number;
+  let names: Awaited<ReturnType<typeof publicNamesFor>>;
   const originalEnv = process.env;
 
   beforeAll(async () => {
@@ -26,15 +28,17 @@ describe('search pipeline integration', () => {
 
   afterAll(() => contentServer.close());
 
-  beforeEach(() => {
+  beforeEach(async () => {
     // Pin reranker off so dedup score assertions are not rewritten by the ONNX reranker
     // (the default reranker is 'onnx' when the model is available).
     process.env = { ...originalEnv, VALIDATE_LINKS: 'false', WIGOLO_RERANKER: 'none' };
+    names = await publicNamesFor(contentPort);
     resetConfig();
     initDatabase(':memory:');
   });
 
-  afterEach(() => {
+  afterEach(async () => {
+    await names.close();
     closeDatabase();
     process.env = originalEnv;
     resetConfig();
@@ -44,8 +48,8 @@ describe('search pipeline integration', () => {
     const engine: SearchEngine = {
       name: 'test-engine',
       search: async () => [
-        { title: 'Test', url: `http://127.0.0.1:${contentPort}/page1`, snippet: 'A test page', relevance_score: 0.9, engine: 'test-engine' },
-        { title: 'Test 2', url: `http://127.0.0.1:${contentPort}/page2`, snippet: 'Another page', relevance_score: 0.7, engine: 'test-engine' },
+        { title: 'Test', url: `http://pages.example.com/page1`, snippet: 'A test page', relevance_score: 0.9, engine: 'test-engine' },
+        { title: 'Test 2', url: `http://pages.example.com/page2`, snippet: 'Another page', relevance_score: 0.7, engine: 'test-engine' },
       ],
     };
 
@@ -75,13 +79,13 @@ describe('search pipeline integration', () => {
     const engine1: SearchEngine = {
       name: 'e1',
       search: async () => [
-        { title: 'Same Page', url: `http://127.0.0.1:${contentPort}/shared`, snippet: 'From engine 1', relevance_score: 0.8, engine: 'e1' },
+        { title: 'Same Page', url: `http://pages.example.com/shared`, snippet: 'From engine 1', relevance_score: 0.8, engine: 'e1' },
       ],
     };
     const engine2: SearchEngine = {
       name: 'e2',
       search: async () => [
-        { title: 'Same Page', url: `http://127.0.0.1:${contentPort}/shared`, snippet: 'From engine 2', relevance_score: 0.6, engine: 'e2' },
+        { title: 'Same Page', url: `http://pages.example.com/shared`, snippet: 'From engine 2', relevance_score: 0.6, engine: 'e2' },
       ],
     };
 
@@ -112,7 +116,7 @@ describe('search pipeline integration', () => {
     const goodEngine: SearchEngine = {
       name: 'good',
       search: async () => [
-        { title: 'OK', url: `http://127.0.0.1:${contentPort}/ok`, snippet: 'Works', relevance_score: 0.9, engine: 'good' },
+        { title: 'OK', url: `http://pages.example.com/ok`, snippet: 'Works', relevance_score: 0.9, engine: 'good' },
       ],
     };
 

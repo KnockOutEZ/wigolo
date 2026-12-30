@@ -172,7 +172,7 @@ export async function executeAgentPlan(
     // Phase 3: Fetch pages within budget
     const urlsToFetch = [...allUrls].slice(0, budget.maxPages);
     const fetchStart = Date.now();
-    const sources = await fetchPages(urlsToFetch, router, budget);
+    const sources = await fetchPages(urlsToFetch, router, budget, new Set(plan.callerUrls ?? []));
 
     const fetchStep: AgentStep = {
       action: 'fetch',
@@ -282,6 +282,7 @@ async function fetchPages(
   urls: string[],
   router: SmartRouter,
   budget: ExecutionBudget,
+  callerUrls: Set<string>,
 ): Promise<AgentSource[]> {
   const fetchPromises = urls.map(async (url): Promise<AgentSource> => {
     if (Date.now() >= budget.deadlineMs) {
@@ -300,7 +301,7 @@ async function fetchPages(
       const fetchTimeout = Math.min(FETCH_TIMEOUT_MS, Math.max(timeRemaining, 1000));
 
       const raw = await Promise.race([
-        router.fetch(url, { renderJs: 'auto' }),
+        router.fetch(url, { renderJs: 'auto', allowLoopback: callerUrls.has(url) }),
         new Promise<never>((_, reject) => {
           timer = setTimeout(() => reject(new Error('fetch timeout')), fetchTimeout);
         }),

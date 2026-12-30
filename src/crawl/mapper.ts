@@ -67,7 +67,11 @@ export function extractLinks(html: string, origin: string): string[] {
   }
 }
 
-export async function mapUrls(input: MapInput, fetchFn: LightFetchFn): Promise<MapOutput> {
+export async function mapUrls(
+  input: MapInput,
+  fetchFn: LightFetchFn,
+  mayDiscover?: (url: string) => Promise<boolean>,
+): Promise<MapOutput> {
   const maxDepth = input.max_depth ?? 3;
   const maxPages = input.max_pages ?? 200;
 
@@ -100,6 +104,7 @@ export async function mapUrls(input: MapInput, fetchFn: LightFetchFn): Promise<M
       for (const sitemapUrl of sitemapUrls) {
         if (discovered.size >= maxPages) break;
         if (matchesPatterns(sitemapUrl, input.include_patterns, input.exclude_patterns)) {
+          if (mayDiscover && !(await mayDiscover(sitemapUrl))) continue;
           const canonical = canonicalForOutput(sitemapUrl);
           if (discovered.has(canonical)) continue;
           discovered.add(canonical);
@@ -132,6 +137,7 @@ export async function mapUrls(input: MapInput, fetchFn: LightFetchFn): Promise<M
         const canonical = canonicalForOutput(link);
         if (discovered.has(canonical)) continue;
         if (!matchesPatterns(link, input.include_patterns, input.exclude_patterns)) continue;
+        if (mayDiscover && !(await mayDiscover(link))) continue;
 
         discovered.add(canonical);
 

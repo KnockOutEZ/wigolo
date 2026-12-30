@@ -6,9 +6,8 @@ import { createPinnedLookup } from '../../src/fetch/pinned-dispatcher.js';
 /**
  * The discriminating test: does pinning actually change which host the socket dials?
  *
- * Two servers on the same port, different loopback addresses — 127.0.0.1 is the address SSRF
- * validation cleared, 127.0.0.2 stands in for the address an attacker's resolver flips to inside
- * the TTL window. A "rebinding" lookup always answers 127.0.0.2.
+ * Two servers on the same port use IPv4 and IPv6 loopback addresses.
+ * Validation selects IPv4; the second resolver selects IPv6.
  *
  *   - through a plain Agent using that lookup, the request lands on the ATTACKER server
  *   - through a pinned Agent, it lands on the VALIDATED one
@@ -19,12 +18,11 @@ import { createPinnedLookup } from '../../src/fetch/pinned-dispatcher.js';
  */
 describe('pinning changes which address the socket dials (issue #207)', () => {
   const VALIDATED_IP = '127.0.0.1';
-  const ATTACKER_IP = '127.0.0.2';
+  const ATTACKER_IP = '::1';
   let validated: Server;
   let attacker: Server;
   let port = 0;
   const hits = { validated: 0, attacker: 0 };
-  let bothBound = false;
 
   beforeAll(async () => {
     validated = createServer((_q, r) => {
@@ -39,17 +37,15 @@ describe('pinning changes which address the socket dials (issue #207)', () => {
     });
     await new Promise<void>((res) => validated.listen(0, VALIDATED_IP, res));
     port = (validated.address() as { port: number }).port;
-    // 127.0.0.2 is bindable on Linux and Windows; if a platform refuses it, skip rather than
-    // report a pass we did not actually get.
-    bothBound = await new Promise<boolean>((res) => {
-      attacker.once('error', () => res(false));
-      attacker.listen(port, ATTACKER_IP, () => res(true));
+    await new Promise<void>((resolve, reject) => {
+      attacker.once('error', reject);
+      attacker.listen(port, ATTACKER_IP, resolve);
     });
   });
 
   afterAll(async () => {
     await new Promise<void>((res) => validated.close(() => res()));
-    if (bothBound) await new Promise<void>((res) => attacker.close(() => res()));
+    await new Promise<void>((res) => attacker.close(() => res()));
   });
 
   /** A resolver that always answers with the attacker's address — the second, hostile resolution. */
@@ -58,14 +54,11 @@ describe('pinning changes which address the socket dials (issue #207)', () => {
     options: { all?: boolean },
     cb: (...a: unknown[]) => void,
   ) => {
-    if (options?.all) cb(null, [{ address: ATTACKER_IP, family: 4 }]);
-    else cb(null, ATTACKER_IP, 4);
+    if (options?.all) cb(null, [{ address: ATTACKER_IP, family: 6 }]);
+    else cb(null, ATTACKER_IP, 6);
   }) as never;
 
-  it('WITHOUT pinning the rebinding resolver wins — the attacker server is reached', async (ctx) => {
-    // Skip VISIBLY where 127.0.0.2 will not bind. A silent `return` here would report a pass
-    // having asserted nothing, which is the failure mode this whole test exists to prevent.
-    if (!bothBound) ctx.skip();
+  it('an unpinned connection follows the second resolver', async () => {
     const agent = new Agent({ connect: { lookup: rebindingLookup } as never });
     const res = await request(`http://pinned.test:${port}/`, { dispatcher: agent });
     const body = await res.body.text();
@@ -74,8 +67,7 @@ describe('pinning changes which address the socket dials (issue #207)', () => {
     await agent.close();
   });
 
-  it('WITH pinning the validated address wins, even though DNS would say otherwise', async (ctx) => {
-    if (!bothBound) ctx.skip();
+  it('a pinned connection uses the validated address', async () => {
     const before = { ...hits };
     const agent = new Agent({
       connect: {

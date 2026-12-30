@@ -69,14 +69,14 @@ export async function clearTarget(
   return {
     url,
     addresses: resolved.addresses,
-    loopback: isLoopbackHost(host) || resolved.addresses.some((a) => isLoopbackHost(a.address)),
+    loopback: resolved.addresses.every((a) => isLoopbackHost(a.address)),
   };
 }
 
 /** The policy for a URL a page, redirect or search result supplied. */
-export function followUpPolicy(policy: TargetPolicy, startedOnLoopback: boolean): TargetPolicy {
+export function followUpPolicy(policy: TargetPolicy, fromLoopback: boolean): TargetPolicy {
   if (policy === 'public') return policy;
-  return { ...policy, allowLoopback: startedOnLoopback && policy.allowLoopback !== false };
+  return { ...policy, allowLoopback: fromLoopback && policy.allowLoopback !== false };
 }
 
 export interface GuardedRequestOptions {
@@ -92,6 +92,12 @@ export interface GuardedResponse {
   finalUrl: string;
   /** Free the sockets. Call once the body has been read or is not wanted. */
   release: () => Promise<void>;
+}
+
+/** Whether a redirect takes credentials to another origin. An upgrade of the same site to https does not. */
+export function leavesOrigin(from: URL, to: URL): boolean {
+  if (from.origin === to.origin) return false;
+  return !(from.hostname === to.hostname && from.protocol === 'http:' && to.protocol === 'https:' && !from.port && !to.port);
 }
 
 const REDIRECTS = new Set([301, 302, 303, 307, 308]);
@@ -121,7 +127,8 @@ export async function guardedRequest(
         lookup: opts.lookup,
         viaProxy,
       });
-      if (hop === 0) policy = followUpPolicy(policy, target.loopback);
+      // A chain that leaves this machine may not come back to it.
+      policy = followUpPolicy(policy, target.loopback);
       let dispatcher: Dispatcher | undefined;
       if (target.addresses && !viaProxy) {
         dispatcher = createPinnedAgent(target.url.hostname, target.addresses);
@@ -138,7 +145,7 @@ export async function guardedRequest(
       await response.body?.cancel().catch(() => {});
       if (hop >= maxRedirects) throw new Error(`Too many redirects (>${maxRedirects}) from ${start}`);
       const next = new URL(location, current);
-      if (next.origin !== target.url.origin) {
+      if (leavesOrigin(target.url, next)) {
         const headers = new Headers(request.headers);
         headers.delete('cookie');
         headers.delete('authorization');

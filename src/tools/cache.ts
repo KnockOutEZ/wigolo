@@ -1,3 +1,4 @@
+import { isLoopbackHost } from '../watch/ssrf.js';
 import {
   searchCacheFiltered,
   getCacheStats,
@@ -52,7 +53,11 @@ export async function handleCache(input: CacheInput, router?: SmartRouter): Prom
             });
             continue;
           }
-          const raw = await router.fetch(entry.url, { renderJs: 'auto' });
+          const raw = await router.fetch(entry.url, {
+            renderJs: 'auto',
+            // The page may have come from a crawl or a search, so only its own address can vouch for it.
+            allowLoopback: isLoopbackHost(new URL(entry.url).hostname),
+          });
           const extractor = await getExtractProvider();
           const extraction = await extractor.extract(raw.html, raw.finalUrl, {
             contentType: raw.contentType,

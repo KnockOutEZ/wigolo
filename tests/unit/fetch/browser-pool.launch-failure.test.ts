@@ -13,6 +13,7 @@ const LAUNCH_ERROR_TEXT =
   'browserType.launch: Target page, context or browser has been closed\n' +
   'Browser logs:\nchrome: error while loading shared libraries: libnss3.so';
 
+vi.mock('node:dns', () => import('../../helpers/public-dns.js'));
 vi.mock('playwright', () => {
   const page = () => ({
     goto: vi.fn().mockResolvedValue({
