@@ -191,7 +191,8 @@ function planWithFallback(prompt: string): { searches: string[]; urls: string[];
 }
 
 export function extractUrlsFromText(text: string): string[] {
-  const urlRegex = /https?:\/\/[^\s,;"')\]]+/gi;
+  // A bracketed IPv6 host comes first: the general form stops at its `]`.
+  const urlRegex = /https?:\/\/(?:\[[0-9a-f:.]+\][^\s,;"')\]]*|[^\s,;"')\]]+)/gi;
   const matches = text.match(urlRegex) ?? [];
   const cleaned = matches.map((url) => url.replace(/[.,;:!?)]+$/, ''));
   return [...new Set(cleaned)].filter(isValidUrl);

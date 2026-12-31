@@ -172,7 +172,7 @@ export async function executeAgentPlan(
     // Phase 3: Fetch pages within budget
     const urlsToFetch = [...allUrls].slice(0, budget.maxPages);
     const fetchStart = Date.now();
-    const sources = await fetchPages(urlsToFetch, router, budget, new Set(plan.callerUrls ?? []));
+    const sources = await fetchPages(urlsToFetch, router, budget, new Set((plan.callerUrls ?? []).map(pageKey)));
 
     const fetchStep: AgentStep = {
       action: 'fetch',
@@ -278,6 +278,17 @@ async function executeSearches(
   }));
 }
 
+/** One spelling per page, so a respelled caller URL still counts as the caller's. */
+function pageKey(url: string): string {
+  try {
+    const parsed = new URL(url);
+    parsed.hash = '';
+    return parsed.href;
+  } catch {
+    return url;
+  }
+}
+
 async function fetchPages(
   urls: string[],
   router: SmartRouter,
@@ -301,7 +312,7 @@ async function fetchPages(
       const fetchTimeout = Math.min(FETCH_TIMEOUT_MS, Math.max(timeRemaining, 1000));
 
       const raw = await Promise.race([
-        router.fetch(url, { renderJs: 'auto', allowLoopback: callerUrls.has(url) }),
+        router.fetch(url, { renderJs: 'auto', allowLoopback: callerUrls.has(pageKey(url)) }),
         new Promise<never>((_, reject) => {
           timer = setTimeout(() => reject(new Error('fetch timeout')), fetchTimeout);
         }),
