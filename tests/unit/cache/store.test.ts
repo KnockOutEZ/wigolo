@@ -12,6 +12,8 @@ import {
   getCacheStats,
   searchCacheFiltered,
   clearCacheEntries,
+  ftsSearchRanked,
+  filterCachedUrls,
   getHashForNormalizedUrl,
   getMarkdownForNormalizedUrl,
   getHashAndStatusForNormalizedUrl,
@@ -497,6 +499,33 @@ describe('searchCacheFiltered', () => {
   it('honors limit combined with query', () => {
     const results = searchCacheFiltered({ query: 'Learn', limit: 1 });
     expect(results).toHaveLength(1);
+  });
+});
+
+describe('hybrid candidate filters', () => {
+  beforeEach(() => {
+    initDatabase(':memory:');
+    cacheContent(makeRaw('https://example.com/page1'), makeExtraction({ markdown: '# A\n\nLearn things.' }));
+    cacheContent(makeRaw('https://docs.python.org/tutorial'), makeExtraction({ markdown: '# B\n\nLearn Python.' }));
+  });
+
+  afterEach(() => {
+    closeDatabase();
+  });
+
+  it('ftsSearchRanked honors urlPattern and since', () => {
+    expect(ftsSearchRanked('Learn', 10)).toHaveLength(2);
+    const scoped = ftsSearchRanked('Learn', 10, { urlPattern: '*python.org*' });
+    expect(scoped.map(r => r.url)).toEqual(['https://docs.python.org/tutorial']);
+    expect(ftsSearchRanked('Learn', 10, { since: '2099-01-01' })).toHaveLength(0);
+  });
+
+  it('filterCachedUrls keeps only URLs matching urlPattern and since', () => {
+    const urls = ['https://example.com/page1', 'https://docs.python.org/tutorial', 'https://missing.test/'];
+    expect([...filterCachedUrls(urls, { urlPattern: '*example.com*' })]).toEqual(['https://example.com/page1']);
+    expect(filterCachedUrls(urls, { since: '2020-01-01' }).size).toBe(2);
+    expect(filterCachedUrls(urls, { since: '2099-01-01' }).size).toBe(0);
+    expect(filterCachedUrls([], { urlPattern: '*' }).size).toBe(0);
   });
 });
 
