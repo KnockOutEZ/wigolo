@@ -1,5 +1,5 @@
 import { asset, BASE_PATH } from "@/lib/site";
-import { SPONSORS, logoHeight, logoWidth, sponsorLink } from "@/lib/sponsors";
+import { logoHeight, logoWidth, sponsorLink, sponsorsOn } from "@/lib/sponsors";
 import styles from "./Sponsors.module.css";
 
 const LOGO_H = 24;
@@ -25,7 +25,7 @@ export default function Sponsors() {
         </div>
 
         <ul className={styles.list}>
-          {SPONSORS.map((s) => {
+          {sponsorsOn("website").map((s) => {
             const href = sponsorLink(s.slug, "site-home");
             return (
               <li key={s.slug} className={styles.row}>

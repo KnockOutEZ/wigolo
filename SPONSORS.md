@@ -169,8 +169,13 @@ stay up so existing links keep working.
 
 - Sponsors live in one place: the `SPONSORS` array in
   [`site/src/lib/sponsors.ts`](site/src/lib/sponsors.ts). Adding one there
-  gives it a `go.wigolo.app/<slug>` link and its card on the website; redeploy
-  the redirect (`npx wrangler deploy` in `site/go-worker/`) so the link works.
+  gives it a `go.wigolo.app/<slug>` link; redeploy the redirect
+  (`npx wrangler deploy` in `site/go-worker/`) so the link works.
+- `surfaces` lists where the sponsor is shown and `ends` is the last day. When a
+  sponsorship ends, set `ends` and keep the entry, so links in old release notes
+  still work. The website drops ended sponsors the next time it is built; remove
+  them from `README.md` and this file by hand.
+- The README banner slot is filled with `npm run readme:sponsors`.
 - Logos go in `assets/sponsors/` (for the README) and `site/public/sponsors/`
   (for the site), with a **light and a dark variant** — a single-theme logo goes
   invisible on one of GitHub's two themes.

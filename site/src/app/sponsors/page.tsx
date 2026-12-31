@@ -4,7 +4,7 @@ import Footer from "@/components/Footer";
 import alt from "@/components/alternatives/Alternatives.module.css";
 import { starCount } from "@/lib/logo-wall";
 import { asset, BASE_PATH, GH, SOCIAL_IMAGE } from "@/lib/site";
-import { SPONSORS, logoHeight, logoWidth, sponsorLink } from "@/lib/sponsors";
+import { logoHeight, logoWidth, sponsorLink, sponsorsOn } from "@/lib/sponsors";
 import { compact, npmMonthlyDownloads } from "@/lib/stats";
 import styles from "./sponsors.module.css";
 
@@ -34,6 +34,7 @@ const PLACEMENTS = [
 
 export default async function SponsorsPage() {
   const [stars, downloads] = await Promise.all([starCount(), npmMonthlyDownloads()]);
+  const sponsors = sponsorsOn("sponsors-page");
   const stats = [
     { value: `${stars.toLocaleString("en-US")}+`, label: "GitHub stars" },
     ...(downloads ? [{ value: compact(downloads), label: "npm downloads / month" }] : []),
@@ -121,10 +122,10 @@ export default async function SponsorsPage() {
             </p>
           </section>
 
-          {SPONSORS.length > 0 && (
+          {sponsors.length > 0 && (
             <section className={alt.section}>
               <h2 className={alt.h2}>Current sponsors</h2>
-              {SPONSORS.map((s) => (
+              {sponsors.map((s) => (
                 <div key={s.slug} className={styles.sponsor}>
                   <a href={sponsorLink(s.slug, "sponsors-page")} rel="sponsored noopener" aria-label={s.name}>
                     <img className={styles.sponsorLogo} src={asset(s.logo.light)} alt={s.name} width={logoWidth(s, 30)} height={logoHeight(s, 30)} style={{ height: logoHeight(s, 30) }} loading="lazy" decoding="async" />
