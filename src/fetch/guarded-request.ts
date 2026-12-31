@@ -11,6 +11,7 @@ import {
   type LookupAll,
   type SsrfCode,
 } from '../watch/ssrf.js';
+import { orAborted } from '../util/abort.js';
 import { createPinnedAgent } from './pinned-dispatcher.js';
 import { shouldProxyHop } from './proxy-dispatcher.js';
 
@@ -44,23 +45,27 @@ export interface ClearedTarget {
 /**
  * Run the full address policy on one URL: host text, then every resolved address.
  * Throws when it is refused, or when a direct connection has no validated address.
+ * A name lookup has no deadline of its own, so `signal` ends the wait for it.
  */
 export async function clearTarget(
   raw: string,
   label: string,
   policy: TargetPolicy,
-  opts: { lookup?: LookupAll; viaProxy?: boolean } = {},
+  opts: { lookup?: LookupAll; viaProxy?: boolean; signal?: AbortSignal } = {},
 ): Promise<ClearedTarget> {
   const literal = policy === 'public' ? guardUrl(raw, label) : guardFetchUrl(raw, label, policy);
   if (!literal.ok) throw new BlockedTargetError(literal.reason, literal.hint, literal.code);
+  opts.signal?.throwIfAborted();
   const { url } = literal;
   const host = url.hostname;
   if (isIpLiteralHost(host)) return { url, loopback: isLoopbackHost(host) };
 
-  const resolved =
+  const resolved = await orAborted(
     policy === 'public'
-      ? await guardResolvedPublicHost(host, label, { lookup: opts.lookup })
-      : await guardResolvedHost(host, label, { ...policy, lookup: opts.lookup });
+      ? guardResolvedPublicHost(host, label, { lookup: opts.lookup })
+      : guardResolvedHost(host, label, { ...policy, lookup: opts.lookup }),
+    opts.signal,
+  );
   if (!resolved.ok) throw new BlockedTargetError(resolved.reason, resolved.hint, resolved.code);
   if (!resolved.addresses?.length) {
     if (opts.viaProxy) return { url, loopback: isLoopbackHost(host) };
@@ -126,6 +131,7 @@ export async function guardedRequest(
       const target = await clearTarget(current, hop === 0 ? opts.label : 'redirect location', policy, {
         lookup: opts.lookup,
         viaProxy,
+        signal: init.signal ?? undefined,
       });
       // A chain that leaves this machine may not come back to it.
       policy = followUpPolicy(policy, target.loopback);

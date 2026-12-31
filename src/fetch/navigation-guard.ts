@@ -1,6 +1,5 @@
 import type { CDPSession, Frame, Page } from 'playwright';
 import { getConfig } from '../config.js';
-import { abortRejection } from '../util/abort.js';
 import { canonicalHost, isLoopbackHost } from '../watch/ssrf.js';
 import type { EgressProxy } from './egress-proxy.js';
 import { BlockedTargetError, clearTarget, type ClearedTarget } from './guarded-request.js';
@@ -14,11 +13,7 @@ function fetchPolicy(allowLoopback: boolean | undefined): { allowPrivate: boolea
  * the connection itself is refused when it is made, with the browser's own error.
  */
 export function clearNavigation(url: string, allowLoopback?: boolean, signal?: AbortSignal): Promise<ClearedTarget> {
-  // A slow name lookup must not outlive the caller's deadline.
-  return Promise.race([
-    clearTarget(url, 'target url', fetchPolicy(allowLoopback), { viaProxy: true }),
-    abortRejection(signal),
-  ]);
+  return clearTarget(url, 'target url', fetchPolicy(allowLoopback), { viaProxy: true, signal });
 }
 
 export interface NavigationWatch {
@@ -29,7 +24,13 @@ export interface NavigationWatch {
 }
 
 /** Follow where one page goes. Create it before navigating. */
-export function watchNavigation(page: Page, url: string, startedOnLoopback: boolean, egress?: EgressProxy): NavigationWatch {
+export function watchNavigation(
+  page: Page,
+  url: string,
+  start: Pick<ClearedTarget, 'loopback'>,
+  egress?: EgressProxy,
+  signal?: AbortSignal,
+): NavigationWatch {
   let failedUrl = url;
   if (typeof page.on === 'function') {
     page.on('requestfailed', (request) => {
@@ -50,7 +51,7 @@ export function watchNavigation(page: Page, url: string, startedOnLoopback: bool
       if (refused instanceof BlockedTargetError) throw refused;
       // `about:blank`, `blob:` and browser error pages hold nothing fetched from an address.
       if (landed === cleared || !/^https?:/i.test(landed)) return;
-      await clearTarget(landed, 'redirect location', fetchPolicy(startedOnLoopback), { viaProxy: true });
+      await clearTarget(landed, 'redirect location', fetchPolicy(start.loopback), { viaProxy: true, signal });
       cleared = landed;
     },
   };

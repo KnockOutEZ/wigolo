@@ -313,6 +313,7 @@ export async function tlsFetch(url: string, options: TlsFetchOptions = {}): Prom
       seen.add(current);
       const target = await clearTarget(current, hop === 0 ? 'target url' : 'redirect location', policy, {
         viaProxy: shouldProxyHop(current),
+        signal,
       });
       policy = followUpPolicy(policy, target.loopback);
       // The backend resolves names itself, so the local filter makes the connection

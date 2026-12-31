@@ -117,7 +117,7 @@ async function fetchPage(url: string, opts: PageFetchOptions): Promise<{ html: s
     await own?.close().catch(() => {});
     throw err;
   }
-  const navigation = watchNavigation(page, url, start.loopback, egress);
+  const navigation = watchNavigation(page, url, start, egress, opts.signal);
 
   // When the caller's signal fires, close THIS page so the in-flight
   // navigation is cancelled. The shared daemon context is never closed here.

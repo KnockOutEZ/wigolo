@@ -165,7 +165,7 @@ async function apiRequest<T>(
   const viaProxy = shouldProxyHop(url);
   const target = await clearTarget(url, 'API endpoint', {
     allowPrivate: getConfig().fetchAllowPrivate, allowLoopback: false,
-  }, { viaProxy });
+  }, { viaProxy, signal: init.signal ?? undefined });
   const dispatcher = target.addresses && !viaProxy ? createPinnedAgent(target.url.hostname, target.addresses) : undefined;
   let response: Response | undefined;
   try {

@@ -75,7 +75,7 @@ export async function _guardedFollow(
       const endpoint = options.operatorEndpoint && new URL(current).origin === origin;
       const target = await clearTarget(current, hop === 0 ? 'service URL' : 'redirect location', endpoint
         ? { allowPrivate: true, operatorEndpoint: true }
-        : policy, { lookup, viaProxy });
+        : policy, { lookup, viaProxy, signal: init.signal ?? undefined });
       if (hop === 0 && !options.operatorEndpoint) policy = followUpPolicy(policy, target.loopback);
       const dispatcher = target.addresses && !viaProxy ? createPinnedAgent(target.url.hostname, target.addresses) : undefined;
       if (dispatcher) agents.push(dispatcher);
@@ -144,7 +144,7 @@ export async function solverFetch(
   try {
     const target = await clearTarget(targetUrl, 'target URL', {
       allowPrivate: cfg.fetchAllowPrivate, allowLoopback: opts.allowLoopback,
-    }, { lookup: opts.lookup, viaProxy: shouldProxyHop(targetUrl) });
+    }, { lookup: opts.lookup, viaProxy: shouldProxyHop(targetUrl), signal: opts.signal });
     allowLoopback = target.loopback && opts.allowLoopback !== false;
   } catch {
     return null;
@@ -205,7 +205,7 @@ export async function hostedReaderFetch(
   try {
     const target = await clearTarget(targetUrl, 'target URL', {
       allowPrivate: cfg.fetchAllowPrivate, allowLoopback: opts.allowLoopback,
-    }, { lookup: opts.lookup, viaProxy: shouldProxyHop(targetUrl) });
+    }, { lookup: opts.lookup, viaProxy: shouldProxyHop(targetUrl), signal: opts.signal });
     allowLoopback = target.loopback && opts.allowLoopback !== false;
   } catch {
     return null;

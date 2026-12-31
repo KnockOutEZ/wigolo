@@ -999,8 +999,9 @@ export class MultiBrowserPool {
     const navigation = watchNavigation(
       page,
       url,
-      start.loopback,
+      start,
       attached ? undefined : await browserEgress(start, useStealth && options.forceNoProxy === true),
+      options.signal,
     );
 
     // When the caller's signal fires, close THIS page (the private one we

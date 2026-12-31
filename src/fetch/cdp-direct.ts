@@ -690,7 +690,7 @@ export async function cdpDirectFetch(
 
   const policy = { allowPrivate: cfg.fetchAllowPrivate, allowLoopback: opts.allowLoopback !== false };
   const check = (target: string, startedOnLoopback: boolean): Promise<ClearedTarget | null> =>
-    clearTarget(target, 'target url', { ...policy, allowLoopback: startedOnLoopback }, { lookup: opts.lookup, viaProxy: true })
+    clearTarget(target, 'target url', { ...policy, allowLoopback: startedOnLoopback }, { lookup: opts.lookup, viaProxy: true, signal: opts.signal })
       .catch(() => null);
   const start = await check(url, policy.allowLoopback);
   if (!start) {

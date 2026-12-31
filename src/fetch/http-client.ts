@@ -196,10 +196,20 @@ async function fetchWithRedirects(
     logger.debug('fetching', { url: currentUrl, attempt: redirectCount });
 
     const viaProxy = shouldProxyHop(currentUrl);
+    const timeout = AbortSignal.timeout(timeoutMs);
+    const combined = options.signal
+      ? anySignal([options.signal, timeout])
+      : { signal: timeout, cleanup: () => {} };
+    const signal = combined.signal;
+
+    // The signal stays attached until this hop is done, name lookup and body read
+    // included: a site that stalls at any point must still time out or be cancelled.
+    try {
     let target;
     try {
-      target = await clearTarget(currentUrl, redirectCount === 0 ? 'target url' : 'redirect location', policy, { viaProxy });
+      target = await clearTarget(currentUrl, redirectCount === 0 ? 'target url' : 'redirect location', policy, { viaProxy, signal });
     } catch (err) {
+      if (signal.aborted) throw signal.reason;
       throw new HttpFetchError(err instanceof Error ? err.message : String(err), false);
     }
     policy = followUpPolicy(policy, target.loopback);
@@ -208,15 +218,6 @@ async function fetchWithRedirects(
       agents.push(pinnedAgent);
     }
 
-    const timeout = AbortSignal.timeout(timeoutMs);
-    const combined = options.signal
-      ? anySignal([options.signal, timeout])
-      : { signal: timeout, cleanup: () => {} };
-    const signal = combined.signal;
-
-    // The signal stays attached until this hop is done, body read included: a
-    // site that sends headers and then stalls must still time out or be cancelled.
-    try {
     let response: Response;
     try {
       const ua = getRotatingUserAgent(getConfig());
