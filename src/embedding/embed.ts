@@ -85,6 +85,7 @@ export class EmbeddingService {
         if (existingSize === 0) {
           await this.migrateLegacyEmbeddings();
         } else {
+          this.cachedSize = existingSize;
           // Seed knownUrls from the store so embedAndStore can avoid
           // unnecessary re-upserts when content has not changed.
           // The current store has no list API, so we leave knownUrls empty
