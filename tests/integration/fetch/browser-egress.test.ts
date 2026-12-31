@@ -130,7 +130,13 @@ async function visit(browser: Browser, engine: keyof typeof engines, url: string
   }
 }
 
-it('has a browser engine to check', () => {
+// Missing locally, the browser checks are skipped with a reason. CI installs the engine, so there it is a failure.
+const missingBrowser = present.includes('chromium') ? undefined : 'Browser engine is not installed';
+// Read here: the shared setup hides this variable while a test runs.
+const onCI = Boolean(process.env.CI);
+
+it('has a browser engine to check', (ctx) => {
+  if (missingBrowser && !onCI) ctx.skip(missingBrowser);
   expect(present).toContain('chromium');
 });
 
@@ -165,6 +171,8 @@ describe.each(present)('a page from a public site in %s', (name) => {
 });
 
 describe('an attached browser', () => {
+  beforeEach((ctx) => { if (missingBrowser) ctx.skip(missingBrowser); });
+
   it('blocks redirects, frames and subresources before they are sent', async () => {
     const plain = await chromium.launch({ proxy: { server: `http://127.0.0.1:${upstreamPort}` } });
     try {

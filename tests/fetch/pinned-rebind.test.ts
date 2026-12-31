@@ -1,13 +1,14 @@
 import { createServer, type Server } from 'node:http';
+import { isIP } from 'node:net';
 import { Agent, request } from 'undici';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { createPinnedLookup } from '../../src/fetch/pinned-dispatcher.js';
 
 /**
  * The discriminating test: does pinning actually change which host the socket dials?
  *
- * Two servers on the same port use IPv4 and IPv6 loopback addresses.
- * Validation selects IPv4; the second resolver selects IPv6.
+ * Two servers on the same port use two loopback addresses: 127.0.0.1, and ::1 or, on a machine
+ * without IPv6, 127.0.0.2. Validation selects the first; the second resolver selects the other.
  *
  *   - through a plain Agent using that lookup, the request lands on the ATTACKER server
  *   - through a pinned Agent, it lands on the VALIDATED one
@@ -18,7 +19,7 @@ import { createPinnedLookup } from '../../src/fetch/pinned-dispatcher.js';
  */
 describe('pinning changes which address the socket dials (issue #207)', () => {
   const VALIDATED_IP = '127.0.0.1';
-  const ATTACKER_IP = '::1';
+  let attackerIp = '';
   let validated: Server;
   let attacker: Server;
   let port = 0;
@@ -37,10 +38,21 @@ describe('pinning changes which address the socket dials (issue #207)', () => {
     });
     await new Promise<void>((res) => validated.listen(0, VALIDATED_IP, res));
     port = (validated.address() as { port: number }).port;
-    await new Promise<void>((resolve, reject) => {
-      attacker.once('error', reject);
-      attacker.listen(port, ATTACKER_IP, resolve);
-    });
+    for (const ip of ['::1', '127.0.0.2']) {
+      const failed = await new Promise<NodeJS.ErrnoException | null>((resolve) => {
+        attacker.once('error', resolve);
+        attacker.listen(port, ip, () => { attacker.off('error', resolve); resolve(null); });
+      });
+      if (!failed) {
+        attackerIp = ip;
+        break;
+      }
+      if (failed.code !== 'EAFNOSUPPORT' && failed.code !== 'EADDRNOTAVAIL') throw failed;
+    }
+  });
+
+  beforeEach((ctx) => {
+    if (!attackerIp) ctx.skip('This machine has only one loopback address');
   });
 
   afterAll(async () => {
@@ -54,8 +66,8 @@ describe('pinning changes which address the socket dials (issue #207)', () => {
     options: { all?: boolean },
     cb: (...a: unknown[]) => void,
   ) => {
-    if (options?.all) cb(null, [{ address: ATTACKER_IP, family: 6 }]);
-    else cb(null, ATTACKER_IP, 6);
+    if (options?.all) cb(null, [{ address: attackerIp, family: isIP(attackerIp) }]);
+    else cb(null, attackerIp, isIP(attackerIp));
   }) as never;
 
   it('an unpinned connection follows the second resolver', async () => {
