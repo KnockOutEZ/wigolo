@@ -9,6 +9,7 @@
 - **The settings screen and `wigolo config` name the variables wigolo reads, and show the real defaults.** Five names had no effect as environment variables, including in the settings written to your agents: use `CACHE_TTL_SEARCH`, `CACHE_TTL_CONTENT`, `MAX_BROWSERS`, `BROWSER_IDLE_TIMEOUT` and `LOG_LEVEL`. `wigolo config --set` takes these names now, not the old ones with the `WIGOLO_` prefix; names such as `maxBrowsers` still work. The defaults shown for both cache lifetimes, the browser idle timeout and the daemon port were wrong. Values you already saved are kept.
 - **`find_similar` with `include_domains` or `exclude_domains` finds semantic matches that rank behind closer pages on other sites.** It used to filter only the 20 nearest pages, so a small site in a large cache could return nothing.
 - **`find_similar` uses pages stored before a restart for semantic matching.** After a restart it reported an empty index and returned keyword matches only, until another page was embedded.
+- Starting several wigolo processes at once on a new or just-upgraded database no longer makes some of them fail with `database is locked` or carry on with part of the database missing.
 
 ## v0.4.1 — 2026-12-31
 
