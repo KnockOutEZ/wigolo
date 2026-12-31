@@ -87,6 +87,16 @@ describe('egress proxy', () => {
     expect(hits).toBe(1);
   });
 
+  it('carries a page to a local name the system resolver does not know', async () => {
+    const port = await listen(createServer((_req, res) => res.end('local')));
+    const p = await proxy({ allowLoopback: true, lookup: answer(null) });
+    p.keepLocal('app.localhost');
+    expect((await get(p, `http://app.localhost:${port}/`)).body).toBe('local');
+    expect(await tunnel(p, `app.localhost:${port}`)).toContain('local');
+    const outside = await proxy({ allowLoopback: false, lookup: answer(null) });
+    expect((await get(outside, `http://app.localhost:${port}/`)).status).toBe(403);
+  });
+
   it('picks the upstream per URL', async () => {
     const seen: string[] = [];
     const up = await listen(createServer((req, res) => { seen.push(req.url ?? ''); res.end('via upstream'); }));

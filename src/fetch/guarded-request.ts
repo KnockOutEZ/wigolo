@@ -42,6 +42,9 @@ export interface ClearedTarget {
   loopback: boolean;
 }
 
+/** Where a local name such as `app.localhost` points. Not every system resolver knows them. */
+const LOCAL_ADDRESSES = [{ address: '127.0.0.1', family: 4 }, { address: '::1', family: 6 }];
+
 /**
  * Run the full address policy on one URL: host text, then every resolved address.
  * Throws when it is refused, or when a direct connection has no validated address.
@@ -59,6 +62,7 @@ export async function clearTarget(
   const { url } = literal;
   const host = url.hostname;
   if (isIpLiteralHost(host)) return { url, loopback: isLoopbackHost(host) };
+  if (isLoopbackHost(host)) return { url, addresses: [...LOCAL_ADDRESSES], loopback: true };
 
   const resolved = await orAborted(
     policy === 'public'
@@ -68,7 +72,7 @@ export async function clearTarget(
   );
   if (!resolved.ok) throw new BlockedTargetError(resolved.reason, resolved.hint, resolved.code);
   if (!resolved.addresses?.length) {
-    if (opts.viaProxy) return { url, loopback: isLoopbackHost(host) };
+    if (opts.viaProxy) return { url, loopback: false };
     throw new UnresolvedHostError(host);
   }
   return {
