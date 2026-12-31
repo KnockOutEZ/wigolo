@@ -1,6 +1,6 @@
 import { createServer, request, type Server } from 'node:http';
 import { connect, createServer as createTcpServer, type AddressInfo, type Server as TcpServer } from 'node:net';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createEgressProxy, type EgressProxy, type EgressProxyOptions } from '../../src/fetch/egress-proxy.js';
 import type { LookupAll } from '../../src/watch/ssrf.js';
 
@@ -153,6 +153,83 @@ describe('egress proxy', () => {
     const unknown = await proxy({ allowLoopback: false, upstream, lookup: answer(null) });
     expect((await get(unknown, 'http://site.test/')).status).toBe(200);
     expect(seen).toEqual(['http://site.test/']);
+  });
+
+  it('delivers bytes a client sent before its tunnel was open', async () => {
+    const seen: string[] = [];
+    const port = await listen(createTcpServer((s) => { s.on('data', (c) => { seen.push(c.toString()); s.end('done'); }); s.on('error', () => {}); }));
+    let resolveName: (() => void) | undefined;
+    const p = await proxy({
+      allowLoopback: true,
+      lookup: (_h, _o, cb) => { resolveName = () => cb(null, [{ address: '127.0.0.1', family: 4 }]); },
+    });
+    const client = connect(Number(new URL(p.server).port), '127.0.0.1');
+    let text = '';
+    client.on('data', (c) => { text += c; });
+    const over = new Promise((r) => client.on('close', r));
+    client.write(`CONNECT site.test:${port} HTTP/1.1\r\nHost: site.test\r\n\r\n`);
+    await vi.waitFor(() => expect(resolveName).toBeDefined());
+    client.write('early');
+    await new Promise((r) => setTimeout(r, 50));
+    resolveName?.();
+    await over;
+    expect(seen.join('')).toBe('early');
+    expect(text).toContain('done');
+  });
+
+  // An operator proxy that takes the connection and then says nothing would
+  // otherwise hold a socket for the whole handshake timeout.
+  describe.each(['http', 'https', 'socks5'])('while a silent %s operator proxy has not answered', (scheme) => {
+    async function waiting(request: string) {
+      let opened = 0;
+      let closed = 0;
+      const port = await listen(createTcpServer((s) => {
+        opened++;
+        s.resume();
+        s.on('error', () => {});
+        s.on('close', () => { closed++; });
+      }));
+      const p = await proxy({ allowLoopback: false, upstream: { server: `${scheme}://127.0.0.1:${port}` }, lookup: answer('93.184.216.34') });
+      const client = connect(Number(new URL(p.server).port), '127.0.0.1');
+      client.on('error', () => {});
+      cleanup.push(() => { client.destroy(); });
+      client.write(request);
+      await vi.waitFor(() => expect(opened).toBe(1));
+      return { p, client, closed: () => closed };
+    }
+    const forms = [
+      ['a tunnel', 'CONNECT site.test:443 HTTP/1.1\r\nHost: site.test:443\r\n\r\n'],
+      ['a plain request', 'GET http://site.test/ HTTP/1.1\r\nHost: site.test\r\n\r\n'],
+    ];
+
+    it.each(forms)('drops its socket when the client leaves %s', async (_name, request) => {
+      const { client, closed } = await waiting(request);
+      client.destroy();
+      await vi.waitFor(() => expect(closed()).toBe(1));
+    });
+
+    it.each(forms)('drops its socket when the filter closes during %s', async (_name, request) => {
+      const { p, closed } = await waiting(request);
+      await p.close();
+      await vi.waitFor(() => expect(closed()).toBe(1));
+    });
+  });
+
+  it('opens no connection for a name that resolves after the filter closed', async () => {
+    let hits = 0;
+    const port = await listen(createTcpServer((s) => { hits++; s.destroy(); }));
+    let resolveName: (() => void) | undefined;
+    const p = await proxy({
+      allowLoopback: true,
+      lookup: (_h, _o, cb) => { resolveName = () => cb(null, [{ address: '127.0.0.1', family: 4 }]); },
+    });
+    const left = tunnel(p, `site.test:${port}`);
+    await vi.waitFor(() => expect(resolveName).toBeDefined());
+    await p.close();
+    await left;
+    resolveName?.();
+    await new Promise((r) => setTimeout(r, 50));
+    expect(hits).toBe(0);
   });
 
   it('works through a SOCKS5 operator proxy with a sign-in', async () => {
