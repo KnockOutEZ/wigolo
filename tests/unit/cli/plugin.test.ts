@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { resetConfig } from '../../../src/config.js';
 
 vi.mock('node:child_process', () => ({
@@ -29,6 +29,9 @@ import {
   runPluginCommand,
 } from '../../../src/cli/plugin.js';
 
+// The command resolves its directory, so on Windows this gains a drive letter.
+const pluginsDir = resolve('/tmp/test-plugins');
+
 describe('runPluginAdd', () => {
   const originalEnv = process.env;
   beforeEach(() => {
@@ -52,11 +55,11 @@ describe('runPluginAdd', () => {
 
     await runPluginAdd('https://github.com/user/wigolo-plugin-example.git');
 
-    expect(mkdirSync).toHaveBeenCalledWith('/tmp/test-plugins', { recursive: true });
+    expect(mkdirSync).toHaveBeenCalledWith(pluginsDir, { recursive: true });
     expect(execFileSync).toHaveBeenCalledWith(
       'git',
       expect.arrayContaining(['clone', '--depth', '1']),
-      expect.objectContaining({ cwd: '/tmp/test-plugins' }),
+      expect.objectContaining({ cwd: pluginsDir }),
     );
   });
 
@@ -79,7 +82,7 @@ describe('runPluginAdd', () => {
     expect(execFileSync).toHaveBeenCalledWith(
       'git',
       ['-c', 'protocol.ext.allow=never', 'clone', '--depth', '1', '--', url, name],
-      expect.objectContaining({ cwd: '/tmp/test-plugins' }),
+      expect.objectContaining({ cwd: pluginsDir }),
     );
   });
 
