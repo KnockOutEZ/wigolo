@@ -64,7 +64,7 @@ export async function runCheck(
   try {
     const watchRouter = Object.create(router) as SmartRouter;
     watchRouter.fetch = ((url: string, options?: RouterFetchOptions) =>
-      router.fetch(url, { ...options, allowLoopback: false })) as SmartRouter['fetch'];
+      router.fetch(url, { ...options, allowLoopback: false, allowPrivate: false })) as SmartRouter['fetch'];
     const fetched = await handleFetch(
       { url: job.url, include_full_markdown: true, force_refresh: true },
       watchRouter,

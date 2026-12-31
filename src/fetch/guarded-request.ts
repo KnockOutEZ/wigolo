@@ -40,6 +40,16 @@ export interface ClearedTarget {
   addresses?: { address: string; family: number }[];
   /** The target is this machine, so a later hop may be too. */
   loopback: boolean;
+  /** The LAN is refused to this fetch although the setting permits it, so a browser needs a filter of its own. */
+  publicOnly?: boolean;
+}
+
+/** The fetch rules under the current settings. A caller can narrow them, never widen them. */
+export function fetchPolicy(caller: { allowLoopback?: boolean; allowPrivate?: boolean }): FetchGuardOptions {
+  return {
+    allowPrivate: getConfig().fetchAllowPrivate && caller.allowPrivate !== false,
+    allowLoopback: caller.allowLoopback,
+  };
 }
 
 /** Where a local name such as `app.localhost` points. Not every system resolver knows them. */
@@ -59,10 +69,11 @@ export async function clearTarget(
   const literal = policy === 'public' ? guardUrl(raw, label) : guardFetchUrl(raw, label, policy);
   if (!literal.ok) throw new BlockedTargetError(literal.reason, literal.hint, literal.code);
   opts.signal?.throwIfAborted();
-  const { url } = literal;
-  const host = url.hostname;
-  if (isIpLiteralHost(host)) return { url, loopback: isLoopbackHost(host) };
-  if (isLoopbackHost(host)) return { url, addresses: [...LOCAL_ADDRESSES], loopback: true };
+  const narrowed = getConfig().fetchAllowPrivate && (policy === 'public' || !policy.allowPrivate);
+  const cleared = { url: literal.url, ...(narrowed ? { publicOnly: true } : {}) };
+  const host = literal.url.hostname;
+  if (isIpLiteralHost(host)) return { ...cleared, loopback: isLoopbackHost(host) };
+  if (isLoopbackHost(host)) return { ...cleared, addresses: [...LOCAL_ADDRESSES], loopback: true };
 
   const resolved = await orAborted(
     policy === 'public'
@@ -72,11 +83,11 @@ export async function clearTarget(
   );
   if (!resolved.ok) throw new BlockedTargetError(resolved.reason, resolved.hint, resolved.code);
   if (!resolved.addresses?.length) {
-    if (opts.viaProxy) return { url, loopback: false };
+    if (opts.viaProxy) return { ...cleared, loopback: false };
     throw new UnresolvedHostError(host);
   }
   return {
-    url,
+    ...cleared,
     addresses: resolved.addresses,
     loopback: resolved.addresses.every((a) => isLoopbackHost(a.address)),
   };

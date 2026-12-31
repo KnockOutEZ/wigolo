@@ -48,7 +48,7 @@ import { BrowserLaunchError, BROWSER_ENGINE_UNAVAILABLE, PLAYWRIGHT_NOT_INSTALLE
 import { anySignal } from '../util/abort.js';
 import { throwIfShuttingDown } from '../util/shutdown.js';
 import { guardFetchUrl } from '../watch/ssrf.js';
-import { BlockedTargetError, guardedRequest, type GuardedResponse } from './guarded-request.js';
+import { BlockedTargetError, fetchPolicy, guardedRequest, type GuardedResponse } from './guarded-request.js';
 import {
   isRedditUrl,
   fetchViaRedditApi,
@@ -101,6 +101,11 @@ export interface RouterFetchOptions {
    * the caller asked for; pass false for one a page or a search result supplied.
    */
   allowLoopback?: boolean;
+  /**
+   * Pass false to refuse LAN addresses even when `WIGOLO_FETCH_ALLOW_PRIVATE` permits
+   * them: a watch check. The setting alone decides otherwise.
+   */
+  allowPrivate?: boolean;
   renderJs?: 'auto' | 'always' | 'never';
   useAuth?: boolean;
   headers?: Record<string, string>;
@@ -129,6 +134,7 @@ export interface HttpClient {
     url: string,
     options?: {
       allowLoopback?: boolean;
+      allowPrivate?: boolean;
       headers?: Record<string, string>;
       timeoutMs?: number;
       conditionalHeaders?: {
@@ -154,6 +160,7 @@ export interface HttpClient {
  */
 export interface BrowserFetchArgs {
   allowLoopback?: boolean;
+  allowPrivate?: boolean;
   headers?: Record<string, string>;
   storageStatePath?: string;
   userDataDir?: string;
@@ -180,12 +187,12 @@ export interface BrowserPoolInterface {
 
 export type HttpFetcher = (
   url: string,
-  options?: { allowLoopback?: boolean; headers?: Record<string, string>; timeoutMs?: number; signal?: AbortSignal },
+  options?: { allowLoopback?: boolean; allowPrivate?: boolean; headers?: Record<string, string>; timeoutMs?: number; signal?: AbortSignal },
 ) => Promise<{ url: string; html: string; text: string }>;
 
 export type PlaywrightFetcher = (
   url: string,
-  options?: { allowLoopback?: boolean; timeoutMs?: number; signal?: AbortSignal },
+  options?: { allowLoopback?: boolean; allowPrivate?: boolean; timeoutMs?: number; signal?: AbortSignal },
 ) => Promise<{ html: string; text: string; completeness: ContentCompleteness }>;
 
 /**
@@ -195,7 +202,7 @@ export type PlaywrightFetcher = (
  */
 export type TlsFetcher = (
   url: string,
-  options?: { allowLoopback?: boolean; headers?: Record<string, string>; timeoutMs?: number; signal?: AbortSignal },
+  options?: { allowLoopback?: boolean; allowPrivate?: boolean; headers?: Record<string, string>; timeoutMs?: number; signal?: AbortSignal },
 ) => Promise<TlsFetchResult>;
 
 /**
@@ -203,7 +210,7 @@ export type TlsFetcher = (
  * content-type or magic-bytes). Injectable so router tests don't hit the
  * network. Defaults to {@link defaultPdfProbe}.
  */
-export type PdfProbe = (url: string, signal?: AbortSignal, options?: Pick<RouterFetchOptions, 'allowLoopback'>) => Promise<boolean>;
+export type PdfProbe = (url: string, signal?: AbortSignal, options?: Pick<RouterFetchOptions, 'allowLoopback' | 'allowPrivate'>) => Promise<boolean>;
 
 /** Pluggable hooks to learning/persistence layer so router tests don't need a DB. */
 export interface TlsRoutingPersistence {
@@ -318,15 +325,14 @@ export function looksLikePdfResult(result: { contentType?: string; rawBuffer?: B
  * timeout so it adds minimal latency and can only run when we are already about
  * to pay a browser cold-start.
  */
-export async function defaultPdfProbe(url: string, signal?: AbortSignal, options: Pick<RouterFetchOptions, 'allowLoopback'> = {}): Promise<boolean> {
+export async function defaultPdfProbe(url: string, signal?: AbortSignal, options: Pick<RouterFetchOptions, 'allowLoopback' | 'allowPrivate'> = {}): Promise<boolean> {
   const probeTimeoutMs = 3000;
   const timeout = AbortSignal.timeout(probeTimeoutMs);
   const combined = signal ? anySignal([signal, timeout]) : { signal: timeout, cleanup: () => {} };
-  const allowPrivate = getConfig().fetchAllowPrivate;
   const requests: GuardedResponse[] = [];
   const guardedFetch = async (target: string, init: RequestInit): Promise<Response> => {
     const request = await guardedRequest(target, { ...init, signal: combined.signal }, {
-      label: 'target url', policy: { allowPrivate, allowLoopback: options.allowLoopback },
+      label: 'target url', policy: fetchPolicy(options),
     });
     requests.push(request);
     return request.response;
@@ -608,6 +614,7 @@ export class SmartRouter {
     url: string,
     opts: {
       allowLoopback?: boolean;
+      allowPrivate?: boolean;
       headers?: Record<string, string>;
       timeoutMs?: number;
       conditionalHeaders?: RouterFetchOptions['conditionalHeaders'];
@@ -643,23 +650,23 @@ export class SmartRouter {
   private async browserOrHttpForBinary(
     url: string,
     domain: string,
-    opts: { allowLoopback?: boolean; headers?: Record<string, string>; screenshot?: boolean; conditionalHeaders?: RouterFetchOptions['conditionalHeaders']; signal?: AbortSignal },
+    opts: { allowLoopback?: boolean; allowPrivate?: boolean; headers?: Record<string, string>; screenshot?: boolean; conditionalHeaders?: RouterFetchOptions['conditionalHeaders']; signal?: AbortSignal },
     logger: ReturnType<typeof createLogger>,
   ): Promise<RawFetchResult | StageError> {
-    const { headers, screenshot, conditionalHeaders, signal, allowLoopback } = opts;
+    const { headers, screenshot, conditionalHeaders, signal, allowLoopback, allowPrivate } = opts;
     // An extension-typed binary already routed to HTTP upstream, so this probe
     // only fires for extensionless URLs about to hit the browser.
     if (!looksLikeBinaryDownload(url)) {
       let isPdf = false;
       try {
-        isPdf = await this.pdfProbe(url, signal, { allowLoopback });
+        isPdf = await this.pdfProbe(url, signal, { allowLoopback, allowPrivate });
       } catch {
         isPdf = false;
       }
       if (isPdf) {
         if (!this.httpClient) throw new Error('SmartRouter: httpClient not configured');
         logger.debug('content-type probe identified a PDF, routing to http instead of browser', { url, domain });
-        const result = await this.httpClientFetch(url, { headers, conditionalHeaders, signal, allowLoopback });
+        const result = await this.httpClientFetch(url, { headers, conditionalHeaders, signal, allowLoopback, allowPrivate });
         this.ensureStats(domain);
         return this.toRawFetchResult(result);
       }
@@ -671,6 +678,7 @@ export class SmartRouter {
       screenshot,
       signal,
       allowLoopback,
+      allowPrivate,
       stealth: stealthForBrowser(getConfig(), { antiBotEscalation: false }),
     });
   }
@@ -772,7 +780,7 @@ export class SmartRouter {
         // Terminal browser challenge-block. Before returning the fast-fail, try
         // the opt-in escape-hatch rungs (solver → hosted reader) IF configured.
         // Unconfigured rungs no-op and never load the module (default path).
-        const cleared = await this.tryEscapeHatch(url, browserOptions.signal, browserOptions.allowLoopback);
+        const cleared = await this.tryEscapeHatch(url, browserOptions.signal, browserOptions);
         if (cleared) return cleared;
         return {
           error: err.code,
@@ -846,7 +854,7 @@ export class SmartRouter {
   private async tryEscapeHatch(
     url: string,
     signal: AbortSignal | undefined,
-    allowLoopback?: boolean,
+    { allowLoopback, allowPrivate }: Pick<BrowserFetchArgs, 'allowLoopback' | 'allowPrivate'>,
   ): Promise<RawFetchResult | null> {
     const cfg = getConfig();
     if (!cfg.solverUrl && !cfg.hostedReaderUrl) return null;
@@ -856,7 +864,7 @@ export class SmartRouter {
     const hatchCfg = {
       solverUrl: cfg.solverUrl,
       hostedReaderUrl: cfg.hostedReaderUrl,
-      fetchAllowPrivate: cfg.fetchAllowPrivate,
+      fetchAllowPrivate: cfg.fetchAllowPrivate && allowPrivate !== false,
       maxRedirects: cfg.maxRedirects,
       fetchTimeoutMs: cfg.fetchTimeoutMs,
     };
@@ -953,9 +961,9 @@ export class SmartRouter {
     // A server shutdown refuses new fetches. The fetch tiers cancel the ones
     // in flight themselves, so the caller's signal is passed on unchanged.
     throwIfShuttingDown();
-    const { allowLoopback = true, renderJs = 'auto', useAuth = false, headers, screenshot, actions, mode, conditionalHeaders, signal } = options;
+    const { allowLoopback = true, allowPrivate, renderJs = 'auto', useAuth = false, headers, screenshot, actions, mode, conditionalHeaders, signal } = options;
     const config = getConfig();
-    const entry = guardFetchUrl(url, 'target url', { allowPrivate: config.fetchAllowPrivate, allowLoopback });
+    const entry = guardFetchUrl(url, 'target url', fetchPolicy({ allowLoopback, allowPrivate }));
     if (!entry.ok) throw new BlockedTargetError(entry.reason, entry.hint, entry.code);
     const logger = createLogger('fetch');
     const threshold = config.browserFallbackThreshold;
@@ -989,7 +997,7 @@ export class SmartRouter {
         return stealthBackoff;
       }
       logger.debug('routing to stealth (static then escalate)', { url });
-      const staticResult = await this.httpFetcher(url, { headers, signal, allowLoopback });
+      const staticResult = await this.httpFetcher(url, { headers, signal, allowLoopback, allowPrivate });
       this.ensureStats(domain);
       // Escalate on thin content (shouldEscalate) OR on a challenge shell. The
       // /enable javascript/i shell already trips shouldEscalate, but a
@@ -1037,7 +1045,7 @@ export class SmartRouter {
         });
       }
       try {
-        const pw = await this.playwrightFetcher(url, { signal, allowLoopback });
+        const pw = await this.playwrightFetcher(url, { signal, allowLoopback, allowPrivate });
         return {
           url: staticResult.url,
           finalUrl: staticResult.url,
@@ -1087,6 +1095,7 @@ export class SmartRouter {
         conditionalHeaders,
         signal,
         allowLoopback,
+        allowPrivate,
       });
       this.ensureStats(domain);
       const raw = this.toRawFetchResult(result);
@@ -1108,6 +1117,7 @@ export class SmartRouter {
         ...authOptions,
         signal,
         allowLoopback,
+        allowPrivate,
         stealth: stealthForBrowser(config, { antiBotEscalation: false }),
       });
     }
@@ -1124,6 +1134,7 @@ export class SmartRouter {
         ...authOptions,
         signal,
         allowLoopback,
+        allowPrivate,
         stealth: stealthForBrowser(config, { antiBotEscalation: false }),
       });
     }
@@ -1132,7 +1143,7 @@ export class SmartRouter {
     if (renderJs === 'never') {
       if (!this.httpClient) throw new Error('SmartRouter: httpClient not configured');
       logger.debug('routing to http (never)', { url });
-      const result = await this.httpClientFetch(url, { headers, conditionalHeaders, signal, allowLoopback });
+      const result = await this.httpClientFetch(url, { headers, conditionalHeaders, signal, allowLoopback, allowPrivate });
       const neverStats = this.ensureStats(domain);
       // A known-SPA domain that returns substantive
       // HTTP content on a render_js: never call proves the domain is
@@ -1162,7 +1173,7 @@ export class SmartRouter {
     if (looksLikeBinaryDownload(url)) {
       if (!this.httpClient) throw new Error('SmartRouter: httpClient not configured');
       logger.debug('routing to http (binary download)', { url });
-      const result = await this.httpClientFetch(url, { headers, conditionalHeaders, signal, allowLoopback });
+      const result = await this.httpClientFetch(url, { headers, conditionalHeaders, signal, allowLoopback, allowPrivate });
       this.ensureStats(domain);
       return this.toRawFetchResult(result);
     }
@@ -1182,7 +1193,7 @@ export class SmartRouter {
 
     if (stats.preferPlaywright) {
       logger.debug('routing to playwright (domain marked)', { url, domain });
-      return this.browserOrHttpForBinary(url, domain, { headers, screenshot, conditionalHeaders, signal, allowLoopback }, logger);
+      return this.browserOrHttpForBinary(url, domain, { headers, screenshot, conditionalHeaders, signal, allowLoopback, allowPrivate }, logger);
     }
 
     // Decide whether to try the TLS-impersonation tier
@@ -1206,7 +1217,7 @@ export class SmartRouter {
     const tlsUsable = tlsTierEnabled || isAntiBotDomain;
 
     if (tryTlsFirst) {
-      const tlsTry = await this.tryTlsTier(url, domain, headers, signal, allowLoopback);
+      const tlsTry = await this.tryTlsTier(url, domain, headers, signal, allowLoopback, allowPrivate);
       if (tlsTry.ok) {
         return this.guardChallengeShell(tlsTry.result);
       }
@@ -1217,7 +1228,7 @@ export class SmartRouter {
     // Try HTTP first
     try {
       if (!this.httpClient) throw new Error('SmartRouter: httpClient not configured');
-      let result = await this.httpClientFetch(url, { headers, conditionalHeaders, signal, allowLoopback });
+      let result = await this.httpClientFetch(url, { headers, conditionalHeaders, signal, allowLoopback, allowPrivate });
 
       // 304 = unchanged: pass through; never escalate to a browser.
       if (result.statusCode === 304) {
@@ -1244,6 +1255,7 @@ export class SmartRouter {
             conditionalHeaders,
             signal,
             allowLoopback,
+            allowPrivate,
           });
           if (!isAntiBotSignal(retried.statusCode, retried.html)) {
             logger.debug('rotated user-agent cleared the 403', { url, domain });
@@ -1302,7 +1314,7 @@ export class SmartRouter {
         isChallengeShell(result.statusCode, result.html);
       if (is2xxShell) {
         if (tlsUsable) {
-          const tlsTry = await this.tryTlsTier(url, domain, headers, signal, allowLoopback);
+          const tlsTry = await this.tryTlsTier(url, domain, headers, signal, allowLoopback, allowPrivate);
           if (tlsTry.ok) {
             return this.guardChallengeShell(tlsTry.result);
           }
@@ -1319,6 +1331,7 @@ export class SmartRouter {
           screenshot,
           signal,
           allowLoopback,
+          allowPrivate,
           stealth: stealthForBrowser(config, { antiBotEscalation: true }),
           fallback: this.toRawFetchResult(result),
         });
@@ -1329,7 +1342,7 @@ export class SmartRouter {
       // WIGOLO_TLS_TIER is auto/on; if the TLS tier also fails or isn't
       // installed, fall through to Playwright.
       if (tlsUsable && !tryTlsFirst && isAntiBotSignal(result.statusCode, result.html)) {
-        const tlsTry = await this.tryTlsTier(url, domain, headers, signal, allowLoopback);
+        const tlsTry = await this.tryTlsTier(url, domain, headers, signal, allowLoopback, allowPrivate);
         if (tlsTry.ok) {
           return tlsTry.result;
         }
@@ -1345,6 +1358,7 @@ export class SmartRouter {
           screenshot,
           signal,
           allowLoopback,
+          allowPrivate,
           stealth: stealthForBrowser(config, { antiBotEscalation: true }),
           fallback: this.toRawFetchResult(result),
         });
@@ -1376,6 +1390,7 @@ export class SmartRouter {
           screenshot,
           signal,
           allowLoopback,
+          allowPrivate,
           stealth: stealthForBrowser(config, { antiBotEscalation: true }),
           fallback: this.toRawFetchResult(result),
         });
@@ -1397,6 +1412,7 @@ export class SmartRouter {
           screenshot,
           signal,
           allowLoopback,
+          allowPrivate,
           stealth: stealthForBrowser(config, { antiBotEscalation: false }),
           fallback: this.toRawFetchResult(result),
         });
@@ -1441,7 +1457,7 @@ export class SmartRouter {
       // `signal`, so it draws from the SAME per-fetch deadline rather than
       // adding to it.
       if (tlsUsable && !tryTlsFirst && isConnectionTimeout(err)) {
-        const tlsTry = await this.tryTlsTier(url, domain, headers, signal, allowLoopback);
+        const tlsTry = await this.tryTlsTier(url, domain, headers, signal, allowLoopback, allowPrivate);
         if (tlsTry.ok) {
           logger.info('http timeout escalated to tls tier', { url, domain });
           return tlsTry.result;
@@ -1459,6 +1475,7 @@ export class SmartRouter {
           screenshot,
           signal,
           allowLoopback,
+          allowPrivate,
           stealth: stealthForBrowser(config, { antiBotEscalation: false }),
         });
       }
@@ -1566,6 +1583,7 @@ export class SmartRouter {
     headers?: Record<string, string>,
     signal?: AbortSignal,
     allowLoopback?: boolean,
+    allowPrivate?: boolean,
   ): Promise<{ ok: true; result: RawFetchResult } | { ok: false; reason: 'unavailable' | 'still_blocked' | 'js_required' | 'error'; error?: unknown }>
   {
     const logger = createLogger('fetch');
@@ -1576,7 +1594,7 @@ export class SmartRouter {
     const tlsHeaders = this.withClearanceHeader(domain, 'tls', headers);
     let r: TlsFetchResult;
     try {
-      r = await this.tlsFetcher(url, { headers: tlsHeaders, signal, allowLoopback });
+      r = await this.tlsFetcher(url, { headers: tlsHeaders, signal, allowLoopback, allowPrivate });
     } catch (err) {
       if (isResponseTooLarge(err)) throw err;
       if (err instanceof TlsTierUnavailableError) {

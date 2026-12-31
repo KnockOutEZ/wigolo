@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { resetConfig } from '../../../src/config.js';
 
 const launchCalls: Array<Record<string, unknown>> = [];
+const contextCalls: Array<Record<string, unknown>> = [];
 
 function makePage() {
   return {
@@ -36,7 +37,10 @@ function makeContext() {
 
 function makeBrowser() {
   return {
-    newContext: vi.fn().mockResolvedValue(makeContext()),
+    newContext: vi.fn().mockImplementation(async (opts?: Record<string, unknown>) => {
+      contextCalls.push(opts ?? {});
+      return makeContext();
+    }),
     close: vi.fn().mockResolvedValue(undefined),
   };
 }
@@ -48,9 +52,10 @@ vi.mock('playwright', () => {
     return Promise.resolve(makeBrowser());
   });
   const stub = { launch };
-  return { chromium: stub, firefox: stub, webkit: stub };
+  return { chromium: { ...stub, executablePath: () => process.execPath }, firefox: stub, webkit: stub };
 });
 
+import { closeDaemonBrowser, fetchWithPlaywright } from '../../../src/fetch/playwright-tier.js';
 import { MultiBrowserPool } from '../../../src/fetch/browser-pool.js';
 import { closeOperatorProxies, getThrough, operatorProxy } from '../../helpers/operator-proxy.js';
 
@@ -60,9 +65,11 @@ describe('browser-pool proxy launch option', () => {
   beforeEach(() => {
     process.env = { ...originalEnv };
     launchCalls.length = 0;
+    contextCalls.length = 0;
     resetConfig();
   });
   afterEach(async () => {
+    await closeDaemonBrowser();
     await closeOperatorProxies();
     process.env = originalEnv;
     resetConfig();
@@ -97,6 +104,31 @@ describe('browser-pool proxy launch option', () => {
       expect(operator.requests).toEqual([{ url: 'http://93.184.216.34/', auth }]);
     },
   );
+
+  // Pages share one browser whose filter follows the operator's LAN setting. A watch
+  // check is stricter than that setting, so its page needs a filter of its own.
+  it.each<[string, (o: { allowPrivate?: boolean }) => Promise<unknown>]>([
+    ['pooled', (o) => new MultiBrowserPool().fetchWithBrowser('https://example.com', o)],
+    ['stealth', (o) => new MultiBrowserPool().fetchWithBrowser('https://example.com', { ...o, stealth: true })],
+    ['shared', (o) => fetchWithPlaywright('https://example.com', o)],
+  ])(
+    'puts a %s page that may not reach the LAN behind a filter that refuses it', async (_name, open) => {
+      const operator = await operatorProxy();
+      process.env.USE_PROXY = 'true';
+      process.env.PROXY_URL = operator.url;
+      process.env.WIGOLO_BROWSER_CHANNEL = 'chromium';
+      process.env.WIGOLO_FETCH_ALLOW_PRIVATE = '1';
+      resetConfig();
+      const filter = () => (contextCalls.at(-1)?.proxy as { server: string } | undefined)?.server ?? launchedBehind();
+
+      await open({ allowPrivate: false });
+      expect(await getThrough(filter(), 'http://10.0.0.5/')).toBe(403);
+      expect(operator.requests).toHaveLength(0);
+
+      contextCalls.length = 0;
+      await open({});
+      expect(await getThrough(filter(), 'http://10.0.0.5/')).toBe(200);
+    });
 
   it('uses the configured proxy for a stealth browser, unless told to go direct', async () => {
     const operator = await operatorProxy();

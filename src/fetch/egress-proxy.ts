@@ -6,7 +6,7 @@ import type { Browser, BrowserContext, BrowserContextOptions } from 'playwright'
 import { getConfig } from '../config.js';
 import { createLogger } from '../logger.js';
 import { canonicalHost, SSRF_CODES, type LookupAll } from '../watch/ssrf.js';
-import { BlockedTargetError, clearTarget, UnresolvedHostError, type ClearedTarget } from './guarded-request.js';
+import { BlockedTargetError, clearTarget, fetchPolicy, UnresolvedHostError, type ClearedTarget } from './guarded-request.js';
 import { createPinnedLookup } from './pinned-dispatcher.js';
 import { playwrightProxyOption, type PlaywrightProxyOption } from './proxy-credentials.js';
 import { hasProxyDispatcher, proxyForHop } from './proxy-dispatcher.js';
@@ -30,6 +30,8 @@ const HOP_HEADERS = new Set(['proxy-connection', 'proxy-authorization', 'proxy-a
 export interface EgressProxyOptions {
   /** Permit this machine's own addresses: only for a page that is itself served from here. */
   allowLoopback: boolean;
+  /** Refuse LAN addresses even when the setting permits them. */
+  publicOnly?: boolean;
   /** The operator's proxy, dialled for every target that is not on this machine. A function picks it per URL. */
   upstream?: PlaywrightProxyOption | ((url: URL) => PlaywrightProxyOption | undefined);
   lookup?: LookupAll;
@@ -233,7 +235,7 @@ export async function createEgressProxy(opts: EgressProxyOptions): Promise<Egres
       return socket;
     };
     try {
-      const policy = { allowPrivate: getConfig().fetchAllowPrivate, allowLoopback: opts.allowLoopback };
+      const policy = fetchPolicy({ allowLoopback: opts.allowLoopback, allowPrivate: !opts.publicOnly });
       const configured = typeof opts.upstream === 'function' ? opts.upstream(url) : opts.upstream;
       const target = await clearTarget(url.toString(), 'target url', policy, {
         lookup: opts.lookup,
@@ -417,7 +419,7 @@ const shared = new Map<string, Promise<EgressProxy>>();
 /** The process-wide proxy for this policy and upstream, started on first use. */
 export function sharedEgressProxy(opts: Omit<EgressProxyOptions, 'lookup'>): Promise<EgressProxy> {
   const upstream = typeof opts.upstream === 'function' ? 'per-url' : opts.upstream ?? null;
-  const key = JSON.stringify([opts.allowLoopback, upstream]);
+  const key = JSON.stringify([opts.allowLoopback, opts.publicOnly === true, upstream]);
   let proxy = shared.get(key);
   if (!proxy) {
     proxy = createEgressProxy(opts);
@@ -445,6 +447,7 @@ export async function browserEgress(start: ClearedTarget | null, direct = false)
   const { proxyUrl, useProxy } = getConfig();
   const egress = await sharedEgressProxy({
     allowLoopback: start?.loopback === true,
+    publicOnly: start?.publicOnly,
     upstream: direct ? undefined : hasProxyDispatcher() ? installedUpstream : playwrightProxyOption(proxyUrl, useProxy),
   });
   if (start?.loopback) egress.keepLocal(start.url.hostname);

@@ -18,7 +18,7 @@ import { getConfig } from '../config.js';
 import { createLogger } from '../logger.js';
 import { anySignal } from '../util/abort.js';
 import { shutdownSignal } from '../util/shutdown.js';
-import { clearTarget, followUpPolicy, leavesOrigin, type TargetPolicy } from './guarded-request.js';
+import { clearTarget, fetchPolicy, followUpPolicy, leavesOrigin, type TargetPolicy } from './guarded-request.js';
 import { browserEgress } from './egress-proxy.js';
 import { shouldProxyHop } from './proxy-dispatcher.js';
 import { readCapped } from './read-capped.js';
@@ -31,6 +31,11 @@ export interface TlsFetchOptions {
    * the caller asked for; pass false for one a page or a search result supplied.
    */
   allowLoopback?: boolean;
+  /**
+   * Pass false to refuse LAN addresses even when `WIGOLO_FETCH_ALLOW_PRIVATE` permits
+   * them: a watch check. The setting alone decides otherwise.
+   */
+  allowPrivate?: boolean;
   headers?: Record<string, string>;
   timeoutMs?: number;
   /**
@@ -295,7 +300,6 @@ export async function tlsFetch(url: string, options: TlsFetchOptions = {}): Prom
   }
 
   const profiles = buildProfileRotation(config.tlsBrowser);
-  const allowPrivate = config.fetchAllowPrivate;
   const maxHops = config.maxRedirects;
 
   // Manual, SSRF-re-guarded redirect follower for the TLS-impersonation tier.
@@ -305,7 +309,7 @@ export async function tlsFetch(url: string, options: TlsFetchOptions = {}): Prom
   // Location under the same policy the input URL got.
   const guardedBackendFetch = async (browser: string): Promise<WreqResponse> => {
     let current = url;
-    let policy: TargetPolicy = { allowPrivate, allowLoopback: options.allowLoopback };
+    let policy: TargetPolicy = fetchPolicy(options);
     const hopHeaders = { ...options.headers };
     const seen = new Set<string>();
     for (let hop = 0; hop <= maxHops; hop++) {
