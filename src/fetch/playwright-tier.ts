@@ -1,10 +1,12 @@
-import { chromium, type Browser, type BrowserContext } from 'playwright';
+import { chromium, type Browser, type BrowserContext, type Page } from 'playwright';
 import { existsSync } from 'node:fs';
 import { createLogger } from '../logger.js';
 import { abortRejection, anySignal } from '../util/abort.js';
 import { isShuttingDown, shutdownSignal, throwIfShuttingDown } from '../util/shutdown.js';
 import { settlePage, POST_GOTO_CAP_MS } from './settle.js';
 import type { ContentCompleteness } from '../types.js';
+import { browserEgress, proxiedLaunchOptions } from './egress-proxy.js';
+import { clearNavigation, watchNavigation } from './navigation-guard.js';
 import { BrowserLaunchError, PLAYWRIGHT_NOT_INSTALLED } from './machine-failure.js';
 
 const log = createLogger('playwright-tier');
@@ -49,7 +51,11 @@ export async function getDaemonBrowser(): Promise<{ browser: Browser; context: B
         throw err;
       }
       throwIfShuttingDown();
-      const browser = await chromium.launch({ headless: true }).catch((err: unknown) => {
+      const egress = await browserEgress(null);
+      const browser = await chromium.launch({
+        headless: true,
+        ...proxiedLaunchOptions(egress, 'chromium'),
+      }).catch((err: unknown) => {
         throw new BrowserLaunchError(err);
       });
       if (isShuttingDown()) {
@@ -75,7 +81,17 @@ export async function closeDaemonBrowser(): Promise<void> {
   if (_browser) { await _browser.close(); _browser = null; }
 }
 
-export async function fetchWithPlaywright(url: string, opts: { timeoutMs?: number; signal?: AbortSignal } = {}): Promise<{ html: string; text: string; completeness: ContentCompleteness }> {
+export interface PageFetchOptions {
+  timeoutMs?: number;
+  signal?: AbortSignal;
+  /**
+   * Whether this machine's own addresses are permitted. Defaults to true, for a URL
+   * the caller asked for; pass false for one a page or a search result supplied.
+   */
+  allowLoopback?: boolean;
+}
+
+export async function fetchWithPlaywright(url: string, opts: PageFetchOptions = {}): Promise<{ html: string; text: string; completeness: ContentCompleteness }> {
   // A server shutdown cancels the page like the caller's own signal does.
   const scope = anySignal(opts.signal ? [opts.signal, shutdownSignal()] : [shutdownSignal()]);
   try {
@@ -85,12 +101,23 @@ export async function fetchWithPlaywright(url: string, opts: { timeoutMs?: numbe
   }
 }
 
-async function fetchPage(url: string, opts: { timeoutMs?: number; signal?: AbortSignal }): Promise<{ html: string; text: string; completeness: ContentCompleteness }> {
+async function fetchPage(url: string, opts: PageFetchOptions): Promise<{ html: string; text: string; completeness: ContentCompleteness }> {
   // Bail out immediately if the caller's budget is already exhausted.
   if (opts.signal?.aborted) throw opts.signal.reason;
 
-  const { context } = await getDaemonBrowser();
-  const page = await context.newPage();
+  const start = await clearNavigation(url, opts.allowLoopback, opts.signal);
+  const { browser, context: shared } = await getDaemonBrowser();
+  const egress = await browserEgress(start);
+  // A page served from this machine may load from it, which the shared context never allows.
+  const own = start.loopback ? await browser.newContext({ proxy: { server: egress.server } }) : null;
+  let page: Page;
+  try {
+    page = await (own ?? shared).newPage();
+  } catch (err) {
+    await own?.close().catch(() => {});
+    throw err;
+  }
+  const navigation = watchNavigation(page, url, start.loopback, egress);
 
   // When the caller's signal fires, close THIS page so the in-flight
   // navigation is cancelled. The shared daemon context is never closed here.
@@ -104,9 +131,10 @@ async function fetchPage(url: string, opts: { timeoutMs?: number; signal?: Abort
     // Race the navigation against the caller's abort signal.
     // abortRejection never settles when no signal is given (safe loser in race).
     await Promise.race([
-      page.goto(url, { waitUntil: 'load', timeout: overall }),
+      page.goto(url, { waitUntil: 'load', timeout: overall }).catch((err: unknown) => { throw navigation.explain(err); }),
       abortRejection(opts.signal),
     ]);
+    await navigation.checkLanding();
     // A fast load can win its race while the budget is already exhausted —
     // bail before entering the post-goto waits so a never-idling SPA can't
     // hold the slot past the budget.
@@ -115,10 +143,12 @@ async function fetchPage(url: string, opts: { timeoutMs?: number; signal?: Abort
     if (opts.signal?.aborted) throw opts.signal.reason;
     const html = await page.content();
     const text = await page.evaluate(() => document.body?.innerText ?? '');
+    await navigation.checkLanding();
     return { html, text, completeness: settle.completeness };
   } finally {
     opts.signal?.removeEventListener('abort', onAbort);
     // Close the page; tolerate already-closed (double-close is safe).
     await page.close().catch(() => {});
+    await own?.close().catch(() => {});
   }
 }

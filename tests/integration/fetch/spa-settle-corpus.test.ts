@@ -9,19 +9,24 @@ import { httpFetch } from '../../../src/fetch/http-client.js';
 import { handleFetch } from '../../../src/tools/fetch.js';
 import { initDatabase, closeDatabase } from '../../../src/cache/db.js';
 import { resetConfig } from '../../../src/config.js';
+import { publicNamesFor } from '../../helpers/outbound-origin.js';
 import { startCorpusServer, type CorpusServer } from './spa-settle-corpus/server.js';
 import { ARTICLE_MARKER, NAV_MARKER } from './spa-settle-corpus/fixtures.js';
 
 ownBrowserProcesses();
 
 let srv: CorpusServer;
+let names: Awaited<ReturnType<typeof publicNamesFor>> | undefined;
 let pool: BrowserPool;
 
 beforeAll(async () => {
   if (inject('browserSkipReason')) return;
   srv = await startCorpusServer();
+  // A public page uses the pooled context these tests control.
+  names = await publicNamesFor(Number(new URL(srv.baseUrl).port));
 });
 afterAll(async () => {
+  await names?.close();
   await srv?.close();
 });
 beforeEach(requireBrowser);
@@ -115,7 +120,7 @@ describe('SPA settle corpus (real browser)', () => {
     pool.release(ctx);
 
     try {
-      const fetch = pool.fetchWithBrowser(`${srv.baseUrl}/${route}`);
+      const fetch = pool.fetchWithBrowser(`http://corpus.example.test/${route}`);
       const { page, navigated, goto, idle, probe, sleep, capture, drain } = await observed;
       await Promise.race([navigated, fetch]);
       await drain();

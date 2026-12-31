@@ -3,6 +3,9 @@ import type { FetchOutput, RawFetchResult } from '../../src/types.js';
 import { handleCrawl } from '../../src/tools/crawl.js';
 import { initDatabase, closeDatabase } from '../../src/cache/db.js';
 
+// Names are stubbed: every one has a public address, and no query leaves this machine.
+vi.mock('node:dns', () => import('../helpers/public-dns.js'));
+
 vi.mock('../../src/config.js', () => ({
   getConfig: () => ({
     crawlConcurrency: 5,

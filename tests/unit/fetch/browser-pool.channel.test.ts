@@ -63,6 +63,7 @@ function makeBrowser() {
   };
 }
 
+vi.mock('node:dns', () => import('../../helpers/public-dns.js'));
 vi.mock('playwright', () => {
   const launch = vi.fn().mockImplementation((opts: Record<string, unknown>) => {
     state.launchCalls.push(opts);
@@ -76,6 +77,7 @@ vi.mock('playwright', () => {
 });
 
 import { MultiBrowserPool } from '../../../src/fetch/browser-pool.js';
+import { PROXIED_WEBRTC_ARG } from '../../../src/fetch/egress-proxy.js';
 
 function channelLaunches(): Array<Record<string, unknown>> {
   return state.launchCalls.filter((o) => o.channel === 'chrome');
@@ -233,7 +235,7 @@ describe('pooled (non-stealth) path is byte-unchanged (MUST-NOT-REGRESS)', () =>
     expect(opts.headless).toBe(true);
     expect(opts.channel).toBeUndefined();
     // The pooled launch does not carry the stealth hardening args either.
-    expect(opts.args).toBeUndefined();
+    expect(opts.args).toEqual([PROXIED_WEBRTC_ARG]);
 
     await pool.shutdown();
   });

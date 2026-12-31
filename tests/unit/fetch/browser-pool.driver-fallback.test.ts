@@ -56,6 +56,7 @@ function makeBrowser() {
   };
 }
 
+vi.mock('node:dns', () => import('../../helpers/public-dns.js'));
 vi.mock('playwright', () => {
   const launch = vi.fn().mockImplementation((opts: Record<string, unknown>) => {
     state.standardLaunches.push(opts);

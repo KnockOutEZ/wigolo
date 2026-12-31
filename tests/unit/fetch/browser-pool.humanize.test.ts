@@ -63,6 +63,7 @@ function makeBrowser() {
   };
 }
 
+vi.mock('node:dns', () => import('../../helpers/public-dns.js'));
 vi.mock('playwright', () => {
   const launch = vi.fn().mockImplementation(() => Promise.resolve(makeBrowser()));
   const stub = { launch };

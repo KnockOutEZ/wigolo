@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync, mkdirSync, rmSync, statSync } from 'node:fs';
-import { join, basename } from 'node:path';
+import { join, resolve, dirname } from 'node:path';
 import { createInterface } from 'node:readline';
 import { getConfig } from '../config.js';
 
@@ -30,41 +30,54 @@ function promptLine(question: string): Promise<string> {
 }
 
 function extractRepoName(gitUrl: string): string {
-  // Handle SSH-style URLs: git@github.com:user/repo.git
-  if (gitUrl.includes(':') && !gitUrl.includes('://')) {
-    const parts = gitUrl.split(':');
-    const pathPart = parts[parts.length - 1];
-    const name = basename(pathPart, '.git');
-    if (!name) throw new Error('could not extract repo name from URL');
-    return name;
+  const invalid = () => new Error('invalid git URL: use an HTTPS or SSH repository URL');
+  if (gitUrl.startsWith('-') || gitUrl.includes('::') || /[\s\x00-\x1f\x7f-\x9f\\]/u.test(gitUrl)) {
+    throw invalid();
+  }
+  try {
+    if (/[\x00-\x1f\x7f-\x9f]/u.test(decodeURIComponent(gitUrl))) throw invalid();
+  } catch {
+    throw invalid();
   }
 
-  // Handle HTTPS URLs
-  try {
-    const url = new URL(gitUrl);
-    const pathParts = url.pathname.split('/').filter(Boolean);
-    if (pathParts.length === 0) {
-      throw new Error('could not extract repo name from URL');
+  let repoPath: string;
+  const scp = /^[A-Za-z0-9_][\w.-]*@([^/:]+):(.+)$/.exec(gitUrl);
+  if (scp) {
+    if (scp[1].startsWith('-')) throw invalid();
+    repoPath = scp[2];
+  } else {
+    const match = /^(https|ssh):\/\/([^/?#]+)(\/[^?#]*)$/.exec(gitUrl);
+    if (!match) throw invalid();
+    try {
+      const url = new URL(gitUrl);
+      const host = decodeURIComponent(url.hostname);
+      const user = decodeURIComponent(url.username);
+      if (!host || host.startsWith('-') || user.startsWith('-') ||
+          (url.protocol === 'ssh:' && url.password)) {
+        throw invalid();
+      }
+      repoPath = match[3];
+    } catch {
+      throw invalid();
     }
-    const last = pathParts[pathParts.length - 1];
-    return last.endsWith('.git') ? last.slice(0, -4) : last;
-  } catch (err) {
-    if (err instanceof TypeError) {
-      throw new Error(`invalid git URL: ${gitUrl}`);
-    }
-    throw err;
   }
+
+  let name: string;
+  try {
+    name = decodeURIComponent(repoPath.replace(/\/+$/, '').split('/').pop() ?? '');
+  } catch {
+    throw invalid();
+  }
+  return name.endsWith('.git') ? name.slice(0, -4) : name;
 }
 
 function validatePluginName(name: string): void {
   if (!name || name.trim().length === 0) {
     throw new Error('plugin name is required');
   }
-  if (name.includes('/') || name.includes('\\') || name.includes('..')) {
-    throw new Error(`invalid plugin name: ${name} (must not contain path separators or "..")`);
-  }
-  if (name.startsWith('/')) {
-    throw new Error(`invalid plugin name: ${name} (must not be an absolute path)`);
+  if (name.includes('/') || name.includes('\\') || name.includes('..') ||
+      name.startsWith('-') || name.startsWith('.') || /[\x00-\x1f\x7f-\x9f]/u.test(name)) {
+    throw new Error('invalid plugin name: must not start with "-" or ".", or contain path separators, ".." or control characters');
   }
 }
 
@@ -73,11 +86,15 @@ export async function runPluginAdd(gitUrl: string, opts: { assumeYes?: boolean }
     throw new Error('git url is required');
   }
 
-  const config = getConfig();
-  const pluginsDir = config.pluginsDir;
   const repoName = extractRepoName(gitUrl);
+  validatePluginName(repoName);
 
-  const targetDir = join(pluginsDir, repoName);
+  const config = getConfig();
+  const pluginsDir = resolve(config.pluginsDir);
+  const targetDir = resolve(pluginsDir, repoName);
+  if (dirname(targetDir) !== pluginsDir) {
+    throw new Error('invalid plugin target: must be a direct child of the plugins directory');
+  }
   if (existsSync(targetDir)) {
     throw new Error(
       `plugin "${repoName}" already exists at ${targetDir}. ` +
@@ -130,7 +147,7 @@ export async function runPluginAdd(gitUrl: string, opts: { assumeYes?: boolean }
 
   log(`cloning ${gitUrl} into ${targetDir}...`);
   try {
-    execFileSync('git', ['clone', '--depth', '1', gitUrl, repoName], {
+    execFileSync('git', ['-c', 'protocol.ext.allow=never', 'clone', '--depth', '1', '--', gitUrl, repoName], {
       cwd: pluginsDir,
       stdio: 'pipe',
       timeout: 60000,

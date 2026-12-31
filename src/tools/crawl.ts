@@ -3,7 +3,7 @@ import type {
   CrawlOutput,
   MapOutput,
 } from '../types.js';
-import type { SmartRouter } from '../fetch/router.js';
+import type { SmartRouter, RouterFetchOptions } from '../fetch/router.js';
 import { Crawler } from '../crawl/crawler.js';
 import { deduplicatePages } from '../crawl/dedup.js';
 import { mapUrls } from '../crawl/mapper.js';
@@ -14,7 +14,7 @@ import {
 } from '../search/evidence.js';
 import { countTokens } from '../search/tokens.js';
 import { createLogger } from '../logger.js';
-import { guardFetchUrl } from '../watch/ssrf.js';
+import { clearTarget, followUpPolicy, type TargetPolicy } from '../fetch/guarded-request.js';
 import { getConfig } from '../config.js';
 
 const log = createLogger('crawl');
@@ -37,31 +37,31 @@ export async function handleCrawl(
 ): Promise<CrawlOutput | (MapOutput & { crawled: number })> {
   const _start = Date.now();
   try {
-    // SSRF guard on the seed URL — same policy as `fetch`. The downstream
-    // per-page fetches inherit protection because they route through
-    // handleFetch which already guards.
-    const seedGuard = guardFetchUrl(input.url, 'url', {
-      allowPrivate: getConfig().fetchAllowPrivate,
+    const seed = await clearTarget(input.url, 'url', { allowPrivate: getConfig().fetchAllowPrivate }, {
+      // An unresolved name passes here: a cached page needs no connection, and opening one is refused.
+      viaProxy: true,
     });
-    if (!seedGuard.ok) {
-      return {
-        pages: [],
-        total_found: 0,
-        crawled: 0,
-        response_time_ms: Date.now() - _start,
-        error: seedGuard.reason,
-      };
-    }
+    const policy = followUpPolicy({ allowPrivate: getConfig().fetchAllowPrivate }, seed.loopback);
+    const allowLoopback = policy !== 'public' && policy.allowLoopback;
+    const crawlRouter = new Proxy(router, {
+      get(target, property, receiver) {
+        if (property === 'fetch') {
+          return (url: string, options?: RouterFetchOptions) => target.fetch(url, { ...options, allowLoopback });
+        }
+        return Reflect.get(target, property, receiver);
+      },
+    });
 
     // Map strategy: lightweight URL-only discovery, skip full crawl pipeline
     if (input.strategy === 'map') {
-      return handleMapStrategy(input, router);
+      return handleMapStrategy(input, crawlRouter, policy);
     }
 
     // Crawler needs full markdown internally for dedup; opt in explicitly so
     // handleFetch's default strip does not steal page bodies mid-crawl.
     const fetchFn = async (url: string) => {
-      const r = await handleFetch({ url, use_auth: input.use_auth, include_full_markdown: true }, router);
+      await clearTarget(url, 'url', policy, { viaProxy: true });
+      const r = await handleFetch({ url, use_auth: input.use_auth, include_full_markdown: true }, crawlRouter);
       if (!r.ok) {
         return {
           url,
@@ -85,7 +85,7 @@ export async function handleCrawl(
     };
 
     const rawFetchFn = async (url: string) =>
-      router.fetch(url, { renderJs: 'never' });
+      crawlRouter.fetch(url, { renderJs: 'never' });
 
     const crawler = new Crawler(fetchFn, rawFetchFn);
     const result = await crawler.crawl(input);
@@ -224,6 +224,7 @@ async function attachEvidence(out: CrawlOutput, input: CrawlInput): Promise<void
 async function handleMapStrategy(
   input: CrawlInput,
   router: SmartRouter,
+  policy: TargetPolicy,
 ): Promise<MapOutput & { crawled: number }> {
   const httpFetchFn = async (url: string) => {
     const raw = await router.fetch(url, { renderJs: 'never' });
@@ -240,6 +241,14 @@ async function handleMapStrategy(
         exclude_patterns: input.exclude_patterns,
       },
       httpFetchFn,
+      async (url) => {
+        try {
+          await clearTarget(url, 'discovered url', policy, { viaProxy: true });
+          return true;
+        } catch {
+          return false;
+        }
+      },
     );
 
     log.info('Map complete', {

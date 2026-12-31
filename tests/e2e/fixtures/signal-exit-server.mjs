@@ -42,6 +42,12 @@ if (process.env.SIGNAL_EXIT_SEARCH_URL) {
   DuckDuckGoEngine.prototype.search = results;
 }
 
+// The real entry point does this before it starts a server.
+if (process.env.USE_PROXY === '1') {
+  const { installProxyDispatcher } = await importDist('fetch/proxy-dispatcher.js');
+  installProxyDispatcher();
+}
+
 if (mode === 'mcp') {
   const { startServer } = await importDist('server.js');
   await startServer();

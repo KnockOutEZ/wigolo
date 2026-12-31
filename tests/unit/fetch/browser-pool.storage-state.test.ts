@@ -51,6 +51,9 @@ function makePage() {
         : Promise.resolve({ textLen: 1000, nodes: 8 })),
     content: vi.fn().mockResolvedValue('<html><body>ok</body></html>'),
     screenshot: vi.fn().mockResolvedValue(Buffer.from('x')),
+    context: () => ({ newCDPSession: async () => ({ on: vi.fn(), send: vi.fn().mockResolvedValue({}) }) }),
+    route: vi.fn().mockResolvedValue(undefined),
+    addInitScript: vi.fn().mockResolvedValue(undefined),
     setExtraHTTPHeaders: vi.fn().mockImplementation(() =>
       state.headersFail ? Promise.reject(new Error('headers failed')) : Promise.resolve(undefined)),
     on: vi.fn(),
@@ -89,6 +92,7 @@ function makeBrowser(existingContexts = 0, newContextFails = false) {
   };
 }
 
+vi.mock('node:dns', () => import('../../helpers/public-dns.js'));
 vi.mock('playwright', () => {
   const launch = vi.fn().mockImplementation(() => Promise.resolve(makeBrowser()));
   const connectOverCDP = vi.fn().mockImplementation(() =>
@@ -271,6 +275,7 @@ describe('browser-pool applies the auth storage state (#526)', () => {
     const pool = new MultiBrowserPool();
 
     const first = pool.fetchWithBrowser('https://example.com/a', { storageStatePath: STATE_PATH });
+    await vi.waitFor(() => expect(state.contextsCreated).toBe(1));
     const controller = new AbortController();
     const second = pool.fetchWithBrowser('https://example.com/b', {
       storageStatePath: STATE_PATH,

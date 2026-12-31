@@ -6,6 +6,7 @@ import {
   type CdpDirectFetchDeps,
   type CdpTransport,
 } from '../../../src/fetch/cdp-direct.js';
+import { closeOperatorProxies, getThrough, operatorProxy } from '../../helpers/operator-proxy.js';
 import type { LookupAll } from '../../../src/watch/ssrf.js';
 
 /**
@@ -66,6 +67,8 @@ function harness(h: Harness): CdpDirectFetchDeps {
   };
 }
 
+afterEach(closeOperatorProxies);
+
 describe('cdp-direct honours the configured egress policy (H1)', () => {
   let h: Harness;
   beforeEach(() => {
@@ -83,14 +86,17 @@ describe('cdp-direct honours the configured egress policy (H1)', () => {
   });
 
   it('passes the configured proxy to the spawned browser rather than egressing direct', async () => {
+    const operator = await operatorProxy();
     process.env.USE_PROXY = 'true';
-    process.env.PROXY_URL = 'http://proxy.example.com:8080';
+    process.env.PROXY_URL = operator.url;
     resetConfig();
 
     const res = await cdpDirectFetch('https://example.com/', { lookup: publicLookup });
 
     expect(res).not.toBeNull();
-    expect(h.spawnedArgs).toContain('--proxy-server=http://proxy.example.com:8080');
+    const flag = h.spawnedArgs.find((a) => a.startsWith('--proxy-server='));
+    await getThrough(flag!.replace('--proxy-server=', ''), 'http://93.184.216.34/');
+    expect(operator.requests).toEqual([{ url: 'http://93.184.216.34/', auth: undefined }]);
   });
 
   it('REFUSES to run rather than leak past a proxy it cannot authenticate', async () => {
@@ -106,10 +112,13 @@ describe('cdp-direct honours the configured egress policy (H1)', () => {
     expect(h.navigatedTo).toEqual([]);
   });
 
-  it('adds no proxy flag when none is configured', async () => {
+  it('starts Chrome behind the address filter, for this machine too, when no proxy is configured', async () => {
     const res = await cdpDirectFetch('https://example.com/', { lookup: publicLookup });
     expect(res).not.toBeNull();
-    expect(h.spawnedArgs.some((a) => a.startsWith('--proxy-server'))).toBe(false);
+    const flag = h.spawnedArgs.find((a) => a.startsWith('--proxy-server='));
+    expect(flag).toMatch(/^--proxy-server=http:\/\/127\.0\.0\.1:\d+$/);
+    expect(h.spawnedArgs).toContain('--proxy-bypass-list=<-loopback>');
+    expect(await getThrough(flag!.replace('--proxy-server=', ''), 'http://127.0.0.1:9/')).toBe(403);
   });
 });
 

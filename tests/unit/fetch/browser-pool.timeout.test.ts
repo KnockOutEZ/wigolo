@@ -3,6 +3,7 @@ import { resetConfig } from '../../../src/config.js';
 
 const state = { mode: 'timeout' as 'ok' | 'timeout' };
 
+vi.mock('node:dns', () => import('../../helpers/public-dns.js'));
 vi.mock('playwright', () => {
   const makeTimeoutErr = () => {
     const err = new Error('page.goto: Timeout 10000ms exceeded.') as Error & { name: string };

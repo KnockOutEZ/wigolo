@@ -19,6 +19,12 @@ import {
 } from '../../../src/fetch/tls-tier.js';
 import { beginShutdown, _resetShutdownForTest } from '../../../src/util/shutdown.js';
 
+// Names are stubbed: every one has a public address, and no query leaves this machine.
+vi.mock('node:dns', () => ({
+  lookup: (_host: string, _options: unknown, done: (err: null, found: { address: string; family: number }[]) => void) =>
+    done(null, [{ address: '93.184.216.34', family: 4 }]),
+}));
+
 // Detect whether the optional `wreq-js` napi binary is loadable in this
 // environment. On unsupported platforms / `npm install --omit=optional` the
 // package is absent and the real-binary stdio test must be skipped.
