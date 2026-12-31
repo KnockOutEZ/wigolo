@@ -243,7 +243,7 @@ describe('CategoryScreen', () => {
       maxBrowsers: 3,
       browserIdleTimeoutMs: 30000,
     });
-    // The second field in browserCategory is "Max concurrent" (key: WIGOLO_MAX_BROWSERS).
+    // The second field in browserCategory is "Max concurrent" (key: MAX_BROWSERS).
     const secondField = browserCategory.fields[1];
     if (!secondField) throw new Error('test assumption: browserCategory must have at least 2 fields');
     const { lastFrame } = render(
