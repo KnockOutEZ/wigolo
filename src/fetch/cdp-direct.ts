@@ -6,7 +6,7 @@ import { launchInstalledChrome, type InstalledChrome, type LaunchOptions, type L
 import { classifyChallenge } from './challenge-classify.js';
 import type { LookupAll } from '../watch/ssrf.js';
 import { browserEgress, PROXIED_WEBRTC_ARG } from './egress-proxy.js';
-import { clearTarget, type ClearedTarget } from './guarded-request.js';
+import { clearTarget, fetchPolicy, type ClearedTarget } from './guarded-request.js';
 import type { ChallengeClass, RawFetchResult } from '../types.js';
 
 const log = createLogger('fetch');
@@ -430,6 +430,11 @@ export interface CdpDirectFetchOptions {
   timeoutMs?: number;
   /** Whether this machine's own addresses are permitted. Defaults to true. */
   allowLoopback?: boolean;
+  /**
+   * Pass false to refuse LAN addresses even when `WIGOLO_FETCH_ALLOW_PRIVATE` permits
+   * them: a watch check. The setting alone decides otherwise.
+   */
+  allowPrivate?: boolean;
   /** Injectable DNS lookup for the pre-navigation resolved-host SSRF re-check
    *  (tests). Defaults to Node's `dns.lookup`. */
   lookup?: LookupAll;
@@ -688,9 +693,9 @@ export async function cdpDirectFetch(
   const budgetMs = opts.timeoutMs ?? DEFAULT_FETCH_BUDGET_MS;
   const startedAt = Date.now();
 
-  const policy = { allowPrivate: cfg.fetchAllowPrivate, allowLoopback: opts.allowLoopback !== false };
+  const policy = { ...fetchPolicy(opts), allowLoopback: opts.allowLoopback !== false };
   const check = (target: string, startedOnLoopback: boolean): Promise<ClearedTarget | null> =>
-    clearTarget(target, 'target url', { ...policy, allowLoopback: startedOnLoopback }, { lookup: opts.lookup, viaProxy: true })
+    clearTarget(target, 'target url', { ...policy, allowLoopback: startedOnLoopback }, { lookup: opts.lookup, viaProxy: true, signal: opts.signal })
       .catch(() => null);
   const start = await check(url, policy.allowLoopback);
   if (!start) {

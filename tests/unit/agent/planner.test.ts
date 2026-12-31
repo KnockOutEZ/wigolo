@@ -23,6 +23,16 @@ describe('planExecution', () => {
       expect(result.urls).toContain('https://hubspot.com/pricing');
     });
 
+    // A URL lost here is treated as one the caller never asked for.
+    it.each([
+      ['Read http://[::1]:3000/', 'http://[::1]:3000/'],
+      ['Read [the page](http://[::1]:3000/a), please', 'http://[::1]:3000/a'],
+      ['Read (http://[2001:db8::1]).', 'http://[2001:db8::1]'],
+      ['Read [http://example.com/a]', 'http://example.com/a'],
+    ])('keeps the whole address in %j', async (prompt, url) => {
+      expect((await planExecution(prompt)).callerUrls).toEqual([url]);
+    });
+
     it('combines URLs and search queries', async () => {
       const result = await planExecution(
         'Get the pricing from https://example.com/pricing and also search for CRM pricing comparison',

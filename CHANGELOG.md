@@ -10,6 +10,12 @@
 - **`find_similar` with `include_domains` or `exclude_domains` finds semantic matches that rank behind closer pages on other sites.** It used to filter only the 20 nearest pages, so a small site in a large cache could return nothing.
 - **`find_similar` uses pages stored before a restart for semantic matching.** After a restart it reported an empty index and returned keyword matches only, until another page was embedded.
 - Starting several wigolo processes at once on a new or just-upgraded database no longer makes some of them fail with `database is locked` or carry on with part of the database missing.
+- A watch check stays on public addresses through every redirect, also when `WIGOLO_FETCH_ALLOW_PRIVATE=1`.
+- `*.localhost` addresses work on machines whose resolver does not know them.
+- A name lookup that hangs no longer holds a fetch past its deadline.
+- `agent` reads a local page you name, whichever way its URL is spelled, IPv6 addresses included.
+- `wigolo plugin add` accepts repository URLs with an IPv6 host, and `wigolo plugin remove` removes plugins whose name starts with a dot.
+- Text from pages keeps its join characters in prompts, so Persian and Indic words and combined emoji arrive intact.
 
 ## v0.4.1 — 2026-12-31
 
@@ -17,11 +23,11 @@ A maintenance release. Every feature that opens a connection now follows one set
 
 ### Changed
 - **A page, redirect, sitemap or search result can no longer lead wigolo to an address on your own machine.** Ask for a local address directly and it still works, so local dev servers are unaffected. Private network addresses still need `WIGOLO_FETCH_ALLOW_PRIVATE=1`. Cloud metadata addresses are always refused.
-- A host name that does not resolve is refused before any connection. A name that resolves to both this machine and another address is refused too.
+- Without an outbound proxy, a host name that does not resolve is refused before any connection. With one, the proxy resolves the name. A name that resolves to both this machine and another address is refused too.
 - Browser pages connect through a filter that wigolo runs on your machine. It uses your configured proxy, and now `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY` and `NO_PROXY` as well. If your browser relied on a proxy set only in the operating system's settings, set `PROXY_URL` with `USE_PROXY=1` instead.
 - In the WebKit engine, public pages run without WebSockets and workers. Pages from your own machine keep them.
 - With a browser you attach through a CDP URL, page requests are checked in the page and pop-ups are not opened. This does not cover everything such a browser can do: WebSockets, service workers and early redirects inside a frame from another site are not checked. Attach only a browser you use for sites you trust.
-- `wigolo serve` on a non-loopback address refuses this machine's addresses on every surface: REST, MCP, redirects and background jobs. `WIGOLO_SERVE_ALLOW_LOCAL_TARGETS=1` allows them again.
+- `wigolo serve` on a non-loopback address refuses loopback addresses (`localhost`, `127.0.0.1`, `::1`) on every surface: REST, MCP, redirects and background jobs. `WIGOLO_SERVE_ALLOW_LOCAL_TARGETS=1` allows them again.
 - Watch webhooks and brand images must use public addresses.
 - `cache` with `check_changes` re-reads a page on this machine only when its URL says so (`localhost`, `127.0.0.1`), not through a custom local name such as `myapp.test`.
 - `wigolo plugin add` accepts HTTPS and SSH repository URLs only.

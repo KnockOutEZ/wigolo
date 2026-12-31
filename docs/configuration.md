@@ -109,7 +109,7 @@ Reliability framing matters here: these tiers make wigolo read pages the way a r
 
 For fetching pages behind a login with your own browser session: `WIGOLO_CDP_URL` (attach to a running browser's debug port), `WIGOLO_CHROME_PROFILE_PATH` (use a profile), `WIGOLO_AUTH_STATE_PATH` (a saved storage-state file). Then pass `use_auth: true` on `fetch`/`crawl`. `wigolo auth discover` lists attachable sessions. A storage-state file is loaded into a fresh context for each fetch; a browser attached over CDP is driven through its existing context, which keeps that browser's own cookies.
 
-Local dev servers can be fetched by default when you ask for their URL directly. A page cannot redirect or link to this machine unless the original request also targeted this machine. Private LAN ranges need `WIGOLO_FETCH_ALLOW_PRIVATE=1`. Metadata addresses are always refused. Watch pages, webhook destinations and page images must use public addresses. A non-loopback serve bind refuses this machine on every surface, including MCP, unless `WIGOLO_SERVE_ALLOW_LOCAL_TARGETS=1`.
+Local dev servers can be fetched by default when you ask for their URL directly. A page cannot redirect or link to this machine unless the original request also targeted this machine. Private LAN ranges need `WIGOLO_FETCH_ALLOW_PRIVATE=1`. Metadata addresses are always refused. Watch pages, webhook destinations and page images must use public addresses. A non-loopback serve bind refuses loopback addresses on every surface, including MCP, unless `WIGOLO_SERVE_ALLOW_LOCAL_TARGETS=1`.
 
 ## On-device models
 
@@ -215,7 +215,7 @@ Per-call `force_refresh: true` skips both and goes to the network. `wigolo cache
 | `WIGOLO_API_TOKEN_FILE` | unset | Read the token from a file (Docker/systemd secret pattern). |
 | `WIGOLO_SERVE_ALLOW_UNAUTHENTICATED` | unset | `1` opts into open remote access (same as `--allow-unauthenticated`). |
 | `WIGOLO_SERVE_ALLOWED_ORIGINS` | unset | Comma-separated exact origins (no wildcards) allowed on the MCP transport (`/mcp`, `/sse`, `/messages`). For clients that send an `Origin` header without a CORS preflight (server-side clients, Electron main processes, proxies); browser pages are not supported, as the daemon sends no CORS headers. Honoured only when an API token is set (`WIGOLO_API_TOKEN` or `WIGOLO_API_TOKEN_FILE`), and the bearer token is still required. Admin routes refuse any `Origin` regardless. |
-| `WIGOLO_SERVE_ALLOW_LOCAL_TARGETS` | unset | `1` lets a daemon on a non-loopback bind fetch this machine’s addresses. Otherwise they are blocked on every surface, including MCP, redirects and background jobs. |
+| `WIGOLO_SERVE_ALLOW_LOCAL_TARGETS` | unset | `1` lets a daemon on a non-loopback bind fetch loopback addresses. Otherwise they are blocked on every surface, including MCP, redirects and background jobs. |
 | `WIGOLO_SERVE_MAX_BODY_BYTES` | `1 MiB` (5 MiB for diff/extract) | Request-body cap. |
 | `WIGOLO_SERVE_MAX_CONCURRENCY` | `16` | In-flight request cap on `/v1`. |
 | `WIGOLO_SERVE_TIMEOUT_SCALE` | `1` | Multiplier on per-route response deadlines. |

@@ -2,7 +2,7 @@ import { getConfig } from '../config.js';
 import { createLogger } from '../logger.js';
 import { anySignal } from '../util/abort.js';
 import { shutdownSignal } from '../util/shutdown.js';
-import { clearTarget, followUpPolicy, leavesOrigin, type TargetPolicy } from './guarded-request.js';
+import { clearTarget, fetchPolicy, followUpPolicy, leavesOrigin, type TargetPolicy } from './guarded-request.js';
 import { createPinnedAgent } from './pinned-dispatcher.js';
 import { shouldProxyHop } from './proxy-dispatcher.js';
 import { readCapped } from './read-capped.js';
@@ -22,9 +22,8 @@ export interface HttpFetchOptions {
   };
   signal?: AbortSignal;
   /**
-   * Whether private/LAN redirect targets are permitted. Defaults to the
-   * resolved `WIGOLO_FETCH_ALLOW_PRIVATE` config so the redirect re-guard uses
-   * the same policy the input URL was guarded under. Link-local / metadata
+   * Pass false to refuse LAN addresses even when `WIGOLO_FETCH_ALLOW_PRIVATE` permits
+   * them: a watch check. The setting alone decides otherwise. Link-local / metadata
    * targets stay blocked regardless.
    */
   allowPrivate?: boolean;
@@ -104,7 +103,6 @@ async function fetchWithRetries(url: string, options: HttpFetchOptions): Promise
   const maxRetries = config.fetchMaxRetries;
   const timeoutMs = options.timeoutMs ?? config.fetchTimeoutMs;
   const maxRedirects = config.maxRedirects;
-  const allowPrivate = options.allowPrivate ?? config.fetchAllowPrivate;
   const external = options.signal;
 
   let lastError: unknown;
@@ -119,7 +117,7 @@ async function fetchWithRetries(url: string, options: HttpFetchOptions): Promise
     }
 
     try {
-      const result = await fetchWithRedirects(url, options, timeoutMs, maxRedirects, allowPrivate, logger);
+      const result = await fetchWithRedirects(url, options, timeoutMs, maxRedirects, logger);
       return result;
     } catch (err) {
       if (external?.aborted) throw external.reason;
@@ -170,13 +168,12 @@ async function fetchWithRedirects(
   options: HttpFetchOptions,
   timeoutMs: number,
   maxRedirects: number,
-  allowPrivate: boolean,
   logger: ReturnType<typeof createLogger>,
 ): Promise<HttpFetchResult> {
   const visited = new Set<string>();
   let currentUrl = originalUrl;
   let redirectCount = 0;
-  let policy: TargetPolicy = { allowPrivate, allowLoopback: options.allowLoopback };
+  let policy: TargetPolicy = fetchPolicy(options);
   const requestHeaders = new Headers(options.headers);
   // Every Agent created across the redirect chain, kept only so the finally below can close them
   // once the body has been consumed. An Agent left open is a socket leak, and the body is read
@@ -196,10 +193,20 @@ async function fetchWithRedirects(
     logger.debug('fetching', { url: currentUrl, attempt: redirectCount });
 
     const viaProxy = shouldProxyHop(currentUrl);
+    const timeout = AbortSignal.timeout(timeoutMs);
+    const combined = options.signal
+      ? anySignal([options.signal, timeout])
+      : { signal: timeout, cleanup: () => {} };
+    const signal = combined.signal;
+
+    // The signal stays attached until this hop is done, name lookup and body read
+    // included: a site that stalls at any point must still time out or be cancelled.
+    try {
     let target;
     try {
-      target = await clearTarget(currentUrl, redirectCount === 0 ? 'target url' : 'redirect location', policy, { viaProxy });
+      target = await clearTarget(currentUrl, redirectCount === 0 ? 'target url' : 'redirect location', policy, { viaProxy, signal });
     } catch (err) {
+      if (signal.aborted) throw signal.reason;
       throw new HttpFetchError(err instanceof Error ? err.message : String(err), false);
     }
     policy = followUpPolicy(policy, target.loopback);
@@ -208,15 +215,6 @@ async function fetchWithRedirects(
       agents.push(pinnedAgent);
     }
 
-    const timeout = AbortSignal.timeout(timeoutMs);
-    const combined = options.signal
-      ? anySignal([options.signal, timeout])
-      : { signal: timeout, cleanup: () => {} };
-    const signal = combined.signal;
-
-    // The signal stays attached until this hop is done, body read included: a
-    // site that sends headers and then stalls must still time out or be cancelled.
-    try {
     let response: Response;
     try {
       const ua = getRotatingUserAgent(getConfig());

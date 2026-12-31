@@ -17,6 +17,9 @@ interface FakeBrowser {
 // as an unclosed browser.
 const starts: Array<{ resolve: () => void; browser: FakeBrowser }> = [];
 let holdLaunches = false;
+// When set, a new page waits for it.
+let pageGate: Promise<void> | null = null;
+let pagesAsked = 0;
 const pages: Array<{ goto: ReturnType<typeof vi.fn>; close: ReturnType<typeof vi.fn> }> = [];
 
 vi.mock('node:dns', () => import('../../helpers/public-dns.js'));
@@ -26,6 +29,8 @@ vi.mock('playwright', () => {
       newContext: vi.fn().mockResolvedValue({
         close: vi.fn().mockResolvedValue(undefined),
         newPage: vi.fn().mockImplementation(async () => {
+          pagesAsked++;
+          await pageGate;
           const page = { goto: vi.fn(() => new Promise(() => {})), close: vi.fn().mockResolvedValue(undefined) };
           pages.push(page);
           return page;
@@ -81,6 +86,8 @@ beforeEach(() => {
   starts.length = 0;
   pages.length = 0;
   holdLaunches = false;
+  pageGate = null;
+  pagesAsked = 0;
 });
 
 afterEach(async () => {
@@ -197,17 +204,18 @@ describe('a shared-browser page still loading at shutdown', () => {
 
 describe('a shared-browser page opened while the stop began', () => {
   it('never starts its navigation', async () => {
-    await getDaemonBrowser();
+    let openPage = (): void => {};
+    pageGate = new Promise((resolve) => { openPage = resolve; });
     const fetching = fetchWithPlaywright('https://spa.test/page', { timeoutMs: 30_000 });
     fetching.catch(() => {});
+    await vi.waitFor(() => expect(pagesAsked).toBe(1));
     beginShutdown();
+    openPage();
 
     await expect(fetching).rejects.toMatchObject({ name: 'AbortError' });
-    await tick();
-    for (const page of pages) {
-      expect(page.goto).not.toHaveBeenCalled();
-      expect(page.close).toHaveBeenCalled();
-    }
+    expect(pages).toHaveLength(1);
+    expect(pages[0].goto).not.toHaveBeenCalled();
+    expect(pages[0].close).toHaveBeenCalled();
   });
 });
 

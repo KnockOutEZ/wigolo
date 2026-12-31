@@ -83,7 +83,7 @@ Notable response fields:
 
 Fetch one URL as clean markdown. Smart tiered routing: plain HTTP first, escalating to the browser engine on real signals (SPA shells, anti-bot challenges) rather than domain guesses. Handles JS-rendered pages, PDFs, and authenticated sessions.
 
-Local dev servers work when you ask for their URL directly. Pages cannot redirect or link to this machine unless the original request also targeted this machine. Private LAN ranges need `WIGOLO_FETCH_ALLOW_PRIVATE=1`; metadata addresses are always refused. Watch pages and webhook destinations must be public. A daemon on a non-loopback bind refuses this machine on every surface, including MCP, unless `WIGOLO_SERVE_ALLOW_LOCAL_TARGETS=1`.
+Local dev servers work when you ask for their URL directly. Pages cannot redirect or link to this machine unless the original request also targeted this machine. Private LAN ranges need `WIGOLO_FETCH_ALLOW_PRIVATE=1`; metadata addresses are always refused. Watch pages and webhook destinations must be public. A daemon on a non-loopback bind refuses loopback addresses on every surface, including MCP, unless `WIGOLO_SERVE_ALLOW_LOCAL_TARGETS=1`.
 
 | Param | Type | Notes |
 | --- | --- | --- |

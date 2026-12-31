@@ -41,6 +41,30 @@ describe('guardedRequest', () => {
     ).rejects.toBeInstanceOf(UnresolvedHostError);
   });
 
+  // Not every system resolver knows `*.localhost`, and an answer that points elsewhere must not count.
+  it.each(['app.localhost', 'localhost'])('reaches %s on this machine whatever the resolver says', async (name) => {
+    const port = await serve((_req, res) => res.end('local'));
+    for (const ip of [null, '93.184.216.34']) {
+      const got = await guardedRequest(`http://${name}:${port}/`, {}, { label: 'url', policy: {}, lookup: answer(ip) });
+      expect(await got.response.text()).toBe('local');
+      await got.release();
+    }
+    await expect(
+      guardedRequest(`http://${name}:${port}/`, {}, { label: 'url', policy: { allowLoopback: false }, lookup: answer(null) }),
+    ).rejects.toBeInstanceOf(BlockedTargetError);
+  });
+
+  it('reaches a local name on a server that listens on IPv6 only', async (ctx) => {
+    const server = createServer((_req, res) => res.end('six'));
+    const bound = await new Promise<boolean>((r) => { server.once('error', () => r(false)).listen(0, '::1', () => r(true)); });
+    if (!bound) return ctx.skip('This machine has no IPv6 loopback address');
+    servers.push(server);
+    const { port } = server.address() as AddressInfo;
+    const got = await guardedRequest(`http://app.localhost:${port}/`, {}, { label: 'url', policy: {}, lookup: answer(null) });
+    expect(await got.response.text()).toBe('six');
+    await got.release();
+  });
+
   it('checks a redirect before following it and drops credentials on a new origin', async () => {
     const seen: (string | undefined)[] = [];
     const other = await serve((req, res) => { seen.push(req.headers.authorization, req.headers.cookie); res.end('end'); });
