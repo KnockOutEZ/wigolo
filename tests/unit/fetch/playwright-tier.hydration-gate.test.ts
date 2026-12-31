@@ -60,6 +60,7 @@ function makePage(): FakePage {
   };
 }
 
+vi.mock('node:dns', () => import('../../helpers/public-dns.js'));
 vi.mock('playwright', () => {
   const launch = vi.fn().mockResolvedValue({
     newContext: vi.fn().mockResolvedValue({
@@ -178,6 +179,7 @@ describe('fetchWithPlaywright bounds total post-goto wait by the shared settle c
   });
 
   it('keeps total post-goto elapsed within the cap even with no timeoutMs/signal (never-settling page)', async () => {
+    // The address check before navigation does real I/O; only timers are simulated here.
     vi.useFakeTimers();
     const { POST_GOTO_CAP_MS } = await import('../../../src/fetch/settle.js');
     const startNow = Date.now();
@@ -198,6 +200,7 @@ describe('fetchWithPlaywright bounds total post-goto wait by the shared settle c
     const { fetchWithPlaywright } = await import('../../../src/fetch/playwright-tier.js');
     // No timeoutMs, no signal — the unbounded-caller case the perf review flagged.
     const promise = fetchWithPlaywright('https://react.dev/reference/react');
+    await vi.waitFor(() => expect(fakePage.goto).toHaveBeenCalled());
     await vi.runAllTimersAsync();
     await promise;
 

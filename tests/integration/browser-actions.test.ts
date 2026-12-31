@@ -1,6 +1,6 @@
 import { ownBrowserProcesses } from './browser-process.js';
 import { chromium } from 'playwright';
-import { vi, inject, describe, it, expect, beforeAll, afterAll, beforeEach, afterEach } from 'vitest';
+import { vi, inject, describe, it, expect, onTestFinished, beforeAll, afterAll, beforeEach, afterEach } from 'vitest';
 import * as http from 'node:http';
 import * as fs from 'node:fs';
 import { join } from 'node:path';
@@ -9,6 +9,7 @@ import { resetConfig } from '../../src/config.js';
 import { BrowserPool } from '../../src/fetch/browser-pool.js';
 import { BrowserAcquirer } from '../../src/fetch/browser-acquire.js';
 import { browserSkipReason } from './browser-capability.js';
+import { publicNamesFor } from '../helpers/outbound-origin.js';
 import { SmartRouter, type HttpClient } from '../../src/fetch/router.js';
 import { handleFetch } from '../../src/tools/fetch.js';
 import { initDatabase, closeDatabase } from '../../src/cache/db.js';
@@ -140,6 +141,9 @@ describe('Browser Actions Integration', () => {
   it('dismisses cookie banner then extracts content', async () => {
     // The static button must already be visible when the action starts. Resolve
     // its real handle before the timed wait so cold renderer setup is separate.
+    // A public page uses the pooled context this test hooks.
+    const names = await publicNamesFor(port);
+    onTestFinished(() => names.close());
     const context = await pool.acquire();
     let visible = false;
     context.once('page', page => {
@@ -153,7 +157,7 @@ describe('Browser Actions Integration', () => {
     });
     pool.release(context);
     const input: FetchInput = {
-      url: `http://127.0.0.1:${port}/cookie-banner.html`,
+      url: 'http://shop.example.test/cookie-banner.html',
       include_full_markdown: true,
       actions: [
         { type: 'wait_for', selector: '.cookie-accept', timeout: 5000 },

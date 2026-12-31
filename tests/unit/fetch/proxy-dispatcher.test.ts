@@ -1,7 +1,7 @@
 import { createServer, type Server } from 'node:http';
 import { connect } from 'node:net';
 import type { AddressInfo } from 'node:net';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { resetConfig } from '../../../src/config.js';
 import {
   hasProxyDispatcher,
@@ -10,6 +10,10 @@ import {
   shouldProxyHop,
 } from '../../../src/fetch/proxy-dispatcher.js';
 import { httpFetch } from '../../../src/fetch/http-client.js';
+
+vi.mock('node:dns', () => ({
+  lookup: (_host: string, _options: unknown, callback: (err: null, addresses: never[]) => void) => callback(null, []),
+}));
 
 // The search engines and the HTTP client call the global `fetch` without a dispatcher, so behind
 // a proxy they went direct: every non-Bing engine timed out and page fetches returned empty

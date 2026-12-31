@@ -205,13 +205,23 @@ function fail(ctx: CompatContext, status: number, message: string): void {
 async function readBody(
   req: IncomingMessage,
   tool: string,
+  ctx: CompatContext,
 ): Promise<{ ok: true; body: Record<string, unknown> } | { ok: false; status: number; message: string }> {
   try {
     const parsed = await readJsonBodyCapped(req, bodyCapFor(tool));
     if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
       return { ok: false, status: 400, message: 'Request body must be a JSON object.' };
     }
-    return { ok: true, body: parsed as Record<string, unknown> };
+    const body = parsed as Record<string, unknown>;
+    const webhook = body.webhook;
+    const webhookUrl = typeof webhook === 'string'
+      ? webhook
+      : webhook && typeof webhook === 'object' ? (webhook as Record<string, unknown>).url : undefined;
+    if (webhookUrl !== undefined) {
+      const refused = await guardUrl(ctx, String(webhookUrl));
+      if (refused) return { ok: false, status: 400, message: refused };
+    }
+    return { ok: true, body };
   } catch (err) {
     if (err instanceof BodyTooLargeError) {
       return { ok: false, status: 413, message: 'Request body exceeds the size cap.' };
@@ -256,7 +266,7 @@ function stageFailureMessage(f: StageFailure & { hint?: string }): string {
 // ── Route handlers ──────────────────────────────────────────────────────────
 
 async function handleScrape(req: IncomingMessage, ctx: CompatContext): Promise<void> {
-  const parsed = await readBody(req, 'fetch');
+  const parsed = await readBody(req, 'fetch', ctx);
   if (!parsed.ok) return fail(ctx, parsed.status, parsed.message);
   const { body } = parsed;
 
@@ -299,7 +309,7 @@ function mapFetchToScrape(out: FetchOutput): { markdown: string; metadata: Recor
 }
 
 async function handleSearchRoute(req: IncomingMessage, ctx: CompatContext): Promise<void> {
-  const parsed = await readBody(req, 'search');
+  const parsed = await readBody(req, 'search', ctx);
   if (!parsed.ok) return fail(ctx, parsed.status, parsed.message);
   const { body } = parsed;
 
@@ -362,7 +372,7 @@ function pickSnippet(r: Record<string, unknown>): string {
 }
 
 async function handleMap(req: IncomingMessage, ctx: CompatContext): Promise<void> {
-  const parsed = await readBody(req, 'crawl');
+  const parsed = await readBody(req, 'crawl', ctx);
   if (!parsed.ok) return fail(ctx, parsed.status, parsed.message);
   const { body } = parsed;
 
@@ -406,7 +416,7 @@ function clampCrawlLimit(body: Record<string, unknown>): number | undefined {
 }
 
 async function handleCrawlStart(req: IncomingMessage, ctx: CompatContext): Promise<void> {
-  const parsed = await readBody(req, 'crawl');
+  const parsed = await readBody(req, 'crawl', ctx);
   if (!parsed.ok) return fail(ctx, parsed.status, parsed.message);
   const { body } = parsed;
 

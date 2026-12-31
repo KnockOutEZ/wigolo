@@ -36,6 +36,9 @@ function makePage() {
         : Promise.resolve({ textLen: 1000, nodes: 8 })),
     content: vi.fn().mockResolvedValue('<html><body>ok</body></html>'),
     screenshot: vi.fn().mockResolvedValue(Buffer.from('x')),
+    context: () => ({ newCDPSession: async () => ({ on: vi.fn(), send: vi.fn().mockResolvedValue({}) }) }),
+    route: vi.fn().mockResolvedValue(undefined),
+    addInitScript: vi.fn().mockResolvedValue(undefined),
     setExtraHTTPHeaders: vi.fn().mockResolvedValue(undefined),
     on: vi.fn(),
     close: vi.fn().mockResolvedValue(undefined),
@@ -61,6 +64,7 @@ function makeBrowser() {
   };
 }
 
+vi.mock('node:dns', () => import('../../helpers/public-dns.js'));
 vi.mock('playwright', () => {
   const launch = vi.fn().mockImplementation(() => {
     state.launchCalls += 1;

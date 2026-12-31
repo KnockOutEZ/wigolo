@@ -1,19 +1,12 @@
 import { createServer, type Server } from 'node:http';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { httpFetch } from '../../src/fetch/http-client.js';
 
-/**
- * The must-reject control for the pin.
- *
- * `guardResolvedHost` reports ok with no addresses when a host does not resolve. Before this
- * change the caller shrugged and let `fetch` re-resolve, on the reasoning that an unresolvable
- * host has no IP to connect to. That only holds if both lookups get the same answer, and they are
- * two separate queries — an attacker controlling the authority can answer the validation query
- * with nothing and the connect query with 169.254.169.254.
- *
- * `.invalid` is reserved by RFC 6761 and guaranteed never to resolve, so it stands in for the
- * "validation produced nothing" case without needing a hostile resolver.
- */
+vi.mock('node:dns', () => ({
+  lookup: (host: string, _options: unknown, callback: (err: null, addresses: { address: string; family: number }[]) => void) => {
+    callback(null, host === 'localhost' ? [{ address: '127.0.0.1', family: 4 }] : []);
+  },
+}));
 describe('fail closed when there is nothing to pin to', () => {
   let server: Server;
   let port: number;

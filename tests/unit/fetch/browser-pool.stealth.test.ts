@@ -95,6 +95,7 @@ function makeBrowser() {
   };
 }
 
+vi.mock('node:dns', () => import('../../helpers/public-dns.js'));
 vi.mock('playwright', () => {
   const launch = vi.fn().mockImplementation(() => {
     if (state.launchThrows) return Promise.reject(new Error('launch boom'));
@@ -216,7 +217,7 @@ describe('browser-pool dedicated stealth context', () => {
     const ac = new AbortController();
 
     const p = pool.fetchWithBrowser('https://slow.example', { stealth: true, signal: ac.signal });
-    await new Promise<void>((r) => setTimeout(r, 10));
+    await vi.waitFor(() => expect(state.contextsCreated).toBe(1));
     ac.abort(new DOMException('stage_timeout', 'AbortError'));
 
     await expect(p).rejects.toBeTruthy();
@@ -239,21 +240,19 @@ describe('browser-pool dedicated stealth context', () => {
 
     const p1 = pool.fetchWithBrowser('https://a.example', { stealth: true, signal: ac1.signal });
     // Let the first fetch acquire its dedicated slot + create its context.
-    await new Promise<void>((r) => setTimeout(r, 10));
-    expect(state.contextsCreated).toBe(1);
+    await vi.waitFor(() => expect(state.contextsCreated).toBe(1));
 
     const p2 = pool.fetchWithBrowser('https://b.example', { stealth: true, signal: ac2.signal });
     // Give the second fetch a chance to (wrongly) create a context. With the
     // semaphore at limit=1 it must WAIT on the slot — no second context yet.
-    await new Promise<void>((r) => setTimeout(r, 20));
+    await new Promise<void>((r) => setTimeout(r, 200));
     expect(state.contextsCreated).toBe(1);
     expect(state.peakLiveContexts).toBe(1);
 
     // Free the first: its close releases the slot, the second proceeds.
     ac1.abort(new DOMException('stage_timeout', 'AbortError'));
     await expect(p1).rejects.toBeTruthy();
-    await new Promise<void>((r) => setTimeout(r, 10));
-    expect(state.contextsCreated).toBe(2);
+    await vi.waitFor(() => expect(state.contextsCreated).toBe(2));
 
     // Two dedicated contexts NEVER lived at the same time.
     expect(state.peakLiveContexts).toBe(1);

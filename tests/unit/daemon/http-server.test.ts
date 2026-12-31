@@ -1,5 +1,9 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { resetConfig } from '../../../src/config.js';
+import { request } from 'node:http';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { SSEClientTransport } from '@modelcontextprotocol/sdk/client/sse.js';
 import { resolveSearchBackend, getBootstrapState } from '../../../src/searxng/bootstrap.js';
 
 vi.mock('../../../src/cache/db.js', () => ({
@@ -76,6 +80,79 @@ describe('DaemonHttpServer', () => {
   afterEach(() => {
     resetConfig();
   });
+
+  for (const transport of ['http', 'sse'] as const) {
+    it(`initializes and lists tools over ${transport}`, async () => {
+      const { DaemonHttpServer } = await import('../../../src/daemon/http-server.js');
+      const daemon = new DaemonHttpServer({ port: 0, host: '127.0.0.1' });
+      const client = new Client({ name: 'test-client', version: '1.0' });
+      try {
+        const url = await daemon.start();
+        await client.connect(transport === 'http'
+          ? new StreamableHTTPClientTransport(new URL(`${url}/mcp`))
+          : new SSEClientTransport(new URL(`${url}/sse`)));
+        expect(client.getServerVersion()?.name).toBe('wigolo');
+        const { tools } = await client.listTools();
+        expect(tools.map((tool) => tool.name)).toContain('search');
+        await client.ping();
+      } finally {
+        await client.close();
+        await daemon.stop();
+      }
+    });
+  }
+
+  for (const transport of ['http', 'sse'] as const) {
+    for (const chunked of [false, true]) {
+      it(`refuses oversized ${transport} bodies with ${chunked ? 'chunked transfer' : 'content length'}`, async () => {
+        const { DaemonHttpServer } = await import('../../../src/daemon/http-server.js');
+        const daemon = new DaemonHttpServer({ port: 0, host: '127.0.0.1' });
+        const controller = new AbortController();
+        let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+        try {
+          const url = await daemon.start();
+          let path = '/mcp';
+          if (transport === 'sse') {
+            const response = await fetch(`${url}/sse`, { signal: controller.signal });
+            expect(response.status).toBe(200);
+            reader = response.body!.getReader();
+            const { value } = await reader.read();
+            path = new TextDecoder().decode(value).match(/data: (\/messages\?sessionId=[^\s]+)/)![1];
+            const invalid = await fetch(`${url}${path}`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: '{',
+            });
+            expect(invalid.status).toBe(400);
+            await invalid.text();
+          }
+          const body = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'ping', params: { text: 'x'.repeat(5 * 1024 * 1024) } });
+          const status = await new Promise<number>((resolve, reject) => {
+            const req = request(`${url}${path}`, {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                Accept: 'application/json, text/event-stream',
+                ...(chunked ? {} : { 'Content-Length': Buffer.byteLength(body) }),
+              },
+            }, (res) => {
+              res.resume();
+              res.on('end', () => resolve(res.statusCode!));
+            });
+            req.on('error', reject);
+            if (chunked) req.write(body.slice(0, 1024));
+            req.end(chunked ? body.slice(1024) : body);
+          });
+          expect(status).toBe(413);
+          expect((await fetch(`${url}/health`)).status).toBe(200);
+        } finally {
+          controller.abort();
+          await reader?.cancel().catch(() => {});
+          await daemon.stop();
+        }
+      });
+    }
+  }
 
   it('exports DaemonHttpServer class', async () => {
     const { DaemonHttpServer } = await import('../../../src/daemon/http-server.js');

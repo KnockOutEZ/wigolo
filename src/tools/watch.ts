@@ -13,7 +13,7 @@ import {
   setJobStatus,
 } from '../watch/store.js';
 import { runCheck } from '../watch/scheduler.js';
-import { guardUrl } from '../watch/ssrf.js';
+import { guardUrl, guardResolvedPublicHost, type SsrfResult } from '../watch/ssrf.js';
 import { createLogger } from '../logger.js';
 
 const log = createLogger('cache');
@@ -36,6 +36,13 @@ function badInput(reason: string, hint?: string): StageResult<WatchJobOutput> {
     stage: 'watch',
     ...(hint ? { hint } : {}),
   };
+}
+
+async function checkPublicUrl(raw: string, label: string): Promise<SsrfResult> {
+  const guard = guardUrl(raw, label);
+  if (!guard.ok) return guard;
+  const resolved = await guardResolvedPublicHost(guard.url.hostname, label);
+  return resolved.ok ? guard : resolved;
 }
 
 function missing(field: string, action: string): StageResult<WatchJobOutput> {
@@ -92,14 +99,14 @@ export async function handleWatch(
 
     const notification = input.notification ?? 'inline';
     if (notification !== 'inline') {
-      const webhookCheck = guardUrl(notification, 'notification');
+      const webhookCheck = await checkPublicUrl(notification, 'notification');
       if (!webhookCheck.ok) {
         return badInput(webhookCheck.reason, webhookCheck.hint);
       }
     }
 
     if (hasUrl) {
-      const urlCheck = guardUrl(input.url!, 'url');
+      const urlCheck = await checkPublicUrl(input.url!, 'url');
       if (!urlCheck.ok) {
         return badInput(urlCheck.reason, urlCheck.hint);
       }
@@ -125,7 +132,7 @@ export async function handleWatch(
     }
     const guarded: ReturnType<typeof guardUrl>[] = [];
     for (const u of urls) {
-      const g = guardUrl(u, 'url');
+      const g = await checkPublicUrl(u, 'url');
       if (!g.ok) {
         return badInput(g.reason, g.hint);
       }

@@ -18,7 +18,13 @@
  */
 
 import { createLogger } from '../logger.js';
-import { guardFetchUrl, guardResolvedHost, type LookupAll } from '../watch/ssrf.js';
+import type { FetchGuardOptions, LookupAll } from '../watch/ssrf.js';
+import { clearTarget, followUpPolicy, leavesOrigin, type TargetPolicy } from './guarded-request.js';
+import { createPinnedAgent } from './pinned-dispatcher.js';
+import { shouldProxyHop } from './proxy-dispatcher.js';
+import { readCapped } from './read-capped.js';
+import { getConfig } from '../config.js';
+import type { Dispatcher } from 'undici';
 import { redactUrl } from '../util/redact-url.js';
 import type { RawFetchResult } from '../types.js';
 
@@ -36,6 +42,7 @@ export interface EscapeHatchConfig {
 type FetchImpl = (url: string, init: RequestInit) => Promise<Response>;
 
 export interface EscapeHatchOpts {
+  allowLoopback?: boolean;
   /** Injectable fetch (tests). Defaults to the global fetch. */
   fetchImpl?: FetchImpl;
   signal?: AbortSignal;
@@ -44,137 +51,59 @@ export interface EscapeHatchOpts {
   lookup?: LookupAll;
 }
 
-function hostOf(u: string): string | null {
-  try {
-    return new URL(u).host;
-  } catch {
-    return null;
-  }
-}
-
-/** True when `host` is an IP literal — already covered by `guardFetchUrl`'s
- *  literal-IP checks, so a DNS-resolved re-check would be redundant. */
-function isIpLiteralHost(host: string): boolean {
-  return /^\d{1,3}(\.\d{1,3}){3}$/.test(host) || host.includes(':');
-}
-
-/**
- * Fetch-time SSRF re-check alongside an already-passed literal `guardFetchUrl`
- * check on `url`. `guardFetchUrl` only validates the LITERAL host, so a public
- * hostname whose DNS record points at a blocked address (cloud metadata /
- * RFC-1918 / loopback in serve mode) passes it and is only caught here, before
- * we connect. Returns `true` when allowed (or skipped for an IP literal —
- * already validated), `false` when the resolved address is blocked. Uses the
- * SAME `allowPrivate` the caller's literal guard used, so the resolved-IP
- * policy never drifts from the literal-IP one.
- */
-async function resolvedGuardOk(
-  url: URL,
-  fieldLabel: string,
-  allowPrivate: boolean,
-  lookup?: LookupAll,
-): Promise<boolean> {
-  const host = url.hostname;
-  if (isIpLiteralHost(host)) return true;
-  const resolved = await guardResolvedHost(host, fieldLabel, { allowPrivate, lookup });
-  return resolved.ok;
-}
-
-/**
- * Follow redirects manually from `startUrl`, re-guarding every hop under the
- * fetch SSRF policy and dropping the Cookie header on a cross-host hop. Returns
- * the terminal (non-3xx) Response, or null when a hop is blocked / the hop cap
- * is exceeded / the request errors.
- */
+/** Follow each hop under the fetch policy, with an allowance for the configured service origin. */
 export async function _guardedFollow(
   startUrl: string,
   init: RequestInit,
   cfg: EscapeHatchConfig,
   fetchImpl: FetchImpl,
   lookup?: LookupAll,
+  options: Pick<FetchGuardOptions, 'allowLoopback' | 'operatorEndpoint'> = {},
 ): Promise<Response | null> {
-  const allowPrivate = cfg.fetchAllowPrivate;
-  const maxHops = Math.max(0, cfg.maxRedirects);
+  const agents: Dispatcher[] = [];
   let current = startUrl;
-  const seen = new Set<string>();
+  let policy: TargetPolicy = { allowPrivate: cfg.fetchAllowPrivate, allowLoopback: options.allowLoopback };
   const headers = new Headers(init.headers);
-
-  // Request shape for the CURRENT hop. On a redirect we drop to a GET with no
-  // body (standard redirect semantics) so the target URL — carried in the POST
-  // body of the solver call — is NEVER re-POSTed to a different host the
-  // service 3xx-redirects to.
-  let method = init.method ?? 'GET';
-  let body: BodyInit | null | undefined = init.body;
-
-  for (let hop = 0; hop <= maxHops; hop++) {
-    if (seen.has(current)) {
-      logger.debug('escape-hatch redirect loop', { url: redactUrl(current) });
-      return null;
-    }
-    seen.add(current);
-
-    // Self-contained guard: re-guard EVERY hop, including hop 0. The follower
-    // must not trust its input even though both callers also pre-guard.
-    const guard = guardFetchUrl(current, hop === 0 ? 'sidecar URL' : 'redirect location', {
-      allowPrivate,
-    });
-    if (!guard.ok) {
-      logger.debug('escape-hatch hop blocked', { reason: guard.code, hop });
-      return null;
-    }
-
-    // Fetch-time SSRF re-check alongside the literal guard above. Applies to
-    // hop 0 AND every redirect hop, same allowPrivate policy as the literal
-    // guard.
-    if (!(await resolvedGuardOk(guard.url, hop === 0 ? 'sidecar URL' : 'redirect location', allowPrivate, lookup))) {
-      logger.debug('escape-hatch hop blocked (resolved)', { hop });
-      return null;
-    }
-
-    // Drop the Cookie on a cross-host hop so a host-scoped credential never
-    // leaks to a different origin.
-    const hopHeaders = new Headers(headers);
-    if (hostOf(current) !== hostOf(startUrl)) {
-      hopHeaders.delete('cookie');
-    }
-
-    let resp: Response;
-    try {
-      resp = await fetchImpl(current, {
-        ...init,
-        method,
-        body,
-        headers: hopHeaders,
-        redirect: 'manual',
+  let request = { ...init };
+  const seen = new Set<string>();
+  try {
+    const origin = new URL(startUrl).origin;
+    for (let hop = 0; hop <= Math.max(0, cfg.maxRedirects); hop++) {
+      if (seen.has(current)) return null;
+      seen.add(current);
+      const viaProxy = shouldProxyHop(current);
+      const endpoint = options.operatorEndpoint && new URL(current).origin === origin;
+      const target = await clearTarget(current, hop === 0 ? 'service URL' : 'redirect location', endpoint
+        ? { allowPrivate: true, operatorEndpoint: true }
+        : policy, { lookup, viaProxy });
+      if (hop === 0 && !options.operatorEndpoint) policy = followUpPolicy(policy, target.loopback);
+      const dispatcher = target.addresses && !viaProxy ? createPinnedAgent(target.url.hostname, target.addresses) : undefined;
+      if (dispatcher) agents.push(dispatcher);
+      const response = await fetchImpl(current, {
+        ...request, headers, redirect: 'manual',
+        ...(dispatcher ? ({ dispatcher } as Record<string, unknown>) : {}),
       });
-    } catch (err) {
-      logger.debug('escape-hatch fetch error', {
-        url: redactUrl(current),
-        error: err instanceof Error ? err.message : String(err),
-      });
-      return null;
-    }
-
-    if (resp.status >= 300 && resp.status < 400) {
-      const loc = resp.headers.get('location');
-      if (!loc) return resp;
-      let next: string;
-      try {
-        next = new URL(loc, current).toString();
-      } catch {
-        return null;
+      const location = [301, 302, 303, 307, 308].includes(response.status) ? response.headers.get('location') : null;
+      if (!location) {
+        const body = await readCapped(response, getConfig().maxResponseBytes, { url: current });
+        return new Response([204, 205, 304].includes(response.status) ? null : new Uint8Array(body), { status: response.status, headers: response.headers });
       }
-      // Standard redirect semantics: the followed request becomes a bodyless
-      // GET. This is re-guarded at the top of the next iteration.
-      method = 'GET';
-      body = undefined;
-      current = next;
-      continue;
+      await response.body?.cancel().catch(() => {});
+      const next = new URL(location, current);
+      if (leavesOrigin(target.url, next)) {
+        headers.delete('cookie');
+        headers.delete('authorization');
+      }
+      request = { ...request, method: 'GET', body: undefined };
+      current = next.toString();
     }
-    return resp;
+    return null;
+  } catch (err) {
+    logger.debug('escape-hatch request failed', { error: err instanceof Error ? err.message : String(err) });
+    return null;
+  } finally {
+    await Promise.all(agents.map((agent) => agent.destroy().catch(() => {})));
   }
-  logger.debug('escape-hatch exceeded redirect cap', { url: redactUrl(startUrl) });
-  return null;
 }
 
 function toRawResult(
@@ -211,28 +140,13 @@ export async function solverFetch(
   if (!cfg.solverUrl) return null;
   const fetchImpl = opts.fetchImpl ?? (globalThis.fetch as FetchImpl);
 
-  // The self-hosted solver endpoint may be on loopback; guardFetchUrl allows
-  // loopback + localhost and blocks metadata in all modes.
-  const solverGuard = guardFetchUrl(cfg.solverUrl, 'challenge-solver URL', { allowPrivate: true });
-  if (!solverGuard.ok) {
-    logger.warn('challenge-solver URL rejected by guard', { reason: solverGuard.code });
-    return null;
-  }
-  // Fetch-time resolved re-check alongside the literal guard above — same
-  // allowPrivate:true policy (the sidecar may be on a private LAN IP too).
-  if (!(await resolvedGuardOk(solverGuard.url, 'challenge-solver URL', true, opts.lookup))) {
-    logger.warn('challenge-solver URL rejected by guard (resolved)');
-    return null;
-  }
-  // The target must pass the ordinary fetch policy (honours allow-private).
-  const targetGuard = guardFetchUrl(targetUrl, 'target URL', { allowPrivate: cfg.fetchAllowPrivate });
-  if (!targetGuard.ok) {
-    logger.debug('challenge-solver target rejected by guard', { reason: targetGuard.code });
-    return null;
-  }
-  // Same fetch-allow-private policy as the literal target guard above.
-  if (!(await resolvedGuardOk(targetGuard.url, 'target URL', cfg.fetchAllowPrivate, opts.lookup))) {
-    logger.debug('challenge-solver target rejected by guard (resolved)');
+  let allowLoopback: boolean;
+  try {
+    const target = await clearTarget(targetUrl, 'target URL', {
+      allowPrivate: cfg.fetchAllowPrivate, allowLoopback: opts.allowLoopback,
+    }, { lookup: opts.lookup, viaProxy: shouldProxyHop(targetUrl) });
+    allowLoopback = target.loopback && opts.allowLoopback !== false;
+  } catch {
     return null;
   }
 
@@ -253,6 +167,7 @@ export async function solverFetch(
     cfg,
     fetchImpl,
     opts.lookup,
+    { operatorEndpoint: true, allowLoopback },
   );
   if (!resp || resp.status >= 400) return null;
 
@@ -286,25 +201,13 @@ export async function hostedReaderFetch(
   if (!cfg.hostedReaderUrl) return null;
   const fetchImpl = opts.fetchImpl ?? (globalThis.fetch as FetchImpl);
 
-  const readerGuard = guardFetchUrl(cfg.hostedReaderUrl, 'reader-service URL', { allowPrivate: true });
-  if (!readerGuard.ok) {
-    logger.warn('reader-service URL rejected by guard', { reason: readerGuard.code });
-    return null;
-  }
-  // Fetch-time resolved re-check alongside the literal guard above — same
-  // allowPrivate:true policy.
-  if (!(await resolvedGuardOk(readerGuard.url, 'reader-service URL', true, opts.lookup))) {
-    logger.warn('reader-service URL rejected by guard (resolved)');
-    return null;
-  }
-  const targetGuard = guardFetchUrl(targetUrl, 'target URL', { allowPrivate: cfg.fetchAllowPrivate });
-  if (!targetGuard.ok) {
-    logger.debug('reader-service target rejected by guard', { reason: targetGuard.code });
-    return null;
-  }
-  // Same fetch-allow-private policy as the literal target guard above.
-  if (!(await resolvedGuardOk(targetGuard.url, 'target URL', cfg.fetchAllowPrivate, opts.lookup))) {
-    logger.debug('reader-service target rejected by guard (resolved)');
+  let allowLoopback: boolean;
+  try {
+    const target = await clearTarget(targetUrl, 'target URL', {
+      allowPrivate: cfg.fetchAllowPrivate, allowLoopback: opts.allowLoopback,
+    }, { lookup: opts.lookup, viaProxy: shouldProxyHop(targetUrl) });
+    allowLoopback = target.loopback && opts.allowLoopback !== false;
+  } catch {
     return null;
   }
 
@@ -320,7 +223,7 @@ export async function hostedReaderFetch(
     target: redactUrl(targetUrl),
   });
 
-  const resp = await _guardedFollow(requestUrl, { method: 'GET', signal: opts.signal }, cfg, fetchImpl, opts.lookup);
+  const resp = await _guardedFollow(requestUrl, { method: 'GET', signal: opts.signal }, cfg, fetchImpl, opts.lookup, { operatorEndpoint: true, allowLoopback });
   if (!resp || resp.status >= 400) return null;
 
   let html: string;
