@@ -5,6 +5,11 @@
 ### ⚠️ Breaking
 - **The MCP server lists four tools by default: `search`, `fetch`, `crawl` and `extract`.** `cache`, `find_similar`, `research`, `agent`, `diff` and `watch` are off on MCP unless you turn them on, and a call to one of them returns an error that names the setting. To turn them back on, set `WIGOLO_TOOLS=all` in the MCP client's server entry, run `wigolo config --set WIGOLO_TOOLS=all`, or start the server with `wigolo mcp --tools all`; a comma-separated list such as `WIGOLO_TOOLS=research,cache` adds only those tools. Restart the MCP client afterwards. The CLI, the REST API and the SDKs keep all ten tools. Tool descriptions and the session instructions are shorter, and the MCP tool list leaves out a few tuning parameters, which the tools still accept. The default tool list is now just under 7 KB, against about 35 KB before. (#1037, #1038)
 
+### Fixed
+- **The settings screen and `wigolo config` name the variables wigolo reads, and show the real defaults.** Five names had no effect as environment variables, including in the settings written to your agents: use `CACHE_TTL_SEARCH`, `CACHE_TTL_CONTENT`, `MAX_BROWSERS`, `BROWSER_IDLE_TIMEOUT` and `LOG_LEVEL`. `wigolo config --set` takes these names now, not the old ones with the `WIGOLO_` prefix; names such as `maxBrowsers` still work. The defaults shown for both cache lifetimes, the browser idle timeout and the daemon port were wrong. Values you already saved are kept.
+- **`find_similar` with `include_domains` or `exclude_domains` finds semantic matches that rank behind closer pages on other sites.** It used to filter only the 20 nearest pages, so a small site in a large cache could return nothing.
+- **`find_similar` uses pages stored before a restart for semantic matching.** After a restart it reported an empty index and returned keyword matches only, until another page was embedded.
+
 ## v0.4.1 — 2026-12-31
 
 A maintenance release. Every feature that opens a connection now follows one set of address rules, on the first request and on every redirect. Upgrade as soon as you can, above all if you run `wigolo serve` for other machines.

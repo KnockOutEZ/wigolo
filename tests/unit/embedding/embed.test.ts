@@ -177,6 +177,27 @@ describe('EmbeddingService', () => {
     );
   });
 
+  // WHY: a filter that matches nothing must end. Without the bound, each call
+  // on a very large index would read all of it again and again.
+  it('findSimilar stops widening at its limit when nothing is accepted', async () => {
+    const { MAX_FILTERED_NEIGHBOURS } = await import('../../../src/embedding/embed.js');
+    const service = new EmbeddingService(makeMockProvider());
+    await service.init();
+    await service.embedAndStore('https://example.com', 'Content');
+    const endless = vi.spyOn(mockStoreState.store, 'search').mockImplementation(async (_q, limit) =>
+      Array.from({ length: limit }, (_, i) => ({
+        id: `https://other.example/${i}`,
+        score: 0.9,
+        metadata: { url: '', contentHash: '', modelId: '' },
+      })),
+    );
+
+    expect(await service.findSimilar('query', 20, undefined, () => false)).toEqual([]);
+    const windows = endless.mock.calls.map((c) => c[1]);
+    expect(Math.max(...windows)).toBe(MAX_FILTERED_NEIGHBOURS);
+    expect(windows.length).toBeLessThanOrEqual(6);
+  });
+
   it('findSimilar returns empty when index is empty', async () => {
     const service = new EmbeddingService(makeMockProvider());
     await service.init();
@@ -210,6 +231,22 @@ describe('EmbeddingService', () => {
     const index = service.getIndex();
     expect(index.has('https://cached.com')).toBe(true);
     expect(index.size()).toBe(1);
+  });
+
+  // WHY: find_similar skips semantic matching when the index reports size 0. A
+  // restarted server that does not count its stored vectors returns nothing
+  // semantic until some page happens to be embedded again.
+  it('init reports vectors stored by an earlier process', async () => {
+    const earlier = new EmbeddingService(makeMockProvider());
+    await earlier.init();
+    await earlier.embedAndStore('https://example.com/a', 'Content a');
+    await earlier.embedAndStore('https://example.com/b', 'Content b');
+    earlier.shutdown();
+
+    const restarted = new EmbeddingService(makeMockProvider());
+    await restarted.init();
+
+    expect(restarted.getIndex().size()).toBe(2);
   });
 
   it('shutdown clears index and marks unavailable', async () => {
