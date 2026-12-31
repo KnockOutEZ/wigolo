@@ -46,6 +46,17 @@ function makeBrowser() {
 }
 
 vi.mock('node:dns', () => import('../../helpers/public-dns.js'));
+// Direct connections to the public test address, sent to a server on this machine instead.
+const direct = vi.hoisted(() => ({ port: 0, dials: 0 }));
+vi.mock('node:net', async (original) => {
+  const net = await original<typeof import('node:net')>();
+  const connect = (options: import('node:net').TcpNetConnectOpts) => {
+    if (options.host !== '93.184.216.34') return net.connect(options);
+    direct.dials++;
+    return net.connect({ host: '127.0.0.1', port: direct.port });
+  };
+  return { ...net, connect };
+});
 vi.mock('playwright', () => {
   const launch = vi.fn().mockImplementation((opts: Record<string, unknown>) => {
     launchCalls.push(opts);
@@ -141,11 +152,17 @@ describe('browser-pool proxy launch option', () => {
     await pool.fetchWithBrowser('https://example.com', { stealth: true });
     const viaOperator = launchedBehind();
     await pool.fetchWithBrowser('https://example.com', { stealth: true, forceNoProxy: true });
-    const direct = launchedBehind();
-    expect(direct).not.toBe(viaOperator);
+    const goesDirect = launchedBehind();
+    expect(goesDirect).not.toBe(viaOperator);
+
+    const site = await operatorProxy();
+    direct.port = Number(new URL(site.url).port);
+    direct.dials = 0;
     await getThrough(viaOperator, 'http://93.184.216.34/');
-    // Refused without connecting; what matters is that the operator never sees it.
-    await getThrough(direct, 'http://169.254.169.254/');
-    expect(operator.requests).toHaveLength(1);
+    expect([operator.requests.length, direct.dials]).toEqual([1, 0]);
+    expect(await getThrough(goesDirect, 'http://93.184.216.34/')).toBe(200);
+    expect([operator.requests.length, direct.dials]).toEqual([1, 1]);
+    // Going direct skips the operator's proxy, not the address rules.
+    expect(await getThrough(goesDirect, 'http://10.0.0.5/')).toBe(403);
   });
 });
