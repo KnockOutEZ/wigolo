@@ -680,8 +680,9 @@ export async function cdpDirectFetch(
 
   // Egress policy FIRST: this rung owns its own browser process, so it only
   // honours the operator's proxy if we hand it one explicitly.
-  const proxyDecision = proxyArgFor(cfg);
-  if (proxyDecision.refuse) {
+  // The standard proxy variables reach Chrome through the egress proxy below,
+  // which passes their credentials itself, so only `PROXY_URL` can refuse here.
+  if (cfg.useProxy && cfg.proxyUrl && proxyArgFor(cfg).refuse) {
     log.info(
       'cdp-direct declined: the configured proxy cannot be applied to this rung, and egressing direct would bypass it',
       { url },

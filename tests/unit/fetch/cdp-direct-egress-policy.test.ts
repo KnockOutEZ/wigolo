@@ -205,6 +205,30 @@ describe('proxyArgFor reads the standard proxy variables', () => {
       resetProxyDispatcher();
     }
   });
+
+  it('runs the fetch rung behind an HTTP_PROXY with credentials', async () => {
+    const h: Harness = { spawnedArgs: [], navigatedTo: [], locationHref: 'https://example.com/' };
+    _setCdpDirectFetchDepsForTests(harness(h));
+    const operator = await operatorProxy();
+    const withAuth = new URL(operator.url);
+    withAuth.username = 'alice';
+    withAuth.password = 's3cret';
+    vi.stubEnv('WIGOLO_BROWSER_CHANNEL', 'chrome');
+    vi.stubEnv('HTTP_PROXY', withAuth.toString());
+    resetConfig();
+    installProxyDispatcher();
+    try {
+      expect(await cdpDirectFetch('https://example.com/', { lookup: publicLookup })).not.toBeNull();
+      const flag = h.spawnedArgs.find((a) => a.startsWith('--proxy-server='));
+      expect(flag).not.toContain('s3cret');
+      await getThrough(flag!.replace('--proxy-server=', ''), 'http://93.184.216.34/');
+      expect(operator.requests).toHaveLength(1);
+      expect(operator.requests[0].auth).toBeDefined();
+    } finally {
+      _setCdpDirectFetchDepsForTests(undefined);
+      resetProxyDispatcher();
+    }
+  });
 });
 
 describe('cdp-direct guards the POST-redirect landing url (H2)', () => {
