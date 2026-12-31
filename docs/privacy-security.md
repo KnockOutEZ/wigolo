@@ -62,7 +62,7 @@ You can fetch a local dev server by asking for its URL directly. Pages cannot re
 
 Watch pages, webhook destinations and page images must use public addresses. The host text and every resolved address are checked before connecting, and direct connections use the validated addresses. With an outbound proxy configured, the proxy resolves the name itself, so restrict what the proxy can reach if it runs inside a private or cloud network. Redirects are checked at each hop. If you attach your own running browser through a CDP URL, wigolo checks page requests inside the page, which does not cover WebSockets, service workers or every redirect in a frame from another site; attach only a browser you use for sites you trust.
 
-A daemon bound beyond loopback refuses this machine's addresses by text and by DNS on every surface, including MCP, REST, redirects and background jobs. `WIGOLO_SERVE_ALLOW_LOCAL_TARGETS=1` permits those local fetch targets. Operator-configured search engines, model servers and daemon admin calls remain reachable. See [network posture](./self-hosting.md#network-posture).
+A daemon bound beyond loopback refuses loopback addresses by text and by DNS on every surface, including MCP, REST, redirects and background jobs. `WIGOLO_SERVE_ALLOW_LOCAL_TARGETS=1` permits those fetch targets. The machine's own public address counts as public, and its LAN address follows the private range rule. Operator-configured search engines, model servers and daemon admin calls remain reachable. See [network posture](./self-hosting.md#network-posture).
 
 ## Responsible disclosure
 
