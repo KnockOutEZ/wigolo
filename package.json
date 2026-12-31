@@ -56,6 +56,7 @@
     "test:sdk:ts": "npm --prefix sdks/typescript test",
     "test:sdk:py": "node scripts/run-sdk-py-tests.mjs",
     "lint": "tsc --noEmit",
+    "readme:sponsors": "tsx scripts/readme-sponsors.ts",
     "bench:extraction": "tsx benchmarks/extraction/runner.ts",
     "referee": "tsx benchmarks/referee/cli.ts",
     "referee:compare": "tsx benchmarks/referee/compare-cli.ts",

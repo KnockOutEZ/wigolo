@@ -11,6 +11,7 @@ import {
   sponsorLink,
   legacyHopScript,
   sponsorReleaseLine,
+  sponsorsOn,
   sponsorTargetUrl,
   type Sponsor,
 } from '../../site/src/lib/sponsors';
@@ -208,10 +209,10 @@ describe('published sponsor links', () => {
 
   it('puts the README top strip above the fold, before the first section', () => {
     // The strip is only worth selling if it sits in the header block, not
-    // below the demo where most visitors never scroll. Every sponsor gets one.
+    // below the demo where most visitors never scroll.
     const readme = readFileSync(join(process.cwd(), 'README.md'), 'utf8');
     const firstSection = readme.indexOf('\n## ');
-    for (const s of SPONSORS) {
+    for (const s of sponsorsOn('readme-header')) {
       const strip = readme.indexOf(sponsorLink(s.slug, 'readme-top'));
       expect(strip, s.slug).toBeGreaterThan(-1);
       expect(strip, s.slug).toBeLessThan(firstSection);
@@ -286,7 +287,7 @@ describe('legacyHopScript', () => {
 describe('sponsorReleaseLine', () => {
   it('links each sponsor through the one-hop redirect tagged as a release placement', () => {
     const line = sponsorReleaseLine();
-    for (const s of SPONSORS) {
+    for (const s of sponsorsOn('release')) {
       expect(line).toContain(`[${s.name}](https://go.wigolo.app/${s.slug}?ref=release)`);
     }
   });

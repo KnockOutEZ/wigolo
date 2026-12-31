@@ -4,13 +4,13 @@ import Footer from "@/components/Footer";
 import alt from "@/components/alternatives/Alternatives.module.css";
 import { starCount } from "@/lib/logo-wall";
 import { asset, BASE_PATH, GH, SOCIAL_IMAGE } from "@/lib/site";
-import { SPONSORS, logoHeight, logoWidth, sponsorLink } from "@/lib/sponsors";
+import { logoHeight, logoWidth, sponsorLink, sponsorsOn } from "@/lib/sponsors";
 import { compact, npmMonthlyDownloads } from "@/lib/stats";
 import styles from "./sponsors.module.css";
 
 const TITLE = "Sponsor wigolo";
 const DESCRIPTION =
-  "Put your company in front of the developers wiring web search into their AI agents: the wigolo README, docs, site and every release, with reach measured and shared.";
+  "Put your company in front of the developers wiring web search into their AI agents: the wigolo README, docs, site and release notes, with reach measured and shared.";
 
 export const metadata: Metadata = {
   title: TITLE,
@@ -24,15 +24,17 @@ const SHARE_URL = process.env.NEXT_PUBLIC_UMAMI_SHARE_URL ?? "";
 
 const PLACEMENTS = [
   ["README header", "a logo above the fold on the GitHub repository page, where most visitors land."],
-  ["README sponsors section", "logo and a one-line description."],
-  ["Website", "a \"sponsored by\" line near the top of the homepage, under the logo wall, and a card in its sponsors section."],
-  ["Docs", "where it fits your product, a labeled setup example in the docs and examples."],
-  ["Releases", "a credit at the top of every GitHub release's notes."],
-  ["SPONSORS.md", "the same card and description."],
+  ["README sponsors section", "a logo and a one-line description."],
+  ["Website and sponsors page", "a \"sponsored by\" line near the top of the homepage, a card in its sponsors section, and a card here and in SPONSORS.md."],
+  ["Release credit", "a line at the top of the GitHub release notes while the sponsorship runs."],
+  ["Sponsored setup page", "a labeled page in the docs for using your product with wigolo, which also shows how to use any other provider."],
+  ["README banner", "a banner image in the README."],
+  ["Launch post", "a post that announces the sponsorship."],
 ];
 
 export default async function SponsorsPage() {
   const [stars, downloads] = await Promise.all([starCount(), npmMonthlyDownloads()]);
+  const sponsors = sponsorsOn("sponsors-page");
   const stats = [
     { value: `${stars.toLocaleString("en-US")}+`, label: "GitHub stars" },
     ...(downloads ? [{ value: compact(downloads), label: "npm downloads / month" }] : []),
@@ -75,7 +77,8 @@ export default async function SponsorsPage() {
           </section>
 
           <section className={alt.section}>
-            <h2 className={alt.h2}>Where sponsors appear</h2>
+            <h2 className={alt.h2}>Where sponsors can appear</h2>
+            <p className={alt.prose} style={{ marginBottom: 18 }}>Placements depend on the package. A package is made up from these:</p>
             <ul className={styles.list}>
               {PLACEMENTS.map(([name, text]) => (
                 <li key={name}>
@@ -88,9 +91,8 @@ export default async function SponsorsPage() {
           <section className={alt.section}>
             <h2 className={alt.h2}>How reach is measured</h2>
             <p className={alt.prose}>
-              Every sponsor link goes through a short hop on this site that counts the click and tags it
-              with the placement it came from, then forwards with a <code>utm_content</code>{" "}
-              tag — so
+              Every sponsor link goes through one redirect on go.wigolo.app that counts the click and
+              tags it with the placement it came from in <code>utm_content</code> — so
               clicks from the README, the docs and releases show up separately in your analytics and in
               ours. The site&apos;s analytics are anonymous and cookieless.
               Figures are shared on request.
@@ -113,16 +115,17 @@ export default async function SponsorsPage() {
               </li>
             </ul>
             <p className={alt.prose} style={{ marginTop: 18 }}>
-              Amounts and duration are worked out per conversation; companies are invoiced directly and
-              annual sponsors get a commercial license included. Full terms in{" "}
+              The package, amount and duration are worked out per conversation. Companies are invoiced
+              directly and can pay by card or bank transfer, and annual sponsors get a commercial license
+              included. Full terms in{" "}
               <a className={styles.link} href={`${GH}/blob/main/SPONSORS.md`}>SPONSORS.md</a>.
             </p>
           </section>
 
-          {SPONSORS.length > 0 && (
+          {sponsors.length > 0 && (
             <section className={alt.section}>
               <h2 className={alt.h2}>Current sponsors</h2>
-              {SPONSORS.map((s) => (
+              {sponsors.map((s) => (
                 <div key={s.slug} className={styles.sponsor}>
                   <a href={sponsorLink(s.slug, "sponsors-page")} rel="sponsored noopener" aria-label={s.name}>
                     <img className={styles.sponsorLogo} src={asset(s.logo.light)} alt={s.name} width={logoWidth(s, 30)} height={logoHeight(s, 30)} style={{ height: logoHeight(s, 30) }} loading="lazy" decoding="async" />
