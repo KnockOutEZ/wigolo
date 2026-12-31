@@ -19,6 +19,7 @@ const state = {
 let _pageRef: { close: ReturnType<typeof vi.fn> } | null = null;
 let _ctxRef: { close: ReturnType<typeof vi.fn>; newPage: ReturnType<typeof vi.fn> } | null = null;
 
+vi.mock('node:dns', () => import('../../helpers/public-dns.js'));
 vi.mock('playwright', () => {
   const launch = vi.fn().mockImplementation(() => ({
     newContext: vi.fn().mockImplementation(() => {

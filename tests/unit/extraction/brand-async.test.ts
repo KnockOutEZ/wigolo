@@ -24,6 +24,11 @@
  *       sending SVG bytes through sharp and get back garbage colors.
  */
 import { describe, it, expect, vi } from 'vitest';
+
+vi.mock('node:dns', () => ({
+  lookup: (_host: string, _options: unknown, cb: (err: null, addresses: { address: string; family: number }[]) => void) =>
+    cb(null, [{ address: '93.184.216.34', family: 4 }]),
+}));
 import sharp from 'sharp';
 import {
   extractBrand,

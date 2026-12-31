@@ -5,7 +5,9 @@ import { resolveBrowserProxy } from './proxy-dispatcher.js';
 import { discoverSessions } from './cdp-client.js';
 import { launchInstalledChrome, type InstalledChrome, type LaunchOptions, type LaunchResult } from './installed-chrome.js';
 import { classifyChallenge } from './challenge-classify.js';
-import { guardFetchUrl, guardResolvedHost, type LookupAll } from '../watch/ssrf.js';
+import type { LookupAll } from '../watch/ssrf.js';
+import { browserEgress, PROXIED_WEBRTC_ARG } from './egress-proxy.js';
+import { clearTarget, type ClearedTarget } from './guarded-request.js';
 import type { ChallengeClass, RawFetchResult } from '../types.js';
 
 const log = createLogger('fetch');
@@ -427,6 +429,8 @@ export interface CdpDirectFetchOptions {
   /** Total wall-clock budget (ms) for the whole rung: spawn → reachable →
    *  navigate → read → teardown. Defaults to a bounded value. */
   timeoutMs?: number;
+  /** Whether this machine's own addresses are permitted. Defaults to true. */
+  allowLoopback?: boolean;
   /** Injectable DNS lookup for the pre-navigation resolved-host SSRF re-check
    *  (tests). Defaults to Node's `dns.lookup`. */
   lookup?: LookupAll;
@@ -599,23 +603,6 @@ function fetchDeps(): CdpDirectFetchDeps {
   };
 }
 
-/** True when `host` is an IP literal — already covered by the upstream literal
- *  SSRF guard (tools/fetch.ts), so a DNS-resolved re-check would be redundant.
- *  Mirrors escape-hatch's helper of the same name. */
-function isIpLiteralHost(host: string): boolean {
-  return /^\d{1,3}(\.\d{1,3}){3}$/.test(host) || host.includes(':');
-}
-
-/**
- * Pre-navigation SSRF re-check for the cdp-direct rung. The upstream fetch path
- * (tools/fetch.ts) only validates the LITERAL host, so a public hostname whose
- * DNS record points at cloud metadata (169.254.169.254) / RFC-1918 / loopback
- * passes that guard and would reach an internal service through this rung — a
- * new unguarded egress. This resolves the target host and blocks a rebind BEFORE
- * `handle.navigate`. Returns `true` when allowed (or skipped for an IP literal),
- * `false` when the resolved address is blocked. Honours the SAME
- * `fetchAllowPrivate` policy the rest of the fetch path uses.
- */
 /**
  * The `--proxy-server` (and `--proxy-bypass-list`) arguments this rung must
  * launch with so it egresses the SAME way as every other tier, or a refusal.
@@ -663,42 +650,6 @@ function isHttpUrl(value: string): boolean {
 }
 
 /**
- * Guard a POST-REDIRECT landing URL. Unlike the pre-navigation check this must
- * NOT skip IP literals: that skip is justified only because the caller's literal
- * guard already vetted the REQUESTED url, and a redirect target was never seen
- * by it. `http://169.254.169.254/` is exactly the shape a rebind lands on, so it
- * gets the literal guard here plus the resolved check for hostnames.
- */
-async function landingGuardOk(url: string, lookup?: LookupAll): Promise<boolean> {
-  const literal = guardFetchUrl(url, 'cdp-direct redirect target');
-  if (!literal.ok) return false;
-  let host: string;
-  try {
-    host = new URL(url).hostname;
-  } catch {
-    return false;
-  }
-  if (isIpLiteralHost(host)) return true; // already vetted by guardFetchUrl above
-  const allowPrivate = getConfig().fetchAllowPrivate;
-  const resolved = await guardResolvedHost(host, 'cdp-direct redirect target', { allowPrivate, lookup });
-  return resolved.ok;
-}
-
-async function resolvedNavigateGuardOk(url: string, lookup?: LookupAll): Promise<boolean> {
-  let host: string;
-  try {
-    host = new URL(url).hostname;
-  } catch {
-    // Unparseable URL — refuse rather than navigate to something we can't guard.
-    return false;
-  }
-  if (isIpLiteralHost(host)) return true;
-  const allowPrivate = getConfig().fetchAllowPrivate;
-  const resolved = await guardResolvedHost(host, 'cdp-direct target URL', { allowPrivate, lookup });
-  return resolved.ok;
-}
-
-/**
  * Start the installed Chrome (headless) through the shared launcher, connect
  * over raw CDP, navigate, extract the hydrated HTML, and tear everything down. Returns a
  * `RawFetchResult` on success, a {@link CdpDirectChallenge} when the page was
@@ -741,6 +692,16 @@ export async function cdpDirectFetch(
   const budgetMs = opts.timeoutMs ?? DEFAULT_FETCH_BUDGET_MS;
   const startedAt = Date.now();
 
+  const policy = { allowPrivate: cfg.fetchAllowPrivate, allowLoopback: opts.allowLoopback !== false };
+  const check = (target: string, startedOnLoopback: boolean): Promise<ClearedTarget | null> =>
+    clearTarget(target, 'target url', { ...policy, allowLoopback: startedOnLoopback }, { lookup: opts.lookup, viaProxy: true })
+      .catch(() => null);
+  const start = await check(url, policy.allowLoopback);
+  if (!start) {
+    log.debug('cdp-direct: target refused by the address policy', { url });
+    return null;
+  }
+
   let chrome: InstalledChrome | null = null;
   let handle: CdpDirectHandle | null = null;
 
@@ -756,9 +717,11 @@ export async function cdpDirectFetch(
         // and creates a fresh ordering anomaly.
         '--accept-lang=en-US,en;q=0.9',
         ...stealthLaunchArgs('chromium'),
-        // Route through the operator's proxy when one is configured, so this rung
-        // egresses the same way every other tier does.
-        ...proxyDecision.args,
+        // Chrome makes every connection through the egress proxy, which applies
+        // the address policy and then uses the operator's proxy if there is one.
+        `--proxy-server=${(await browserEgress(start)).server}`,
+        '--proxy-bypass-list=<-loopback>',
+        PROXIED_WEBRTC_ARG,
       ],
       timeoutMs: Math.max(1, Math.min(budgetMs, LAUNCH_TIMEOUT_MS)),
       signal: opts.signal,
@@ -795,15 +758,6 @@ export async function cdpDirectFetch(
         chromeMajor: identity.userAgentMetadata.brands.find((b) => b.brand === 'Chromium')?.version,
         dpr: identity.deviceScaleFactor,
       });
-    }
-
-    // SSRF: re-check the RESOLVED host before we navigate. The upstream literal
-    // guard cannot catch a DNS rebind to metadata / RFC-1918 / loopback, and this
-    // rung navigates before the browser tier's pre-navigation re-check. Block
-    // here → return null (caller falls back / the fetch is refused), NO egress.
-    if (!(await resolvedNavigateGuardOk(url, opts.lookup))) {
-      log.debug('cdp-direct: resolved-host SSRF guard blocked navigate, refusing', { url });
-      return null;
     }
 
     await handle.navigate(url);
@@ -855,25 +809,15 @@ export async function cdpDirectFetch(
       });
     }
 
-    // POST-REDIRECT SSRF re-check. The pre-navigation guard covers the
-    // REQUESTED host only; `Page.navigate` follows redirects inside the browser,
-    // so a public host that 302s to cloud metadata / RFC-1918 / loopback lands
-    // somewhere the guard never saw. Read where we actually ended up and refuse
-    // to hand back its content.
-    //
-    // Honest limit: this blocks the RESULT, not the request. The redirect hop
-    // itself has already left the machine by the time we can read `location`.
-    // Guarding every hop needs request interception, which would mean enabling
-    // another CDP domain on the one rung that exists to keep its protocol
-    // surface minimal — so the exfiltration path is closed here and the
-    // connection-level exposure is stated rather than hidden.
+    // The page's requests were checked as they were made. This keeps a refused
+    // landing from being returned as an empty page.
     // Only trust a landing value that is actually an http(s) URL. An empty or
     // unparseable read (a stub, a closed page, a `data:`/`about:` shell) must
     // fall back to the requested URL — which is already guarded — rather than
     // fail the fetch on an unreadable value.
     const landed = (await handle.getLocationHref?.()) ?? '';
     const finalUrl = isHttpUrl(landed) ? landed : url;
-    if (finalUrl !== url && !(await landingGuardOk(finalUrl, opts.lookup))) {
+    if (finalUrl !== url && !(await check(finalUrl, start.loopback))) {
       log.warn('cdp-direct: page redirected to a blocked address, refusing to return its content', {
         url,
         finalUrl,

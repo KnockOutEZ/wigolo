@@ -1,5 +1,6 @@
 import { createLogger } from '../logger.js';
 import { isLlmConfiguredWithKeyStore, runLlmText } from '../integrations/cloud/llm/run.js';
+import { buildSourceBlocks, SOURCE_DATA_NOTICE } from '../util/source-block.js';
 
 const log = createLogger('research');
 
@@ -50,12 +51,9 @@ export async function synthesizeLocal(
   const maxCharsPerSource = opts.maxCharsPerSource ?? DEFAULT_MAX_CHARS_PER_SOURCE;
 
   const sliced = sources.slice(0, maxSources);
-  const sourceBlocks = sliced.map((s, i) => {
-    const body = s.markdown.length > maxCharsPerSource
-      ? s.markdown.slice(0, maxCharsPerSource)
-      : s.markdown;
-    return `[${i + 1}] ${s.title}\n${body}`;
-  });
+  const sourceBlocks = buildSourceBlocks(sliced.map((s, i) => ({
+    index: i + 1, title: s.title, url: s.url, content: s.markdown,
+  })), { maxContentChars: maxCharsPerSource });
 
   const prompt =
     'You are a research assistant. Answer the question in flowing prose using ONLY ' +
@@ -69,7 +67,7 @@ export async function synthesizeLocal(
     'e.g. [1][2].\n' +
     '- Never write a factual sentence without a trailing [N] citation.\n\n' +
     `Question: ${question}\n\n` +
-    `Sources:\n${sourceBlocks.join('\n\n')}`;
+    `${SOURCE_DATA_NOTICE}\nSources:\n${sourceBlocks}`;
 
   try {
     // A tier routes via the additive `backend` override — a single-call endpoint

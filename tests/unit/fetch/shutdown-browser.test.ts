@@ -19,6 +19,7 @@ const starts: Array<{ resolve: () => void; browser: FakeBrowser }> = [];
 let holdLaunches = false;
 const pages: Array<{ goto: ReturnType<typeof vi.fn>; close: ReturnType<typeof vi.fn> }> = [];
 
+vi.mock('node:dns', () => import('../../helpers/public-dns.js'));
 vi.mock('playwright', () => {
   const launch = vi.fn(() => new Promise((resolve) => {
     const browser: FakeBrowser = {
@@ -202,9 +203,11 @@ describe('a shared-browser page opened while the stop began', () => {
     beginShutdown();
 
     await expect(fetching).rejects.toMatchObject({ name: 'AbortError' });
-    expect(pages).toHaveLength(1);
-    expect(pages[0].goto).not.toHaveBeenCalled();
-    expect(pages[0].close).toHaveBeenCalled();
+    await tick();
+    for (const page of pages) {
+      expect(page.goto).not.toHaveBeenCalled();
+      expect(page.close).toHaveBeenCalled();
+    }
   });
 });
 

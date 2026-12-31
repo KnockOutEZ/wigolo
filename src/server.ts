@@ -8,6 +8,8 @@ import {
   CallToolRequestSchema,
   ListResourcesRequestSchema,
   ReadResourceRequestSchema,
+  McpError,
+  ErrorCode,
   type CallToolRequest,
   type CallToolResult,
   type ServerNotification,
@@ -479,6 +481,22 @@ export function createMcpServer(subsystems: Subsystems, options: McpServerOption
   // A stop in progress refuses new calls; calls already running are tracked so
   // the shutdown can wait for them to settle before closing the database.
   server.setRequestHandler(CallToolRequestSchema, (request, extra) => {
+    // The low-level Server has no McpServer.maxToolInputElements option.
+    const maxToolInputElements = 10_000;
+    const pending: unknown[] = [request.params.arguments];
+    let elements = 0;
+    while (pending.length > 0) {
+      const value = pending.pop();
+      if (value === null || typeof value !== 'object') continue;
+      for (const key in value) {
+        if (!Object.hasOwn(value, key)) continue;
+        if (++elements > maxToolInputElements) {
+          throw new McpError(ErrorCode.InvalidParams, `Tool arguments exceed ${maxToolInputElements} elements`);
+        }
+        const child = (value as Record<string, unknown>)[key];
+        if (child !== null && typeof child === 'object') pending.push(child);
+      }
+    }
     if (isShuttingDown()) {
       return {
         content: [{ type: 'text', text: JSON.stringify({ error: 'server is shutting down' }) }],

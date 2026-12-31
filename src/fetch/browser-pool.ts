@@ -10,8 +10,10 @@ import { settlePage, toCompleteness } from './settle.js';
 import { DOM_VERDICT_SOURCE, type DomVerdict } from './hydration-probe.js';
 import type { ContentCompleteness } from '../types.js';
 import { sanitizedChildEnv } from '../util/child-env.js';
-import { playwrightProxyOption } from './proxy-credentials.js';
+import { browserEgress, newProxiedContext, proxiedLaunchOptions } from './egress-proxy.js';
 import { resolveBrowserProxy } from './proxy-dispatcher.js';
+import type { ClearedTarget } from './guarded-request.js';
+import { clearNavigation, guardAttachedPage, watchNavigation } from './navigation-guard.js';
 import { redactUrl } from '../util/redact-url.js';
 import { isAntiBotStatus, hasBrowserChallengeBody, isChallengeShell, isChallengeResponse, stillShowingChallenge, hasChallengeHeader, isNearEmptyBody } from './tls-tier.js';
 import { pollUntilCleared, type ClearanceCookie } from './challenge-completion.js';
@@ -28,7 +30,6 @@ import { resolveStealthUA, stealthLaunchArgs, stealthContextOptions, parseChrome
 import { humanizePage } from './behavior.js';
 import { recordDomainClearance, clearDomainClearance } from '../cache/store.js';
 import { CLEARANCE_COOKIE_NAME, clearanceExpiresIso } from './clearance-reuse.js';
-import { guardResolvedHost } from '../watch/ssrf.js';
 import { BrowserLaunchError } from './machine-failure.js';
 import type { RawFetchResult, BrowserType, ActionResult, BrowserAction, ChallengeClass, SolveMethod } from '../types.js';
 
@@ -148,6 +149,11 @@ export class ChallengeBlockedError extends Error {
 }
 
 export interface BrowserFetchOptions {
+  /**
+   * Whether this machine's own addresses are permitted. Defaults to true, for a URL
+   * the caller asked for; pass false for one a page or a search result supplied.
+   */
+  allowLoopback?: boolean;
   timeoutMs?: number;
   storageStatePath?: string;
   userDataDir?: string;
@@ -388,15 +394,13 @@ export class MultiBrowserPool {
 
   private async startBrowser(type: BrowserType, typePool: TypePool): Promise<Browser> {
     const launcher = getLauncher(type);
-    const cfg = getConfig();
-    const proxy = playwrightProxyOption(cfg.proxyUrl, cfg.useProxy, resolveBrowserProxy());
-    log.debug('launching browser', { type, proxied: proxy !== undefined });
+    log.debug('launching browser', { type });
     let browser: Browser;
     try {
       browser = await launcher.launch({
         headless: true,
         env: sanitizedChildEnv({ stripProxy: true }),
-        ...(proxy ? { proxy } : {}),
+        ...proxiedLaunchOptions(await browserEgress(null), type),
       });
     } catch (err) {
       throw new BrowserLaunchError(err);
@@ -450,7 +454,7 @@ export class MultiBrowserPool {
         // acceptDownloads lets a PDF (or other binary) response be captured as a
         // download rather than triggering an unhandled navigation error. Harmless
         // for normal navigations — no download event fires.
-        return await browser.newContext({ acceptDownloads: true });
+        return await newProxiedContext(browser, type, { acceptDownloads: true });
       } catch (err) {
         // A failed start holds no context: free the slot, and give a fetch
         // queued behind it its own attempt rather than leaving it waiting for
@@ -558,6 +562,7 @@ export class MultiBrowserPool {
     type: BrowserType,
     forceNoProxy = false,
     forceBundled = false,
+    start: ClearedTarget | null = null,
   ): Promise<Browser> {
     const cfg = getConfig();
     const standard = getLauncher(type);
@@ -574,16 +579,16 @@ export class MultiBrowserPool {
     const usingHardened = hardened !== standard;
     // A managed-challenge direct-retry forces a proxy-free launch even when a
     // proxy is configured (a datacenter proxy blocks many managed challenges).
-    const proxy = forceNoProxy ? undefined : playwrightProxyOption(cfg.proxyUrl, cfg.useProxy, resolveBrowserProxy());
+    const launchProxied = proxiedLaunchOptions(await browserEgress(start, forceNoProxy), type);
     // headless:false = a real visible window (opt-in). Default headless:true is
     // the engine's windowless new headless — headful-grade fingerprint, no
     // window ever pops for a background server.
     const headless = !cfg.browserHeadful;
     const baseOpts = {
       headless,
-      args: stealthLaunchArgs(type),
+      ...launchProxied,
+      args: [...stealthLaunchArgs(type), ...(launchProxied.args ?? [])],
       env: sanitizedChildEnv({ stripProxy: true }),
-      ...(proxy ? { proxy } : {}),
     };
 
     /**
@@ -672,22 +677,28 @@ export class MultiBrowserPool {
   }
 
   /**
-   * A context of its own on the shared browser, seeded with the auth storage
-   * state. Never pooled (the state is one caller's cookies), so it bypasses the
+   * A context of its own on the shared browser, for a fetch the pooled contexts
+   * cannot serve: one seeded with an auth storage state, or one that starts on
+   * this machine and may load from it. Never pooled, so it bypasses the
    * pool's activeCount; it takes a dedicated-fetch slot instead, so a burst of
    * authenticated fetches waits at maxBrowsers like a burst of stealth ones.
    * On success the caller owns the slot and the context and releases both in
    * its cleanup; on failure the slot is released here.
    */
-  private async openAuthContext(
+  private async openOwnContext(
     type: BrowserType,
-    storageStatePath: string,
+    storageStatePath: string | undefined,
+    start: ClearedTarget,
     signal?: AbortSignal,
   ): Promise<BrowserContext> {
     await this.acquireStealthSlot(signal);
     try {
       const browser = await this.launchBrowser(type);
-      return await browser.newContext({ acceptDownloads: true, storageState: storageStatePath });
+      return await newProxiedContext(browser, type, {
+        acceptDownloads: true,
+        ...(storageStatePath ? { storageState: storageStatePath } : {}),
+        ...(start.loopback ? { proxy: { server: (await browserEgress(start)).server } } : {}),
+      }, start.loopback);
     } catch (err) {
       this.releaseStealthSlot();
       throw err;
@@ -716,6 +727,10 @@ export class MultiBrowserPool {
     const fetchStartMs = Date.now();
     const config = getConfig();
     const navTimeoutMs = options.timeoutMs ?? config.playwrightNavTimeoutMs;
+
+    // Before any browser starts. The browser's own connections are checked and
+    // pinned one by one in the egress proxy it is launched behind.
+    const start = await clearNavigation(url, options.allowLoopback, options.signal);
 
     // OFF-BY-DEFAULT opt-in escalation rung: raw-CDP content fetch via a throwaway
     // real Chrome, no Playwright control plane (Phase 1). When `cdpDirect === 'off'`
@@ -746,6 +761,7 @@ export class MultiBrowserPool {
         const direct = await cdpDirectFetch(url, {
           signal: options.signal,
           timeoutMs: options.timeoutMs,
+          allowLoopback: options.allowLoopback,
         });
         if (direct && !('challenged' in direct)) {
           log.info('cdp-direct rung served content', { url });
@@ -791,8 +807,8 @@ export class MultiBrowserPool {
     // by the auth branch below and by the CDP / hosted-browser fallbacks, so a
     // failed remote connection never degrades an authenticated fetch to anonymous.
     const localContext = async (type: BrowserType): Promise<BrowserContext> => {
-      if (!options.storageStatePath) return this.acquireForType(type);
-      const authCtx = await this.openAuthContext(type, options.storageStatePath, options.signal);
+      if (!options.storageStatePath && !start.loopback) return this.acquireForType(type);
+      const authCtx = await this.openOwnContext(type, options.storageStatePath, start, options.signal);
       dedicated = true;
       stealthSlotHeld = true;
       return authCtx;
@@ -882,7 +898,7 @@ export class MultiBrowserPool {
       // success path the catch never runs, so the finally below stays the sole
       // releaser — no double-release.
       try {
-        dedicatedBrowser = await this.launchDedicatedStealthBrowser(resolvedType, options.forceNoProxy, forceBundled)
+        dedicatedBrowser = await this.launchDedicatedStealthBrowser(resolvedType, options.forceNoProxy, forceBundled, start)
           .catch((err: unknown) => { throw new BrowserLaunchError(err); });
         // UA/platform coherence (T1-C). The advertised UA MUST match the actual
         // runtime: its platform token reflects the real OS (process.platform)
@@ -908,10 +924,10 @@ export class MultiBrowserPool {
           launchedMajor !== null
             ? resolveStealthUA(process.platform, launchedMajor)
             : resolveStealthUA();
-        ctx = await dedicatedBrowser.newContext({
+        ctx = await newProxiedContext(dedicatedBrowser, resolvedType, {
           ...stealthContextOptions(advertisedUa),
           ...(options.storageStatePath ? { storageState: options.storageStatePath } : {}),
-        });
+        }, start.loopback);
         // Guard for context stubs without addInitScript (unit-test mocks).
         if (typeof (ctx as { addInitScript?: unknown }).addInitScript === 'function') {
           await ctx.addInitScript(STEALTH_INIT_SCRIPT);
@@ -940,7 +956,7 @@ export class MultiBrowserPool {
     } else {
       resolvedType = retryType ?? this.resolveType(options.browserType, url);
       log.debug('fetching with browser', { url, type: resolvedType });
-      ctx = await this.acquireForType(resolvedType);
+      ctx = await localContext(resolvedType);
     }
 
     // Seed reused anti-bot clearance cookies BEFORE navigation so a solved
@@ -981,6 +997,14 @@ export class MultiBrowserPool {
       }
       throw err;
     }
+
+    const attached = cdpBrowser !== null;
+    const navigation = watchNavigation(
+      page,
+      url,
+      start.loopback,
+      attached ? undefined : await browserEgress(start, useStealth && options.forceNoProxy === true),
+    );
 
     // When the caller's signal fires, close THIS page (the private one we
     // just opened) so the in-flight navigation is cancelled and the slot is
@@ -1024,32 +1048,9 @@ export class MultiBrowserPool {
         await page.setExtraHTTPHeaders(options.headers);
       }
 
-      // Pre-navigation fetch-time SSRF re-check. `guardFetchUrl` (applied
-      // upstream on input + every redirect hop before a fetch reaches the
-      // browser tier) only validates the LITERAL host, so a public hostname
-      // whose DNS record points at a blocked address (cloud metadata /
-      // RFC-1918 / loopback) passes it and is only caught here, before we
-      // navigate. Skip literal IPs — already validated by the literal guard.
-      //
-      // CHECK-ONLY: this does NOT close DNS rebinding. Chromium performs its
-      // OWN DNS resolution when it actually navigates, a separate lookup from
-      // the one below — a host that flips its A/AAAA record between this
-      // check and Chromium's own resolution (or that resolves differently to
-      // Chromium than to Node) would still slip through. Pinning the
-      // navigation itself to the validated address is a follow-up, tracked in
-      // issue #207.
-      {
-        const navHost = hostOf(url);
-        const isIpLiteral = navHost !== null && (/^\d{1,3}(\.\d{1,3}){3}$/.test(navHost) || navHost.includes(':'));
-        if (navHost && !isIpLiteral) {
-          const resolved = await guardResolvedHost(navHost, 'target url', {
-            allowPrivate: getConfig().fetchAllowPrivate,
-          });
-          if (!resolved.ok) {
-            throw new Error(`${resolved.reason}. ${resolved.hint}`);
-          }
-        }
-      }
+      // An attached browser makes its own connections, so its requests are checked
+      // in the page instead, with the limits listed on `guardAttachedPage`.
+      if (options.cdpUrl && attached) await guardAttachedPage(page, start);
       // The signal may have fired while the page was opening, before its
       // listener above existed. Checked outside the try below, which would take
       // a caller's TimeoutError for a navigation timeout.
@@ -1070,6 +1071,7 @@ export class MultiBrowserPool {
         if (response) {
           statusCode = response.status();
           finalUrl = response.url();
+          await navigation.checkLanding();
           const rawHeaders = response.headers();
           responseHeaders = rawHeaders;
           contentType = rawHeaders['content-type'] ?? '';
@@ -1079,6 +1081,8 @@ export class MultiBrowserPool {
         // "Download is starting" and/or fire a download event. Don't hard-error
         // — read the downloaded bytes and return them as a buffered result so
         // the tool layer extracts the PDF exactly like the HTTP-tier path.
+        const explained = navigation.explain(err);
+        if (explained !== err) throw explained;
         const msg = err instanceof Error ? err.message : String(err);
         if (capturedDownload || DOWNLOAD_START_PATTERN.test(msg)) {
           // Chromium can reject goto with "Download is starting" BEFORE the
@@ -1389,6 +1393,8 @@ export class MultiBrowserPool {
       // transition Playwright throws "Execution context was destroyed".
       // Retry briefly so a hydration nav doesn't fail the whole fetch.
       const html = await readContentWithRetry(page, url);
+
+      await navigation.checkLanding();
 
       // A challenge poll that "cleared" but whose fully-hydrated body is still
       // near-empty never actually passed — the wall (DataDome) swapped its

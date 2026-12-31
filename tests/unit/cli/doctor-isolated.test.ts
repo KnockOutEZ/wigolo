@@ -201,14 +201,23 @@ describe('runDoctorIsolated — child mode (WIGOLO_DOCTOR_CHILD set)', () => {
     return true;
   });
 
+  let disconnectListeners: NodeJS.DisconnectListener[] = [];
+
   beforeEach(() => {
     outBuffer = '';
     resetConfig();
     vi.clearAllMocks();
     process.env = { ...originalEnv, WIGOLO_DOCTOR_CHILD: SENTINEL };
+    // Child mode detaches from its parent. Here that parent is the test runner,
+    // and a worker that detaches from it can exit before it reports.
+    if (process.channel) vi.spyOn(process.channel, 'unref').mockImplementation(() => {});
+    disconnectListeners = process.listeners('disconnect');
   });
 
   afterEach(() => {
+    for (const listener of process.listeners('disconnect')) {
+      if (!disconnectListeners.includes(listener)) process.off('disconnect', listener);
+    }
     process.env = originalEnv;
     resetConfig();
     writeSpy.mockClear();

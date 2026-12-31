@@ -375,3 +375,12 @@ describe('handleAgent', () => {
   });
 });
 
+
+
+describe('agent prompt URL policy', () => {
+  it('reports a refused prompt URL before planning', async () => {
+    const result = await handleAgent({ prompt: 'Read http://0.0.0.0/private' }, [], stubRouter);
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.error_reason).toContain('http://0.0.0.0/private');
+  });
+});

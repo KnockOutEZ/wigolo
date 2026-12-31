@@ -8,6 +8,7 @@ import { withDownloadLimit } from '../fetch/body-flow.js';
 import { isProcessAlive } from './process.js';
 import { resolvePythonExe, venvBinPath, checkVenvModule, isMissingVenvModuleError, venvInstallHint } from '../python-env.js';
 import { resolveContainerCli } from './docker.js';
+import { resolveSourcePin, verifySourceArchive } from './source-pin.js';
 
 const log = createLogger('searxng');
 
@@ -339,31 +340,40 @@ export async function bootstrapNativeSearxng(dataDir: string): Promise<void> {
 
     runStep(pythonExe, ['-m', 'venv', join(searxngDir, 'venv')], { timeout: 60_000 });
 
-    const pip = venvBinPath(dataDir, 'pip');
-    const venvPython = venvBinPath(dataDir, 'python');
-    // Windows refuses to let pip.exe overwrite itself while running (the
-    // executable file is locked), so pip's own upgrade path must go through
-    // `python -m pip` rather than invoking pip.exe directly.
-    runStep(venvPython, ['-m', 'pip', 'install', '--upgrade', 'pip', 'setuptools', 'wheel'], { timeout: 60_000 });
+    const tarPath = join(searxngDir, 'searxng.tar.gz');
+    let tarball: Buffer;
+    try {
+      const pin = resolveSourcePin(process.env);
+      log.info('downloading search engine source');
+      tarball = await withDownloadLimit(async () => {
+        const response = await fetch(`https://github.com/searxng/searxng/archive/${pin.ref}.tar.gz`);
+        if (!response.ok) {
+          throw new BootstrapError({
+            stderr: `search engine source download failed: ${response.status} ${response.statusText}`,
+            exitCode: response.status,
+            command: 'fetch searxng.tar.gz',
+          });
+        }
+        return Buffer.from(await response.arrayBuffer());
+      });
+      verifySourceArchive(tarball, pin.sha256);
+    } catch (err) {
+      if (err instanceof BootstrapError) throw err;
+      throw new BootstrapError({
+        stderr: err instanceof Error ? err.message : String(err),
+        exitCode: null,
+        command: 'verify search engine source archive',
+      });
+    }
 
+    writeFileSync(tarPath, tarball);
     const repoDir = join(searxngDir, 'repo');
     mkdirSync(repoDir, { recursive: true });
-    const tarPath = join(searxngDir, 'searxng.tar.gz');
-
-    log.info('downloading SearXNG source');
-    const tarball = await withDownloadLimit(async () => {
-      const response = await fetch('https://github.com/searxng/searxng/archive/refs/heads/master.tar.gz');
-      if (!response.ok) {
-        throw new BootstrapError({
-          stderr: `SearXNG download failed: ${response.status} ${response.statusText}`,
-          exitCode: response.status,
-          command: 'fetch searxng.tar.gz',
-        });
-      }
-      return Buffer.from(await response.arrayBuffer());
-    });
-    writeFileSync(tarPath, tarball);
     runStep('tar', ['xzf', tarPath, '--strip-components=1', '-C', repoDir], { timeout: 60_000 });
+
+    const pip = venvBinPath(dataDir, 'pip');
+    const venvPython = venvBinPath(dataDir, 'python');
+    runStep(venvPython, ['-m', 'pip', 'install', '--upgrade', 'pip', 'setuptools', 'wheel'], { timeout: 60_000 });
 
     runStep(pip, ['install', '-r', join(repoDir, 'requirements.txt')], { timeout: 300_000 });
     runStep(pip, ['install', '--no-build-isolation', '--no-deps', repoDir], { timeout: 120_000 });
