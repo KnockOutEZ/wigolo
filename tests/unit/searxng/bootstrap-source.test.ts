@@ -19,6 +19,7 @@ const digest = createHash('sha256').update(archive).digest('hex');
 describe('native search engine source archive', () => {
   const originalEnv = process.env;
   const originalDispatcher = getGlobalDispatcher();
+  const originalPlatform = process.platform;
   let dataDir: string;
   let server: Server;
   let agent: Agent;
@@ -28,6 +29,8 @@ describe('native search engine source archive', () => {
 
   beforeEach(async () => {
     process.env = { ...originalEnv, WIGOLO_SEARXNG_REF: ref, WIGOLO_SEARXNG_SHA256: digest };
+    // The native install is refused on Windows, which has its own test.
+    Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
     resetConfig();
     __resetResolvedPythonExe();
     vi.mocked(spawnSync).mockReset();
@@ -57,6 +60,7 @@ describe('native search engine source archive', () => {
   });
 
   afterEach(async () => {
+    Object.defineProperty(process, 'platform', { value: originalPlatform, configurable: true });
     setGlobalDispatcher(originalDispatcher);
     await agent.close();
     await new Promise<void>((resolve, reject) => server.close(err => err ? reject(err) : resolve()));
