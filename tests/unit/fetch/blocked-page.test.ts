@@ -141,6 +141,11 @@ describe('detectBlockedPage', () => {
       expect(detectBlockedPage(200, html, undefined, { statusUnknown: true })).toBeUndefined();
     });
 
+    it('does not join text across a removed code sample into a block banner', () => {
+      const html = '<html><body><p>The server was blocked <code>on port 443</code> by network security.</p></body></html>';
+      expect(detectBlockedPage(200, html, undefined, { statusUnknown: true })).toBeUndefined();
+    });
+
     it('does not flag an ordinary short page when the status is only a placeholder', () => {
       const html = blockPage('short-ok.html');
       expect(detectBlockedPage(200, html, undefined, { statusUnknown: true })).toBeUndefined();

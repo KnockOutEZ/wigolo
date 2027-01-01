@@ -53,6 +53,11 @@ function withoutElements(html: string, tags: readonly string[]): string {
   return out + html.slice(kept);
 }
 
+// A removed element leaves this marker instead of a plain space, so the text on either side of it is not
+// joined back into one phrase ("blocked <code>on port 443</code> by network security" must not read as
+// "blocked by network security").
+const REMOVED_ELEMENT = '\uFFFC';
+
 /**
  * Drop each outermost element of the given kinds, pairing nested openers and closers, so a quotation
  * inside a quotation does not end the outer one early. An opener with no closing tag is left as text.
@@ -78,7 +83,7 @@ function withoutNestedElements(html: string, tags: readonly string[]): string {
     let next = '';
     let kept = 0;
     for (const [start, end] of dropped) {
-      next += out.slice(kept, start) + ' ';
+      next += out.slice(kept, start) + REMOVED_ELEMENT;
       kept = end;
     }
     out = next + out.slice(kept);
