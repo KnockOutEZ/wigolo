@@ -3,6 +3,7 @@ import { callAnthropic } from '../integrations/cloud/llm/anthropic.js';
 import { callOpenAI } from '../integrations/cloud/llm/openai.js';
 import { callGemini } from '../integrations/cloud/llm/gemini.js';
 import { callGroq } from '../integrations/cloud/llm/groq.js';
+import { callOpenDesign } from '../integrations/cloud/llm/opendesign.js';
 import {
   ensureLLMCacheTable,
   insertLLMCache,
@@ -47,6 +48,7 @@ const ADAPTERS: Record<
   openai: callOpenAI,
   gemini: callGemini,
   groq: callGroq,
+  opendesign: callOpenDesign,
 };
 
 export async function extractWithLLM(

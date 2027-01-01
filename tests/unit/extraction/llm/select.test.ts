@@ -12,10 +12,11 @@ describe('selectProvider', () => {
     ).toBe('anthropic');
   });
 
-  it('falls through to openai → gemini → groq', () => {
+  it('falls through to openai → gemini → groq → opendesign', () => {
     expect(selectProvider({ OPENAI_API_KEY: 'x' })).toBe('openai');
     expect(selectProvider({ GOOGLE_API_KEY: 'x' })).toBe('gemini');
     expect(selectProvider({ GROQ_API_KEY: 'x' })).toBe('groq');
+    expect(selectProvider({ OPENDESIGN_API_KEY: 'x' })).toBe('opendesign');
   });
 
   it('WIGOLO_LLM_PROVIDER override forces a specific provider', () => {
@@ -84,6 +85,7 @@ describe('providerKeyFromEnv', () => {
   it('reads the canonical var per provider', () => {
     expect(providerKeyFromEnv('anthropic', { ANTHROPIC_API_KEY: 'a' })).toBe('a');
     expect(providerKeyFromEnv('gemini', { GEMINI_API_KEY: 'g' })).toBe('g');
+    expect(providerKeyFromEnv('opendesign', { OPENDESIGN_API_KEY: 'od' })).toBe('od');
   });
 
   it('still accepts the legacy GOOGLE_API_KEY alias for gemini (back-compat)', () => {
