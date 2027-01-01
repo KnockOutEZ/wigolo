@@ -63,7 +63,7 @@ const REMOVED_ELEMENT = '\uFFFC';
  * inside a quotation does not end the outer one early. An opener with no closing tag is left as text.
  * One pass per tag kind.
  */
-function withoutNestedElements(html: string, tags: readonly string[]): string {
+function withoutNestedElements(html: string, tags: readonly string[], replacement = REMOVED_ELEMENT): string {
   let out = html;
   for (const tag of tags) {
     const token = new RegExp(`<${tag}(?=[\\s/>])|</${tag}>`, 'gi');
@@ -83,7 +83,7 @@ function withoutNestedElements(html: string, tags: readonly string[]): string {
     let next = '';
     let kept = 0;
     for (const [start, end] of dropped) {
-      next += out.slice(kept, start) + REMOVED_ELEMENT;
+      next += out.slice(kept, start) + replacement;
       kept = end;
     }
     out = next + out.slice(kept);
@@ -132,7 +132,9 @@ const HEADLINE_MAX_LINES = 8;
 
 /** The lines of text of each block-level element, inline markup joined; a line break starts a new line. */
 function textBlocks(html: string): string[][] {
-  return withoutNestedElements(withoutElements(html, ['script', 'style']), QUOTING_ELEMENTS)
+  // A plain space here: a headline like "Request blocked<code>details</code>" must still read as the
+  // headline once the trailing element is dropped.
+  return withoutNestedElements(withoutElements(html, ['script', 'style']), QUOTING_ELEMENTS, ' ')
     .replace(INLINE_TAG, '')
     .replace(/&nbsp;/gi, ' ')
     .split(/<(?!br\b)[^>]*>/i)

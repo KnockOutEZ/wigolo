@@ -279,6 +279,10 @@ describe('isBlockPageAfterPass', () => {
     ).toBe(true);
   });
 
+  it('flags a headline with a trailing code element inside the same heading', () => {
+    expect(isBlockPageAfterPass('<html><body><h1>Request blocked<code>details</code></h1><p>Ray ID: 1234</p></body></html>')).toBe(true);
+  });
+
   it('does not flag a block headline that sits in a quotation block, even next to a Ray ID', () => {
     expect(isBlockPageAfterPass('<html><body><h1>Support</h1><blockquote>Sorry, you have been blocked</blockquote><p>Ray ID: 8f9e7d6c</p></body></html>')).toBe(false);
   });
