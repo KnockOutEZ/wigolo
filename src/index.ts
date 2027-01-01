@@ -60,7 +60,7 @@ export async function main(): Promise<void> {
     }
   }
 
-  // Check installed copies without rewriting files an editor may be saving.
+  // An upgraded wigolo brings the skills it installed earlier up to date.
   if (command !== 'skills' && command !== 'uninstall') {
     const { refreshInstalledSkills } = await import('./cli/agents/skills/refresh.js');
     refreshInstalledSkills();

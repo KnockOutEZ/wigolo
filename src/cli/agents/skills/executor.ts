@@ -24,7 +24,7 @@ import {
 } from './receipts.js';
 import type { ReceiptEntry as RcptEntry } from './receipts.js';
 import { resolveTarget, SUPPORTED_AGENTS, WINDSURF_DIGEST_PACK } from './targets.js';
-import { LINKED_PACK_REASON, planSkills, windsurfBlock } from './planner.js';
+import { GLOBAL_RULES_MAX, LINKED_PACK_REASON, planSkills, windsurfBlock } from './planner.js';
 import type {
   ApplyResult,
   ListEntry,
@@ -246,12 +246,19 @@ function extractWigoloBlock(content: string): string | undefined {
   return content.slice(s, e + BLOCK_END.length);
 }
 
-// A non-cooperating editor can save after any hash check. Even an atomic
-// rename would replace that save. Startup may update only the receipt.
-export function windsurfBlockRefusal(action: PlanAction, receiptHash: string | undefined): string | undefined {
+/**
+ * Startup refresh of the block in a shared rules file. It replaces only a block
+ * that still matches its receipt, and keeps every other byte of the file. The
+ * installer's merge also repairs markers and trims nearby text, which needs an
+ * explicit install.
+ */
+export function refreshWindsurfBlock(action: PlanAction, receiptHash: string | undefined, result: ApplyResult): void {
+  const refuse = (reason: string): void => {
+    result.refused.push({ ...action, status: 'refuse', reason });
+  };
   const replacement = action.ownedContent;
   if (!receiptHash || !replacement || isSymlinkNow(action.path)) {
-    return 'cannot verify the installed Windsurf block';
+    return refuse('cannot verify the installed Windsurf block');
   }
   const raw = readFileSync(action.path);
   const before = raw.toString('utf-8');
@@ -259,12 +266,16 @@ export function windsurfBlockRefusal(action: PlanAction, receiptHash: string | u
   if (!block || !raw.equals(Buffer.from(before)) || sha256(block) !== receiptHash ||
       before.indexOf(BLOCK_START) !== before.lastIndexOf(BLOCK_START) ||
       before.indexOf(BLOCK_END) !== before.lastIndexOf(BLOCK_END)) {
-    return 'Windsurf block was edited or its markers are ambiguous';
+    return refuse('Windsurf block was edited or its markers are ambiguous');
   }
   if (normalizeEol(block) !== replacement) {
-    return 'shared Windsurf rules require review before an explicit update';
+    const after = before.replace(block, () => replacement);
+    if (normalizeEol(after).length > GLOBAL_RULES_MAX) return refuse('Windsurf rules would exceed the size limit');
+    if (!readFileSync(action.path).equals(raw)) return refuse('file changed while it was being updated');
+    writeFileSync(action.path, after, 'utf-8');
+    result.written.push(action.path);
   }
-  return undefined;
+  recordReceipt(action, WINDSURF_DIGEST_PACK);
 }
 
 function recordReceipt(action: PlanAction, packName: string): void {

@@ -56,42 +56,13 @@ Every install is recorded in a receipt store (`~/.wigolo/skills/receipts.json`) 
 
 Receipts are claims, not authority: every recorded path is bounds-checked against the known target layout before any delete, so a hand-edited receipts file can't direct a deletion outside skill directories.
 
-## Reviewing updates
+## Updates follow the installed version
 
-On startup, wigolo checks skill copies recorded by another version. If the contents already match, it can update the receipt version. It leaves installed files alone, including project and global Windsurf rules, skill packs and their supporting files. An editor can save after the last check, even when a program replaces a file in one operation.
+When a newer wigolo starts (the MCP server an agent launches, or any `wigolo` command), it updates the skills an earlier version installed. Files that still match what wigolo wrote are replaced. Files you edited are left alone, a pack you deleted stays deleted, and an older wigolo never replaces newer skills. In the global Windsurf rules file, only the block between the wigolo markers changes.
 
-Changed packs keep their previous receipt and are checked again on later starts. Agents continue reading the existing copies until you update them. Run `wigolo skills list` in the project or use `--global` for user-level installs. An older copy matching its receipt can appear as `outdated`. A file with local changes can appear as `modified`.
+`wigolo skills list` shows a file you edited as `modified`. To compare before replacing it, run `wigolo skills add --dry-run`; `wigolo skills add --force` replaces it.
 
-Preview the action and destination for the pack and scope you want to update. For example, these commands preview a project pack and global Windsurf rules.
-
-```bash
-wigolo skills add wigolo-search --agent codex --dry-run
-wigolo skills add --global --agent windsurf --dry-run
-```
-
-### Before writing to an agent folder
-
-1. Save pending edits. Close editors and pause other tools that write to the same files. If another writer must stay active, stop at the preview.
-2. Keep a separate copy of your skill folders and rules. Before `wigolo init`, also back up the selected agents’ configuration and instruction files.
-3. Run the preview again after writers have stopped. It shows planned actions and paths only. Compare the files yourself before replacing custom content. Global Windsurf installation can replace the marked block and adjust nearby whitespace.
-4. To install the reviewed skills, repeat the scoped command without `--dry-run`. Use `wigolo init` only for broader setup. A skills preview does not cover all setup changes.
-5. Compare the result with your backup before resuming other writers. If an install was refused, inspect the folder and run the preview again. Avoid a blind retry with `--force`.
-
-### Limits of concurrent saves
-
-Both commands prepare new skill files before publishing them. On a filesystem with hard links and stable parent directories, a file that appears at a previously absent destination wins the race, even with `--force`. If linking fails, wigolo refuses that action. Earlier files in a partially published pack can remain in place. Wigolo leaves the pack receipt unchanged and keeps published files because deleting them could erase a later save.
-
-This protection covers new skill files only. Explicit updates to existing files, including inserting a new block into an existing rules file, can still overwrite a save made after the last check. The same risk applies to other setup writes. Recording an identical copy as installed does not rewrite its contents.
-
-### Linked pack directories
-
-If the pack directory itself is a symbolic link, `wigolo skills add` refuses that pack even with `--force`. This includes dangling links. The preview and the install both return exit code 2 for a refusal. Other selected packs can still install. The skills step in `wigolo init` uses the same check.
-
-Removing the link first would leave a gap where another writer could create files. Restoring the link over that directory could destroy those files. Wigolo leaves the link, its target and the pack receipt alone. The check cannot prevent another process from swapping directories after the final inspection. Keep the directory tree stable during installation.
-
-1. Use `wigolo skills list` in the project, or add `--global` for a user-level pack. A linked pack appears as `managed-externally`.
-2. Update the linked pack through the tool that owns it. For an independent copy, choose a different project with an unused pack path. Preview only the intended pack there, for example with `wigolo skills add wigolo-search --agent codex --dry-run`.
-3. If the preview shows a new pack and other writers are paused, repeat the command without `--dry-run`. If you cannot keep writers paused or the path already contains a partial install, stop and review the files and receipts. Do not delete published files to restore an earlier link.
+If a pack directory is itself a symbolic link, `wigolo skills add` refuses it, also with `--force`, because another tool manages it. Update that pack with the tool that owns it. It appears as `managed-externally` in `wigolo skills list`.
 
 ## Interop with the skills ecosystem
 
