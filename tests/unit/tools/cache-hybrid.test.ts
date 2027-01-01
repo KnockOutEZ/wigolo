@@ -10,6 +10,7 @@ vi.mock('../../../src/cache/store.js', () => ({
   getCacheStats: vi.fn(),
   clearCacheEntries: vi.fn(),
   ftsSearchRanked: vi.fn(),
+  filterCachedUrls: vi.fn(),
   getCachedContentByNormalizedUrl: vi.fn(),
 }));
 
@@ -47,6 +48,7 @@ vi.mock('../../../src/providers/vector-store.js', () => ({
 import { handleCache } from '../../../src/tools/cache.js';
 import {
   ftsSearchRanked,
+  filterCachedUrls,
   getCachedContentByNormalizedUrl,
 } from '../../../src/cache/store.js';
 import { getEmbedProvider } from '../../../src/providers/embed-provider.js';
@@ -230,5 +232,197 @@ describe('handleCache --- hybrid mode', () => {
 
     const out = await handleCache({ query: 'foo', mode: 'hybrid', limit: 3 });
     expect(out.results!.map(r => r.url)).toEqual(['https://a']);
+  });
+
+  it('applies url_pattern and since to both rankings before fusion', async () => {
+    vi.mocked(ftsSearchRanked).mockReturnValue([{ url: 'https://docs.example/a', score: 5 }]);
+    vi.mocked(getEmbedProvider).mockResolvedValue({
+      modelId: 'test',
+      dim: 4,
+      embed: vi.fn().mockResolvedValue([new Float32Array([1, 0, 0, 0])]),
+    });
+    vi.mocked(getVectorStore).mockResolvedValue(
+      makeVectorStore({
+        size: 2,
+        results: [
+          { id: 'o', score: 0.9, metadata: { url: 'https://other.example/x', contentHash: 'ho', modelId: 'test' } },
+          { id: 'a', score: 0.5, metadata: { url: 'https://docs.example/a', contentHash: 'ha', modelId: 'test' } },
+        ],
+      }),
+    );
+    vi.mocked(filterCachedUrls).mockImplementation(
+      (urls: string[]) => new Set(urls.filter(u => u.startsWith('https://docs.example/'))),
+    );
+    vi.mocked(getCachedContentByNormalizedUrl).mockImplementation((url: string) =>
+      makeCachedContent({ url, normalizedUrl: url }),
+    );
+
+    const out = await handleCache({
+      query: 'foo',
+      mode: 'hybrid',
+      url_pattern: 'https://docs.example/*',
+      since: '2026-01-01',
+    });
+
+    expect(out.results!.map(r => r.url)).toEqual(['https://docs.example/a']);
+    expect(ftsSearchRanked).toHaveBeenCalledWith('foo', expect.any(Number), {
+      urlPattern: 'https://docs.example/*',
+      since: '2026-01-01',
+    });
+  });
+
+  it('does not filter vector hits when no url_pattern or since is given', async () => {
+    vi.mocked(ftsSearchRanked).mockReturnValue([]);
+    vi.mocked(getEmbedProvider).mockResolvedValue({
+      modelId: 'test',
+      dim: 4,
+      embed: vi.fn().mockResolvedValue([new Float32Array([1, 0, 0, 0])]),
+    });
+    vi.mocked(getVectorStore).mockResolvedValue(
+      makeVectorStore({
+        size: 1,
+        results: [{ id: 'o', score: 0.9, metadata: { url: 'https://o', contentHash: 'ho', modelId: 'test' } }],
+      }),
+    );
+    vi.mocked(getCachedContentByNormalizedUrl).mockImplementation((url: string) =>
+      makeCachedContent({ url, normalizedUrl: url }),
+    );
+
+    const out = await handleCache({ query: 'foo', mode: 'hybrid' });
+    expect(out.results!.map(r => r.url)).toEqual(['https://o']);
+    expect(filterCachedUrls).not.toHaveBeenCalled();
+  });
+
+  it('searches the whole index when the filter empties a full first window', async () => {
+    vi.mocked(ftsSearchRanked).mockReturnValue([]);
+    vi.mocked(getEmbedProvider).mockResolvedValue({
+      modelId: 'test',
+      dim: 4,
+      embed: vi.fn().mockResolvedValue([new Float32Array([1, 0, 0, 0])]),
+    });
+    const other = (i: number): VectorSearchResult => ({
+      id: `o${i}`,
+      score: 0.9,
+      metadata: { url: `https://other.example/${i}`, contentHash: `h${i}`, modelId: 'test' },
+    });
+    const far: VectorSearchResult = {
+      id: 'far',
+      score: 0.1,
+      metadata: { url: 'https://docs.example/far', contentHash: 'hf', modelId: 'test' },
+    };
+    const all = [...Array.from({ length: 229 }, (_, i) => other(i)), far];
+    const store = makeVectorStore({ size: 230, results: all.slice(0, 50) });
+    vi.mocked(store.search).mockImplementation(async (_v, limit) => all.slice(0, limit));
+    vi.mocked(getVectorStore).mockResolvedValue(store);
+    vi.mocked(filterCachedUrls).mockImplementation(
+      (urls: string[]) => new Set(urls.filter(u => u.startsWith('https://docs.example/'))),
+    );
+    vi.mocked(getCachedContentByNormalizedUrl).mockImplementation((url: string) =>
+      makeCachedContent({ url, normalizedUrl: url }),
+    );
+
+    const out = await handleCache({
+      query: 'foo',
+      mode: 'hybrid',
+      url_pattern: 'https://docs.example/*',
+    });
+
+    expect(out.results!.map(r => r.url)).toEqual(['https://docs.example/far']);
+    expect(store.search).toHaveBeenLastCalledWith(expect.anything(), 230, { modelId: 'test' });
+  });
+
+  it('does not search again when a full window already leaves limit hits', async () => {
+    vi.mocked(ftsSearchRanked).mockReturnValue([]);
+    vi.mocked(getEmbedProvider).mockResolvedValue({
+      modelId: 'test',
+      dim: 4,
+      embed: vi.fn().mockResolvedValue([new Float32Array([1, 0, 0, 0])]),
+    });
+    const hit = (i: number): VectorSearchResult => ({
+      id: `d${i}`,
+      score: 0.9,
+      metadata: { url: `https://docs.example/${i}`, contentHash: `h${i}`, modelId: 'test' },
+    });
+    const other = (i: number): VectorSearchResult => ({
+      id: `o${i}`,
+      score: 0.8,
+      metadata: { url: `https://other.example/${i}`, contentHash: `ho${i}`, modelId: 'test' },
+    });
+    const rawHits = [
+      ...Array.from({ length: 5 }, (_, i) => hit(i)),
+      ...Array.from({ length: 45 }, (_, i) => other(i)),
+    ];
+    const store = makeVectorStore({ size: 230, results: rawHits });
+    vi.mocked(getVectorStore).mockResolvedValue(store);
+    vi.mocked(filterCachedUrls).mockImplementation(
+      (urls: string[]) => new Set(urls.filter(u => u.startsWith('https://docs.example/'))),
+    );
+    vi.mocked(getCachedContentByNormalizedUrl).mockImplementation((url: string) =>
+      makeCachedContent({ url, normalizedUrl: url }),
+    );
+
+    await handleCache({
+      query: 'foo',
+      mode: 'hybrid',
+      url_pattern: 'https://docs.example/*',
+    });
+
+    expect(store.search).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not search again when the first window is not full', async () => {
+    vi.mocked(ftsSearchRanked).mockReturnValue([]);
+    vi.mocked(getEmbedProvider).mockResolvedValue({
+      modelId: 'test',
+      dim: 4,
+      embed: vi.fn().mockResolvedValue([new Float32Array([1, 0, 0, 0])]),
+    });
+    const other = (i: number): VectorSearchResult => ({
+      id: `o${i}`,
+      score: 0.8,
+      metadata: { url: `https://other.example/${i}`, contentHash: `ho${i}`, modelId: 'test' },
+    });
+    const store = makeVectorStore({
+      size: 230,
+      results: Array.from({ length: 10 }, (_, i) => other(i)),
+    });
+    vi.mocked(getVectorStore).mockResolvedValue(store);
+    vi.mocked(filterCachedUrls).mockImplementation(() => new Set());
+
+    await handleCache({
+      query: 'foo',
+      mode: 'hybrid',
+      url_pattern: 'https://docs.example/*',
+    });
+
+    expect(store.search).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not search again when the index is no larger than the window', async () => {
+    vi.mocked(ftsSearchRanked).mockReturnValue([]);
+    vi.mocked(getEmbedProvider).mockResolvedValue({
+      modelId: 'test',
+      dim: 4,
+      embed: vi.fn().mockResolvedValue([new Float32Array([1, 0, 0, 0])]),
+    });
+    const other = (i: number): VectorSearchResult => ({
+      id: `o${i}`,
+      score: 0.8,
+      metadata: { url: `https://other.example/${i}`, contentHash: `ho${i}`, modelId: 'test' },
+    });
+    const store = makeVectorStore({
+      size: 50,
+      results: Array.from({ length: 50 }, (_, i) => other(i)),
+    });
+    vi.mocked(getVectorStore).mockResolvedValue(store);
+    vi.mocked(filterCachedUrls).mockImplementation(() => new Set());
+
+    await handleCache({
+      query: 'foo',
+      mode: 'hybrid',
+      url_pattern: 'https://docs.example/*',
+    });
+
+    expect(store.search).toHaveBeenCalledTimes(1);
   });
 });

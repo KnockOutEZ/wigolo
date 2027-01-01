@@ -545,18 +545,67 @@ export function searchCacheFiltered(options: {
  * better in sqlite ordering), so we flip the sign to surface a "higher is
  * better" score for consumers (e.g. RRF input).
  */
-export function ftsSearchRanked(query: string, limit: number): Array<{ url: string; score: number }> {
+export function ftsSearchRanked(
+  query: string,
+  limit: number,
+  filters: { urlPattern?: string; since?: string } = {},
+): Array<{ url: string; score: number }> {
   if (!query.trim() || limit <= 0) return [];
   const db = getDatabase();
+  const conditions = ['url_cache_fts MATCH ?'];
+  const params: unknown[] = [sanitizeFtsQuery(query)];
+  if (filters.urlPattern) {
+    conditions.push('url_cache.normalized_url GLOB ?');
+    params.push(filters.urlPattern);
+  }
+  if (filters.since) {
+    conditions.push('url_cache.fetched_at > datetime(?)');
+    params.push(filters.since);
+  }
   const rows = db.prepare(`
     SELECT url_cache.normalized_url AS url, url_cache_fts.rank AS rank
     FROM url_cache
     JOIN url_cache_fts ON url_cache.id = url_cache_fts.rowid
-    WHERE url_cache_fts MATCH ?
+    WHERE ${conditions.join(' AND ')}
     ORDER BY url_cache_fts.rank
     LIMIT ?
-  `).all(sanitizeFtsQuery(query), limit) as Array<{ url: string; rank: number }>;
+  `).all(...params, limit) as Array<{ url: string; rank: number }>;
   return rows.map(r => ({ url: r.url, score: -r.rank }));
+}
+
+const URL_FILTER_CHUNK = 500;
+
+/**
+ * Returns the subset of `normalizedUrls` whose cache rows match `urlPattern`
+ * (GLOB) and `since`, using the same predicates as `searchCacheFiltered`.
+ */
+export function filterCachedUrls(
+  normalizedUrls: string[],
+  filters: { urlPattern?: string; since?: string },
+): Set<string> {
+  const matched = new Set<string>();
+  if (normalizedUrls.length === 0) return matched;
+  const db = getDatabase();
+  const conditions: string[] = [];
+  const extra: unknown[] = [];
+  if (filters.urlPattern) {
+    conditions.push('normalized_url GLOB ?');
+    extra.push(filters.urlPattern);
+  }
+  if (filters.since) {
+    conditions.push('fetched_at > datetime(?)');
+    extra.push(filters.since);
+  }
+  const extraSql = conditions.length > 0 ? ` AND ${conditions.join(' AND ')}` : '';
+  for (let i = 0; i < normalizedUrls.length; i += URL_FILTER_CHUNK) {
+    const chunk = normalizedUrls.slice(i, i + URL_FILTER_CHUNK);
+    const placeholders = chunk.map(() => '?').join(',');
+    const rows = db
+      .prepare(`SELECT normalized_url AS url FROM url_cache WHERE normalized_url IN (${placeholders})${extraSql}`)
+      .all(...chunk, ...extra) as Array<{ url: string }>;
+    for (const r of rows) matched.add(r.url);
+  }
+  return matched;
 }
 
 export function clearCacheEntries(options: {

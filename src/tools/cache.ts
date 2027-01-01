@@ -4,6 +4,7 @@ import {
   getCacheStats,
   clearCacheEntries,
   ftsSearchRanked,
+  filterCachedUrls,
   getCachedContentByNormalizedUrl,
 } from '../cache/store.js';
 import { detectChange } from '../cache/change-detector.js';
@@ -207,13 +208,38 @@ async function runHybridSearch(input: CacheInput): Promise<CacheResultItem[] | n
   const queryVector = queryVectors[0];
   if (!queryVector || queryVector.length === 0) return null;
 
-  const [ftsHits, vecHits] = await Promise.all([
-    Promise.resolve(ftsSearchRanked(query, candidateLimit)),
+  const filters = { urlPattern: input.url_pattern, since: input.since };
+  const hasFilters = Boolean(filters.urlPattern || filters.since);
+
+  const [ftsHits, rawVecHits] = await Promise.all([
+    Promise.resolve(ftsSearchRanked(query, candidateLimit, filters)),
     // Scope the vector side to the provider that built the query vector. After
     // an endpoint or model change, the index holds rows from both, and a mixed
     // ranking compares vectors that do not share a space.
     store.search(queryVector, candidateLimit, { modelId: embedProvider.modelId }),
   ]);
+
+  // The vector store cannot filter by URL or age, so drop non-matching hits
+  // before fusion; otherwise they would rank above in-scope FTS results.
+  let vecHits = rawVecHits;
+  if (hasFilters) {
+    const keep = (hits: typeof rawVecHits) => {
+      const allowed = filterCachedUrls(hits.map(h => h.metadata.url), filters);
+      return hits.filter(h => allowed.has(h.metadata.url));
+    };
+    vecHits = keep(rawVecHits);
+    // A narrow filter can leave fewer than `limit` hits in the first window while
+    // matches sit further down the ranking, so search the whole index once more.
+    if (
+      vecHits.length < limit &&
+      rawVecHits.length >= candidateLimit &&
+      indexSize > candidateLimit
+    ) {
+      vecHits = keep(
+        await store.search(queryVector, indexSize, { modelId: embedProvider.modelId }),
+      );
+    }
+  }
 
   const ftsRankMap = buildRankMap(ftsHits.map(h => h.url));
   const vecRankMap = buildRankMap(vecHits.map(h => h.metadata.url));
