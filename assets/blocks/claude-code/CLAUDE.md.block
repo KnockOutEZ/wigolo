@@ -12,7 +12,7 @@
 | Crawl a site | `crawl` | `url`, `strategy` (`sitemap`/`bfs`/`dfs`/`map`), `max_depth`, `max_pages`, `include_patterns` |
 | Extract data | `extract` | `mode` (`structured`/`schema`/`tables`/`metadata`/`selector`), `schema`, `css_selector` |
 
-The MCP server lists these four tools by default. Run the others from the terminal, where they always work (`--json` for full output, `--help` for flags). As MCP tools they need `WIGOLO_TOOLS=all` on the server.
+The MCP server lists these four tools by default. Run the others from the terminal (`--json` for full output, `--help` for flags). If the shell cannot find `wigolo`, use `npx -y wigolo` in its place. As MCP tools they need `WIGOLO_TOOLS=all` on the server.
 
 ```bash
 wigolo cache search "oauth2 pkce" --json          # pages already read: instant, free
@@ -25,7 +25,7 @@ wigolo watch add https://example.com              # follow a page for changes
 
 ### Search backend
 
-Default `WIGOLO_SEARCH=core` — direct engines + RRF + ML rerank. Opt-in:
+Default `WIGOLO_SEARCH=core` — direct engines + rank fusion, with ML rerank at `search_depth: "deep"`. Opt-in:
 
 - `searxng` — legacy aggregator, opt-in. Higher long-tail recall, slower cold start.
 - `hybrid` — runs `core` first; falls back to `searxng` + RRF-merges when a signal fires (`brand_collision_suspect`, `include_domains_over_filter`, `all_engines_failed`, `top1_high_score_low_overlap`). Merged response carries `fallback_signal`.

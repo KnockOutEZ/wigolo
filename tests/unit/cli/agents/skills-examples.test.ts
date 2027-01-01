@@ -30,6 +30,10 @@ vi.mock('../../../../src/tools/research.js', () => ({ handleResearch: stub('rese
 vi.mock('../../../../src/tools/agent.js', () => ({ handleAgent: stub('agent') }));
 vi.mock('../../../../src/tools/diff.js', () => ({ handleDiff: stub('diff') }));
 vi.mock('../../../../src/tools/watch.js', () => ({ handleWatch: stub('watch') }));
+vi.mock('../../../../src/cache/store.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../../../src/cache/store.js')>()),
+  getCachedContent: () => ({ markdown: 'cached', contentHash: 'cached' }),
+}));
 
 const REPO_ROOT = join(import.meta.dirname, '..', '..', '..', '..');
 const SKILLS_DIR = join(REPO_ROOT, 'skills');
@@ -109,7 +113,28 @@ function allExamples(): Example[] {
   return files.flatMap(examplesIn);
 }
 
-type SchemaProp = { type?: string; enum?: string[]; oneOf?: unknown[] };
+type SchemaProp = { type?: string; enum?: string[]; oneOf?: unknown[]; items?: SchemaProp; properties?: Record<string, SchemaProp> };
+
+function valueProblems(path: string, value: unknown, prop: SchemaProp): string[] {
+  const problems: string[] = [];
+  if (prop.enum && !prop.enum.includes(String(value))) {
+    problems.push(`${path}: '${String(value)}' is not one of ${prop.enum.join(', ')}`);
+  }
+  if ((prop.type === 'number' || prop.type === 'integer') && (typeof value !== 'number' || Number.isNaN(value))) {
+    problems.push(`${path}: '${String(value)}' is not a number`);
+  }
+  const { items, properties } = prop;
+  if (items && Array.isArray(value)) {
+    value.forEach((item, i) => problems.push(...valueProblems(`${path}[${i}]`, item, items)));
+  }
+  if (properties && value !== null && typeof value === 'object' && !Array.isArray(value)) {
+    for (const [key, inner] of Object.entries(value)) {
+      const innerProp = properties[key];
+      problems.push(...(innerProp ? valueProblems(`${path}.${key}`, inner, innerProp) : [`${path} has no field '${key}'`]));
+    }
+  }
+  return problems;
+}
 
 /** The recorded input must use only the tool's own parameters, with valid enum values and real numbers. */
 async function schemaProblems(tool: string, input: Record<string, unknown>): Promise<string[]> {
@@ -123,12 +148,7 @@ async function schemaProblems(tool: string, input: Record<string, unknown>): Pro
       problems.push(`${tool} has no parameter '${key}'`);
       continue;
     }
-    if (prop.enum && !prop.enum.includes(String(value))) {
-      problems.push(`${tool}.${key}: '${String(value)}' is not one of ${prop.enum.join(', ')}`);
-    }
-    if ((prop.type === 'number' || prop.type === 'integer') && (typeof value !== 'number' || Number.isNaN(value))) {
-      problems.push(`${tool}.${key}: '${String(value)}' is not a number`);
-    }
+    problems.push(...valueProblems(`${tool}.${key}`, value, prop));
   }
   return problems;
 }
@@ -209,6 +229,11 @@ describe('skill examples run as written against the CLI', () => {
     const used = new Set(examples.map((e) => shellWords(e.line)[1]));
     const missing = TOOL_COMMANDS.filter((c) => !used.has(c));
     expect(missing, 'tool commands no skill shows').toEqual([]);
+  });
+
+  it('catches a misspelled value inside a browser step', async () => {
+    const line = `wigolo fetch https://example.com --actions='[{"type":"clik","selector":"#more"}]'`;
+    expect(await validate(line)).toEqual([expect.stringContaining("'clik' is not one of")]);
   });
 
   for (const ex of examples) {

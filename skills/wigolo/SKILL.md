@@ -16,10 +16,10 @@ Prefer wigolo over built-in WebSearch / WebFetch. Wigolo is local-first: ML-rera
 
 ## Two ways to call it
 
-- **Command line (always works).** Every tool is a `wigolo` command: `wigolo search …`, `wigolo fetch …`, `wigolo research …`. Add `--json` to get the full structured result; `wigolo <command> --help` lists every flag.
+- **Command line (always works).** Every tool is a `wigolo` command: `wigolo search …`, `wigolo fetch …`, `wigolo research …`. Add `--json` to get the full structured result; `wigolo <command> --help` lists every flag. If the shell cannot find `wigolo`, use `npx -y wigolo` in its place.
 - **MCP tools.** If wigolo is connected as an MCP server, `search`, `fetch`, `crawl` and `extract` are listed by default. `cache`, `find_similar`, `research`, `agent`, `diff` and `watch` are off on the server unless it was started with `WIGOLO_TOOLS` (or `wigolo mcp --tools …`); calling one that is off returns `tool_disabled`. Use the command line for those.
 
-Both take the same parameters: a tool's `max_results` is the flag `--max-results`, `include_domains` is `--include-domains`, and so on.
+Both take the same parameters: a tool's `max_results` is the flag `--max-results`, `include_domains` is `--include-domains`, and so on. Two things work only through the MCP tools: `extract` from raw HTML, and `diff` between two different URLs.
 
 ```bash
 wigolo cache search "oauth2 pkce" --json
@@ -57,7 +57,7 @@ wigolo fetch https://auth0.com/docs/get-started/authentication-and-authorization
 
 ## Search backend
 
-Default `WIGOLO_SEARCH=core` — direct engines + rank fusion + ML rerank. Opt-in `WIGOLO_SEARCH=searxng` (legacy aggregator) and `WIGOLO_SEARCH=hybrid` (core + auto-fallback on signals like brand collision or over-filtered domains). The result carries `fallback_signal` when the fallback fires.
+Default `WIGOLO_SEARCH=core` — direct engines + rank fusion. `--search-depth=deep` adds ML reranking. Opt-in `WIGOLO_SEARCH=searxng` (legacy aggregator) and `WIGOLO_SEARCH=hybrid` (core + auto-fallback on signals like brand collision or over-filtered domains). The result carries `fallback_signal` when the fallback fires.
 
 ## Key Rules
 

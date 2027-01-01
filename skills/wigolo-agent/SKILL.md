@@ -41,7 +41,7 @@ wigolo agent "Collect the latest stable versions of Node.js, Deno and Bun" --max
 | `--schema=JSON` | none | JSON Schema for structured extraction per page (inline JSON or `@file`) |
 | `--max-pages=N` | 10 | Hard cap on pages fetched (max 100) |
 | `--max-time=MS` | 60000 | Time budget in ms (max 600000; same as `--max-time-ms`) |
-| `--max-tokens-out=N` | none | Token-budget cap on the output |
+| `--max-tokens-out=N` | 4000 for evidence and source bodies | Token cap. Set it to also cap the written result |
 | `--include-full-markdown` | off | Pages return evidence excerpts by default |
 | `--citation-format=VALUE` | numbered | `numbered` / `json` / `anthropic_tags` |
 

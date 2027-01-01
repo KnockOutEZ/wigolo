@@ -9,15 +9,15 @@ Wigolo returns structured evidence — you (the host LLM) write the final answer
 
 ## From search evidence (default shape)
 
-`wigolo search <query> --json` returns scored `evidence[]` (title/url/section_heading/excerpt/score/citation_id/source_span) plus `citations[]`.
+`wigolo search <query> --read=3 --json` reads the top 3 pages and returns scored `evidence[]` (title/url/section_heading/excerpt/score/citation_id/source_span) plus `citations[]`. Without `--read`, a default search returns titles, URLs and snippets only. Both lists can also be missing when no page could be read; cite the results themselves then.
 
-1. Read the excerpts — already ranked by ML rerank.
+1. Read the excerpts — already ranked.
 2. Group overlapping themes across sources.
 3. Write your answer citing `[N]` or `{citation_id}`.
 4. The `citations` array maps indices to URLs.
 
 ```bash
-wigolo search "react server components patterns" --json
+wigolo search "react server components patterns" --read=3 --json
 # Returns: { results: [...], evidence: [{title, url, excerpt, score, citation_id, source_span}], citations: [{index, url, title}] }
 # → Write answer citing [1], [2], etc.
 ```

@@ -41,7 +41,7 @@ wigolo extract https://blog.example.com/post --named-schema=Article --json
 |------|-----------------|-------------|
 | `structured` | Tables + definition lists + JSON-LD + chart hints + key-value pairs | **Default choice — use this** |
 | `tables` | HTML tables only | When you specifically need only tables |
-| `schema` | Fields matching a JSON Schema (language-model-sourced fields verified against the source; made-up values returned as null) | When you know the exact fields you want |
+| `schema` | Fields matching a JSON Schema (text, number and boolean fields filled by a language model are checked against the page) | When you know the exact fields you want |
 | `brand` | Logo, favicon, colors, fonts, social_links (with provenance; favicons never promote to logo_url) | Brand kit / identity extraction |
 | `metadata` | OpenGraph, meta tags, JSON-LD, canonical_url, og_image | For page metadata only |
 | `selector` | CSS selector matches (`--selector=CSS`, `--multiple` for all) | When you know the exact CSS selector |
@@ -54,7 +54,7 @@ When a page has visual charts (SVG, Canvas), `chart_hints` contains text descrip
 
 ## Schema Mode
 
-`--mode=schema` matches your JSON Schema field names against page content via CSS classes, ARIA labels, microdata, and JSON-LD. When a language model is available it sources fields and **verifies each value against the source — made-up values are returned as `null`** rather than guessed. Pass `--schema='{"properties":{"field":{"type":"string"}}}'` inline, or `--schema=@schema.json` from a file.
+`--mode=schema` matches your JSON Schema field names against page content via CSS classes, ARIA labels, microdata, and JSON-LD. When a language model is available it fills missing fields, and **each text, number or boolean value that is not on the page is returned as `null`**. Lists and nested objects it fills are not checked, so confirm those yourself. Pass `--schema='{"properties":{"field":{"type":"string"}}}'` inline, or `--schema=@schema.json` from a file.
 
 ## Named Schemas
 

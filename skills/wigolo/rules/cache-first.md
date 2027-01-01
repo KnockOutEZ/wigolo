@@ -28,7 +28,7 @@ After fetching or searching, content is automatically cached with embeddings for
 | `cache stats` | Return total URLs, size, and date range |
 | `--check-changes` | Re-fetch matching URLs and report what changed |
 | `--mode=VALUE` | `fts` (keyword, default) or `hybrid` (keyword + semantic) |
-| `--limit=N` | Max results to return (default 20) |
+| `--limit=N` | Max results to return (default 5) |
 
 ## Example
 

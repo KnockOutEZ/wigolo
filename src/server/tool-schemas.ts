@@ -392,7 +392,7 @@ export const WATCH_TOOL_SCHEMA = {
     },
     selector: {
       type: 'string',
-      description: 'Optional CSS selector to scope the diff to a subtree (create-only).',
+      description: 'Optional CSS selector, stored with the job (create-only). Checks still compare the whole page.',
     },
     notification: {
       type: 'string',

@@ -241,14 +241,14 @@ Compare two versions of content: a live URL against its cached copy (populate th
 
 ## watch
 
-Register change-watch jobs on one or many URLs. Execution is lazy: jobs are checked while a `wigolo serve` daemon or an MCP session is active — a one-shot CLI call can register but not schedule.
+Register change-watch jobs on one or many URLs. Nothing runs on a timer: an overdue job is checked when another tool call reaches a `wigolo serve` daemon or an MCP session, or when you run the check yourself. The first check records the baseline.
 
 | Param | Type | Notes |
 | --- | --- | --- |
 | `action` | enum | `create`, `list`, `check`, `pause`, `resume`, `delete`. Required. |
 | `url` / `urls` | string / string[] | Single or batch create (mutually exclusive). |
 | `interval_seconds` | number | Required on create; minimum 60. |
-| `selector` | string | Scope the diff to a CSS-selected subtree. |
+| `selector` | string | Stored with the job. Checks still compare the whole page. |
 | `notification` | string | `inline` (default — reported on the next check) or a webhook URL. Watch pages and webhook targets must resolve only to public addresses. |
 | `job_id` | string | Required for `check`/`pause`/`resume`/`delete`. |
 

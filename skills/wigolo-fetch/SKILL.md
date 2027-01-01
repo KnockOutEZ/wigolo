@@ -79,7 +79,7 @@ Returns clean markdown plus (with `--json`):
 
 ## When NOT to use wigolo-fetch
 
-- **Page requires a login or form-fill BEFORE the content you want** — fetch cannot run that flow. (`--use-auth` with a stored session works for already-logged-in pages.)
+- **Page requires a login** — use `--use-auth` with a stored session instead of typing credentials. A simple form or button before the content works with `--actions` (type, click, wait).
 - **Bulk multi-page extraction** — use `wigolo crawl` or `wigolo agent`.
 
 ## See Also

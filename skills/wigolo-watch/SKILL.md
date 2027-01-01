@@ -16,7 +16,7 @@ Track a page over time. Register a watch job on a URL (or many), then check it t
 
 Run it with `wigolo watch <add|list|run|pause|resume|rm> [flags]`; add `--json` for the full structured result. The MCP `watch` tool is off on the server unless it was turned on with `WIGOLO_TOOLS` — use the command line.
 
-**When checks run** — `wigolo watch run <job_id>` checks a job now. Scheduled checks run only while `wigolo serve` (or an MCP session) is active; a one-shot command registers the job but cannot schedule it. Set a realistic `--interval` (seconds, minimum 60).
+**When checks run** — `wigolo watch run <job_id>` checks a job now. There is no background timer: an overdue job is checked when another tool call reaches `wigolo serve` or an MCP session. An idle server checks nothing, so for dependable timing call `wigolo watch run` from your own scheduler. Set a realistic `--interval` (seconds, minimum 60).
 
 ## Quick Reference
 
@@ -27,7 +27,7 @@ wigolo watch add https://nodejs.org/en/blog --interval=21600 --json
 # Batch create across several URLs
 wigolo watch add --urls=https://a.example.com,https://b.example.com --interval=3600 --json
 
-# Scope the diff to a subtree
+# Note the part you care about (checks still compare the whole page)
 wigolo watch add https://example.com/pricing --interval=86400 --selector="#pricing-table" --json
 
 # Deliver a webhook on change (SSRF-guarded)
@@ -49,22 +49,22 @@ wigolo watch rm job_abc123
 
 | Form | What it does |
 |------|--------------|
-| `wigolo watch add <url>` | Register a job and take a baseline snapshot |
+| `wigolo watch add <url>` | Register a job. The first check records the baseline |
 | `wigolo watch list` | List all jobs |
 | `wigolo watch run <job_id>` | Check a job now |
-| `wigolo watch pause <job_id>` / `resume <job_id>` | Stop or restart scheduled checks |
+| `wigolo watch pause <job_id>` / `resume <job_id>` | Stop or restart checks of overdue jobs |
 | `wigolo watch rm <job_id>` | Delete a job |
 | `--interval=SECONDS` | Required for `add`. Minimum check interval (min 60) |
 | `--urls=a,b` | Batch `add` instead of one URL. Response carries `jobs[]` only |
-| `--selector=CSS` | `add` only: scope the diff to a subtree |
+| `--selector=CSS` | `add` only: stored with the job, but checks still compare the whole page |
 | `--notify=VALUE` | `inline` (default: return on next check) or a webhook URL |
 
 Single-URL add returns `job` (singular) plus `jobs: [job]` (legacy). Batch add returns `jobs[]` only.
 
 ## How It Works
 
-1. **add** — registers the job and takes a baseline snapshot of the page (or the `--selector` subtree).
-2. **run** — re-fetches, diffs against the last snapshot, and reports changed/unchanged. On change it advances the snapshot and, if a webhook is configured, delivers it.
+1. **add** — registers the job. It does not fetch the page: the first check records the baseline and reports no change, so run `wigolo watch run <job_id>` right after adding.
+2. **run** — re-fetches the page, compares it with the last check, and reports changed/unchanged. If it changed and the job has a webhook, the change is delivered there.
 3. **list / pause / resume / rm** — manage the job set.
 
 Webhook delivery is SSRF-guarded: the destination is validated before posting, so a job cannot be pointed at internal or loopback addresses.
@@ -72,7 +72,7 @@ Webhook delivery is SSRF-guarded: the destination is validated before posting, s
 ## Anti-Patterns
 
 - DON'T set `--interval` below 60 — the minimum is enforced.
-- DON'T expect checks to fire on their own from a one-shot command — run `wigolo watch run <job_id>`, or keep `wigolo serve` running.
+- DON'T expect checks to fire on their own, even with `wigolo serve` running — run `wigolo watch run <job_id>`.
 - DON'T pass both a URL and `--urls` — they are mutually exclusive.
 
 ## When NOT to use wigolo-watch

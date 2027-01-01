@@ -53,7 +53,7 @@ wigolo cache clear --url-pattern="*staging.example.com*"
 | `--query=Q` | Keyword filter for `clear` |
 | `--check-changes` | Re-fetch matching URLs, report changed/unchanged + diff summary |
 | `--mode=VALUE` | `fts` (keyword, default) or `hybrid` (keyword + semantic, fused) |
-| `--limit=N` | Max results to return (default 20) |
+| `--limit=N` | Max results to return (default 5) |
 | `--max-tokens-out=N` | Token-budget cap on returned bodies |
 
 ## The Cache-First Workflow

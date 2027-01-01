@@ -10,7 +10,7 @@
 | Crawl a site | `crawl` | `url`, `strategy: "sitemap"`/`"bfs"`/`"map"`, `include_patterns` |
 | Extract data | `extract` | `mode: "structured"` (tables + JSON-LD + definitions in one call) |
 
-The MCP server lists these four tools by default. Run the others from the terminal, where they always work (`--json` for full output, `--help` for flags). As MCP tools they need `WIGOLO_TOOLS=all` on the server.
+The MCP server lists these four tools by default. Run the others from the terminal (`--json` for full output, `--help` for flags). If the shell cannot find `wigolo`, use `npx -y wigolo` in its place. As MCP tools they need `WIGOLO_TOOLS=all` on the server.
 
 ```bash
 wigolo cache search "oauth2 pkce" --json          # pages already read: instant, free

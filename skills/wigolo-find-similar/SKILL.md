@@ -45,7 +45,7 @@ wigolo find-similar https://example.com/page --no-web --json
 | `--mode=VALUE` | auto | `auto`, `cache`, `web-expansion`, `crawl-rank` |
 | `--threshold=N` | 0 | Hard post-filter on the raw fused score; 0 = no filtering. Filters `match_signals.fused_score`, not the normalized `relevance_score` |
 | `--include-ranking-debug` | off | Attach per-result `ranking_debug` with the raw ranks |
-| `--max-tokens-out=N` | none | Token-budget cap on the output |
+| `--max-tokens-out=N` | 4000 | Token cap on evidence and result bodies |
 | `--include-full-markdown` | off | Restore full body alongside evidence |
 | `--citation-format=VALUE` | numbered | `numbered` / `json` / `anthropic_tags` |
 

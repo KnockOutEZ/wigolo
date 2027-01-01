@@ -45,7 +45,7 @@ wigolo crawl https://app.example.com/docs --strategy=bfs --use-auth --max-pages=
 | `--use-auth` | off | For authenticated sites |
 | `--extract-links` | off | Return the inter-page link graph |
 | `--max-total-chars=N` | 100000 | Total char budget |
-| `--max-tokens-out=N` | none | Token-budget cap on the output |
+| `--max-tokens-out=N` | 2000 per page, 4000 to 60000 in total | Token cap on evidence and page bodies. Raise it when pages come back cut short |
 | `--include-full-markdown=false` | true | Excerpts instead of full pages |
 | `--citation-format=VALUE` | numbered | `numbered` / `json` / `anthropic_tags` |
 

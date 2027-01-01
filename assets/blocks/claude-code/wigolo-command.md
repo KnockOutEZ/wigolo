@@ -15,7 +15,7 @@ Quick reference for wigolo web intelligence tools. Local-first web access over M
 | Crawl site | `crawl` | `url`, `strategy: "sitemap"`, `max_pages`, `include_patterns` |
 | Extract data | `extract` | `url`, `mode: "structured"` |
 
-The MCP server lists these four tools by default. Run the others from the terminal, where they always work (`--json` for full output, `--help` for flags). As MCP tools they need `WIGOLO_TOOLS=all` on the server.
+The MCP server lists these four tools by default. Run the others from the terminal (`--json` for full output, `--help` for flags). If the shell cannot find `wigolo`, use `npx -y wigolo` in its place. As MCP tools they need `WIGOLO_TOOLS=all` on the server.
 
 ```bash
 wigolo cache search "oauth2 pkce" --json          # pages already read: instant, free
