@@ -207,3 +207,21 @@ describe('stripBoilerplateDom', () => {
     expect(out).not.toContain('Related two');
   });
 });
+
+describe('stripBoilerplateDom and articles', () => {
+  it('keeps an article whose class mentions sidebar only in a utility variant, but removes a related-content sidebar article', () => {
+    const html = `
+      <html><body><main>
+        <article class="flex md:in-data-[sidebar-collapsed=true]:pt-16">
+          <p>article body</p>
+          <article class="related-sidebar">related links</article>
+        </article>
+      </main></body></html>
+    `;
+    const { document } = parseHTML(html);
+    stripBoilerplateDom(document);
+    const out = document.body.innerHTML;
+    expect(out).toContain('article body');
+    expect(out).not.toContain('related links');
+  });
+});
