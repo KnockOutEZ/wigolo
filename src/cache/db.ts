@@ -136,6 +136,20 @@ export function initDatabase(dbPath: string): Database.Database {
     throw explainNativeLoadError(err);
   }
 
+  try {
+    prepareDatabase(db, dbPath);
+  } catch (err) {
+    // Left open, the handle would keep the file locked on Windows.
+    db.close();
+    throw err;
+  }
+
+  instance = db;
+  ensureExitHookRegistered();
+  return db;
+}
+
+function prepareDatabase(db: Database.Database, dbPath: string): void {
   // Lock the DB file down before any write. In-memory DBs have no file.
   const isFileBacked = dbPath !== ':memory:' && dbPath !== '';
   if (isFileBacked) restrictMode(dbPath);
@@ -272,10 +286,6 @@ export function initDatabase(dbPath: string): Database.Database {
     restrictMode(`${dbPath}-wal`);
     restrictMode(`${dbPath}-shm`);
   }
-
-  instance = db;
-  ensureExitHookRegistered();
-  return db;
 }
 
 export function getDatabase(): Database.Database {

@@ -43,7 +43,9 @@ describe('initDatabase while another process opens the same new database', () =>
 
   it('still reports an error that waiting cannot fix', () => {
     const calls = failWalSwitch(Infinity, 'SQLITE_CORRUPT');
+    const close = vi.spyOn(Database.prototype, 'close');
     expect(open).toThrow(/database is locked/);
     expect(calls()).toBe(1);
+    expect(close).toHaveBeenCalledTimes(1);
   });
 });
