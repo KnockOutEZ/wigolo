@@ -175,6 +175,10 @@ export interface Config {
   llmBaseUrl: string | null;
   llmCacheTtlDays: number;
   llmMaxCallsPerRequest: number;
+  /** Token limit for each written answer. `null` keeps each tool's own default. */
+  llmMaxTokens: number | null;
+  /** Time limit for each model request, in milliseconds. `null` keeps the defaults. */
+  llmTimeoutMs: number | null;
   /**
    * Opt-in auto-detect ladder for a local language model server. Resolves
    * `WIGOLO_LOCAL_LLM` env > persisted `localLlm` > default:
@@ -417,18 +421,25 @@ function envInt(
  * documented default, matching `envInt`, so a typo cannot stop the CLI from
  * loading. The caller never sees a non-positive value.
  */
-function envPositiveInt(
+function envPositiveInt<T extends number | null>(
   key: string,
-  fallback: number,
+  fallback: T,
   settings: Record<string, unknown>,
   settingsKey?: string,
-): number {
+): number | T {
   const envVal = process.env[key];
   const raw: unknown = envVal !== undefined ? envVal : settings[settingsKey ?? key];
   if (raw === undefined || raw === null || raw === '') return fallback;
 
   const parsed = typeof raw === 'number' ? raw : /^\d+$/.test(String(raw).trim()) ? Number(String(raw).trim()) : NaN;
   return Number.isInteger(parsed) && parsed > 0 ? parsed : fallback;
+}
+
+/** Node fires a timer at once when its delay is above this. */
+const MAX_TIMER_MS = 2_147_483_647;
+
+function clampTimer(ms: number | null): number | null {
+  return ms === null ? null : Math.min(ms, MAX_TIMER_MS);
 }
 
 function envFloat(
@@ -757,6 +768,8 @@ export function getConfig(): Config {
     llmBaseUrl: envStr('WIGOLO_LLM_BASE_URL', null, settings, 'llmBaseUrl'),
     llmCacheTtlDays: envInt('WIGOLO_LLM_CACHE_TTL_DAYS', 7, settings, 'llmCacheTtlDays'),
     llmMaxCallsPerRequest: envInt('WIGOLO_LLM_MAX_CALLS_PER_REQUEST', 1, settings, 'llmMaxCallsPerRequest'),
+    llmMaxTokens: envPositiveInt('WIGOLO_LLM_MAX_TOKENS', null, settings, 'llmMaxTokens'),
+    llmTimeoutMs: clampTimer(envPositiveInt('WIGOLO_LLM_TIMEOUT_MS', null, settings, 'llmTimeoutMs')),
     localLlm: (() => {
       const raw = envStr('WIGOLO_LOCAL_LLM', null, settings, 'localLlm');
       if (!raw) return 'off';

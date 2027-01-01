@@ -22,5 +22,7 @@ export interface LLMCallOpts {
   prompt: string;
   jsonSchema: Record<string, unknown>;
   modelOverride?: string;
+  /** Replaces the client's own time limit when set. */
+  timeoutMs?: number;
   signal?: AbortSignal;
 }

@@ -1,3 +1,4 @@
+import { getConfig } from '../../config.js';
 import { createLogger } from '../../logger.js';
 import { runLlmJson } from '../../integrations/cloud/llm/run.js';
 import type { LocalModelTier } from '../../integrations/cloud/llm/local-tier.js';
@@ -118,7 +119,7 @@ export async function extractWithLocalLlm(
       prompt,
       jsonSchema: request.schema,
       backend: { url: request.tier.endpoint, model: request.tier.model },
-      timeoutMs: REQUEST_TIMEOUT_MS,
+      timeoutMs: getConfig().llmTimeoutMs ?? REQUEST_TIMEOUT_MS,
     });
     return r.values;
   } catch (err) {

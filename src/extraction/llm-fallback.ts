@@ -100,10 +100,14 @@ export async function extractWithLLM(
   }
 
   let result: LLMExtractResult;
-  const scope = anySignal(input.signal ? [input.signal, shutdownSignal()] : [shutdownSignal()]);
+  const timeoutMs = cfg.llmTimeoutMs ?? undefined;
+  const signals = [shutdownSignal()];
+  if (input.signal) signals.push(input.signal);
+  if (timeoutMs) signals.push(AbortSignal.timeout(timeoutMs));
+  const scope = anySignal(signals);
   try {
     result = await ADAPTERS[provider](
-      { prompt, jsonSchema: input.jsonSchema, signal: scope.signal, modelOverride: model },
+      { prompt, jsonSchema: input.jsonSchema, signal: scope.signal, timeoutMs, modelOverride: model },
       apiKey,
     );
   } catch (e) {

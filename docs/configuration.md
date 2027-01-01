@@ -175,6 +175,10 @@ Core tools never need an LLM. Configuring one adds answer synthesis (`format: "a
 | `OPENAI_BASE_URL` | OpenAI | With `WIGOLO_LLM_PROVIDER=openai`, send requests to another OpenAI-compatible service that takes an API key. |
 | `WIGOLO_LLM_CACHE_TTL_DAYS` | `7` | Cache lifetime for LLM outputs. |
 | `WIGOLO_LLM_MAX_CALLS_PER_REQUEST` | `1` | Hard cap on LLM calls per tool request. |
+| `WIGOLO_LLM_MAX_TOKENS` | `3000` research, `2000` agent, `1500` search answers | Most tokens the model may use to write an answer. One value for all three. Raise it for a thinking model, which can use up the default before it starts the answer. |
+| `WIGOLO_LLM_TIMEOUT_MS` | `60000`, or `30000` for schema extraction with the local tier | Time limit for a model request, in milliseconds. Raise it for a slow local model. Schema extraction with a cloud provider has no limit from wigolo until you set this. Gemini requests, and cloud schema extraction, stop at 5 minutes even with a higher value. |
+
+Both can also go in `config.json` under `settings`, as `llmMaxTokens` and `llmTimeoutMs`. They do not apply when your MCP client's own model writes the answer. Your MCP client has its own time limit for a tool call, so raise that too if a slow model needs longer.
 
 ### Using an OpenAI-compatible provider
 
