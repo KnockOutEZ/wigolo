@@ -250,6 +250,8 @@ export async function createEgressProxy(opts: EgressProxyOptions): Promise<Egres
           SSRF_CODES.PRIVATE_TARGET,
         );
       }
+      // Destroying a socket after it was told to connect can be too late: the connection may already be made.
+      if (closed || client.destroyed) throw new Error('connection closed');
       const port = Number(key.slice(key.lastIndexOf(':') + 1));
       // Like every other tier, this machine is reached directly even with a proxy configured.
       const upstream = target.loopback ? undefined : configured;

@@ -1,5 +1,5 @@
 import { createServer, request, type Server } from 'node:http';
-import { connect, createServer as createTcpServer, type AddressInfo, type Server as TcpServer } from 'node:net';
+import { connect, Socket, createServer as createTcpServer, type AddressInfo, type Server as TcpServer } from 'node:net';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createEgressProxy, type EgressProxy, type EgressProxyOptions } from '../../src/fetch/egress-proxy.js';
 import type { LookupAll } from '../../src/watch/ssrf.js';
@@ -227,9 +227,15 @@ describe('egress proxy', () => {
     await vi.waitFor(() => expect(resolveName).toBeDefined());
     await p.close();
     await left;
-    resolveName?.();
-    await new Promise((r) => setTimeout(r, 50));
-    expect(hits).toBe(0);
+    const dial = vi.spyOn(Socket.prototype, 'connect');
+    try {
+      resolveName?.();
+      await new Promise((r) => setTimeout(r, 50));
+      expect(dial).not.toHaveBeenCalled();
+      expect(hits).toBe(0);
+    } finally {
+      dial.mockRestore();
+    }
   });
 
   it('works through a SOCKS5 operator proxy with a sign-in', async () => {
