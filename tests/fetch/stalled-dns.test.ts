@@ -71,9 +71,13 @@ describe('a name server that never answers', () => {
   }, 2000);
 
   it('counts towards the deadline of a Reddit sign-in', async () => {
-    const timeout = vi.spyOn(AbortSignal, 'timeout').mockImplementation(() => AbortSignal.abort(new DOMException('late', 'TimeoutError')));
+    const deadline = new AbortController();
+    const timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(deadline.signal);
     try {
-      await expect(new RedditTokenManager(creds, dispatched).getToken()).rejects.toMatchObject({ name: 'TimeoutError' });
+      const running = new RedditTokenManager(creds, dispatched).getToken();
+      await vi.waitFor(() => expect(stalled).toHaveLength(1));
+      deadline.abort(new DOMException('late', 'TimeoutError'));
+      await expect(running).rejects.toMatchObject({ name: 'TimeoutError' });
       expect(dispatched).not.toHaveBeenCalled();
     } finally {
       timeout.mockRestore();
