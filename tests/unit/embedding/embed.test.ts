@@ -247,6 +247,11 @@ describe('EmbeddingService', () => {
     await restarted.init();
 
     expect(restarted.getIndex().size()).toBe(2);
+
+    await restarted.embedAndStore('https://example.com/a', 'New content a');
+    expect(restarted.getIndex().size()).toBe(2);
+    await restarted.embedAndStore('https://example.com/c', 'Content c');
+    expect(restarted.getIndex().size()).toBe(3);
   });
 
   it('shutdown clears index and marks unavailable', async () => {
