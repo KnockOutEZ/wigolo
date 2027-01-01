@@ -43,7 +43,7 @@ async function listProcesses(): Promise<Proc[]> {
     { maxBuffer: 64 << 20, windowsHide: true });
     return stdout.split(/\r?\n/).flatMap((line) => {
       const m = /^(\d+)\|(\d+)\|(\d*)\|(.*)$/.exec(line.trim());
-      return m ? [{ pid: Number(m[1]), ppid: Number(m[2]), started: Number(m[3]), command: m[4] }] : [];
+      return m ? [{ pid: Number(m[1]), ppid: Number(m[2]), started: m[3] ? Number(m[3]) : undefined, command: m[4] }] : [];
     });
   }
   const { stdout } = await run('ps', ['-A', '-ww', '-o', 'pid=,ppid=,command='], { maxBuffer: 64 << 20 });
