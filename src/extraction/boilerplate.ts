@@ -36,6 +36,7 @@ export interface BoilerplateDocument {
 interface BoilerplateElement {
   parentNode: { removeChild(child: BoilerplateElement): void } | null;
   querySelector(selector: string): unknown;
+  matches(selector: string): boolean;
 }
 
 export function stripBoilerplateMarkdown(md: string): string {
@@ -63,6 +64,10 @@ export function stripBoilerplateDom(document: BoilerplateDocument): void {
       // Guarding on <main> keeps the article body while still removing genuine
       // sidebars and chrome (which sit beside <main>, not around it).
       if (el.querySelector('main')) continue;
+      // Nor the landmark itself: utility-class frameworks put state variants
+      // like `in-data-[sidebar-collapsed=true]:pt-16` on the <article>/<main>,
+      // which a `[class*="sidebar"]` substring match would otherwise delete.
+      if (el.matches('main, article, [role="main"]')) continue;
       el.parentNode?.removeChild(el);
     }
   }

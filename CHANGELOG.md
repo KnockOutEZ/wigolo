@@ -16,6 +16,7 @@
 - `agent` reads a local page you name, whichever way its URL is spelled, IPv6 addresses included.
 - `wigolo plugin add` accepts repository URLs with an IPv6 host, and `wigolo plugin remove` removes plugins whose name starts with a dot.
 - Text from pages keeps its join characters in prompts, so Persian and Indic words and combined emoji arrive intact.
+- `fetch` and `crawl` returned only the table of contents on docs sites whose article carries a utility class such as `in-data-[sidebar-collapsed=true]:pt-16` (Fumadocs, including wigolo.app/docs). The whole article was removed as sidebar chrome; `<main>` and `[role="main"]` are now kept, and so is an article whose only mention of "sidebar" is such a utility class. (#1058)
 
 ## v0.4.1 — 2026-12-31
 
