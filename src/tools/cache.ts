@@ -228,8 +228,8 @@ async function runHybridSearch(input: CacheInput): Promise<CacheResultItem[] | n
       return hits.filter(h => allowed.has(h.metadata.url));
     };
     vecHits = keep(rawVecHits);
-    // A narrow filter can empty the first window while matches sit further
-    // down the ranking, so search the whole index once more in that case.
+    // A narrow filter can leave fewer than `limit` hits in the first window while
+    // matches sit further down the ranking, so search the whole index once more.
     if (
       vecHits.length < limit &&
       rawVecHits.length >= candidateLimit &&
