@@ -73,6 +73,9 @@ describe('runPluginAdd', () => {
     ['git@code.example:group/subgroup/plugin', 'plugin'],
     ['ssh://code.example/group/plugin.git', 'plugin'],
     ['deploy@code.example:group/plugin.git', 'plugin'],
+    ['ssh://git@[2001:db8::1]/team/plugin.git', 'plugin'],
+    ['ssh://git@[2001:db8::1]:2222/team/plugin.git', 'plugin'],
+    ['https://[2001:db8::1]/team/plugin.git', 'plugin'],
   ])('clones %s with an explicit transport policy and URL boundary', async (url, name) => {
     vi.mocked(existsSync).mockReturnValue(false);
     vi.mocked(execFileSync).mockReturnValue(Buffer.from(''));
@@ -88,6 +91,10 @@ describe('runPluginAdd', () => {
 
   it.each([
     '-repo', '--upload-pack=command', 'ext::command',
+    'ext::ssh://git@[2001:db8::1]/team/plugin.git', 'ssh::https://[2001:db8::1]/team/plugin.git',
+    'https://[2001:db8::1]/team/repo::suffix', 'ssh://a::b@[2001:db8::1]/team/plugin.git',
+    'https://[ext::command]/team/plugin.git', 'https://[2001:db8::1]::x/team/plugin.git',
+    'git@[2001:db8::1]:team/plugin.git',
     'https://code.example/group/repo::suffix',
     '/tmp/plugin.git', 'file:///tmp/plugin.git',
     'http://code.example/group/plugin.git', 'git://code.example/group/plugin.git',
@@ -358,7 +365,18 @@ describe('runPluginRemove', () => {
     expect(() => runPluginRemove('/etc/passwd')).toThrow(/invalid/i);
   });
 
-  it.each(['.', '..', '-plugin', '.plugin', 'plug\n in', 'plug\x7f in']) (
+  // An earlier version could install a dot-prefixed plugin, so it must stay removable.
+  it('removes a dot-prefixed plugin', () => {
+    vi.mocked(existsSync).mockReturnValue(true);
+    vi.mocked(rmSync).mockReturnValue(undefined);
+
+    runPluginRemove('.plugin');
+
+    expect(rmSync).toHaveBeenCalledWith(expect.stringContaining('.plugin'), { recursive: true, force: true });
+  });
+
+  // Windows drops trailing dots and spaces, so '. ' names the plugins directory itself.
+  it.each(['.', '..', '. ', '.. ', './', '.\\', '../.plugin', '.a/../..', '-plugin', 'plug\n in', 'plug\x7f in']) (
     'rejects plugin name %j before removing files', (name) => {
       expect(() => runPluginRemove(name)).toThrow(/invalid/i);
       expect(rmSync).not.toHaveBeenCalled();

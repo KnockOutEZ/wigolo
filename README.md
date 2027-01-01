@@ -45,6 +45,9 @@ wigolo gives an AI agent one surface for everything web-related: **search, fetch
 
 </div>
 
+<!-- sponsor-banner:start (npm run readme:sponsors) -->
+<!-- sponsor-banner:end -->
+
 ## Quickstart
 
 ```bash

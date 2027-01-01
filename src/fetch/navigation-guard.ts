@@ -1,24 +1,22 @@
 import type { CDPSession, Frame, Page } from 'playwright';
-import { getConfig } from '../config.js';
-import { abortRejection } from '../util/abort.js';
-import { canonicalHost, isLoopbackHost } from '../watch/ssrf.js';
+import { canonicalHost, isLoopbackHost, type FetchGuardOptions } from '../watch/ssrf.js';
 import type { EgressProxy } from './egress-proxy.js';
-import { BlockedTargetError, clearTarget, type ClearedTarget } from './guarded-request.js';
-
-function fetchPolicy(allowLoopback: boolean | undefined): { allowPrivate: boolean; allowLoopback: boolean } {
-  return { allowPrivate: getConfig().fetchAllowPrivate, allowLoopback: allowLoopback !== false };
-}
+import { BlockedTargetError, clearTarget, fetchPolicy, type ClearedTarget } from './guarded-request.js';
 
 /**
  * Check a URL before a browser is started for it. A name with no address passes:
  * the connection itself is refused when it is made, with the browser's own error.
  */
-export function clearNavigation(url: string, allowLoopback?: boolean, signal?: AbortSignal): Promise<ClearedTarget> {
-  // A slow name lookup must not outlive the caller's deadline.
-  return Promise.race([
-    clearTarget(url, 'target url', fetchPolicy(allowLoopback), { viaProxy: true }),
-    abortRejection(signal),
-  ]);
+export function clearNavigation(
+  url: string,
+  opts: { allowLoopback?: boolean; allowPrivate?: boolean; signal?: AbortSignal },
+): Promise<ClearedTarget> {
+  return clearTarget(url, 'target url', fetchPolicy(opts), { viaProxy: true, signal: opts.signal });
+}
+
+/** What a page may go on to load, given where it started. */
+function pagePolicy(start: Pick<ClearedTarget, 'publicOnly'>, allowLoopback: boolean): FetchGuardOptions {
+  return fetchPolicy({ allowLoopback, allowPrivate: !start.publicOnly });
 }
 
 export interface NavigationWatch {
@@ -29,7 +27,13 @@ export interface NavigationWatch {
 }
 
 /** Follow where one page goes. Create it before navigating. */
-export function watchNavigation(page: Page, url: string, startedOnLoopback: boolean, egress?: EgressProxy): NavigationWatch {
+export function watchNavigation(
+  page: Page,
+  url: string,
+  start: Pick<ClearedTarget, 'loopback' | 'publicOnly'>,
+  egress?: EgressProxy,
+  signal?: AbortSignal,
+): NavigationWatch {
   let failedUrl = url;
   if (typeof page.on === 'function') {
     page.on('requestfailed', (request) => {
@@ -50,7 +54,7 @@ export function watchNavigation(page: Page, url: string, startedOnLoopback: bool
       if (refused instanceof BlockedTargetError) throw refused;
       // `about:blank`, `blob:` and browser error pages hold nothing fetched from an address.
       if (landed === cleared || !/^https?:/i.test(landed)) return;
-      await clearTarget(landed, 'redirect location', fetchPolicy(startedOnLoopback), { viaProxy: true });
+      await clearTarget(landed, 'redirect location', pagePolicy(start, start.loopback), { viaProxy: true, signal });
       cleared = landed;
     },
   };
@@ -75,7 +79,7 @@ export async function guardAttachedPage(page: Page, start: ClearedTarget): Promi
   const allowed = async (url: string): Promise<boolean> => {
     if (!/^https?:/i.test(url)) return true;
     const own = start.loopback && canonicalHost(new URL(url).hostname) === startHost;
-    return clearTarget(url, 'target url', fetchPolicy(local || own), { viaProxy: true }).then(() => true, () => false);
+    return clearTarget(url, 'target url', pagePolicy(start, local || own), { viaProxy: true }).then(() => true, () => false);
   };
   const watch = async (session: CDPSession): Promise<void> => {
     session.on('Fetch.requestPaused', (event) => {

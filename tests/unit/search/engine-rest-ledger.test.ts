@@ -162,11 +162,15 @@ describe('engine rests in one process', () => {
         throw new Error('DDG returned 500');
       },
     });
-    const started = Date.now();
-    await expect(wrapped.search('q')).rejects.toThrow('DDG returned 500');
-    expect(calls).toBe(1);
-    // No retry wait either: the rest is known before the wait would start.
-    expect(Date.now() - started).toBeLessThan(80);
+    // A slow ledger write is fine. Scheduling a retry after learning of the rest is not.
+    const timer = vi.spyOn(globalThis, 'setTimeout');
+    try {
+      await expect(wrapped.search('q')).rejects.toThrow('DDG returned 500');
+      expect(calls).toBe(1);
+      expect(timer).not.toHaveBeenCalled();
+    } finally {
+      timer.mockRestore();
+    }
   });
 
   it('a rest recorded during the retry wait stops the retry before it is sent', async () => {

@@ -14,6 +14,10 @@ import { createLogger } from '../logger.js';
 
 const log = createLogger('embedding');
 
+const WIDEN_FACTOR = 4;
+/** Most neighbours one filtered lookup examines. */
+export const MAX_FILTERED_NEIGHBOURS = 20_000;
+
 export interface SimilarResult {
   url: string;
   score: number;
@@ -85,6 +89,7 @@ export class EmbeddingService {
         if (existingSize === 0) {
           await this.migrateLegacyEmbeddings();
         } else {
+          this.cachedSize = existingSize;
           // Seed knownUrls from the store so embedAndStore can avoid
           // unnecessary re-upserts when content has not changed.
           // The current store has no list API, so we leave knownUrls empty
@@ -241,8 +246,10 @@ export class EmbeddingService {
         };
         await this.store.upsert([record]);
         if (!this.knownUrls.has(normalizedUrl)) {
+          // The store may already hold this page from an earlier run. Known only
+          // once counted, so a count that fails is tried again next time.
+          this.cachedSize = await this.store.size();
           this.knownUrls.add(normalizedUrl);
-          this.cachedSize += 1;
         }
       }
 
@@ -260,10 +267,16 @@ export class EmbeddingService {
     });
   }
 
+  /**
+   * Nearest stored pages to `queryText`. With `accept`, the lookup widens until
+   * `topK` accepted pages are found, the index is exhausted, or
+   * MAX_FILTERED_NEIGHBOURS have been examined.
+   */
   async findSimilar(
     queryText: string,
     topK: number,
     excludeUrls?: Set<string>,
+    accept?: (normalizedUrl: string) => boolean,
   ): Promise<SimilarResult[]> {
     if (!this.available || !this.store) {
       return [];
@@ -289,21 +302,30 @@ export class EmbeddingService {
         return [];
       }
 
-      const overscan = excludeUrls && excludeUrls.size > 0
+      let window = excludeUrls && excludeUrls.size > 0
         ? Math.max(topK + excludeUrls.size, topK * 2)
         : topK;
-      // Scope the lookup to this provider's provenance. A remote endpoint keeps
-      // the same dimension but can serve different weights, so rows from another
-      // backend must never be scored against this query.
-      const hits = await this.store.search(queryVector, overscan, { modelId: provider.modelId });
-
       const results: SimilarResult[] = [];
-      for (const hit of hits) {
-        if (excludeUrls?.has(hit.id)) continue;
-        results.push({ url: hit.id, score: hit.score });
-        if (results.length >= topK) break;
+      for (;;) {
+        // Scope the lookup to this provider's provenance. A remote endpoint keeps
+        // the same dimension but can serve different weights, so rows from another
+        // backend must never be scored against this query.
+        const hits = await this.store.search(queryVector, window, { modelId: provider.modelId });
+
+        results.length = 0;
+        for (const hit of hits) {
+          if (excludeUrls?.has(hit.id)) continue;
+          if (accept && !accept(hit.id)) continue;
+          results.push({ url: hit.id, score: hit.score });
+          if (results.length >= topK) return results;
+        }
+        if (!accept || hits.length < window) return results;
+        if (window >= MAX_FILTERED_NEIGHBOURS) {
+          log.warn('filtered similarity lookup stopped at its limit', { examined: window, found: results.length });
+          return results;
+        }
+        window = Math.min(window * WIDEN_FACTOR, MAX_FILTERED_NEIGHBOURS);
       }
-      return results;
     } catch (err) {
       log.warn('findSimilar failed', { error: String(err) });
       return [];

@@ -6,7 +6,7 @@ import type { Browser, BrowserContext, BrowserContextOptions } from 'playwright'
 import { getConfig } from '../config.js';
 import { createLogger } from '../logger.js';
 import { canonicalHost, SSRF_CODES, type LookupAll } from '../watch/ssrf.js';
-import { BlockedTargetError, clearTarget, UnresolvedHostError, type ClearedTarget } from './guarded-request.js';
+import { BlockedTargetError, clearTarget, fetchPolicy, UnresolvedHostError, type ClearedTarget } from './guarded-request.js';
 import { createPinnedLookup } from './pinned-dispatcher.js';
 import { playwrightProxyOption, type PlaywrightProxyOption } from './proxy-credentials.js';
 import { hasProxyDispatcher, proxyForHop } from './proxy-dispatcher.js';
@@ -30,6 +30,8 @@ const HOP_HEADERS = new Set(['proxy-connection', 'proxy-authorization', 'proxy-a
 export interface EgressProxyOptions {
   /** Permit this machine's own addresses: only for a page that is itself served from here. */
   allowLoopback: boolean;
+  /** Refuse LAN addresses even when the setting permits them. */
+  publicOnly?: boolean;
   /** The operator's proxy, dialled for every target that is not on this machine. A function picks it per URL. */
   upstream?: PlaywrightProxyOption | ((url: URL) => PlaywrightProxyOption | undefined);
   lookup?: LookupAll;
@@ -49,12 +51,16 @@ function hostKey(url: URL): string {
   return `${canonicalHost(url.hostname)}:${url.port || (url.protocol === 'https:' ? '443' : '80')}`;
 }
 
+/** Told about each outgoing socket as soon as it exists, so one still connecting can be closed. */
+type OnSocket = <T extends Socket>(socket: T) => T;
+
 function onceConnected(socket: Socket, event: 'connect' | 'secureConnect'): Promise<Socket> {
   return new Promise((resolve, reject) => {
     const settle = (done: () => void) => (): void => {
       socket.setTimeout(0);
       socket.off('error', failed);
       socket.off('timeout', timedOut);
+      socket.off('close', closed);
       done();
     };
     const failed = (err: Error): void => settle(() => reject(err))();
@@ -64,19 +70,21 @@ function onceConnected(socket: Socket, event: 'connect' | 'secureConnect'): Prom
       socket.destroy();
       settle(() => reject(err))();
     };
+    const closed = (): void => failed(new Error('connection closed'));
     socket.setTimeout(CONNECT_TIMEOUT_MS);
+    socket.once('close', closed);
     socket.once('error', failed);
     socket.once('timeout', timedOut);
     socket.once(event, settle(() => resolve(socket)));
   });
 }
 
-async function dialDirect(target: ClearedTarget, port: number): Promise<Socket> {
+async function dialDirect(target: ClearedTarget, port: number, onSocket: OnSocket): Promise<Socket> {
   const host = target.url.hostname.replace(/^\[|\]$/g, '');
   const lookup = target.addresses
     ? (createPinnedLookup(host, target.addresses) as unknown as LookupFunction)
     : undefined;
-  return onceConnected(netConnect({ host, port, ...(lookup ? { lookup } : {}) }), 'connect');
+  return onceConnected(onSocket(netConnect({ host, port, ...(lookup ? { lookup } : {}) })), 'connect');
 }
 
 /** Read exactly the bytes a handshake step needs, leaving the rest on the socket. */
@@ -131,20 +139,20 @@ async function socksHandshake(socket: Socket, host: string, port: number, upstre
   await readBytes(socket, bound + 2);
 }
 
-async function dialUpstreamSocket(upstream: PlaywrightProxyOption): Promise<{ socket: Socket; scheme: string }> {
+async function dialUpstreamSocket(upstream: PlaywrightProxyOption, onSocket: OnSocket): Promise<{ socket: Socket; scheme: string }> {
   const proxy = new URL(upstream.server);
   const scheme = proxy.protocol.replace(':', '');
   const host = proxy.hostname.replace(/^\[|\]$/g, '');
   if (scheme === 'https') {
     const port = Number(proxy.port) || 443;
-    const tls = tlsConnect({ host, port, ...(isIP(host) ? {} : { servername: host }) });
+    const tls = onSocket(tlsConnect({ host, port, ...(isIP(host) ? {} : { servername: host }) }));
     return { socket: await onceConnected(tls, 'secureConnect'), scheme };
   }
   if (scheme !== 'http' && !scheme.startsWith('socks5') && scheme !== 'socks') {
     throw new Error(`unsupported proxy type (${scheme})`);
   }
   const port = Number(proxy.port) || (scheme === 'http' ? 80 : 1080);
-  return { socket: await onceConnected(netConnect({ host, port }), 'connect'), scheme };
+  return { socket: await onceConnected(onSocket(netConnect({ host, port })), 'connect'), scheme };
 }
 
 function basicAuth(upstream: PlaywrightProxyOption): string | undefined {
@@ -157,8 +165,13 @@ function takesForwardedHttp(upstream: PlaywrightProxyOption): boolean {
   return /^https?:/.test(upstream.server);
 }
 
-async function dialUpstream(target: ClearedTarget, port: number, upstream: PlaywrightProxyOption): Promise<Socket> {
-  const { socket, scheme } = await dialUpstreamSocket(upstream);
+async function dialUpstream(
+  target: ClearedTarget,
+  port: number,
+  upstream: PlaywrightProxyOption,
+  onSocket: OnSocket,
+): Promise<Socket> {
+  const { socket, scheme } = await dialUpstreamSocket(upstream, onSocket);
   try {
     if (scheme.startsWith('socks')) {
       await socksHandshake(socket, target.url.hostname.replace(/^\[|\]$/g, ''), port, upstream);
@@ -199,6 +212,7 @@ export async function createEgressProxy(opts: EgressProxyOptions): Promise<Egres
   const failures = new Map<string, Error>();
   const localNames = new Set<string>();
   const sockets = new Set<Duplex>();
+  let closed = false;
   const track = <T extends Duplex>(socket: T): T => {
     sockets.add(socket);
     socket.once('close', () => sockets.delete(socket));
@@ -207,10 +221,21 @@ export async function createEgressProxy(opts: EgressProxyOptions): Promise<Egres
     return socket;
   };
 
-  const open = async (url: URL, kind: 'tunnel' | 'http'): Promise<{ socket: Socket; toUpstream?: PlaywrightProxyOption }> => {
+  /** Connect for `client`, whose close also ends the connection made for it. */
+  const open = async (
+    url: URL,
+    kind: 'tunnel' | 'http',
+    client: Duplex | ServerResponse,
+  ): Promise<{ socket: Socket; toUpstream?: PlaywrightProxyOption }> => {
     const key = hostKey(url);
+    const onSocket: OnSocket = (socket) => {
+      track(socket);
+      client.once('close', () => socket.destroy());
+      if (closed || client.destroyed) socket.destroy();
+      return socket;
+    };
     try {
-      const policy = { allowPrivate: getConfig().fetchAllowPrivate, allowLoopback: opts.allowLoopback };
+      const policy = fetchPolicy({ allowLoopback: opts.allowLoopback, allowPrivate: !opts.publicOnly });
       const configured = typeof opts.upstream === 'function' ? opts.upstream(url) : opts.upstream;
       const target = await clearTarget(url.toString(), 'target url', policy, {
         lookup: opts.lookup,
@@ -225,19 +250,23 @@ export async function createEgressProxy(opts: EgressProxyOptions): Promise<Egres
           SSRF_CODES.PRIVATE_TARGET,
         );
       }
+      // Destroying a socket after it was told to connect can be too late: the connection may already be made.
+      if (closed || client.destroyed) throw new Error('connection closed');
       const port = Number(key.slice(key.lastIndexOf(':') + 1));
       // Like every other tier, this machine is reached directly even with a proxy configured.
       const upstream = target.loopback ? undefined : configured;
       const toUpstream = upstream && kind === 'http' && takesForwardedHttp(upstream) ? upstream : undefined;
       const socket = !upstream
-        ? await dialDirect(target, port)
+        ? await dialDirect(target, port, onSocket)
         : toUpstream
-          ? (await dialUpstreamSocket(toUpstream)).socket
-          : await dialUpstream(target, port, upstream);
+          ? (await dialUpstreamSocket(toUpstream, onSocket)).socket
+          : await dialUpstream(target, port, upstream, onSocket);
       failures.delete(key);
-      return { socket: track(socket), toUpstream };
+      return { socket, toUpstream };
     } catch (err) {
       const error = err instanceof Error ? err : new Error(String(err));
+      // A client that left says nothing about the site.
+      if (client.destroyed && !(error instanceof BlockedTargetError)) throw error;
       failures.delete(key);
       failures.set(key, error);
       if (failures.size > MAX_REMEMBERED_FAILURES) failures.delete(failures.keys().next().value as string);
@@ -259,7 +288,7 @@ export async function createEgressProxy(opts: EgressProxyOptions): Promise<Egres
     let socket: Socket;
     let toUpstream: PlaywrightProxyOption | undefined;
     try {
-      ({ socket, toUpstream } = await open(url, 'http'));
+      ({ socket, toUpstream } = await open(url, 'http', res));
     } catch (err) {
       if (err instanceof BlockedTargetError) res.writeHead(403, { 'content-length': '0', connection: 'close' }).end();
       else res.destroy();
@@ -311,7 +340,6 @@ export async function createEgressProxy(opts: EgressProxyOptions): Promise<Egres
       res.destroy();
     });
     out.on('error', () => res.destroy());
-    res.on('close', () => socket.destroy());
     req.pipe(out);
   };
 
@@ -332,11 +360,17 @@ export async function createEgressProxy(opts: EgressProxyOptions): Promise<Egres
       client.end('HTTP/1.1 400 Bad Request\r\n\r\n');
       return;
     }
-    open(url, 'tunnel').then(
+    // Nothing reads the client until the tunnel is open, so look for its end without taking data.
+    const watchEnd = (): void => { if (client.readableLength === 0) client.read(0); };
+    const left = (): void => { client.destroy(); };
+    client.on('readable', watchEnd);
+    client.once('end', left);
+    open(url, 'tunnel', client).then(
       ({ socket }) => {
+        client.off('readable', watchEnd);
+        client.off('end', left);
         socket.on('error', () => client.destroy());
         socket.on('close', () => client.destroy());
-        client.on('close', () => socket.destroy());
         if (client.destroyed) {
           socket.destroy();
           return;
@@ -375,6 +409,7 @@ export async function createEgressProxy(opts: EgressProxyOptions): Promise<Egres
       localNames.add(canonicalHost(hostname));
     },
     async close() {
+      closed = true;
       for (const socket of sockets) socket.destroy();
       await new Promise<void>((resolve) => server.close(() => resolve()));
     },
@@ -386,7 +421,7 @@ const shared = new Map<string, Promise<EgressProxy>>();
 /** The process-wide proxy for this policy and upstream, started on first use. */
 export function sharedEgressProxy(opts: Omit<EgressProxyOptions, 'lookup'>): Promise<EgressProxy> {
   const upstream = typeof opts.upstream === 'function' ? 'per-url' : opts.upstream ?? null;
-  const key = JSON.stringify([opts.allowLoopback, upstream]);
+  const key = JSON.stringify([opts.allowLoopback, opts.publicOnly === true, upstream]);
   let proxy = shared.get(key);
   if (!proxy) {
     proxy = createEgressProxy(opts);
@@ -414,6 +449,7 @@ export async function browserEgress(start: ClearedTarget | null, direct = false)
   const { proxyUrl, useProxy } = getConfig();
   const egress = await sharedEgressProxy({
     allowLoopback: start?.loopback === true,
+    publicOnly: start?.publicOnly,
     upstream: direct ? undefined : hasProxyDispatcher() ? installedUpstream : playwrightProxyOption(proxyUrl, useProxy),
   });
   if (start?.loopback) egress.keepLocal(start.url.hostname);

@@ -58,11 +58,14 @@ const mockService = {
   init: vi.fn(),
   embedAsync: vi.fn(),
   embedAndStore: vi.fn().mockResolvedValue(undefined),
-  findSimilar: vi.fn(async (queryText: string, topK: number, excludeUrls?: Set<string>) => {
-    if (mockEmbeddingState.findSimilarImpl) {
-      return mockEmbeddingState.findSimilarImpl(queryText, topK, excludeUrls);
-    }
-    return [];
+  findSimilar: vi.fn(async (
+    queryText: string,
+    topK: number,
+    excludeUrls?: Set<string>,
+    accept?: (url: string) => boolean,
+  ) => {
+    const hits = (await mockEmbeddingState.findSimilarImpl?.(queryText, topK, excludeUrls)) ?? [];
+    return accept ? hits.filter((h) => accept(h.url)) : hits;
   }),
   shutdown: vi.fn(),
 };

@@ -71,14 +71,21 @@ jobs:
           fi
 
       # Publish as a normal GitHub Release so the newest version earns the Latest
-      # badge and shows in the repo sidebar. Idempotent: skip if the release
-      # already exists (re-run safety).
+      # badge and shows in the repo sidebar. binary-build runs on the same tag and
+      # may have created the release already, without notes: fill them in then.
+      # Notes that are already there are left alone, so a re-run is safe.
       - name: Create GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
-            echo "release $GITHUB_REF_NAME already exists — skipping"
+            # On its own line so a failed read stops the step instead of looking like empty notes.
+            BODY="$(gh release view "$GITHUB_REF_NAME" --json body --jq '.body')"
+            if [ -z "$(printf '%s' "$BODY" | tr -d '[:space:]')" ]; then
+              gh release edit "$GITHUB_REF_NAME" --notes-file "$RUNNER_TEMP/release-notes.md"
+            else
+              echo "release $GITHUB_REF_NAME already has notes — skipping"
+            fi
           else
             gh release create "$GITHUB_REF_NAME" --notes-file "$RUNNER_TEMP/release-notes.md"
           fi

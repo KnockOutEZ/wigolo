@@ -89,6 +89,11 @@ export interface PageFetchOptions {
    * the caller asked for; pass false for one a page or a search result supplied.
    */
   allowLoopback?: boolean;
+  /**
+   * Pass false to refuse LAN addresses even when `WIGOLO_FETCH_ALLOW_PRIVATE` permits
+   * them: a watch check. The setting alone decides otherwise.
+   */
+  allowPrivate?: boolean;
 }
 
 export async function fetchWithPlaywright(url: string, opts: PageFetchOptions = {}): Promise<{ html: string; text: string; completeness: ContentCompleteness }> {
@@ -105,11 +110,12 @@ async function fetchPage(url: string, opts: PageFetchOptions): Promise<{ html: s
   // Bail out immediately if the caller's budget is already exhausted.
   if (opts.signal?.aborted) throw opts.signal.reason;
 
-  const start = await clearNavigation(url, opts.allowLoopback, opts.signal);
+  const start = await clearNavigation(url, opts);
   const { browser, context: shared } = await getDaemonBrowser();
   const egress = await browserEgress(start);
-  // A page served from this machine may load from it, which the shared context never allows.
-  const own = start.loopback ? await browser.newContext({ proxy: { server: egress.server } }) : null;
+  // A page served from this machine may load from it, which the shared context never
+  // allows. One kept out of the LAN may not, where the shared context follows the setting.
+  const own = start.loopback || start.publicOnly ? await browser.newContext({ proxy: { server: egress.server } }) : null;
   let page: Page;
   try {
     page = await (own ?? shared).newPage();
@@ -117,7 +123,7 @@ async function fetchPage(url: string, opts: PageFetchOptions): Promise<{ html: s
     await own?.close().catch(() => {});
     throw err;
   }
-  const navigation = watchNavigation(page, url, start.loopback, egress);
+  const navigation = watchNavigation(page, url, start, egress, opts.signal);
 
   // When the caller's signal fires, close THIS page so the in-flight
   // navigation is cancelled. The shared daemon context is never closed here.

@@ -31,12 +31,31 @@ function endsWithLabel(text: string): boolean {
   return open >= 0 && open < inner.length - 1 && !/[\]\r\n]/.test(inner.slice(open));
 }
 
+// Join characters spell words in these scripts and join emoji. Nothing here can be
+// part of a marker or a fence, so a kept character cannot hide one.
+const JOINED = '[' + ['Arab', 'Syrc', 'Deva', 'Beng', 'Guru', 'Gujr', 'Orya', 'Taml', 'Telu', 'Knda', 'Mlym', 'Sinh', 'Khmr', 'Mymr']
+  .map((script) => `\\p{Script_Extensions=${script}}`).join('') + '\\p{Extended_Pictographic}\\u{1f3fb}-\\u{1f3ff}\\ufe0f]';
+const STRAY_JOINERS = new RegExp(`(?<!${JOINED})[\\u200c\\u200d]|[\\u200c\\u200d](?!${JOINED})`, 'gu');
+
+/** Is `<<<…>>>` the launch arguments of a GPU call, `kernel<<<grid, block>>>(args)`, and nothing like a fence? */
+function isLaunchArguments(text: string, offset: number, match: string): boolean {
+  const args = /^<<<([\x20-;=?-~]*)>>>$/.exec(match)?.[1];
+  return args !== undefined &&
+    /[\w>]/.test(text[offset - 1] ?? '') &&
+    /^ ?\(/.test(text.slice(offset + match.length, offset + match.length + 2)) &&
+    args.includes(',') &&
+    // A fence is words with spaces between them, which no argument list has.
+    !/\w \s*\w|source/i.test(args);
+}
+
 function sanitizeContent(text: string, rewriteCitations = true): string {
   const cleaned = text
-    .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]/g, '')
+    .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u200b\u200e\u200f\u202a-\u202e\u2060-\u206f\ufeff]/g, '')
+    .replace(STRAY_JOINERS, '')
     .replace(/[\u2028\u2029]/g, '\n')
     // Starts only at the head of a run and never crosses into the next one, so a long run stays cheap.
-    .replace(/(?<![<＜])[<＜]{3,}[^<＜>＞\r\n]*(?:[>＞]{3,}|(?=\r?$))/gm, '');
+    .replace(/(?<![<＜])[<＜]{3,}[^<＜>＞\r\n]*(?:[>＞]{3,}|(?=\r?$))/gm,
+      (match, offset: number, whole: string) => (isLaunchArguments(whole, offset, match) ? match : ''));
   if (!rewriteCitations) return cleaned;
   const references = new Set([...cleaned.matchAll(/^[ \t]{0,3}\[([^\]\r\n]+)\]:[ \t]*\S/gm)]
     .map((m) => m[1].trim().toLowerCase()));

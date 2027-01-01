@@ -63,10 +63,9 @@ directly to the developer who writes the code, not a sales inbox.
 A one-off contribution is just as welcome as a sponsorship, via
 [Buy Me a Coffee](https://buymeacoffee.com/knockoutez).
 
-Companies are invoiced directly and paid by bank transfer, so there's no
-platform account to set up on your side and nothing skimmed off the top by a
-middleman. Whatever billing details your finance team needs on the invoice, just
-say and I'll put them on it.
+Companies are invoiced directly and can pay by card or bank transfer, so there's
+no platform account to set up on your side. Whatever billing details your finance
+team needs on the invoice, just say and I'll put them on it.
 
 ### What sponsorship funds
 
@@ -76,22 +75,32 @@ time to answer issues from people running wigolo in production.
 
 ### What a sponsor gets
 
-- A logo in the **README header**, above the fold on the repository page,
-  plus a logo and one-line description in the README sponsors section near
-  the end.
-- On the **[project website](https://wigolo.app/)** homepage: a "sponsored by"
-  line under the logo wall near the top, and a card in the sponsors section.
-  Also on the [sponsor page](https://wigolo.app/sponsors/).
-- A credit at the top of **every GitHub release**'s notes.
-- Where it fits the sponsor's product, a **sponsored setup example** in the
-  docs and examples — for instance the model provider in the answer-synthesis
-  setup, or the proxy in the proxy setup — clearly labeled as sponsored and
-  always paired with how to use any other provider instead.
-- The same placement on this page.
-- A link on every placement, with its reach measured — figures available on
-  request, see [Measurement](#measurement) below.
+Placements depend on the package. A package is made up from these:
+
+- **README header** — a logo above the fold on the repository page.
+- **README sponsors section** — a logo and a one-line description near the end.
+- **Website and sponsors page** — a "sponsored by" line near the top of the
+  [homepage](https://wigolo.app/), a card in its sponsors section, and a card on
+  the [sponsor page](https://wigolo.app/sponsors/) and on this page.
+- **Release credit** — a line at the top of the GitHub release notes while the
+  sponsorship runs.
+- **Sponsored setup page** — a page in the docs that shows how to use the
+  sponsor's product with wigolo, for instance as the model provider or the
+  proxy. It is always labeled as sponsored and always shows how to use any other
+  provider instead.
+- **README banner** — a banner image in the README.
+- **Launch post** — a post that announces the sponsorship.
+
+With every package:
+
+- Each placement links through a measured link. Figures are available on request;
+  see [Measurement](#measurement) below.
 - Annual sponsors get a commercial license included; see
   [LICENSING.md](LICENSING.md).
+
+What a sponsor gets, and for how long, is written down when we agree the package.
+A change to this list never takes anything away from a sponsorship already
+running.
 
 ### How sponsorship and the project stay separate
 
@@ -117,8 +126,8 @@ conversation each time.
   not a technical endorsement of wigolo by the sponsor, or of the sponsor by
   wigolo.
 
-Amounts and duration are worked out per conversation — reach out and we'll find
-something that fits.
+The package, amount and duration are worked out per conversation — reach out and
+we'll find something that fits.
 
 ## Measurement
 
@@ -160,8 +169,13 @@ stay up so existing links keep working.
 
 - Sponsors live in one place: the `SPONSORS` array in
   [`site/src/lib/sponsors.ts`](site/src/lib/sponsors.ts). Adding one there
-  gives it a `go.wigolo.app/<slug>` link and its card on the website; redeploy
-  the redirect (`npx wrangler deploy` in `site/go-worker/`) so the link works.
+  gives it a `go.wigolo.app/<slug>` link; redeploy the redirect
+  (`npx wrangler deploy` in `site/go-worker/`) so the link works.
+- `surfaces` lists where the sponsor is shown and `ends` is the last day. When a
+  sponsorship ends, set `ends` and keep the entry, so links in old release notes
+  still work. The website drops ended sponsors the next time it is built; remove
+  them from `README.md` and this file by hand.
+- The README banner slot is filled with `npm run readme:sponsors`.
 - Logos go in `assets/sponsors/` (for the README) and `site/public/sponsors/`
   (for the site), with a **light and a dark variant** — a single-theme logo goes
   invisible on one of GitHub's two themes.
