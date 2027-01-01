@@ -254,6 +254,17 @@ describe('EmbeddingService', () => {
     expect(restarted.getIndex().size()).toBe(3);
   });
 
+  it('counts the stored vectors again after a count that failed', async () => {
+    const service = new EmbeddingService(makeMockProvider());
+    await service.init();
+    vi.mocked(mockStoreState.store.size).mockRejectedValueOnce(new Error('database is locked'));
+
+    await service.embedAndStore('https://example.com/a', 'Content a');
+    await service.embedAndStore('https://example.com/a', 'Content a');
+
+    expect(service.getIndex().size()).toBe(1);
+  });
+
   it('shutdown clears index and marks unavailable', async () => {
     const service = new EmbeddingService(makeMockProvider());
     await service.init();

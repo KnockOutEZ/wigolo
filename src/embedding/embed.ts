@@ -246,9 +246,10 @@ export class EmbeddingService {
         };
         await this.store.upsert([record]);
         if (!this.knownUrls.has(normalizedUrl)) {
-          this.knownUrls.add(normalizedUrl);
-          // The store may already hold this page from an earlier run.
+          // The store may already hold this page from an earlier run. Known only
+          // once counted, so a count that fails is tried again next time.
           this.cachedSize = await this.store.size();
+          this.knownUrls.add(normalizedUrl);
         }
       }
 
