@@ -223,8 +223,22 @@ async function runHybridSearch(input: CacheInput): Promise<CacheResultItem[] | n
   // before fusion; otherwise they would rank above in-scope FTS results.
   let vecHits = rawVecHits;
   if (hasFilters) {
-    const allowed = filterCachedUrls(rawVecHits.map(h => h.metadata.url), filters);
-    vecHits = rawVecHits.filter(h => allowed.has(h.metadata.url));
+    const keep = (hits: typeof rawVecHits) => {
+      const allowed = filterCachedUrls(hits.map(h => h.metadata.url), filters);
+      return hits.filter(h => allowed.has(h.metadata.url));
+    };
+    vecHits = keep(rawVecHits);
+    // A narrow filter can empty the first window while matches sit further
+    // down the ranking, so search the whole index once more in that case.
+    if (
+      vecHits.length < limit &&
+      rawVecHits.length >= candidateLimit &&
+      indexSize > candidateLimit
+    ) {
+      vecHits = keep(
+        await store.search(queryVector, indexSize, { modelId: embedProvider.modelId }),
+      );
+    }
   }
 
   const ftsRankMap = buildRankMap(ftsHits.map(h => h.url));
