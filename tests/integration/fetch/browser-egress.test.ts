@@ -7,6 +7,7 @@ import type { LookupAll } from '../../../src/watch/ssrf.js';
 
 vi.unmock('playwright');
 const { createEgressProxy, newProxiedContext, proxiedLaunchOptions } = await import('../../../src/fetch/egress-proxy.js');
+const { resetConfig } = await import('../../../src/config.js');
 const { guardAttachedPage } = await import('../../../src/fetch/navigation-guard.js');
 
 // `site.test` stands for a public site: the lookup gives it a public address, and
@@ -55,6 +56,7 @@ function page(path: string, res: ServerResponse): void {
     object: `<object data="${t}"></object><embed src="${t}">`,
   };
   html.oopif = '<iframe src="http://site.testing/leaf"></iframe>';
+  html.lan = `<img src="http://10.0.0.5:${innerPort}/lan">`;
   html.leaf = `<img src="${t}"><script>fetch('${t}',{method:'POST',mode:'no-cors',body:'x'})</script>`;
   if (path === '302') res.writeHead(302, { location: t }).end();
   else if (path === 'chain') res.writeHead(302, { location: '/302' }).end();
@@ -128,7 +130,13 @@ async function visit(browser: Browser, engine: keyof typeof engines, url: string
   }
 }
 
-it('has a browser engine to check', () => {
+// Missing locally, the browser checks are skipped with a reason. CI installs the engine, so there it is a failure.
+const missingBrowser = present.includes('chromium') ? undefined : 'Browser engine is not installed';
+// Read here: the shared setup hides this variable while a test runs.
+const onCI = Boolean(process.env.CI);
+
+it('has a browser engine to check', (ctx) => {
+  if (missingBrowser && !onCI) ctx.skip(missingBrowser);
   expect(present).toContain('chromium');
 });
 
@@ -163,6 +171,8 @@ describe.each(present)('a page from a public site in %s', (name) => {
 });
 
 describe('an attached browser', () => {
+  beforeEach((ctx) => { if (missingBrowser) ctx.skip(missingBrowser); });
+
   it('blocks redirects, frames and subresources before they are sent', async () => {
     const plain = await chromium.launch({ proxy: { server: `http://127.0.0.1:${upstreamPort}` } });
     try {
@@ -197,6 +207,26 @@ describe('an attached browser', () => {
       expect(hits).toEqual([]);
     } finally {
       await plain.close();
+    }
+  }, 60_000);
+
+  it('keeps a page that may not reach the LAN out of it, whatever the setting says', async () => {
+    vi.stubEnv('WIGOLO_FETCH_ALLOW_PRIVATE', '1');
+    resetConfig();
+    const plain = await chromium.launch({ proxy: { server: `http://127.0.0.1:${upstreamPort}` } });
+    try {
+      for (const publicOnly of [true, false]) {
+        const p = await plain.newPage();
+        await guardAttachedPage(p, { url: new URL('http://site.test/'), loopback: false, publicOnly });
+        await p.goto('http://site.test/lan', { timeout: 8000 });
+        await p.waitForTimeout(300);
+        expect(hits.length > 0).toBe(!publicOnly);
+        await p.close();
+      }
+    } finally {
+      await plain.close();
+      vi.unstubAllEnvs();
+      resetConfig();
     }
   }, 60_000);
 

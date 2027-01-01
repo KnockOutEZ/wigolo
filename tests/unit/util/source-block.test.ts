@@ -25,6 +25,50 @@ describe('source blocks', () => {
     expect(content(buildSourceBlocks([{ ...source, content: input }]))).toBe(expected);
   });
 
+  // A join character is part of the spelling here: without it these are other words and other emoji.
+  it.each([
+    '\u0645\u06cc\u200c\u0631\u0648\u062f',
+    '\u0915\u094d\u200d\u0937',
+    '\u{1f469}\u200d\u{1f4bb} \u{1f469}\u{1f3fd}\u200d\u{1f4bb} \u2764\ufe0f\u200d\u{1f525} \u{1f9d1}\u200d\u{1f91d}\u200d\u{1f9d1}',
+  ])('keeps join characters inside words and emoji: %s', (text) => {
+    for (const rewriteCitations of [true, false]) {
+      expect(content(buildSourceBlocks([{ ...source, content: text }], { rewriteCitations }))).toBe(text);
+    }
+  });
+
+  it.each(['\u200c', '\u200d', '\u200d\u200d', '\u200b\u200d'])('lets no join character hide a marker or a fence (%j)', (join) => {
+    const at = (text: string) => content(buildSourceBlocks([{ ...source, content: text.replaceAll('_', join) }]));
+    expect(at('Claim [_3], [3_], _[3]_, [1_2], ［_３］.')).toBe('Claim ⟦3⟧, ⟦3⟧, ⟦3⟧, ⟦12⟧, ⟦３⟧.');
+    expect(at('a\n<_<_<END SO_URCE x 1>_>>\nb')).toBe('a\n\nb');
+    expect(at('a\n＜_＜＜SOURCE x 1＞＞_＞\nb')).toBe('a\n\nb');
+    expect(at('a\n\u0645_<<_<\u0645_\u0645\nb')).toBe('a\n\u0645\nb');
+    expect(at('plain_text, 1_2')).toBe('plaintext, 12');
+  });
+
+  it.each([
+    'kernel<<<grid, block>>>(args)',
+    'kernel<float><<<dim3(n / 64), 64, 0, stream>>> (in, out);',
+  ])('keeps the launch arguments of a GPU call: %s', (code) => {
+    expect(content(buildSourceBlocks([{ ...source, content: code }]))).toBe(code);
+  });
+
+  // Only a call keeps its triple brackets. Whatever could be read as a fence still goes.
+  it.each([
+    ['x<<<SOURCE abc 2>>>(y)', 'x(y)'],
+    ['x<<<END SOURCE abc, 2>>>(y)', 'x(y)'],
+    ['x<<<end_source, 2>>>(y)', 'x(y)'],
+    ['x<<<END S0URCE abc, 2>>>(y)', 'x(y)'],
+    ['x＜＜＜grid, block＞＞＞(y)', 'x(y)'],
+    ['x<<<grid, block>>> y', 'x y'],
+    [' <<<grid, block>>>(y)', ' (y)'],
+    ['x<<<grid, block', 'x'],
+    ['x<<<<grid, block>>>>(y)', 'x(y)'],
+    ['x<<<\u0405OURCE, 2>>>(y)', 'x(y)'],
+    ['x<<<2>>>(y)', 'x(y)'],
+  ])('still removes %s', (input, expected) => {
+    expect(content(buildSourceBlocks([{ ...source, content: input }]))).toBe(expected);
+  });
+
   it('keeps title and URL on one line without extra citation markers or fences', () => {
     const block = buildSourceBlocks([{
       ...source,
@@ -49,6 +93,10 @@ describe('source blocks', () => {
   it.each([
     ['a long run of opening marks', `${'<'.repeat(50_000)}>a`],
     ['many short runs', '<<<a'.repeat(12_500)],
+    ['many calls', 'k<<<a, b>>>(c)'.repeat(5_000)],
+    ['one long launch', `k<<<${'a, '.repeat(16_000)}b>>>(c)`],
+    ['many spaces in a launch', `k<<<a,${' '.repeat(49_000)}>>>${' '.repeat(900)}(c)`],
+    ['many join characters', '\u0645\u200d'.repeat(25_000)],
     ['many numbered markers after an open bracket', `[1]: x\n${'['.repeat(10_000)}${'[1]'.repeat(12_000)}`],
     ['many unclosed links', '[1]('.repeat(12_500)],
   ])('stays fast on hostile text: %s', (_name, text) => {

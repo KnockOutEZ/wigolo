@@ -59,6 +59,20 @@ describe('executeAgentPlan', () => {
     vi.clearAllMocks();
   });
 
+  // A planner may respell the URL the caller typed. It is the same page, so it
+  // keeps the caller's permission to read this machine; any other page does not.
+  it.each([
+    ['http://localhost:3000', 'http://localhost:3000/', true],
+    ['HTTP://LocalHost:3000/a', 'http://localhost:3000/a#top', true],
+    ['http://localhost:3000/a', 'http://localhost:3000/b', false],
+    ['http://localhost:3000/', 'http://localhost:3001/', false],
+  ])('caller URL %s covers planned URL %s: %s', async (typed, planned, allowed) => {
+    const router = createStubRouter();
+    const plan: AgentPlan = { searches: [], urls: [planned], callerUrls: [typed], notes: '', samplingUsed: true };
+    await executeAgentPlan(plan, [], router, { maxPages: 1, deadlineMs: Date.now() + 60000 });
+    expect(router.fetch).toHaveBeenCalledWith(planned, expect.objectContaining({ allowLoopback: allowed }));
+  });
+
   it('executes search queries and returns sources', async () => {
     const plan: AgentPlan = { searches: ['CRM pricing', 'best CRM tools'], urls: [], notes: '', samplingUsed: false };
     const engine = createStubEngine(defaultSearchResults);

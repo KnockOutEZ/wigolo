@@ -1,3 +1,4 @@
+import { getConfig } from '../config.js';
 import { createLogger } from '../logger.js';
 import { isLlmConfiguredWithKeyStore, runLlmText } from '../integrations/cloud/llm/run.js';
 import { buildSourceBlocks, SOURCE_DATA_NOTICE } from '../util/source-block.js';
@@ -6,7 +7,6 @@ const log = createLogger('research');
 
 const DEFAULT_MAX_SOURCES = 8;
 const DEFAULT_MAX_CHARS_PER_SOURCE = 4000;
-const DEFAULT_TIMEOUT_MS = 60_000;
 const DEFAULT_MAX_TOKENS = 3000;
 
 export interface LocalSynthesisOptions {
@@ -76,9 +76,9 @@ export async function synthesizeLocal(
     // env/keystore resolution is preserved exactly.
     const result = await runLlmText({
       prompt,
-      maxTokens: opts.maxTokens ?? DEFAULT_MAX_TOKENS,
+      maxTokens: opts.maxTokens ?? getConfig().llmMaxTokens ?? DEFAULT_MAX_TOKENS,
       modelOverride: opts.tier?.model ?? opts.modelOverride,
-      timeoutMs: opts.timeoutMs ?? DEFAULT_TIMEOUT_MS,
+      timeoutMs: opts.timeoutMs,
       ...(opts.tier ? { backend: { url: opts.tier.endpoint, model: opts.tier.model } } : {}),
     });
     log.info('local synthesis ok', { provider: result.provider, model: result.model, latencyMs: result.latencyMs });

@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, existsSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, existsSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { resetConfig } from '../../../src/config.js';
@@ -176,6 +176,21 @@ export const searchEngine = {
     runPluginRemove('removable');
 
     expect(existsSync(join(pluginsDir, 'removable'))).toBe(false);
+  });
+
+  it('remove takes away a linked plugin without touching what it links to', () => {
+    const outside = mkdtempSync(join(tmpdir(), 'wigolo-plugin-outside-'));
+    try {
+      writeFileSync(join(outside, 'keep.txt'), 'kept');
+      symlinkSync(outside, join(pluginsDir, '.linked'), 'junction');
+
+      runPluginRemove('.linked');
+
+      expect(existsSync(join(pluginsDir, '.linked'))).toBe(false);
+      expect(existsSync(join(outside, 'keep.txt'))).toBe(true);
+    } finally {
+      rmSync(outside, { recursive: true, force: true });
+    }
   });
 
   it('list shows installed plugins', () => {

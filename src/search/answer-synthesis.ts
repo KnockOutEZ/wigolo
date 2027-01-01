@@ -265,7 +265,7 @@ export async function runSynthesis(
       const sourcesText = buildSourcesText(results);
       if (sourcesText) {
         const prompt = buildSynthesisPrompt(query, sourcesText);
-        const r = await runLlmText({ prompt, maxTokens: MAX_RESPONSE_TOKENS });
+        const r = await runLlmText({ prompt, maxTokens: getConfig().llmMaxTokens ?? MAX_RESPONSE_TOKENS });
         const text = (r.text ?? '').trim();
         if (text) {
           const citations = extractCitations(text, results);

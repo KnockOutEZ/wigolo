@@ -233,6 +233,14 @@ export function getCachedContentByNormalizedUrl(normalizedUrl: string): CachedCo
   return row ? rowToCachedContent(row) : null;
 }
 
+/** The URL a page was cached under. Reads one column, unlike the full-row getters. */
+export function getUrlForNormalizedUrl(normalizedUrl: string): string | null {
+  const row = getDatabase().prepare(
+    'SELECT url FROM url_cache WHERE normalized_url = ? LIMIT 1',
+  ).get(normalizedUrl) as { url: string } | undefined;
+  return row?.url ?? null;
+}
+
 export function getHashForNormalizedUrl(normalizedUrl: string): string | null {
   const db = getDatabase();
   const row = db.prepare(

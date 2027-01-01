@@ -31,7 +31,9 @@ function promptLine(question: string): Promise<string> {
 
 function extractRepoName(gitUrl: string): string {
   const invalid = () => new Error('invalid git URL: use an HTTPS or SSH repository URL');
-  if (gitUrl.startsWith('-') || gitUrl.includes('::') || /[\s\x00-\x1f\x7f-\x9f\\]/u.test(gitUrl)) {
+  // `helper::address` hands the URL to another program. An IPv6 host is the one other place for `::`.
+  const withoutIpv6Host = gitUrl.replace(/^((?:https|ssh):\/\/(?:[^/?#@[\]]*@)?)\[[0-9a-f:.]+\](?=[:/])/i, '$1');
+  if (gitUrl.startsWith('-') || withoutIpv6Host.includes('::') || /[\s\x00-\x1f\x7f-\x9f\\]/u.test(gitUrl)) {
     throw invalid();
   }
   try {
@@ -75,9 +77,10 @@ function validatePluginName(name: string): void {
   if (!name || name.trim().length === 0) {
     throw new Error('plugin name is required');
   }
-  if (name.includes('/') || name.includes('\\') || name.includes('..') ||
-      name.startsWith('-') || name.startsWith('.') || /[\x00-\x1f\x7f-\x9f]/u.test(name)) {
-    throw new Error('invalid plugin name: must not start with "-" or ".", or contain path separators, ".." or control characters');
+  // Windows drops trailing dots and spaces, so a name of only those is the plugins directory.
+  if (name.includes('/') || name.includes('\\') || name.includes('..') || /^[.\s]+$/.test(name) ||
+      name.startsWith('-') || /[\x00-\x1f\x7f-\x9f]/u.test(name)) {
+    throw new Error('invalid plugin name: must not start with "-", be only dots, or contain path separators, ".." or control characters');
   }
 }
 
@@ -88,6 +91,7 @@ export async function runPluginAdd(gitUrl: string, opts: { assumeYes?: boolean }
 
   const repoName = extractRepoName(gitUrl);
   validatePluginName(repoName);
+  if (repoName.startsWith('.')) throw new Error('invalid plugin name: must not start with "."');
 
   const config = getConfig();
   const pluginsDir = resolve(config.pluginsDir);

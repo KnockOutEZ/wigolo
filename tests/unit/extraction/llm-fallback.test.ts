@@ -269,4 +269,16 @@ describe('extractWithLLM', () => {
       _resetShutdownForTest();
     }
   });
+
+  it('WIGOLO_LLM_TIMEOUT_MS ends a slow provider request and keeps the partial result', async () => {
+    process.env.ANTHROPIC_API_KEY = 'k';
+    process.env.WIGOLO_LLM_TIMEOUT_MS = '100';
+    resetConfig();
+    vi.mocked(callAnthropic).mockImplementation((opts) => new Promise((_, reject) => {
+      opts.signal?.addEventListener('abort', () => reject(opts.signal!.reason), { once: true });
+    }));
+    const out = await extractWithLLM({ html: '<p>x</p>', jsonSchema: schema, partial: { name: 'a' }, missing: ['price'] });
+    expect(out.values).toEqual({ name: 'a' });
+    expect(out.warnings.join()).toMatch(/failed.*timeout/i);
+  }, 3000);
 });

@@ -154,6 +154,11 @@ export interface BrowserFetchOptions {
    * the caller asked for; pass false for one a page or a search result supplied.
    */
   allowLoopback?: boolean;
+  /**
+   * Pass false to refuse LAN addresses even when `WIGOLO_FETCH_ALLOW_PRIVATE` permits
+   * them: a watch check. The setting alone decides otherwise.
+   */
+  allowPrivate?: boolean;
   timeoutMs?: number;
   storageStatePath?: string;
   userDataDir?: string;
@@ -697,7 +702,7 @@ export class MultiBrowserPool {
       return await newProxiedContext(browser, type, {
         acceptDownloads: true,
         ...(storageStatePath ? { storageState: storageStatePath } : {}),
-        ...(start.loopback ? { proxy: { server: (await browserEgress(start)).server } } : {}),
+        ...(start.loopback || start.publicOnly ? { proxy: { server: (await browserEgress(start)).server } } : {}),
       }, start.loopback);
     } catch (err) {
       this.releaseStealthSlot();
@@ -730,7 +735,7 @@ export class MultiBrowserPool {
 
     // Before any browser starts. The browser's own connections are checked and
     // pinned one by one in the egress proxy it is launched behind.
-    const start = await clearNavigation(url, options.allowLoopback, options.signal);
+    const start = await clearNavigation(url, options);
 
     // OFF-BY-DEFAULT opt-in escalation rung: raw-CDP content fetch via a throwaway
     // real Chrome, no Playwright control plane (Phase 1). When `cdpDirect === 'off'`
@@ -762,6 +767,7 @@ export class MultiBrowserPool {
           signal: options.signal,
           timeoutMs: options.timeoutMs,
           allowLoopback: options.allowLoopback,
+          allowPrivate: options.allowPrivate,
         });
         if (direct && !('challenged' in direct)) {
           log.info('cdp-direct rung served content', { url });
@@ -807,7 +813,7 @@ export class MultiBrowserPool {
     // by the auth branch below and by the CDP / hosted-browser fallbacks, so a
     // failed remote connection never degrades an authenticated fetch to anonymous.
     const localContext = async (type: BrowserType): Promise<BrowserContext> => {
-      if (!options.storageStatePath && !start.loopback) return this.acquireForType(type);
+      if (!options.storageStatePath && !start.loopback && !start.publicOnly) return this.acquireForType(type);
       const authCtx = await this.openOwnContext(type, options.storageStatePath, start, options.signal);
       dedicated = true;
       stealthSlotHeld = true;
@@ -1002,8 +1008,9 @@ export class MultiBrowserPool {
     const navigation = watchNavigation(
       page,
       url,
-      start.loopback,
+      start,
       attached ? undefined : await browserEgress(start, useStealth && options.forceNoProxy === true),
+      options.signal,
     );
 
     // When the caller's signal fires, close THIS page (the private one we
