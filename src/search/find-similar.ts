@@ -9,7 +9,7 @@ import type { SmartRouter } from '../fetch/router.js';
 import type { BackendStatus } from '../server/backend-status.js';
 import { extractKeyTerms, buildFTS5Query } from '../embedding/key-terms.js';
 import { reciprocalRankFusion, sortByRRFScore } from './rrf.js';
-import { searchCache, getCachedContent, normalizeUrl, getCacheStats } from '../cache/store.js';
+import { searchCache, getCachedContent, getUrlForNormalizedUrl, normalizeUrl, getCacheStats } from '../cache/store.js';
 import { filterByDomains } from './filters.js';
 import { handleSearch } from '../tools/search.js';
 import { getExtractProvider } from '../providers/extract-provider.js';
@@ -532,38 +532,29 @@ async function runEmbeddingSearch(
     if (service.getIndex().size() === 0) return [];
 
     const excludeUrls = excludeNormalizedUrl ? new Set([excludeNormalizedUrl]) : undefined;
-    const similar = await service.findSimilar(queryText, topK, excludeUrls);
-    if (similar.length === 0) return [];
-
-    // Hydrate with cached content and apply domain filters on the hydrated pool
-    const hydrated: Array<{ entry: CachedContent | null; url: string; score: number }> = [];
-    for (const { url: nUrl, score } of similar) {
-      const cached = getCachedContent(nUrl);
-      hydrated.push({ entry: cached, url: nUrl, score });
-    }
-
-    const filterableInputs = hydrated.map(h => ({
-      url: h.entry?.url ?? h.url,
-    })) as unknown as CachedContent[];
-    const filtered = filterByDomains(filterableInputs, includeDomains, excludeDomains) as unknown as Array<{
-      url: string;
-    }>;
-    const allowedUrls = new Set(filtered.map(f => f.url));
+    // Filter during the lookup, not after it: the nearest pages overall may all
+    // be outside the requested domains. Match on the cached URL, since the
+    // normalized one drops `www.`.
+    const inDomain = includeDomains?.length || excludeDomains?.length
+      ? (nUrl: string) =>
+          filterByDomains([{ url: getUrlForNormalizedUrl(nUrl) ?? nUrl }], includeDomains, excludeDomains).length > 0
+      : undefined;
+    const similar = await service.findSimilar(queryText, topK, excludeUrls, inDomain);
 
     const results: FindSimilarResult[] = [];
     let rank = 0;
-    for (const h of hydrated) {
-      const displayUrl = h.entry?.url ?? h.url;
-      if (!allowedUrls.has(displayUrl)) continue;
+    for (const { url: nUrl, score } of similar) {
+      const entry = getCachedContent(nUrl);
+      const displayUrl = entry?.url ?? nUrl;
 
       rank++;
       rankMap.set(safeNormalize(displayUrl), rank);
 
       results.push({
         url: displayUrl,
-        title: h.entry?.title ?? displayUrl,
-        markdown: (h.entry?.markdown ?? '').slice(0, 5000),
-        relevance_score: h.score,
+        title: entry?.title ?? displayUrl,
+        markdown: (entry?.markdown ?? '').slice(0, 5000),
+        relevance_score: score,
         source: 'cache',
         match_signals: {
           embedding_rank: rank,

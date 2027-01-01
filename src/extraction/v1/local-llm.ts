@@ -1,3 +1,4 @@
+import { getConfig } from '../../config.js';
 import { createLogger } from '../../logger.js';
 import { runLlmJson } from '../../integrations/cloud/llm/run.js';
 import type { LocalModelTier } from '../../integrations/cloud/llm/local-tier.js';
@@ -6,6 +7,7 @@ import { extractContent } from '../pipeline.js';
 import { htmlToMarkdown } from '../markdown.js';
 import type { StructuredData } from '../../types.js';
 import { isShuttingDown } from '../../util/shutdown.js';
+import { buildSourceBlocks, SOURCE_DATA_NOTICE } from '../../util/source-block.js';
 
 const log = createLogger('extract');
 
@@ -79,7 +81,10 @@ async function pageMarkdown(request: LocalLlmRequest): Promise<string> {
 async function buildPrompt(request: LocalLlmRequest): Promise<string> {
   const structured = serializeStructured(extractStructured(request.html));
   const md = await pageMarkdown(request);
-  const markdown = md.length > MAX_MARKDOWN_CHARS ? md.slice(0, MAX_MARKDOWN_CHARS) : md;
+  const sources = buildSourceBlocks([
+    ...(structured ? [{ index: 1, title: 'Extracted structure', url: request.url, content: structured, maxContentChars: MAX_STRUCTURED_CHARS }] : []),
+    { index: structured ? 2 : 1, title: 'Page text', url: request.url, content: md, maxContentChars: MAX_MARKDOWN_CHARS },
+  ], { rewriteCitations: false });
 
   return (
     'Extract data matching the JSON schema from the page below. ' +
@@ -87,9 +92,7 @@ async function buildPrompt(request: LocalLlmRequest): Promise<string> {
     'extracted structure or page text — never invent, round, or substitute ' +
     'placeholder values. If a field is not present, omit it. ' +
     'Return only the JSON object — no prose, no markdown fences.\n\n' +
-    `URL: ${request.url}\n\n` +
-    (structured ? `Extracted structure:\n${structured}\n\n` : '') +
-    `Page text:\n${markdown}`
+    `${SOURCE_DATA_NOTICE}\n${sources}`
   );
 }
 
@@ -116,7 +119,7 @@ export async function extractWithLocalLlm(
       prompt,
       jsonSchema: request.schema,
       backend: { url: request.tier.endpoint, model: request.tier.model },
-      timeoutMs: REQUEST_TIMEOUT_MS,
+      timeoutMs: getConfig().llmTimeoutMs ?? REQUEST_TIMEOUT_MS,
     });
     return r.values;
   } catch (err) {

@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { resetConfig } from '../../../src/config.js';
 
 // Mock Playwright to avoid actual browser launches
+vi.mock('node:dns', () => import('../../helpers/public-dns.js'));
 vi.mock('playwright', () => {
   function makeMockBrowser(type: string) {
     const contexts: Array<{

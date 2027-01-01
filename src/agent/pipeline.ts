@@ -1,3 +1,4 @@
+import { getConfig } from '../config.js';
 import { createLogger } from '../logger.js';
 import { planExecution } from './planner.js';
 import { executeAgentPlan } from './executor.js';
@@ -20,6 +21,7 @@ import type {
 } from '../types.js';
 import type { SmartRouter } from '../fetch/router.js';
 import type { JsonSchema } from '../extraction/schema.js';
+import { buildSourceBlocks, SOURCE_DATA_NOTICE } from '../util/source-block.js';
 
 const log = createLogger('agent');
 
@@ -373,19 +375,17 @@ async function synthesizeViaLlmRunner(
   opts: { backend?: { url: string; model: string } } = {},
 ): Promise<string | null> {
   const maxCharsPerSource = 3000;
-  const sourceBlocks = sources.map((s, i) => {
-    const content = s.markdown_content.slice(0, maxCharsPerSource);
-    return `[${i + 1}] ${s.title} (${s.url})\n${content}`;
-  });
-  const truncated = sourceBlocks.join('\n\n').slice(0, 40000);
+  const sourceBlocks = buildSourceBlocks(sources.map((s, i) => ({
+    index: i + 1, title: s.title, url: s.url, content: s.markdown_content,
+  })), { maxContentChars: maxCharsPerSource, maxTotalChars: 40000 });
   const fullPrompt =
     'You are a data gathering assistant. Based on the user request and the gathered sources, ' +
     'synthesize a clear, well-organized response. Cite sources as [1], [2], etc.\n\n' +
     `User request: ${prompt}\n\n` +
-    `Sources:\n${truncated}`;
+    `${SOURCE_DATA_NOTICE}\nSources:\n${sourceBlocks}`;
   const r = await runLlmText({
     prompt: fullPrompt,
-    maxTokens: 2000,
+    maxTokens: getConfig().llmMaxTokens ?? 2000,
     ...(opts.backend ? { backend: opts.backend } : {}),
   });
   return r.text && r.text.trim().length > 0 ? r.text.trim() : null;
@@ -398,20 +398,17 @@ async function synthesizeWithSampling(
 ): Promise<string | null> {
   try {
     const maxCharsPerSource = 3000;
-    const sourceBlocks = sources.map((s, i) => {
-      const content = s.markdown_content.slice(0, maxCharsPerSource);
-      return `[${i + 1}] ${s.title} (${s.url})\n${content}`;
-    });
-
-    const totalSourceText = sourceBlocks.join('\n\n');
-    const truncatedSourceText = totalSourceText.slice(0, 40000);
+    const sourceBlocks = buildSourceBlocks(sources.map((s, i) => ({
+      index: i + 1, title: s.title, url: s.url, content: s.markdown_content,
+    })), { maxContentChars: maxCharsPerSource, maxTotalChars: 40000 });
 
     const samplingPrompt = `You are a data gathering assistant. Based on the user's request and the gathered sources, synthesize a comprehensive result.
 
 User's request: ${prompt}
 
+${SOURCE_DATA_NOTICE}
 Gathered sources:
-${truncatedSourceText}
+${sourceBlocks}
 
 Provide a clear, well-organized response that addresses the user's request based on the gathered data. Include source references [1], [2], etc.`;
 

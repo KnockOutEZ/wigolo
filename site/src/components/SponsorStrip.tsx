@@ -1,10 +1,10 @@
 import { asset } from "@/lib/site";
-import { SPONSORS, logoHeight, logoWidth, sponsorGoPath, type Placement } from "@/lib/sponsors";
+import { logoHeight, logoWidth, sponsorLink, sponsorsOn, type Placement } from "@/lib/sponsors";
 import styles from "./SponsorStrip.module.css";
 
 /**
  * A one-line "sponsored by" logo row. Every link goes through the counted
- * /go/ hop, tagged with where it was rendered, so each surface's clicks are
+ * go.wigolo.app redirect, tagged with where it was rendered, so each surface's clicks are
  * reported to the sponsor separately.
  */
 export default function SponsorStrip({
@@ -14,15 +14,16 @@ export default function SponsorStrip({
   placement: Placement;
   variant?: "home" | "compact";
 }) {
-  if (SPONSORS.length === 0) return null;
+  const sponsors = sponsorsOn("website");
+  if (sponsors.length === 0) return null;
   return (
     <div className={`${styles.strip} ${styles[variant]}`}>
       <span className={styles.label}>Sponsored by</span>
-      {SPONSORS.map((s) => (
+      {sponsors.map((s) => (
         <a
           key={s.slug}
           className={styles.link}
-          href={asset(sponsorGoPath(s.slug, placement))}
+          href={sponsorLink(s.slug, placement)}
           rel="sponsored noopener"
           aria-label={s.name}
         >

@@ -8,6 +8,7 @@ const launch = vi.fn(async () => {
   throw new Error('browserType.launch: Target page, context or browser has been closed\nBrowser logs: ...');
 });
 
+vi.mock('node:dns', () => import('../../helpers/public-dns.js'));
 vi.mock('playwright', () => ({
   // An executable that exists, so the install check passes and the launch runs.
   chromium: { launch, executablePath: () => process.execPath },

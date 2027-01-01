@@ -4,10 +4,12 @@ import { handleSearch } from '../../src/tools/search.js';
 import type { SearchEngine } from '../../src/types.js';
 import { initDatabase, closeDatabase } from '../../src/cache/db.js';
 import { resetConfig } from '../../src/config.js';
+import { publicNamesFor } from '../helpers/outbound-origin.js';
 
 describe('search tool E2E', () => {
   let contentServer: Server;
   let contentPort: number;
+  let names: Awaited<ReturnType<typeof publicNamesFor>>;
   const originalEnv = process.env;
 
   beforeAll(async () => {
@@ -49,24 +51,26 @@ describe('search tool E2E', () => {
 
   afterAll(() => contentServer.close());
 
-  beforeEach(() => {
+  beforeEach(async () => {
     process.env = { ...originalEnv, VALIDATE_LINKS: 'false' };
+    names = await publicNamesFor(contentPort);
     resetConfig();
     initDatabase(':memory:');
   });
 
-  afterEach(() => {
+  afterEach(async () => {
+    await names.close();
     closeDatabase();
     process.env = originalEnv;
     resetConfig();
   });
 
-  function makeEngine(port: number): SearchEngine {
+  function makeEngine(): SearchEngine {
     return {
       name: 'e2e-mock',
       search: async () => [
-        { title: 'React Tutorial', url: `http://127.0.0.1:${port}/react`, snippet: 'Learn React', relevance_score: 0.95, engine: 'e2e-mock' },
-        { title: 'TypeScript Handbook', url: `http://127.0.0.1:${port}/typescript`, snippet: 'Learn TypeScript', relevance_score: 0.85, engine: 'e2e-mock' },
+        { title: 'React Tutorial', url: `http://pages.example.com/react`, snippet: 'Learn React', relevance_score: 0.95, engine: 'e2e-mock' },
+        { title: 'TypeScript Handbook', url: `http://pages.example.com/typescript`, snippet: 'Learn TypeScript', relevance_score: 0.85, engine: 'e2e-mock' },
       ],
     };
   }
@@ -84,7 +88,7 @@ describe('search tool E2E', () => {
     const router = await makeRouter();
     const __r_output = await handleSearch(
       { query: 'react tutorial', max_results: 2, include_full_markdown: true },
-      [makeEngine(contentPort)],
+      [makeEngine()],
       router,
     );;
     const output = __r_output.ok ? __r_output.data : ({ ...__r_output } as any);
@@ -101,7 +105,7 @@ describe('search tool E2E', () => {
     const router = await makeRouter();
     const __r_output = await handleSearch(
       { query: 'test', include_content: false },
-      [makeEngine(contentPort)],
+      [makeEngine()],
       router,
     );;
     const output = __r_output.ok ? __r_output.data : ({ ...__r_output } as any);
@@ -112,7 +116,7 @@ describe('search tool E2E', () => {
 
   it('results are cached and served on repeat query', async () => {
     const router = await makeRouter();
-    const engine = makeEngine(contentPort);
+    const engine = makeEngine();
 
     await handleSearch({ query: 'cached query', include_content: false }, [engine], router);
     const __r_output = await handleSearch({ query: 'cached query', include_content: false }, [engine], router);;
@@ -125,7 +129,7 @@ describe('search tool E2E', () => {
     const router = await makeRouter();
     const __r_output = await handleSearch(
       { query: 'test', max_results: 2, max_total_chars: 50 },
-      [makeEngine(contentPort)],
+      [makeEngine()],
       router,
     );;
     const output = __r_output.ok ? __r_output.data : ({ ...__r_output } as any);
@@ -138,7 +142,7 @@ describe('search tool E2E', () => {
     const engine: SearchEngine = {
       name: 'mixed',
       search: async () => [
-        { title: 'Good', url: `http://127.0.0.1:${contentPort}/react`, snippet: 'OK', relevance_score: 0.9, engine: 'mixed' },
+        { title: 'Good', url: `http://pages.example.com/react`, snippet: 'OK', relevance_score: 0.9, engine: 'mixed' },
         { title: 'Bad', url: 'http://127.0.0.1:1/nonexistent', snippet: 'Fail', relevance_score: 0.5, engine: 'mixed' },
       ],
     };

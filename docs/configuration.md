@@ -73,6 +73,13 @@ Mojeek usually answers keyless callers with a challenge page. Marginalia's share
 
 The legacy sidecar has its own knobs when you opt in: `WIGOLO_SEARXNG_URL` (use an external instance; the legacy `SEARXNG_URL` is still accepted as a fallback), `SEARXNG_MODE` (`native` or `docker`; with `docker` the container starts on demand whenever a docker-compatible CLI is on PATH, even if Python is installed — the only option on Windows), `SEARXNG_PORT` (default `8888`).
 
+Native search engine setup downloads a fixed commit archive and verifies its SHA-256 before saving or extracting the archive or installing dependencies.
+
+| Env var | Default | What it does |
+| --- | --- | --- |
+| `WIGOLO_SEARXNG_REF` | Bundled source commit | Override the source with a full 40-character hexadecimal commit. Requires `WIGOLO_SEARXNG_SHA256` alongside it. Branch names and tags are rejected. |
+| `WIGOLO_SEARXNG_SHA256` | Bundled archive digest | Expected 64-character hexadecimal SHA-256 of the downloaded `.tar.gz` bytes. A missing, malformed or mismatched digest stops setup. |
+
 ## Fetch and browser engine
 
 | Env var | Default | What it does |
@@ -88,7 +95,7 @@ The legacy sidecar has its own knobs when you opt in: `WIGOLO_SEARXNG_URL` (use 
 | `RESPECT_ROBOTS_TXT` | `true` | Honor robots.txt on crawls (on by default; be a good citizen). |
 | `CRAWL_CONCURRENCY` | `2` | Parallel fetches per crawl. |
 | `CRAWL_DELAY_MS` | `500` | Politeness delay between same-site requests. |
-| `WIGOLO_FETCH_ALLOW_PRIVATE` | `false` | Allow fetching private/loopback address targets (SSRF guard override for local dev servers). |
+| `WIGOLO_FETCH_ALLOW_PRIVATE` | `false` | Allow fetching private LAN addresses. Local dev servers on this machine already work when requested directly. Metadata addresses stay blocked; watch and webhook targets must be public. |
 | `USE_PROXY` / `PROXY_URL` | off | Route fetches through an HTTP(S) proxy. Credentials in the URL are moved to the OS keychain; only the credential-free URL is persisted. |
 | `HTTPS_PROXY` / `HTTP_PROXY` / `NO_PROXY` / `ALL_PROXY` | unset | Standard proxy variables for search engines and the HTTP fetch tier, used when `USE_PROXY` with `PROXY_URL` is not active. `HTTP(S)_PROXY` with `NO_PROXY` apply per host, the same way Node's own proxy agent reads them; `ALL_PROXY` alone sends every request through the proxy. The browser tier uses only `USE_PROXY` with `PROXY_URL`, and the TLS-impersonation tier connects directly. A search engine request that a proxy applies to goes out as a plain request through the proxy, and its transport is reported as `degraded`. A local SearXNG process inherits these variables but not `PROXY_URL`; the Docker SearXNG container gets neither. Loopback hosts stay direct under `PROXY_URL` and `ALL_PROXY`. A proxied request is not pinned to the address wigolo validated, because the proxy resolves the name; direct requests keep that pin. An invalid proxy URL is logged and ignored. |
 | `WIGOLO_TLS_TIER` | `off` | TLS-impersonation fetch tier: `off`, `auto` (only on an anti-bot signal), `on` (try first for cold domains). Improves reliability on sites that reject generic HTTP clients. This setting covers page fetches only: the Bing search engines use the same component whenever it is installed, with one fixed browser identity. |
@@ -101,6 +108,8 @@ The legacy sidecar has its own knobs when you opt in: `WIGOLO_SEARXNG_URL` (use 
 Reliability framing matters here: these tiers make wigolo read pages the way a real browser does, and it learns per-domain which tier works (inspect with [`wigolo tune`](./cli.md#tune)). When a challenge doesn't clear, the failure is labeled honestly instead of returning junk. Crawling stays polite throughout — robots.txt respected by default, per-domain rate limits, and page budgets sized for research, not bulk harvesting.
 
 For fetching pages behind a login with your own browser session: `WIGOLO_CDP_URL` (attach to a running browser's debug port), `WIGOLO_CHROME_PROFILE_PATH` (use a profile), `WIGOLO_AUTH_STATE_PATH` (a saved storage-state file). Then pass `use_auth: true` on `fetch`/`crawl`. `wigolo auth discover` lists attachable sessions. A storage-state file is loaded into a fresh context for each fetch; a browser attached over CDP is driven through its existing context, which keeps that browser's own cookies.
+
+Local dev servers can be fetched by default when you ask for their URL directly. A page cannot redirect or link to this machine unless the original request also targeted this machine. Private LAN ranges need `WIGOLO_FETCH_ALLOW_PRIVATE=1`. Metadata addresses are always refused. Watch pages, webhook destinations and page images must use public addresses. A non-loopback serve bind refuses loopback addresses on every surface, including MCP, unless `WIGOLO_SERVE_ALLOW_LOCAL_TARGETS=1`.
 
 ## On-device models
 
@@ -166,6 +175,10 @@ Core tools never need an LLM. Configuring one adds answer synthesis (`format: "a
 | `OPENAI_BASE_URL` | OpenAI | With `WIGOLO_LLM_PROVIDER=openai`, send requests to another OpenAI-compatible service that takes an API key. |
 | `WIGOLO_LLM_CACHE_TTL_DAYS` | `7` | Cache lifetime for LLM outputs. |
 | `WIGOLO_LLM_MAX_CALLS_PER_REQUEST` | `1` | Hard cap on LLM calls per tool request. |
+| `WIGOLO_LLM_MAX_TOKENS` | `3000` research, `2000` agent, `1500` search answers | Most tokens the model may use to write an answer. One value for all three. Raise it for a thinking model, which can use up the default before it starts the answer. |
+| `WIGOLO_LLM_TIMEOUT_MS` | `60000`, or `30000` for schema extraction with the local tier | Time limit for a model request, in milliseconds. Raise it for a slow local model. Schema extraction with a cloud provider has no limit from wigolo until you set this. Gemini requests, and cloud schema extraction, stop at 5 minutes even with a higher value. |
+
+Both can also go in `config.json` under `settings`, as `llmMaxTokens` and `llmTimeoutMs`. They do not apply when your MCP client's own model writes the answer. Your MCP client has its own time limit for a tool call, so raise that too if a slow model needs longer.
 
 ### Using an OpenAI-compatible provider
 
@@ -206,7 +219,7 @@ Per-call `force_refresh: true` skips both and goes to the network. `wigolo cache
 | `WIGOLO_API_TOKEN_FILE` | unset | Read the token from a file (Docker/systemd secret pattern). |
 | `WIGOLO_SERVE_ALLOW_UNAUTHENTICATED` | unset | `1` opts into open remote access (same as `--allow-unauthenticated`). |
 | `WIGOLO_SERVE_ALLOWED_ORIGINS` | unset | Comma-separated exact origins (no wildcards) allowed on the MCP transport (`/mcp`, `/sse`, `/messages`). For clients that send an `Origin` header without a CORS preflight (server-side clients, Electron main processes, proxies); browser pages are not supported, as the daemon sends no CORS headers. Honoured only when an API token is set (`WIGOLO_API_TOKEN` or `WIGOLO_API_TOKEN_FILE`), and the bearer token is still required. Admin routes refuse any `Origin` regardless. |
-| `WIGOLO_SERVE_ALLOW_LOCAL_TARGETS` | unset | `1` lets a remote-exposed daemon fetch loopback/localhost URLs (blocked by default). |
+| `WIGOLO_SERVE_ALLOW_LOCAL_TARGETS` | unset | `1` lets a daemon on a non-loopback bind fetch loopback addresses. Otherwise they are blocked on every surface, including MCP, redirects and background jobs. |
 | `WIGOLO_SERVE_MAX_BODY_BYTES` | `1 MiB` (5 MiB for diff/extract) | Request-body cap. |
 | `WIGOLO_SERVE_MAX_CONCURRENCY` | `16` | In-flight request cap on `/v1`. |
 | `WIGOLO_SERVE_TIMEOUT_SCALE` | `1` | Multiplier on per-route response deadlines. |

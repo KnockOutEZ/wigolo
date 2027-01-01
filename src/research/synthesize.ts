@@ -6,6 +6,7 @@ import {
 } from '../search/sampling.js';
 import type { ResearchSource, Citation } from '../types.js';
 import { stripResearchChrome } from './brief.js';
+import { buildSourceBlocks, SOURCE_DATA_NOTICE } from '../util/source-block.js';
 
 const log = createLogger('research');
 
@@ -75,26 +76,17 @@ async function synthesizeWithSampling(
       return null;
     }
 
-    let totalChars = 0;
-    const sourceBlocks: string[] = [];
-
-    for (let i = 0; i < sources.length; i++) {
-      if (totalChars >= limits.totalSourceChars) break;
-
-      const source = sources[i];
-      const content = source.markdown_content.slice(0, limits.perSourceChars);
-      const block = `[${i + 1}] ${source.title} (${source.url})\n${content}`;
-
-      totalChars += block.length;
-      sourceBlocks.push(block);
-    }
+    const sourceBlocks = buildSourceBlocks(sources.map((source, i) => ({
+      index: i + 1, title: source.title, url: source.url, content: source.markdown_content,
+    })), { maxContentChars: limits.perSourceChars, maxTotalChars: limits.totalSourceChars });
 
     const prompt = `You are a research assistant. Synthesize a comprehensive report answering the following question based on the provided sources. Use [N] citation markers to reference sources.
 
 Question: ${question}
 
+${SOURCE_DATA_NOTICE}
 Sources:
-${sourceBlocks.join('\n\n')}
+${sourceBlocks}
 
 Write a well-structured markdown report of approximately ${limits.reportChars} characters. Include:
 1. A clear answer to the question

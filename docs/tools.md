@@ -83,6 +83,8 @@ Notable response fields:
 
 Fetch one URL as clean markdown. Smart tiered routing: plain HTTP first, escalating to the browser engine on real signals (SPA shells, anti-bot challenges) rather than domain guesses. Handles JS-rendered pages, PDFs, and authenticated sessions.
 
+Local dev servers work when you ask for their URL directly. Pages cannot redirect or link to this machine unless the original request also targeted this machine. Private LAN ranges need `WIGOLO_FETCH_ALLOW_PRIVATE=1`; metadata addresses are always refused. Watch pages and webhook destinations must be public. A daemon on a non-loopback bind refuses loopback addresses on every surface, including MCP, unless `WIGOLO_SERVE_ALLOW_LOCAL_TARGETS=1`.
+
 | Param | Type | Notes |
 | --- | --- | --- |
 | `url` | string | Required. |
@@ -247,7 +249,7 @@ Register change-watch jobs on one or many URLs. Execution is lazy: jobs are chec
 | `url` / `urls` | string / string[] | Single or batch create (mutually exclusive). |
 | `interval_seconds` | number | Required on create; minimum 60. |
 | `selector` | string | Scope the diff to a CSS-selected subtree. |
-| `notification` | string | `inline` (default — reported on the next check) or a webhook URL. Webhook targets are SSRF-guarded: private and loopback addresses are refused. |
+| `notification` | string | `inline` (default — reported on the next check) or a webhook URL. Watch pages and webhook targets must resolve only to public addresses. |
 | `job_id` | string | Required for `check`/`pause`/`resume`/`delete`. |
 
 ```json

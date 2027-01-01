@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { resetConfig } from '../../../src/config.js';
 
 const launchCalls: Array<Record<string, unknown>> = [];
+const contextCalls: Array<Record<string, unknown>> = [];
 
 function makePage() {
   return {
@@ -36,21 +37,38 @@ function makeContext() {
 
 function makeBrowser() {
   return {
-    newContext: vi.fn().mockResolvedValue(makeContext()),
+    newContext: vi.fn().mockImplementation(async (opts?: Record<string, unknown>) => {
+      contextCalls.push(opts ?? {});
+      return makeContext();
+    }),
     close: vi.fn().mockResolvedValue(undefined),
   };
 }
 
+vi.mock('node:dns', () => import('../../helpers/public-dns.js'));
+// Direct connections to the public test address, sent to a server on this machine instead.
+const direct = vi.hoisted(() => ({ port: 0, dials: 0 }));
+vi.mock('node:net', async (original) => {
+  const net = await original<typeof import('node:net')>();
+  const connect = (options: import('node:net').TcpNetConnectOpts) => {
+    if (options.host !== '93.184.216.34') return net.connect(options);
+    direct.dials++;
+    return net.connect({ host: '127.0.0.1', port: direct.port });
+  };
+  return { ...net, connect };
+});
 vi.mock('playwright', () => {
   const launch = vi.fn().mockImplementation((opts: Record<string, unknown>) => {
     launchCalls.push(opts);
     return Promise.resolve(makeBrowser());
   });
   const stub = { launch };
-  return { chromium: stub, firefox: stub, webkit: stub };
+  return { chromium: { ...stub, executablePath: () => process.execPath }, firefox: stub, webkit: stub };
 });
 
+import { closeDaemonBrowser, fetchWithPlaywright } from '../../../src/fetch/playwright-tier.js';
 import { MultiBrowserPool } from '../../../src/fetch/browser-pool.js';
+import { closeOperatorProxies, getThrough, operatorProxy } from '../../helpers/operator-proxy.js';
 
 const originalEnv = process.env;
 
@@ -58,65 +76,93 @@ describe('browser-pool proxy launch option', () => {
   beforeEach(() => {
     process.env = { ...originalEnv };
     launchCalls.length = 0;
+    contextCalls.length = 0;
     resetConfig();
   });
-  afterEach(() => {
+  afterEach(async () => {
+    await closeDaemonBrowser();
+    await closeOperatorProxies();
     process.env = originalEnv;
     resetConfig();
   });
 
-  it('does NOT pass a proxy launch option when useProxy is off (default)', async () => {
-    const pool = new MultiBrowserPool();
-    await pool.fetchWithBrowser('https://example.com', {});
+  /** The proxy the browser was launched with: the address filter on this machine, never the operator's. */
+  function launchedBehind(): string {
     expect(launchCalls.length).toBeGreaterThan(0);
-    for (const c of launchCalls) expect(c.proxy).toBeUndefined();
-  });
+    const proxy = launchCalls.at(-1)!.proxy as { server: string };
+    expect(Object.keys(proxy)).toEqual(['server']);
+    expect(proxy.server).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
+    return proxy.server;
+  }
 
-  it('threads a structured proxy launch option (creds NOT inline in server) when configured', async () => {
-    process.env.USE_PROXY = 'true';
-    process.env.PROXY_URL = 'http://alice:s3cret@proxy.example.com:8080';
-    resetConfig();
+  it('launches behind the address filter when no proxy is configured', async () => {
     const pool = new MultiBrowserPool();
     await pool.fetchWithBrowser('https://example.com', {});
-    const withProxy = launchCalls.find((c) => c.proxy !== undefined);
-    expect(withProxy).toBeDefined();
-    const proxy = withProxy!.proxy as { server: string; username?: string; password?: string };
-    expect(proxy.username).toBe('alice');
-    expect(proxy.password).toBe('s3cret');
-    expect(proxy.server).not.toContain('s3cret');
-    expect(proxy.server).toContain('proxy.example.com:8080');
+    expect(await getThrough(launchedBehind(), 'http://127.0.0.1:9/')).toBe(403);
   });
 
-  it('launches with the proxy when its password holds a stray %', async () => {
-    process.env.USE_PROXY = 'true';
-    process.env.PROXY_URL = 'http://alice:s3%cret@proxy.example.com:8080';
-    resetConfig();
-    const pool = new MultiBrowserPool();
-    await pool.fetchWithBrowser('https://example.com', {});
-    const withProxy = launchCalls.find((c) => c.proxy !== undefined);
-    expect(withProxy).toBeDefined();
-    expect((withProxy!.proxy as { password?: string }).password).toBe('s3%cret');
-  });
+  it.each([['a plain password', 's3cret', 's3cret'], ['a stray %', 's3%cret', 's3%cret'], ['an escape', 's3%40cret', 's3@cret']])(
+    'sends the browser through the configured proxy, with %s kept out of the launch options',
+    async (_name, typed, sent) => {
+      const operator = await operatorProxy();
+      process.env.USE_PROXY = 'true';
+      process.env.PROXY_URL = operator.url.replace('http://', `http://alice:${typed}@`);
+      resetConfig();
+      await new MultiBrowserPool().fetchWithBrowser('https://example.com', {});
+      expect(JSON.stringify(launchCalls.map(({ env: _env, ...options }) => options))).not.toContain('alice');
+      await getThrough(launchedBehind(), 'http://93.184.216.34/');
+      const auth = `Basic ${Buffer.from(`alice:${sent}`).toString('base64')}`;
+      expect(operator.requests).toEqual([{ url: 'http://93.184.216.34/', auth }]);
+    },
+  );
 
-  it('forceNoProxy launches the dedicated stealth browser WITHOUT a proxy even when one is configured', async () => {
+  // Pages share one browser whose filter follows the operator's LAN setting. A watch
+  // check is stricter than that setting, so its page needs a filter of its own.
+  it.each<[string, (o: { allowPrivate?: boolean }) => Promise<unknown>]>([
+    ['pooled', (o) => new MultiBrowserPool().fetchWithBrowser('https://example.com', o)],
+    ['stealth', (o) => new MultiBrowserPool().fetchWithBrowser('https://example.com', { ...o, stealth: true })],
+    ['shared', (o) => fetchWithPlaywright('https://example.com', o)],
+  ])(
+    'puts a %s page that may not reach the LAN behind a filter that refuses it', async (_name, open) => {
+      const operator = await operatorProxy();
+      process.env.USE_PROXY = 'true';
+      process.env.PROXY_URL = operator.url;
+      process.env.WIGOLO_BROWSER_CHANNEL = 'chromium';
+      process.env.WIGOLO_FETCH_ALLOW_PRIVATE = '1';
+      resetConfig();
+      const filter = () => (contextCalls.at(-1)?.proxy as { server: string } | undefined)?.server ?? launchedBehind();
+
+      await open({ allowPrivate: false });
+      expect(await getThrough(filter(), 'http://10.0.0.5/')).toBe(403);
+      expect(operator.requests).toHaveLength(0);
+
+      contextCalls.length = 0;
+      await open({});
+      expect(await getThrough(filter(), 'http://10.0.0.5/')).toBe(200);
+    });
+
+  it('uses the configured proxy for a stealth browser, unless told to go direct', async () => {
+    const operator = await operatorProxy();
     process.env.USE_PROXY = 'true';
-    process.env.PROXY_URL = 'http://alice:s3cret@proxy.example.com:8080';
+    process.env.PROXY_URL = operator.url;
     // Force bundled to skip the channel:'chrome' probe (one extra launch call).
     process.env.WIGOLO_BROWSER_CHANNEL = 'chromium';
     resetConfig();
     const pool = new MultiBrowserPool();
-    await pool.fetchWithBrowser('https://example.com', { stealth: true, forceNoProxy: true });
-    expect(launchCalls.length).toBeGreaterThan(0);
-    for (const c of launchCalls) expect(c.proxy).toBeUndefined();
-  });
-
-  it('stealth WITHOUT forceNoProxy still threads the proxy', async () => {
-    process.env.USE_PROXY = 'true';
-    process.env.PROXY_URL = 'http://alice:s3cret@proxy.example.com:8080';
-    process.env.WIGOLO_BROWSER_CHANNEL = 'chromium';
-    resetConfig();
-    const pool = new MultiBrowserPool();
     await pool.fetchWithBrowser('https://example.com', { stealth: true });
-    expect(launchCalls.find((c) => c.proxy !== undefined)).toBeDefined();
+    const viaOperator = launchedBehind();
+    await pool.fetchWithBrowser('https://example.com', { stealth: true, forceNoProxy: true });
+    const goesDirect = launchedBehind();
+    expect(goesDirect).not.toBe(viaOperator);
+
+    const site = await operatorProxy();
+    direct.port = Number(new URL(site.url).port);
+    direct.dials = 0;
+    await getThrough(viaOperator, 'http://93.184.216.34/');
+    expect([operator.requests.length, direct.dials]).toEqual([1, 0]);
+    expect(await getThrough(goesDirect, 'http://93.184.216.34/')).toBe(200);
+    expect([operator.requests.length, direct.dials]).toEqual([1, 1]);
+    // Going direct skips the operator's proxy, not the address rules.
+    expect(await getThrough(goesDirect, 'http://10.0.0.5/')).toBe(403);
   });
 });

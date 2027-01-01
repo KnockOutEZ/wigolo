@@ -10,6 +10,7 @@ import { selectProvider, selectProviderWithKeyStore } from '../integrations/clou
 import { resolveModel } from '../integrations/cloud/llm/model-select.js';
 import { getConfig } from '../config.js';
 import { createLogger } from '../logger.js';
+import { buildSourceBlocks, SOURCE_DATA_NOTICE } from '../util/source-block.js';
 
 const log = createLogger('search');
 
@@ -93,24 +94,10 @@ export function synthesisContent(result: SearchResultItem): string {
 
 export function buildSourcesText(results: SearchResultItem[]): string {
   try {
-    const blocks: string[] = [];
-    let sourceIndex = 1;
-
-    for (const result of results) {
-      const content = synthesisContent(result);
-      if (!content.trim()) continue;
-
-      const truncated = content.length > MAX_CHARS_PER_SOURCE
-        ? content.slice(0, MAX_CHARS_PER_SOURCE)
-        : content;
-
-      blocks.push(`[${sourceIndex}] ${result.title} (${result.url})\n${truncated}`);
-      sourceIndex++;
-    }
-
-    if (blocks.length === 0) return '';
-
-    return blocks.join('\n\n---\n\n');
+    const sources = results.filter((result) => synthesisContent(result).trim()).map((result, i) => ({
+      index: i + 1, title: result.title, url: result.url, content: synthesisContent(result),
+    }));
+    return buildSourceBlocks(sources, { maxContentChars: MAX_CHARS_PER_SOURCE, separator: '\n\n---\n\n' });
   } catch (err) {
     log.error('buildSourcesText failed', { error: String(err) });
     return '';
@@ -122,6 +109,7 @@ export function buildSynthesisPrompt(query: string, sourcesText: string): string
 
 Question: ${query}
 
+${SOURCE_DATA_NOTICE}
 Sources:
 ${sourcesText}
 
@@ -277,7 +265,7 @@ export async function runSynthesis(
       const sourcesText = buildSourcesText(results);
       if (sourcesText) {
         const prompt = buildSynthesisPrompt(query, sourcesText);
-        const r = await runLlmText({ prompt, maxTokens: MAX_RESPONSE_TOKENS });
+        const r = await runLlmText({ prompt, maxTokens: getConfig().llmMaxTokens ?? MAX_RESPONSE_TOKENS });
         const text = (r.text ?? '').trim();
         if (text) {
           const citations = extractCitations(text, results);

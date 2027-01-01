@@ -1,11 +1,12 @@
 /**
  * Sponsor registry and the tracked-link layer.
  *
- * Every sponsor link in the README, the site, and the docs points at our own
- * `/go/<slug>/` hop rather than straight at the sponsor. The hop counts the
- * click and then forwards to the sponsor's canonical URL with a `utm_content`
- * tag naming the placement it came from — so a click is attributable to the
- * README vs the landing page in both our numbers and the sponsor's.
+ * Every sponsor link in the README, the site, and the docs points at
+ * go.wigolo.app (site/go-worker), which counts the click server-side and
+ * answers with one redirect to the sponsor's canonical URL, plus a
+ * `utm_content` tag naming the placement it came from — so a click is
+ * attributable to the README vs the landing page in both our numbers and the
+ * sponsor's. The old `/go/<slug>/` pages stay only so existing links work.
  *
  * Framework-free on purpose: this module is imported by the root vitest suite
  * (tests/unit/sponsors-links.test.ts), so it must not pull in React or Next.
@@ -15,11 +16,13 @@
 export const PLACEMENTS = [
   "readme",
   "readme-top",
+  "readme-banner",
   "site-home",
   "site-strip",
   "site-footer",
   "sponsors-page",
   "docs",
+  "launch-post",
   "release",
   "discord",
   "x",
@@ -29,6 +32,24 @@ export type Placement = (typeof PLACEMENTS)[number];
 
 /** Used when a `?ref=` value is missing or not one we published. */
 export const UNKNOWN_PLACEMENT = "unknown";
+
+/**
+ * What a sponsor's package can include. A surface shows only the sponsors whose
+ * package lists it; see `sponsorsOn`.
+ */
+export const SPONSOR_SURFACES = [
+  "readme-header",
+  "readme-section",
+  "readme-banner",
+  "website",
+  "sponsors-page",
+  "release",
+] as const;
+
+export type SponsorSurface = (typeof SPONSOR_SURFACES)[number];
+
+/** README banners shown at once. */
+export const MAX_README_BANNERS = 2;
 
 export interface Sponsor {
   /** URL-safe id; also the `/go/<slug>/` path segment and the counter path. */
@@ -46,7 +67,24 @@ export interface Sponsor {
   logo: { light: string; dark: string; width: number; height: number };
   /** Human label for how long they've supported the project. */
   since: string;
+  /** Where this sponsor is shown. */
+  surfaces: readonly SponsorSurface[];
+  /**
+   * Last day the placements run, as `YYYY-MM-DD` (UTC). Leave it out for no end.
+   * The entry stays in the registry afterwards so published links keep working.
+   */
+  ends?: string;
+  /** Artwork for the README banner; needed only with the `readme-banner` surface. */
+  banner?: { light: string; dark: string; width: number; height: number };
 }
+
+const STANDARD_SURFACES: readonly SponsorSurface[] = [
+  "readme-header",
+  "readme-section",
+  "website",
+  "sponsors-page",
+  "release",
+];
 
 export const SPONSORS: readonly Sponsor[] = [
   {
@@ -62,6 +100,7 @@ export const SPONSORS: readonly Sponsor[] = [
       height: 80,
     },
     since: "2026",
+    surfaces: STANDARD_SURFACES,
   },
   {
     slug: "agentapigate",
@@ -76,6 +115,7 @@ export const SPONSORS: readonly Sponsor[] = [
       height: 38,
     },
     since: "2026",
+    surfaces: STANDARD_SURFACES,
   },
   {
     slug: "byteful",
@@ -90,11 +130,30 @@ export const SPONSORS: readonly Sponsor[] = [
       height: 172,
     },
     since: "2026",
+    surfaces: STANDARD_SURFACES,
   },
 ];
 
 export const getSponsor = (slug: string): Sponsor | undefined =>
   SPONSORS.find((s) => s.slug === slug);
+
+const hasEnded = (sponsor: Sponsor, now: Date): boolean => {
+  if (sponsor.ends === undefined) return false;
+  const lastDay = new Date(`${sponsor.ends}T00:00:00Z`);
+  // The round trip also rejects dates that roll over, such as February 31.
+  if (Number.isNaN(lastDay.getTime()) || lastDay.toISOString().slice(0, 10) !== sponsor.ends) {
+    throw new Error(`${sponsor.slug}: end date must be YYYY-MM-DD, got "${sponsor.ends}"`);
+  }
+  return now.toISOString().slice(0, 10) > sponsor.ends;
+};
+
+/** The sponsors to show on a surface, in registry order. */
+export const sponsorsOn = (
+  surface: SponsorSurface,
+  now: Date = new Date(),
+  sponsors: readonly Sponsor[] = SPONSORS,
+): readonly Sponsor[] =>
+  sponsors.filter((s) => !hasEnded(s, now) && s.surfaces.includes(surface));
 
 /**
  * Coerce an untrusted `?ref=` value to a published placement.
@@ -127,35 +186,61 @@ export const sponsorTargetUrl = (
   return url.toString();
 };
 
-/** Site-relative path of the tracked hop, e.g. `/go/testmu/?ref=readme`. */
-export const sponsorGoPath = (
+/**
+ * The tracked link for a sponsor, e.g. `https://go.wigolo.app/testmu?ref=readme`.
+ * Absolute, so it works in the README and anything else GitHub serves.
+ */
+export const sponsorLink = (
   slug: string,
   placement: Placement | typeof UNKNOWN_PLACEMENT,
-): string => `/go/${slug}/?ref=${placement}`;
+): string => `https://go.wigolo.app/${slug}?ref=${placement}`;
 
 /**
- * Absolute tracked-hop URL, for surfaces rendered outside the site — the
- * README and anything else GitHub serves, where a relative path would resolve
- * against github.com.
+ * Inline script for the old `wigolo.app/go/<slug>/` page: forward at once to
+ * the one-hop redirect, query string and all. go.wigolo.app validates `ref` and
+ * counts the click, so this page neither waits on analytics nor trusts input.
  */
-export const sponsorGoUrl = (
-  slug: string,
-  placement: Placement | typeof UNKNOWN_PLACEMENT,
-  siteUrl: string,
-): string =>
-  `${siteUrl.replace(/\/$/, "")}${sponsorGoPath(slug, placement)}`;
-
+export const legacyHopScript = (slug: string): string =>
+  `location.replace(${JSON.stringify(`https://go.wigolo.app/${slug}`)}+location.search)`;
 
 /**
  * One markdown line thanking every sponsor, prepended to each GitHub Release's
  * generated notes (see .github/workflows/release.yml). Empty with no sponsors.
  */
-export const sponsorReleaseLine = (siteUrl: string): string =>
-  SPONSORS.length === 0
+export const sponsorReleaseLine = (
+  now: Date = new Date(),
+  sponsors: readonly Sponsor[] = SPONSORS,
+): string => {
+  const credited = sponsorsOn("release", now, sponsors);
+  return credited.length === 0
     ? ""
-    : `**Sponsored by** ${SPONSORS.map(
-        (s) => `[${s.name}](${sponsorGoUrl(s.slug, "release", siteUrl)})`,
+    : `**Sponsored by** ${credited.map(
+        (s) => `[${s.name}](${sponsorLink(s.slug, "release")})`,
       ).join(" · ")} — thank you for keeping wigolo free for everyone.`;
+};
+
+export const README_BANNER_START = "<!-- sponsor-banner:start (npm run readme:sponsors) -->";
+export const README_BANNER_END = "<!-- sponsor-banner:end -->";
+
+const escapeAttribute = (text: string): string =>
+  text.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+
+/** Markup for the README's banner slot. Empty when no package includes a banner. */
+export const readmeBannerBlock = (
+  now: Date = new Date(),
+  sponsors: readonly Sponsor[] = SPONSORS,
+): string => {
+  const shown = sponsorsOn("readme-banner", now, sponsors);
+  if (shown.length === 0) return "";
+  if (shown.length > MAX_README_BANNERS) {
+    throw new Error(`The README has room for at most ${MAX_README_BANNERS} banners, got ${shown.length}`);
+  }
+  const banners = shown.map((s) => {
+    if (!s.banner) throw new Error(`${s.slug} has a README banner placement but no banner artwork`);
+    return `<a href="${sponsorLink(s.slug, "readme-banner")}"><picture><source media="(prefers-color-scheme: dark)" srcset="assets${s.banner.dark}"><img alt="${escapeAttribute(s.name)}" src="assets${s.banner.light}" width="800"></picture></a>`;
+  });
+  return `<div align="center">\n\n<sub>sponsored</sub><br>\n${banners.join("<br><br>\n")}\n\n</div>`;
+};
 
 /** Every sponsor logo renders at the same height; kept as a helper so call sites stay uniform. */
 export const logoHeight = (_sponsor: Sponsor, base: number): number => base;

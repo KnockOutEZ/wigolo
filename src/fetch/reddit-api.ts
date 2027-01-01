@@ -24,7 +24,10 @@
 
 import type { RawFetchResult } from '../types.js';
 import type { RedditThread, RedditComment } from '../extraction/site-extractors/reddit.js';
-import { guardFetchUrl } from '../watch/ssrf.js';
+import { clearTarget } from './guarded-request.js';
+import { createPinnedAgent } from './pinned-dispatcher.js';
+import { shouldProxyHop } from './proxy-dispatcher.js';
+import { getConfig } from '../config.js';
 import { createLogger } from '../logger.js';
 import { anySignal } from '../util/abort.js';
 
@@ -153,6 +156,30 @@ export interface RedditCredentials {
 /** Injectable fetch surface so tests never touch the network. */
 export type FetchFn = typeof fetch;
 
+async function apiRequest<T>(
+  url: string,
+  init: RequestInit,
+  fetchFn: FetchFn,
+  consume: (response: Response) => Promise<T>,
+): Promise<T> {
+  const viaProxy = shouldProxyHop(url);
+  const target = await clearTarget(url, 'API endpoint', {
+    allowPrivate: getConfig().fetchAllowPrivate, allowLoopback: false,
+  }, { viaProxy, signal: init.signal ?? undefined });
+  const dispatcher = target.addresses && !viaProxy ? createPinnedAgent(target.url.hostname, target.addresses) : undefined;
+  let response: Response | undefined;
+  try {
+    response = await fetchFn(url, {
+      ...init, redirect: 'manual',
+      ...(dispatcher ? ({ dispatcher } as Record<string, unknown>) : {}),
+    });
+    return await consume(response);
+  } finally {
+    await response?.body?.cancel().catch(() => {});
+    await dispatcher?.destroy().catch(() => {});
+  }
+}
+
 interface CachedToken {
   token: string;
   /** Absolute epoch-ms at which the token is considered expired. */
@@ -195,11 +222,7 @@ export class RedditTokenManager {
   private async mint(): Promise<string> {
     // NEVER log the secret. Basic auth = base64(client_id:client_secret).
     const basic = Buffer.from(`${this.creds.clientId}:${this.creds.clientSecret}`).toString('base64');
-    const guard = guardFetchUrl(TOKEN_URL, 'reddit token endpoint');
-    if (!guard.ok) {
-      throw new Error(`reddit token endpoint failed SSRF guard: ${guard.reason}`);
-    }
-    const res = await this.fetchFn(TOKEN_URL, {
+    return apiRequest(TOKEN_URL, {
       method: 'POST',
       headers: {
         Authorization: `Basic ${basic}`,
@@ -213,26 +236,27 @@ export class RedditTokenManager {
       // 3xx (e.g. to an internal address) is never followed with the Basic
       // credentials attached; we reject any 3xx below.
       redirect: 'manual',
+    }, this.fetchFn, async (res) => {
+      if (res.status >= 300 && res.status < 400) {
+        throw new Error(`reddit token endpoint returned an unexpected redirect (HTTP ${res.status})`);
+      }
+      if (!res.ok) {
+        throw new Error(`reddit token request failed with HTTP ${res.status}`);
+      }
+      const json = (await res.json()) as { access_token?: unknown; expires_in?: unknown };
+      if (typeof json.access_token !== 'string' || !json.access_token) {
+        throw new Error('reddit token response missing access_token');
+      }
+      const expiresInSec = typeof json.expires_in === 'number' && json.expires_in > 0 ? json.expires_in : 3600;
+      this.cached = {
+        token: json.access_token,
+        expiresAt: this.now() + expiresInSec * 1000,
+      };
+      // Logger built per-call so it honours the current config log level. NEVER
+      // include the secret or the minted token in the log data.
+      createLogger('fetch').debug('minted reddit app-only token', { expiresInSec });
+      return this.cached.token;
     });
-    if (res.status >= 300 && res.status < 400) {
-      throw new Error(`reddit token endpoint returned an unexpected redirect (HTTP ${res.status})`);
-    }
-    if (!res.ok) {
-      throw new Error(`reddit token request failed with HTTP ${res.status}`);
-    }
-    const json = (await res.json()) as { access_token?: unknown; expires_in?: unknown };
-    if (typeof json.access_token !== 'string' || !json.access_token) {
-      throw new Error('reddit token response missing access_token');
-    }
-    const expiresInSec = typeof json.expires_in === 'number' && json.expires_in > 0 ? json.expires_in : 3600;
-    this.cached = {
-      token: json.access_token,
-      expiresAt: this.now() + expiresInSec * 1000,
-    };
-    // Logger built per-call so it honours the current config log level. NEVER
-    // include the secret or the minted token in the log data.
-    createLogger('fetch').debug('minted reddit app-only token', { expiresInSec });
-    return this.cached.token;
   }
 }
 
@@ -448,11 +472,6 @@ export async function fetchViaRedditApi(
   // Build the endpoint URL from the FIXED base + sanitized path. `raw=json` is
   // implied by the OAuth host. The host can never be caller-controlled.
   const endpointUrl = `${OAUTH_BASE}${endpointPath}?raw_json=1&limit=100`;
-  const guard = guardFetchUrl(endpointUrl, 'reddit oauth endpoint');
-  if (!guard.ok) {
-    throw new Error(`reddit oauth endpoint failed SSRF guard: ${guard.reason}`);
-  }
-
   const token = await tokenManager.getToken();
   // Bounded, and still cancellable by the caller — whichever fires first. The
   // combiner attaches a listener to the caller's (long-lived, shared) signal,
@@ -461,9 +480,8 @@ export async function fetchViaRedditApi(
   const combined = signal
     ? anySignal([signal, AbortSignal.timeout(REDDIT_REQUEST_TIMEOUT_MS)])
     : null;
-  let res: Response;
   try {
-    res = await fetchFn(endpointUrl, {
+    return await apiRequest(endpointUrl, {
       method: 'GET',
       headers: {
         Authorization: `Bearer ${token}`,
@@ -476,43 +494,43 @@ export async function fetchViaRedditApi(
       // the bearer token attached. Any 3xx is rejected below, which makes the
       // router fall through to the normal fetch ladder.
       redirect: 'manual',
+    }, fetchFn, async (res) => {
+      if (res.status >= 300 && res.status < 400) {
+        throw new Error(`reddit oauth endpoint returned an unexpected redirect (HTTP ${res.status})`);
+      }
+      if (res.status === 429) {
+        const retryHeader = res.headers.get('retry-after');
+        const retryAfter = retryHeader && /^\d+$/.test(retryHeader.trim()) ? parseInt(retryHeader.trim(), 10) : null;
+        throw new RedditRateLimitError(retryAfter);
+      }
+      if (!res.ok) {
+        throw new Error(`reddit API request failed with HTTP ${res.status}`);
+      }
+
+      const payload = await res.json();
+      const mapped = mapPayload(payload, endpointPath);
+      if (!mapped) return null;
+
+      // The reddit-api tier serves clean structured content — there is no HTML.
+      // We stash the rendered markdown in `html` so the downstream extractor's
+      // markdown converter leaves it intact, and set method to the API label so the
+      // response envelope reports fetch_method='reddit-api'. The structured
+      // site_data is exposed via `mapRedditApiPayload` for callers that want the
+      // richer record (RawFetchResult carries no site_data slot — that field is
+      // produced by the extraction layer).
+      return {
+        url,
+        finalUrl: url,
+        html: mapped.markdown,
+        contentType: 'text/markdown',
+        statusCode: mapped.http_status,
+        method: 'reddit-api',
+        headers: {},
+      };
     });
   } finally {
     combined?.cleanup();
   }
-
-  if (res.status >= 300 && res.status < 400) {
-    throw new Error(`reddit oauth endpoint returned an unexpected redirect (HTTP ${res.status})`);
-  }
-  if (res.status === 429) {
-    const retryHeader = res.headers.get('retry-after');
-    const retryAfter = retryHeader && /^\d+$/.test(retryHeader.trim()) ? parseInt(retryHeader.trim(), 10) : null;
-    throw new RedditRateLimitError(retryAfter);
-  }
-  if (!res.ok) {
-    throw new Error(`reddit API request failed with HTTP ${res.status}`);
-  }
-
-  const payload = await res.json();
-  const mapped = mapPayload(payload, endpointPath);
-  if (!mapped) return null;
-
-  // The reddit-api tier serves clean structured content — there is no HTML.
-  // We stash the rendered markdown in `html` so the downstream extractor's
-  // markdown converter leaves it intact, and set method to the API label so the
-  // response envelope reports fetch_method='reddit-api'. The structured
-  // site_data is exposed via `mapRedditApiPayload` for callers that want the
-  // richer record (RawFetchResult carries no site_data slot — that field is
-  // produced by the extraction layer).
-  return {
-    url,
-    finalUrl: url,
-    html: mapped.markdown,
-    contentType: 'text/markdown',
-    statusCode: mapped.http_status,
-    method: 'reddit-api',
-    headers: {},
-  };
 }
 
 /**

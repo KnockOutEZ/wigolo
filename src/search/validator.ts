@@ -1,3 +1,5 @@
+import { guardedRequest } from '../fetch/guarded-request.js';
+import { abortRejection } from '../util/abort.js';
 import { getConfig } from '../config.js';
 import { createLogger } from '../logger.js';
 
@@ -19,12 +21,25 @@ export async function validateLinks<T extends { url: string }>(
     const batch = results.slice(i, i + maxConcurrent);
     const checks = batch.map(async (result): Promise<{ result: T; ok: boolean }> => {
       try {
-        const response = await fetch(result.url, {
-          method: 'HEAD',
-          redirect: 'follow',
-          signal: AbortSignal.timeout(timeoutMs),
-        });
-        return { result, ok: response.status < 400 };
+        const signal = AbortSignal.timeout(timeoutMs);
+        const { response, release } = await Promise.race([
+          guardedRequest(result.url, { method: 'HEAD', signal }, {
+            label: 'result url',
+            policy: { allowLoopback: false, allowPrivate: config.fetchAllowPrivate },
+          }).then(async (response) => {
+            if (signal.aborted) {
+              await response.release();
+              signal.throwIfAborted();
+            }
+            return response;
+          }),
+          abortRejection(signal),
+        ]);
+        try {
+          return { result, ok: response.status < 400 };
+        } finally {
+          await release();
+        }
       } catch {
         log.debug('link validation failed', { url: result.url });
         return { result, ok: false };

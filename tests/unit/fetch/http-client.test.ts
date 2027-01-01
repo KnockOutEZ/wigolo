@@ -1,4 +1,10 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+
+vi.mock('node:dns', () => ({
+  lookup: (_host: string, _options: unknown, cb: (err: null, addresses: { address: string; family: number }[]) => void) =>
+    cb(null, [{ address: '127.0.0.1', family: 4 }]),
+}));
+
 import * as http from 'node:http';
 import { AddressInfo } from 'node:net';
 import { getConfig, resetConfig } from '../../../src/config.js';

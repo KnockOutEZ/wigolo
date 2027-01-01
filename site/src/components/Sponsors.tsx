@@ -1,5 +1,5 @@
 import { asset, BASE_PATH } from "@/lib/site";
-import { SPONSORS, logoHeight, logoWidth, sponsorGoPath } from "@/lib/sponsors";
+import { logoHeight, logoWidth, sponsorLink, sponsorsOn } from "@/lib/sponsors";
 import styles from "./Sponsors.module.css";
 
 const LOGO_H = 24;
@@ -25,8 +25,8 @@ export default function Sponsors() {
         </div>
 
         <ul className={styles.list}>
-          {SPONSORS.map((s) => {
-            const href = asset(sponsorGoPath(s.slug, "site-home"));
+          {sponsorsOn("website").map((s) => {
+            const href = sponsorLink(s.slug, "site-home");
             return (
               <li key={s.slug} className={styles.row}>
                 <a className={styles.logoLink} href={href} rel="sponsored noopener" aria-label={s.name}>
@@ -50,7 +50,7 @@ export default function Sponsors() {
           <li className={`${styles.row} ${styles.open}`}>
             <span className={styles.openName}>Your company</span>
             <p className={styles.blurb}>
-              On the README, this site and every release, with the reach of each placement
+              On the README, this site and release notes, with the reach of each placement
               measured and shared.
             </p>
             <a className={styles.visit} href={`${BASE_PATH}/sponsors/`} data-track="sponsor_pitch_click" data-track-location="home-row">

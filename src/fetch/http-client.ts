@@ -2,13 +2,18 @@ import { getConfig } from '../config.js';
 import { createLogger } from '../logger.js';
 import { anySignal } from '../util/abort.js';
 import { shutdownSignal } from '../util/shutdown.js';
-import { guardFetchUrl, guardResolvedHost } from '../watch/ssrf.js';
+import { clearTarget, fetchPolicy, followUpPolicy, leavesOrigin, type TargetPolicy } from './guarded-request.js';
 import { createPinnedAgent } from './pinned-dispatcher.js';
 import { shouldProxyHop } from './proxy-dispatcher.js';
 import { readCapped } from './read-capped.js';
 import type { Dispatcher } from 'undici';
 
 export interface HttpFetchOptions {
+  /**
+   * Whether this machine's own addresses are permitted. Defaults to true, for a URL
+   * the caller asked for; pass false for one a page or a search result supplied.
+   */
+  allowLoopback?: boolean;
   headers?: Record<string, string>;
   timeoutMs?: number;
   conditionalHeaders?: {
@@ -17,9 +22,8 @@ export interface HttpFetchOptions {
   };
   signal?: AbortSignal;
   /**
-   * Whether private/LAN redirect targets are permitted. Defaults to the
-   * resolved `WIGOLO_FETCH_ALLOW_PRIVATE` config so the redirect re-guard uses
-   * the same policy the input URL was guarded under. Link-local / metadata
+   * Pass false to refuse LAN addresses even when `WIGOLO_FETCH_ALLOW_PRIVATE` permits
+   * them: a watch check. The setting alone decides otherwise. Link-local / metadata
    * targets stay blocked regardless.
    */
   allowPrivate?: boolean;
@@ -46,19 +50,9 @@ function bufferLooksLikePdf(buf: Buffer): boolean {
   return buf.length >= PDF_MAGIC.length && buf.subarray(0, PDF_MAGIC.length).toString('latin1') === PDF_MAGIC;
 }
 
-/** True when both URLs resolve to the same hostname (host-equality, not eTLD+1).
- *  Malformed inputs are treated as different hosts (fail closed). */
-function isSameHost(a: string, b: string): boolean {
-  try {
-    return new URL(a).hostname === new URL(b).hostname;
-  } catch {
-    return false;
-  }
-}
-
 const RETRYABLE_STATUSES = new Set([429, 502, 503]);
 const RETRYABLE_ERROR_CODES = new Set(['ECONNRESET', 'ETIMEDOUT', 'ECONNREFUSED']);
-const REDIRECT_STATUSES = new Set([301, 302, 307, 308]);
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 
 const DEFAULT_USER_AGENTS = [
   'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36',
@@ -109,7 +103,6 @@ async function fetchWithRetries(url: string, options: HttpFetchOptions): Promise
   const maxRetries = config.fetchMaxRetries;
   const timeoutMs = options.timeoutMs ?? config.fetchTimeoutMs;
   const maxRedirects = config.maxRedirects;
-  const allowPrivate = options.allowPrivate ?? config.fetchAllowPrivate;
   const external = options.signal;
 
   let lastError: unknown;
@@ -124,7 +117,7 @@ async function fetchWithRetries(url: string, options: HttpFetchOptions): Promise
     }
 
     try {
-      const result = await fetchWithRedirects(url, options, timeoutMs, maxRedirects, allowPrivate, logger);
+      const result = await fetchWithRedirects(url, options, timeoutMs, maxRedirects, logger);
       return result;
     } catch (err) {
       if (external?.aborted) throw external.reason;
@@ -175,12 +168,13 @@ async function fetchWithRedirects(
   options: HttpFetchOptions,
   timeoutMs: number,
   maxRedirects: number,
-  allowPrivate: boolean,
   logger: ReturnType<typeof createLogger>,
 ): Promise<HttpFetchResult> {
   const visited = new Set<string>();
   let currentUrl = originalUrl;
   let redirectCount = 0;
+  let policy: TargetPolicy = fetchPolicy(options);
+  const requestHeaders = new Headers(options.headers);
   // Every Agent created across the redirect chain, kept only so the finally below can close them
   // once the body has been consumed. An Agent left open is a socket leak, and the body is read
   // inside this function, so closing on the way out is safe.
@@ -198,84 +192,33 @@ async function fetchWithRedirects(
 
     logger.debug('fetching', { url: currentUrl, attempt: redirectCount });
 
-    // Fetch-time SSRF re-check. `guardFetchUrl` (applied on input + each redirect
-    // Location) only validates the LITERAL host, so a public hostname whose DNS
-    // record points at a blocked address (cloud metadata / RFC-1918 / loopback in
-    // serve mode) passes it and is only caught here, before we connect. Skip literal
-    // IPs — already validated. Same allowPrivate policy as the literal guard.
-    {
-      const rhost = new URL(currentUrl).hostname;
-      // Proxy and pin are mutually exclusive for a hop, and the proxy decision is per hop: a
-      // per-request pinned Agent overrides the global dispatcher (so honouring the pin would drop
-      // the proxy), while hops the proxy agent sends direct still need pinning and the
-      // fail-closed check because nothing else resolves their name.
-      const viaProxy = shouldProxyHop(currentUrl);
-      const isIpLiteral = /^\d{1,3}(\.\d{1,3}){3}$/.test(rhost) || rhost.includes(':');
-      if (!isIpLiteral) {
-        const resolved = await guardResolvedHost(rhost, 'target url', {
-          allowPrivate,
-        });
-        if (!resolved.ok) {
-          throw new HttpFetchError(resolved.reason, false);
-        }
-        // FAIL CLOSED. `guardResolvedHost` reports ok with no addresses when the host did not
-        // resolve, and the old reasoning was that there is then no IP to connect to. That holds
-        // only if both lookups get the same answer. They are two separate queries, so an attacker
-        // who controls the authority can answer the validation query with NXDOMAIN or an empty
-        // set and the connect query with a private address — which would sail through here
-        // unpinned and reinstate the rebinding path this change exists to close.
-        //
-        // Not retryable: DNS failures never were (EAI_AGAIN/ENOTFOUND aren't in the retry set),
-        // and dead hostnames are common at crawl scale, so retrying would only add backoff.
-        if (!resolved.addresses?.length) {
-          // Behind a proxy the proxy resolves the name, so a local answer can legitimately be
-          // missing and pinning cannot apply. Fail closed only on the direct path.
-          if (!viaProxy) {
-            throw new HttpFetchError(
-              `Could not resolve ${rhost} to a validated address; refusing to connect without pinning`,
-              false,
-            );
-          }
-          logger.debug('no local resolution; leaving name resolution to the proxy', {
-            host: rhost,
-          });
-        } else if (viaProxy) {
-          // Explicit choice: the proxy resolves the name, so the validated address set cannot be
-          // pinned onto the socket. The validation above still ran, so a host that resolved to a
-          // blocked address was rejected before reaching this point.
-          logger.debug('proxy active; skipping connection pinning', { host: rhost });
-        } else {
-          // PIN the socket to what we just validated. Without this the connection resolves DNS a
-          // second time, and an attacker controlling the resolver can answer with a public IP for
-          // the check above and a private one for the connect (DNS rebinding). Pinning removes the
-          // second resolution, so there is no window to race. Literal IPs need no pinning — there
-          // is no name to re-resolve.
-          pinnedAgent = createPinnedAgent(rhost, resolved.addresses);
-          agents.push(pinnedAgent);
-        }
-      }
-    }
-
+    const viaProxy = shouldProxyHop(currentUrl);
     const timeout = AbortSignal.timeout(timeoutMs);
     const combined = options.signal
       ? anySignal([options.signal, timeout])
       : { signal: timeout, cleanup: () => {} };
     const signal = combined.signal;
 
-    // The signal stays attached until this hop is done, body read included: a
-    // site that sends headers and then stalls must still time out or be cancelled.
+    // The signal stays attached until this hop is done, name lookup and body read
+    // included: a site that stalls at any point must still time out or be cancelled.
     try {
+    let target;
+    try {
+      target = await clearTarget(currentUrl, redirectCount === 0 ? 'target url' : 'redirect location', policy, { viaProxy, signal });
+    } catch (err) {
+      if (signal.aborted) throw signal.reason;
+      throw new HttpFetchError(err instanceof Error ? err.message : String(err), false);
+    }
+    policy = followUpPolicy(policy, target.loopback);
+    if (target.addresses && !viaProxy) {
+      pinnedAgent = createPinnedAgent(target.url.hostname, target.addresses);
+      agents.push(pinnedAgent);
+    }
+
     let response: Response;
     try {
       const ua = getRotatingUserAgent(getConfig());
-      const mergedHeaders: Record<string, string> = { 'User-Agent': ua, ...options.headers };
-      // Never carry a Cookie across a cross-host redirect hop. A reused anti-bot
-      // clearance cookie is host-scoped; leaking it to a different host on a 3xx
-      // would send a credential to an unintended origin.
-      if (!isSameHost(originalUrl, currentUrl)) {
-        delete mergedHeaders['Cookie'];
-        delete mergedHeaders['cookie'];
-      }
+      const mergedHeaders: Record<string, string> = { 'user-agent': ua, ...Object.fromEntries(requestHeaders) };
       // Conditional GET: inject If-None-Match / If-Modified-Since so the
       // server can return 304 + no body when the resource hasn't changed.
       // Callers (eg. etag-incremental crawl) wire these from the persisted
@@ -338,19 +281,12 @@ async function fetchWithRedirects(
         throw new HttpFetchError(`Too many redirects (>${maxRedirects}) from ${originalUrl}`, false);
       }
 
-      // Resolve relative redirects
-      currentUrl = new URL(location, currentUrl).toString();
-
-      // SSRF re-guard on EVERY resolved redirect target — a public URL must
-      // not be able to 302 the fetch onto a private/LAN host or a cloud
-      // metadata endpoint. Same policy the input URL was guarded under.
-      const redirectGuard = guardFetchUrl(currentUrl, 'redirect location', { allowPrivate });
-      if (!redirectGuard.ok) {
-        throw new HttpFetchError(
-          `Redirect blocked: ${redirectGuard.reason}. ${redirectGuard.hint}`,
-          false,
-        );
+      const next = new URL(location, currentUrl);
+      if (leavesOrigin(target.url, next)) {
+        requestHeaders.delete('cookie');
+        requestHeaders.delete('authorization');
       }
+      currentUrl = next.toString();
       continue;
     }
 

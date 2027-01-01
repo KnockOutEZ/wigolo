@@ -28,16 +28,22 @@ const EXIT_LAG_MS = 3_000;
 // A stopped command gets the drain's grace (10 s) to end what it started.
 const STOP_MS = 12_000;
 
-interface Proc { pid: number; ppid: number; command: string }
+interface Proc {
+  pid: number;
+  ppid: number;
+  command: string;
+  /** Start time in ms. Windows only, where a parent id can be stale. */
+  started?: number;
+}
 
 async function listProcesses(): Promise<Proc[]> {
   if (IS_WIN) {
     const { stdout } = await run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
-      'Get-CimInstance Win32_Process | ForEach-Object { "$($_.ProcessId)|$($_.ParentProcessId)|$($_.CommandLine)" }'],
+      'Get-CimInstance Win32_Process | ForEach-Object { "$($_.ProcessId)|$($_.ParentProcessId)|$(if ($_.CreationDate) { ([DateTimeOffset]$_.CreationDate).ToUnixTimeMilliseconds() })|$($_.CommandLine)" }'],
     { maxBuffer: 64 << 20, windowsHide: true });
     return stdout.split(/\r?\n/).flatMap((line) => {
-      const m = /^(\d+)\|(\d+)\|(.*)$/.exec(line.trim());
-      return m ? [{ pid: Number(m[1]), ppid: Number(m[2]), command: m[3] }] : [];
+      const m = /^(\d+)\|(\d+)\|(\d*)\|(.*)$/.exec(line.trim());
+      return m ? [{ pid: Number(m[1]), ppid: Number(m[2]), started: m[3] ? Number(m[3]) : undefined, command: m[4] }] : [];
     });
   }
   const { stdout } = await run('ps', ['-A', '-ww', '-o', 'pid=,ppid=,command='], { maxBuffer: 64 << 20 });
@@ -47,7 +53,13 @@ async function listProcesses(): Promise<Proc[]> {
   });
 }
 
-function descendants(rows: Proc[], root: number): Proc[] {
+/**
+ * Processes started under `root`, which itself started at `since`. Windows keeps
+ * the parent id of a parent that is gone and reuses the number, so a system
+ * process can name `root` as its parent. Only the start time tells them apart.
+ */
+function descendants(all: Proc[], root: number, since: number): Proc[] {
+  const rows = all.filter((r) => r.started === undefined || r.started >= since);
   const out: Proc[] = [];
   const seen = new Set([root]);
   const stack = rows.filter((r) => r.ppid === root);
@@ -111,6 +123,8 @@ function hold(socket: Socket): void {
 }
 
 async function runCli(args: string[], opts: RunOptions = {}): Promise<CliRun> {
+  // A second early, in case the two clocks do not tick together.
+  const since = Date.now() - 1000;
   const child = spawn(process.execPath, ['--import', 'tsx', 'src/index.ts', ...args], {
     cwd: REPO, env: { ...env, ...opts.env }, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true,
   });
@@ -133,7 +147,7 @@ async function runCli(args: string[], opts: RunOptions = {}): Promise<CliRun> {
       try {
         const rows = await listProcesses();
         if (exited) break;
-        w.descendants = descendants(rows, child.pid);
+        w.descendants = descendants(rows, child.pid, since);
         for (const d of w.descendants) seen.set(d.pid, d.command);
       } catch { /* a failed sample proves nothing */ }
       await sleep(100);
@@ -294,6 +308,16 @@ const COMMANDS: Array<{ name: string; args: () => string[]; stdin?: string }> = 
     stdin: `${JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'clean-exit', version: '1' } } })}\n`,
   },
 ];
+
+it('does not take an older process with a reused parent id for a child', () => {
+  const rows: Proc[] = [
+    { pid: 20, ppid: 10, command: 'winlogon.exe', started: 1_000 },
+    { pid: 21, ppid: 20, command: 'dwm.exe', started: 9_000 },
+    { pid: 30, ppid: 10, command: 'browser', started: 5_000 },
+    { pid: 31, ppid: 30, command: 'browser helper', started: 6_000 },
+  ];
+  expect(descendants(rows, 10, 4_000).map((r) => r.pid)).toEqual([30, 31]);
+});
 
 describe('every CLI command exits on its own and leaves no process behind', () => {
   for (const c of COMMANDS) {

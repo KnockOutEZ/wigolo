@@ -14,6 +14,7 @@ const MAX_QUERY_LENGTH = 250;
 export interface AgentPlan {
   searches: string[];
   urls: string[];
+  callerUrls?: string[];
   notes: string;
   samplingUsed: boolean;
   excluded_urls?: { url: string; reason: 'invalid_url' | 'blocklisted_domain' }[];
@@ -38,12 +39,14 @@ export async function planExecution(
   server?: SamplingCapableServer,
 ): Promise<AgentPlan> {
   const trimmedPrompt = prompt.trim();
+  const callerUrls = mergeUrls(urls ?? [], extractUrlsFromText(prompt));
 
   if (!trimmedPrompt) {
-    const { kept, excluded } = applyUrlFilter(urls ?? []);
+    const { kept, excluded } = applyUrlFilter(callerUrls);
     return {
       searches: [],
       urls: kept,
+      callerUrls,
       notes: 'Empty prompt provided',
       samplingUsed: false,
       excluded_urls: excluded,
@@ -54,11 +57,12 @@ export async function planExecution(
     try {
       const samplingResult = await planWithSampling(trimmedPrompt, server);
       if (samplingResult) {
-        const mergedUrls = mergeUrls(samplingResult.urls, urls ?? []);
+        const mergedUrls = mergeUrls(samplingResult.urls, callerUrls);
         const { kept, excluded } = applyUrlFilter(mergedUrls);
         return {
           searches: samplingResult.searches,
           urls: kept,
+          callerUrls,
           notes: samplingResult.notes,
           samplingUsed: true,
           excluded_urls: excluded,
@@ -72,12 +76,13 @@ export async function planExecution(
   }
 
   const fallback = planWithFallback(trimmedPrompt);
-  const mergedUrls = mergeUrls(fallback.urls, urls ?? []);
+  const mergedUrls = mergeUrls(fallback.urls, callerUrls);
   const { kept, excluded } = applyUrlFilter(mergedUrls);
 
   return {
     searches: fallback.searches,
     urls: kept,
+    callerUrls,
     notes: fallback.notes,
     samplingUsed: false,
     excluded_urls: excluded,
@@ -185,8 +190,9 @@ function planWithFallback(prompt: string): { searches: string[]; urls: string[];
   };
 }
 
-function extractUrlsFromText(text: string): string[] {
-  const urlRegex = /https?:\/\/[^\s,;"')\]]+/gi;
+export function extractUrlsFromText(text: string): string[] {
+  // A bracketed IPv6 host comes first: the general form stops at its `]`.
+  const urlRegex = /https?:\/\/(?:\[[0-9a-f:.]+\][^\s,;"')\]]*|[^\s,;"')\]]+)/gi;
   const matches = text.match(urlRegex) ?? [];
   const cleaned = matches.map((url) => url.replace(/[.,;:!?)]+$/, ''));
   return [...new Set(cleaned)].filter(isValidUrl);

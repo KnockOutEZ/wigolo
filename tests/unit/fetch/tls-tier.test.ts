@@ -19,6 +19,12 @@ import {
 } from '../../../src/fetch/tls-tier.js';
 import { beginShutdown, _resetShutdownForTest } from '../../../src/util/shutdown.js';
 
+// Names are stubbed: every one has a public address, and no query leaves this machine.
+vi.mock('node:dns', () => ({
+  lookup: (_host: string, _options: unknown, done: (err: null, found: { address: string; family: number }[]) => void) =>
+    done(null, [{ address: '93.184.216.34', family: 4 }]),
+}));
+
 // Detect whether the optional `wreq-js` napi binary is loadable in this
 // environment. On unsupported platforms / `npm install --omit=optional` the
 // package is absent and the real-binary stdio test must be skipped.
@@ -574,27 +580,33 @@ describe('tls-tier: caller signal shares the per-fetch budget (latency regressio
     // If tlsFetch drops it and mints a fresh AbortSignal.timeout, the caller's
     // already-spent budget is ignored and the TLS attempt stacks a second full
     // timeout — a latency blowup. This test fails against the
-    // dropped-signal code because the backend would receive an un-aborted fresh
-    // timeout signal instead of the caller's already-aborted one.
-    let seenSignal: AbortSignal | undefined;
+    // dropped-signal code because the backend would hold an un-aborted fresh
+    // timeout signal when the caller's own deadline passes.
+    const controller = new AbortController();
+    const abortedStates: (boolean | undefined)[] = [];
     _setTlsBackendForTests({
       fetch: async (url, init) => {
-        seenSignal = init?.signal;
+        abortedStates.push(init?.signal?.aborted);
+        controller.abort(new DOMException('caller deadline', 'TimeoutError'));
+        abortedStates.push(init?.signal?.aborted);
         return makeOkResponse(url);
       },
     });
-
-    // Caller deadline that is ALREADY exhausted (the HTTP timeout burned it).
-    const controller = new AbortController();
-    controller.abort(new DOMException('caller deadline', 'TimeoutError'));
 
     // A long internal timeout so that, if the signal were dropped, the backend
     // would see a NON-aborted fresh signal — distinguishing the two paths.
     await tlsFetch('https://example.com/page', { signal: controller.signal, timeoutMs: 30000 });
 
-    expect(seenSignal).toBeDefined();
-    // Combined signal must already be aborted because the caller's deadline is.
-    expect(seenSignal?.aborted).toBe(true);
+    expect(abortedStates).toEqual([false, true]);
+  });
+
+  it('sends nothing when the caller deadline has already passed', async () => {
+    const fetch = vi.fn(async (url: string) => makeOkResponse(url));
+    _setTlsBackendForTests({ fetch });
+    const signal = AbortSignal.abort(new DOMException('caller deadline', 'TimeoutError'));
+
+    await expect(tlsFetch('https://example.com/page', { signal, timeoutMs: 30000 })).rejects.toThrow('caller deadline');
+    expect(fetch).not.toHaveBeenCalled();
   });
 
   it('still bounds the in-flight request by the INTERNAL timeout when the caller signal stays live', async () => {
@@ -786,13 +798,13 @@ describe('tls-tier: profile rotation on Cloudflare challenge', () => {
 
   it('all rotation attempts share the caller per-fetch deadline (no latency blowup)', async () => {
     // WHY: each rotated attempt must reuse the SAME caller deadline budget, not
-    // mint a fresh full timeout per profile. We hand an already-exhausted caller
-    // signal; every attempt the backend sees must already be aborted, proving
-    // the budget is shared rather than reset per rotation.
-    const abortedStates: boolean[] = [];
+    // mint a fresh full timeout per profile. The deadline passes during the
+    // second attempt, so the third must never be sent.
+    const controller = new AbortController();
+    let attempts = 0;
     _setTlsBackendForTests({
-      fetch: async (url, init) => {
-        abortedStates.push(init?.signal?.aborted ?? false);
+      fetch: async (url) => {
+        if (++attempts === 2) controller.abort(new DOMException('caller deadline', 'TimeoutError'));
         // Stay blocked so rotation continues to the next profile.
         return challenge403(url);
       },
@@ -801,18 +813,13 @@ describe('tls-tier: profile rotation on Cloudflare challenge', () => {
     process.env.WIGOLO_TLS_BROWSER = 'chrome_142';
     resetConfig();
 
-    const controller = new AbortController();
-    controller.abort(new DOMException('caller deadline', 'TimeoutError'));
-
     // Long internal timeout so a fresh per-attempt timeout would NOT be aborted.
-    await tlsFetch('https://stackoverflow.com/questions/3', {
+    await expect(tlsFetch('https://stackoverflow.com/questions/3', {
       signal: controller.signal,
       timeoutMs: 30000,
-    });
+    })).rejects.toThrow('caller deadline');
 
-    expect(abortedStates.length).toBeGreaterThanOrEqual(2);
-    // Every attempt saw an already-aborted signal -> shared caller deadline.
-    expect(abortedStates.every((aborted) => aborted === true)).toBe(true);
+    expect(attempts).toBe(2);
   });
 });
 

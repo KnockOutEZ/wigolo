@@ -33,6 +33,7 @@ function makeDownloadStub() {
   };
 }
 
+vi.mock('node:dns', () => import('../../helpers/public-dns.js'));
 vi.mock('playwright', () => {
   const makePage = () => {
     const page: Record<string, unknown> = {

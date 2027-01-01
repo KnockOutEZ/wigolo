@@ -15,6 +15,7 @@ import type { LLMCallOpts, LLMExtractResult, LLMProvider } from '../integrations
 import { validateAgainstSchema } from '../integrations/cloud/llm/validate.js';
 import { anySignal } from '../util/abort.js';
 import { isShuttingDown, shutdownSignal } from '../util/shutdown.js';
+import { buildSourceBlocks, SOURCE_DATA_NOTICE } from '../util/source-block.js';
 
 const MAX_HTML_BYTES = 50_000;
 
@@ -76,8 +77,8 @@ export async function extractWithLLM(
   }
 
   const { provider, key: apiKey } = resolved;
-  const prompt = buildPrompt(input);
-  const promptHash = hashPrompt(prompt);
+  const { prompt, cacheText } = buildPrompt(input);
+  const promptHash = hashPrompt(cacheText);
   const schemaHash = hashSchema(input.jsonSchema);
   // Honor the configured model (WIGOLO_LLM_MODEL[_<PROVIDER>]) the same way the
   // synthesis path does, and key the cache on it so a model switch is a miss.
@@ -99,10 +100,14 @@ export async function extractWithLLM(
   }
 
   let result: LLMExtractResult;
-  const scope = anySignal(input.signal ? [input.signal, shutdownSignal()] : [shutdownSignal()]);
+  const timeoutMs = cfg.llmTimeoutMs ?? undefined;
+  const signals = [shutdownSignal()];
+  if (input.signal) signals.push(input.signal);
+  if (timeoutMs) signals.push(AbortSignal.timeout(timeoutMs));
+  const scope = anySignal(signals);
   try {
     result = await ADAPTERS[provider](
-      { prompt, jsonSchema: input.jsonSchema, signal: scope.signal, modelOverride: model },
+      { prompt, jsonSchema: input.jsonSchema, signal: scope.signal, timeoutMs, modelOverride: model },
       apiKey,
     );
   } catch (e) {
@@ -172,19 +177,20 @@ function mergeOnlyMissing(
   return out;
 }
 
-function buildPrompt(input: LLMFallbackInput): string {
-  const html = truncate(input.html, MAX_HTML_BYTES);
-  return [
+function buildPrompt(input: LLMFallbackInput): { prompt: string; cacheText: string } {
+  const html = input.html.slice(0, MAX_HTML_BYTES);
+  const instructions = [
     'Extract the following missing fields from the HTML below.',
     `Missing fields: ${input.missing.join(', ')}.`,
     'Return JSON matching the provided schema. Do not invent values; if a field is not present in the HTML, omit it.',
     '',
     'HTML:',
-    html,
   ].join('\n');
-}
-
-function truncate(s: string, maxBytes: number): string {
-  if (s.length <= maxBytes) return s;
-  return s.slice(0, maxBytes);
+  return {
+    prompt: `${instructions}\n${SOURCE_DATA_NOTICE}\n` + buildSourceBlocks([
+      { index: 1, title: 'HTML', url: '', content: html },
+    ], { maxContentChars: MAX_HTML_BYTES, rewriteCitations: false }),
+    // Cache identity is independent of the per-prompt fence nonce.
+    cacheText: `${instructions}\n${html}`,
+  };
 }

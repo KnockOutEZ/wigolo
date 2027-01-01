@@ -1,6 +1,6 @@
 # wigolo plus a second MCP server for sites that need a login
 
-> **Sponsored setup example.** [AgentAPIGate](https://wigolo.app/go/agentapigate/?ref=docs) sponsors wigolo. Core wigolo stays local, free and keyless, and the same setup works with any other MCP server; see [the last section](#using-any-other-mcp-server-instead).
+> **Sponsored setup example.** [AgentAPIGate](https://go.wigolo.app/agentapigate?ref=docs) sponsors wigolo. Core wigolo stays local, free and keyless, and the same setup works with any other MCP server; see [the last section](#using-any-other-mcp-server-instead).
 
 AgentAPIGate is a third-party cloud service. Calls to it leave your machine and are billed by AgentAPIGate. The wigolo project does not operate or audit it. Core wigolo needs no key and sends nothing to AgentAPIGate.
 
@@ -31,7 +31,7 @@ npx wigolo init --agents=claude-code
 claude mcp add --transport http agentapigate https://mcp.agentapigate.ai/mcp
 ```
 
-You can sign in through the browser or use a subkey; AgentAPIGate says a subkey can carry a daily spending limit. wigolo users can redeem code **`WIGOLO`** at [agentapigate.ai](https://wigolo.app/go/agentapigate/?ref=docs) for `$5` of free credit.
+You can sign in through the browser or use a subkey; AgentAPIGate says a subkey can carry a daily spending limit. wigolo users can redeem code **`WIGOLO`** at [agentapigate.ai](https://go.wigolo.app/agentapigate?ref=docs) for `$5` of free credit.
 
 [`mcp.json`](./mcp.json) uses the `mcpServers` shape. Clients differ in how they add a remote HTTP server and in how they read an environment variable such as `${AGENTAPIGATE_API_KEY}`, so check your client's own docs. For wiring wigolo itself, see [installation](../../docs/installation.md#agent-auto-wire).
 

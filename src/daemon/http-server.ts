@@ -13,10 +13,15 @@ import { ensureAdminToken, readAdminToken, tokenMatches } from './admin-token.js
 import { browserReadyForWork } from '../fetch/browser-acquire.js';
 import { resetBreakers } from '../search/core/engine-base.js';
 import { listEngineRecords } from '../search/core/engine-ledger.js';
-import { resolveApiToken } from './rest/auth.js';
+import { refuseLoopbackTargets } from '../watch/ssrf.js';
+import { isLoopbackBind, resolveApiToken } from './rest/auth.js';
 import type { RestRouter } from './rest/router.js';
+import { bodyCapFor, readJsonBodyCapped, BodyTooLargeError } from './rest/limits.js';
 
 const log = createLogger('server');
+
+/** One endpoint carries every tool, so it takes the cap of the tools that accept a document. */
+const mcpBodyCap = (): number => bodyCapFor('extract');
 
 /**
  * Server-level slow-loris guards. Without these, a slow-drip client stays under
@@ -86,6 +91,7 @@ export class DaemonHttpServer {
   private subsystems: Subsystems | null = null;
   private startedAt: number = 0;
   private stopped = false;
+  private releaseLoopbackTargets: (() => void) | undefined;
   private sessions = new Map<string, { transport: StreamableHTTPServerTransport; server: Server }>();
   private sseSessions = new Map<string, { transport: SSEServerTransport; server: Server }>();
   private readonly port: number;
@@ -180,10 +186,15 @@ export class DaemonHttpServer {
   async start(): Promise<string> {
     this.startedAt = Date.now();
     this.stopped = false;
+    if (!isLoopbackBind(this.host) || !isLoopbackBind(this.restBindHost)) {
+      this.releaseLoopbackTargets = refuseLoopbackTargets();
+    }
 
     try {
       this.subsystems = await initSubsystems();
     } catch (err) {
+      this.releaseLoopbackTargets?.();
+      this.releaseLoopbackTargets = undefined;
       log.error('Failed to initialize subsystems', { error: String(err) });
       throw err;
     }
@@ -235,6 +246,10 @@ export class DaemonHttpServer {
         log.info('Daemon HTTP server started', { url });
         resolve(url);
       });
+    }).catch((err: unknown) => {
+      this.releaseLoopbackTargets?.();
+      this.releaseLoopbackTargets = undefined;
+      throw err;
     });
   }
 
@@ -380,7 +395,7 @@ export class DaemonHttpServer {
     }
 
     try {
-      const body = await this.readJsonBody(req);
+      const body = await readJsonBodyCapped(req, mcpBodyCap());
       const sessionId = req.headers['mcp-session-id'] as string | undefined;
 
       if (sessionId && this.sessions.has(sessionId)) {
@@ -391,6 +406,7 @@ export class DaemonHttpServer {
 
       if (!sessionId && isInitializeRequest(body)) {
         const transport = new StreamableHTTPServerTransport({
+          maxRequestBodySize: mcpBodyCap(),
           sessionIdGenerator: () => randomUUID(),
           onsessioninitialized: (newSessionId: string) => {
             log.debug('StreamableHTTP session initialized', { sessionId: newSessionId });
@@ -421,7 +437,10 @@ export class DaemonHttpServer {
     } catch (err) {
       log.error('StreamableHTTP request failed', { error: String(err) });
       if (!res.headersSent) {
-        res.writeHead(500, { 'Content-Type': 'application/json' });
+        res.writeHead(err instanceof BodyTooLargeError ? 413 : 500, {
+          'Content-Type': 'application/json',
+          ...(err instanceof BodyTooLargeError ? { Connection: 'close' } : {}),
+        });
         res.end(JSON.stringify({ error: String(err) }));
       }
     }
@@ -493,38 +512,19 @@ export class DaemonHttpServer {
 
     try {
       const session = this.sseSessions.get(sessionId)!;
-      await session.transport.handlePostMessage(req, res);
+      const body = await readJsonBodyCapped(req, mcpBodyCap());
+      await session.transport.handlePostMessage(req, res, body);
     } catch (err) {
       log.error('SSE message handling failed', { error: String(err) });
       if (!res.headersSent) {
-        res.writeHead(500, { 'Content-Type': 'application/json' });
+        const status = err instanceof BodyTooLargeError ? 413 : err instanceof SyntaxError ? 400 : 500;
+        res.writeHead(status, {
+          'Content-Type': 'application/json',
+          ...(err instanceof BodyTooLargeError ? { Connection: 'close' } : {}),
+        });
         res.end(JSON.stringify({ error: String(err) }));
       }
     }
-  }
-
-  private readJsonBody(req: IncomingMessage, maxBytes = 10 * 1024 * 1024): Promise<unknown> {
-    return new Promise((resolve, reject) => {
-      const chunks: Buffer[] = [];
-      let size = 0;
-      req.on('data', (chunk: Buffer) => {
-        size += chunk.length;
-        if (size > maxBytes) {
-          req.destroy();
-          reject(new Error('Request body too large'));
-          return;
-        }
-        chunks.push(chunk);
-      });
-      req.on('end', () => {
-        try {
-          resolve(JSON.parse(Buffer.concat(chunks).toString()));
-        } catch (err) {
-          reject(err);
-        }
-      });
-      req.on('error', reject);
-    });
   }
 
   async stop(): Promise<void> {
@@ -566,5 +566,7 @@ export class DaemonHttpServer {
       });
       this.httpServer = null;
     }
+    this.releaseLoopbackTargets?.();
+    this.releaseLoopbackTargets = undefined;
   }
 }

@@ -11,14 +11,14 @@ keep it that way.
 
 ### TestMu AI
 
-<a href="https://wigolo.app/go/testmu/?ref=sponsors-page">
+<a href="https://go.wigolo.app/testmu?ref=sponsors-page">
 <picture>
 <source media="(prefers-color-scheme: dark)" srcset="assets/sponsors/testmu-ai-dark.svg">
 <img alt="TestMu AI" src="assets/sponsors/testmu-ai.svg" height="40">
 </picture>
 </a>
 
-[TestMu AI](https://wigolo.app/go/testmu/?ref=sponsors-page)
+[TestMu AI](https://go.wigolo.app/testmu?ref=sponsors-page)
 (formerly LambdaTest) is the world's first full-stack agentic AI quality
 engineering platform, trusted by 18,000+ enterprises.
 
@@ -26,27 +26,27 @@ TestMu AI is wigolo's first sponsor. Thanks for the support.
 
 ### AgentAPIGate
 
-<a href="https://wigolo.app/go/agentapigate/?ref=sponsors-page">
+<a href="https://go.wigolo.app/agentapigate?ref=sponsors-page">
 <picture>
 <source media="(prefers-color-scheme: dark)" srcset="assets/sponsors/agentapigate-dark.svg">
 <img alt="AgentAPIGate" src="assets/sponsors/agentapigate.svg" height="40">
 </picture>
 </a>
 
-[AgentAPIGate](https://wigolo.app/go/agentapigate/?ref=sponsors-page) — Real-time
+[AgentAPIGate](https://go.wigolo.app/agentapigate?ref=sponsors-page) — Real-time
 X/Twitter, LinkedIn and TikTok data over MCP: 300+ APIs for platforms that need a
 login. $5 free credit with code WIGOLO.
 
 ### Byteful
 
-<a href="https://wigolo.app/go/byteful/?ref=sponsors-page">
+<a href="https://go.wigolo.app/byteful?ref=sponsors-page">
 <picture>
 <source media="(prefers-color-scheme: dark)" srcset="assets/sponsors/byteful-dark.svg">
 <img alt="Byteful" src="assets/sponsors/byteful.svg" height="40">
 </picture>
 </a>
 
-[Byteful](https://wigolo.app/go/byteful/?ref=sponsors-page) supplies ethical
+[Byteful](https://go.wigolo.app/byteful?ref=sponsors-page) supplies ethical
 residential, mobile, ISP, and datacenter proxies, plus scraping and AI automation
 tools. Use code WIGOLO10: 10% off residential proxies.
 
@@ -63,10 +63,9 @@ directly to the developer who writes the code, not a sales inbox.
 A one-off contribution is just as welcome as a sponsorship, via
 [Buy Me a Coffee](https://buymeacoffee.com/knockoutez).
 
-Companies are invoiced directly and paid by bank transfer, so there's no
-platform account to set up on your side and nothing skimmed off the top by a
-middleman. Whatever billing details your finance team needs on the invoice, just
-say and I'll put them on it.
+Companies are invoiced directly and can pay by card or bank transfer, so there's
+no platform account to set up on your side. Whatever billing details your finance
+team needs on the invoice, just say and I'll put them on it.
 
 ### What sponsorship funds
 
@@ -76,22 +75,32 @@ time to answer issues from people running wigolo in production.
 
 ### What a sponsor gets
 
-- A logo in the **README header**, above the fold on the repository page,
-  plus a logo and one-line description in the README sponsors section near
-  the end.
-- On the **[project website](https://wigolo.app/)** homepage: a "sponsored by"
-  line under the logo wall near the top, and a card in the sponsors section.
-  Also on the [sponsor page](https://wigolo.app/sponsors/).
-- A credit at the top of **every GitHub release**'s notes.
-- Where it fits the sponsor's product, a **sponsored setup example** in the
-  docs and examples — for instance the model provider in the answer-synthesis
-  setup, or the proxy in the proxy setup — clearly labeled as sponsored and
-  always paired with how to use any other provider instead.
-- The same placement on this page.
-- A link on every placement, with its reach measured — figures available on
-  request, see [Measurement](#measurement) below.
+Placements depend on the package. A package is made up from these:
+
+- **README header** — a logo above the fold on the repository page.
+- **README sponsors section** — a logo and a one-line description near the end.
+- **Website and sponsors page** — a "sponsored by" line near the top of the
+  [homepage](https://wigolo.app/), a card in its sponsors section, and a card on
+  the [sponsor page](https://wigolo.app/sponsors/) and on this page.
+- **Release credit** — a line at the top of the GitHub release notes while the
+  sponsorship runs.
+- **Sponsored setup page** — a page in the docs that shows how to use the
+  sponsor's product with wigolo, for instance as the model provider or the
+  proxy. It is always labeled as sponsored and always shows how to use any other
+  provider instead.
+- **README banner** — a banner image in the README.
+- **Launch post** — a post that announces the sponsorship.
+
+With every package:
+
+- Each placement links through a measured link. Figures are available on request;
+  see [Measurement](#measurement) below.
 - Annual sponsors get a commercial license included; see
   [LICENSING.md](LICENSING.md).
+
+What a sponsor gets, and for how long, is written down when we agree the package.
+A change to this list never takes anything away from a sponsorship already
+running.
 
 ### How sponsorship and the project stay separate
 
@@ -117,8 +126,8 @@ conversation each time.
   not a technical endorsement of wigolo by the sponsor, or of the sponsor by
   wigolo.
 
-Amounts and duration are worked out per conversation — reach out and we'll find
-something that fits.
+The package, amount and duration are worked out per conversation — reach out and
+we'll find something that fits.
 
 ## Measurement
 
@@ -126,15 +135,21 @@ Sponsor placements are measured, so there are real figures behind them rather
 than a vague claim of exposure. The method is public here; the numbers are
 shared on request.
 
-Every sponsor link on every surface points at a **`/go/<slug>/` link on the
-wigolo site** rather than straight at the sponsor. That hop counts the click,
-then forwards to the sponsor's own URL with a `utm_content` tag naming the
-placement it came from, so each placement can be told apart.
+Every sponsor link on every surface points at a **`go.wigolo.app/<slug>`
+link** rather than straight at the sponsor. It answers with a single redirect
+to the sponsor's own URL, with a `utm_content` tag naming the placement it came
+from, so each placement can be told apart. The visitor goes straight to the
+sponsor's site; the click is counted on the server after the redirect is sent.
 
 What is measured:
 
-- **Clicks, by placement, over time** — each hop records a `sponsor_click`
-  event (sponsor and placement) in the site's analytics.
+- **Clicks, by placement, over time** — each redirect records a
+  `sponsor_click` event (sponsor and placement) in the site's analytics.
+  `HEAD` requests, requests with no user agent, and visitors who send Do Not
+  Track or Global Privacy Control are not counted. A link checker that sends a
+  normal `GET` with a user agent is counted. The visitor's IP address is not
+  passed on to analytics, so visitor and session figures for sponsor clicks are
+  approximate; click counts are not affected.
 - **Reach, as a proxy for impressions** — repository traffic, the site's
   pageviews, and Google Search Console impressions for the site's pages. README
   impressions can't be counted accurately, because GitHub proxies and caches
@@ -145,20 +160,27 @@ What is measured:
   [live site stats](https://cloud.umami.is/share/PPqf7cwX1Qzh3n2D). The wigolo
   tool itself sends nothing to the site; this covers the website only.
 
-The implementation is in [`site/src/lib/sponsors.ts`](site/src/lib/sponsors.ts),
-[`site/src/lib/analytics.ts`](site/src/lib/analytics.ts) and the interstitial in
-[`site/src/app/go/[slug]/`](site/src/app/go/) — read it if you'd like to know
-exactly what is recorded.
+The implementation is in [`site/src/lib/sponsors.ts`](site/src/lib/sponsors.ts)
+and the redirect in [`site/go-worker/`](site/go-worker/) — read it if you'd
+like to know exactly what is recorded. The older `wigolo.app/go/<slug>/` pages
+stay up so existing links keep working.
 
 ## Notes for contributors
 
 - Sponsors live in one place: the `SPONSORS` array in
   [`site/src/lib/sponsors.ts`](site/src/lib/sponsors.ts). Adding one there
-  generates its `/go/<slug>/` page and its card on the website.
+  gives it a `go.wigolo.app/<slug>` link; redeploy the redirect
+  (`npx wrangler deploy` in `site/go-worker/`) so the link works.
+- `surfaces` lists where the sponsor is shown and `ends` is the last day. When a
+  sponsorship ends, set `ends` and keep the entry, so links in old release notes
+  still work. The website drops ended sponsors the next time it is built; remove
+  them from `README.md` and this file by hand.
+- The README banner slot is filled with `npm run readme:sponsors`.
 - Logos go in `assets/sponsors/` (for the README) and `site/public/sponsors/`
   (for the site), with a **light and a dark variant** — a single-theme logo goes
   invisible on one of GitHub's two themes.
-- Sponsor links must always go through `/go/<slug>/`, never directly to the
-  sponsor, or the click goes uncounted and the placement becomes unreportable.
+- Sponsor links must always go through `go.wigolo.app/<slug>?ref=<placement>`,
+  never directly to the sponsor, or the click goes uncounted and the placement
+  becomes unreportable.
 - The tracked-link contract is covered by
   [`tests/unit/sponsors-links.test.ts`](tests/unit/sponsors-links.test.ts).

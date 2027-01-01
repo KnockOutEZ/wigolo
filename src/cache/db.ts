@@ -79,6 +79,24 @@ function restrictMode(path: string): void {
   }
 }
 
+const WAL_SWITCH_WAIT_MS = 5000;
+
+// SQLite's own busy timeout does not cover switching to WAL, so several
+// processes opening a new database together would fail here without a retry.
+function enableWal(db: Database.Database): void {
+  const deadline = Date.now() + WAL_SWITCH_WAIT_MS;
+  for (;;) {
+    try {
+      db.pragma('journal_mode = WAL');
+      return;
+    } catch (err) {
+      const busy = (err as { code?: string }).code?.startsWith('SQLITE_BUSY') ?? false;
+      if (!busy || Date.now() >= deadline) throw err;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+    }
+  }
+}
+
 let instance: Database.Database | null = null;
 let vecLoaded = false;
 let exitHookRegistered = false;
@@ -118,11 +136,25 @@ export function initDatabase(dbPath: string): Database.Database {
     throw explainNativeLoadError(err);
   }
 
+  try {
+    prepareDatabase(db, dbPath);
+  } catch (err) {
+    // Left open, the handle would keep the file locked on Windows.
+    db.close();
+    throw err;
+  }
+
+  instance = db;
+  ensureExitHookRegistered();
+  return db;
+}
+
+function prepareDatabase(db: Database.Database, dbPath: string): void {
   // Lock the DB file down before any write. In-memory DBs have no file.
   const isFileBacked = dbPath !== ':memory:' && dbPath !== '';
   if (isFileBacked) restrictMode(dbPath);
 
-  db.pragma('journal_mode = WAL');
+  enableWal(db);
   db.pragma('synchronous = NORMAL');
   db.pragma('foreign_keys = ON');
 
@@ -254,10 +286,6 @@ export function initDatabase(dbPath: string): Database.Database {
     restrictMode(`${dbPath}-wal`);
     restrictMode(`${dbPath}-shm`);
   }
-
-  instance = db;
-  ensureExitHookRegistered();
-  return db;
 }
 
 export function getDatabase(): Database.Database {
