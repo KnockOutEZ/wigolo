@@ -117,8 +117,9 @@ describe('published pages match the registry', () => {
     const slot = readme.slice(start + README_BANNER_START.length, end).trim();
     // A banner that ended but is not removed yet is also accepted, so an end
     // date passing never turns CI red for an unrelated change.
-    const withEnded = readmeBannerBlock(new Date(0));
-    expect([readmeBannerBlock(new Date()), withEnded]).toContain(slot);
+    const shown = SPONSORS.filter((s) => slot.includes(sponsorLink(s.slug, 'readme-banner')));
+    expect(slot).toBe(readmeBannerBlock(new Date(0), shown));
+    for (const s of sponsorsOn('readme-banner')) expect(shown, s.slug).toContain(s);
   });
 
   it('README and SPONSORS.md show no one a placement they do not have', () => {
@@ -129,7 +130,10 @@ describe('published pages match the registry', () => {
         ['sponsors-page', read('SPONSORS.md').includes(sponsorLink(s.slug, 'sponsors-page'))],
       ] as const;
       for (const [surface, shown] of expected) {
-        if (!s.ends || !shown) expect(shown, `${s.slug} on ${surface}`).toBe(s.surfaces.includes(surface));
+        const active = sponsorsOn(surface, new Date(), [s]).length === 1;
+        // A placement that ended may still be on the page, or already be gone.
+        if (s.surfaces.includes(surface) && !active) continue;
+        expect(shown, `${s.slug} on ${surface}`).toBe(active);
       }
     }
   });

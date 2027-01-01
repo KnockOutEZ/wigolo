@@ -22,6 +22,7 @@ export const PLACEMENTS = [
   "site-footer",
   "sponsors-page",
   "docs",
+  "launch-post",
   "release",
   "discord",
   "x",
