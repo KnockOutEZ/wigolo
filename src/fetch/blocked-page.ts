@@ -27,21 +27,105 @@ function hasDataDomeBlockFlag(headers: Record<string, string> | undefined): bool
 }
 
 /**
+ * A same-length copy of the HTML with HTML comments and quoted attribute values blanked out, so
+ * tag-like text inside them (`<!-- <pre> -->`, `<div title="<pre>">`) is not read as an element.
+ * Raw text of script and style elements is left as it is, not scanned for tags or comments.
+ */
+function blankNonMarkup(html: string): string {
+  // Nothing to blank without comments or quoted attribute values.
+  if (!html.includes('<!--') && !html.includes('"') && !html.includes("'")) return html;
+  let out = '';
+  let kept = 0;
+  let i = 0;
+  const n = html.length;
+  while (i < n) {
+    const lt = html.indexOf('<', i);
+    if (lt < 0) break;
+    i = lt;
+    if (html.startsWith('<!--', i)) {
+      const close = html.indexOf('-->', i + 4);
+      const end = close < 0 ? n : close + 3;
+      out += html.slice(kept, i) + ' '.repeat(end - i);
+      kept = end;
+      i = end;
+      continue;
+    }
+    let j = i + 1;
+    if (html[j] === '/') j++;
+    const nameStart = j;
+    for (; j < n; j++) {
+      const c = html.charCodeAt(j);
+      const isName = (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 45;
+      if (!isName) break;
+    }
+    if (j === nameStart) {
+      i++;
+      continue;
+    }
+    const name = html.slice(nameStart, j).toLowerCase();
+    // Walk to the end of the tag, blanking the contents of quoted attribute values.
+    let k = j;
+    let quote = '';
+    let attrStart = 0;
+    const quoted: Array<[number, number]> = [];
+    while (k < n) {
+      const c = html[k];
+      if (quote !== '') {
+        if (c === quote) {
+          quoted.push([attrStart, k]);
+          quote = '';
+        }
+      } else if (c === '"' || c === "'") {
+        quote = c;
+        attrStart = k + 1;
+      } else if (c === '>') {
+        break;
+      }
+      k++;
+    }
+    if (k >= n) break;
+    if (quote !== '') quoted.push([attrStart, k]);
+    let pos = kept;
+    for (const [a, b] of quoted) {
+      out += html.slice(pos, a) + ' '.repeat(b - a);
+      pos = b;
+    }
+    out += html.slice(pos, k + 1);
+    kept = k + 1;
+    i = k + 1;
+    if ((name === 'script' || name === 'style') && html[i - 2] !== '/') {
+      const closer = new RegExp(`</${name}\\s*>`, 'gi');
+      closer.lastIndex = i;
+      const m = closer.exec(html);
+      if (!m) break; // unclosed: the rest is left as it is
+      i = m.index + m[0].length;
+    }
+  }
+  return out + html.slice(kept);
+}
+
+/** Drop HTML comments, so tag-like text inside them is neither a tag nor page text. */
+function withoutComments(html: string): string {
+  return html.replace(/<!--[\s\S]*?-->/g, ' ');
+}
+
+/**
  * Drop each element of the given kinds, opener to its nearest closing tag; an element with no closing tag
  * is left as it is. Once a closing tag is missing, every later opener of that kind lacks one too, so it is
  * looked for once: a page with thousands of unclosed script tags costs one pass, not one pass per tag.
  */
 function withoutElements(html: string, tags: readonly string[]): string {
+  const masked = blankNonMarkup(html);
   const opener = new RegExp(`<(${tags.join('|')})\\b`, 'gi');
   const unclosed = new Set<string>();
   let out = '';
   let kept = 0;
-  for (let m = opener.exec(html); m; m = opener.exec(html)) {
+  for (let m = opener.exec(masked); m; m = opener.exec(masked)) {
     const tag = m[1].toLowerCase();
     if (unclosed.has(tag)) continue;
     const closer = new RegExp(`</${tag}>`, 'gi');
     closer.lastIndex = m.index;
-    const end = closer.exec(html);
+    const end = closer.exec(masked);
     if (!end) {
       unclosed.add(tag);
       continue;
@@ -53,18 +137,24 @@ function withoutElements(html: string, tags: readonly string[]): string {
   return out + html.slice(kept);
 }
 
+// A removed element leaves this marker instead of a plain space, so the text on either side of it is not
+// joined back into one phrase ("blocked <code>on port 443</code> by network security" must not read as
+// "blocked by network security").
+const REMOVED_ELEMENT = '\uFFFC';
+
 /**
  * Drop each outermost element of the given kinds, pairing nested openers and closers, so a quotation
  * inside a quotation does not end the outer one early. An opener with no closing tag is left as text.
  * One pass per tag kind.
  */
-function withoutNestedElements(html: string, tags: readonly string[]): string {
+function withoutNestedElements(html: string, tags: readonly string[], replacement = REMOVED_ELEMENT): string {
   let out = html;
   for (const tag of tags) {
+    const masked = blankNonMarkup(out);
     const token = new RegExp(`<${tag}(?=[\\s/>])|</${tag}>`, 'gi');
     const open: number[] = [];
     const dropped: Array<[number, number]> = [];
-    for (let m = token.exec(out); m; m = token.exec(out)) {
+    for (let m = token.exec(masked); m; m = token.exec(masked)) {
       if (m[0][1] !== '/') {
         open.push(m.index);
         continue;
@@ -78,7 +168,7 @@ function withoutNestedElements(html: string, tags: readonly string[]): string {
     let next = '';
     let kept = 0;
     for (const [start, end] of dropped) {
-      next += out.slice(kept, start) + ' ';
+      next += out.slice(kept, start) + replacement;
       kept = end;
     }
     out = next + out.slice(kept);
@@ -88,8 +178,8 @@ function withoutNestedElements(html: string, tags: readonly string[]): string {
 
 /** The visible text of a page, so a notice split by inline markup (`enable <b>JavaScript</b>`) still reads as one. */
 function visibleText(html: string, maxChars = 32768): string {
-  return withoutElements(html.slice(0, maxChars), ['script', 'style'])
-    .replace(/<[^>]*>/g, ' ')
+  return withoutComments(withoutElements(html.slice(0, maxChars), ['script', 'style']))
+    .replace(/<(?:[^>"']|"[^"]*"|'[^']*')*>/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
 }
@@ -109,6 +199,13 @@ const BLOCK_HEADLINE =
 const BLOCK_PAGE_SIGN = /\b(?:ray|reference) id(?:\s*[:#]\s*#?|\s+#?)(?=[a-z0-9-]*\d)[a-z0-9][a-z0-9-]{3,}\b|\bblocked by mistake\b/i;
 // Elements whose text is someone else's words or sample output, not the page's own message.
 const QUOTING_ELEMENTS = ['blockquote', 'q', 'pre', 'code'] as const;
+
+/** Like visibleText, but with sample and quotation elements dropped, so a page showing a block message as an example is not blocked. */
+function visibleTextWithoutQuotingElements(html: string, maxChars = 32768): string {
+  // Strip scripts and styles first: tag-like strings inside them are not elements and must not pair with real ones.
+  const withoutScripts = withoutComments(withoutElements(html.slice(0, maxChars), ['script', 'style']));
+  return visibleText(withoutNestedElements(withoutScripts, QUOTING_ELEMENTS), maxChars);
+}
 // Inline tags join their text to the element around them; every other tag ends one block of text.
 const INLINE_TAG = /<\/?(?:a|abbr|b|bdi|bdo|cite|data|dfn|em|font|i|kbd|mark|s|small|span|strong|sub|sup|time|u|var|wbr)\b[^>]*>/gi;
 // The reported block page has 730 characters of text. A page with more than this is not checked.
@@ -120,7 +217,9 @@ const HEADLINE_MAX_LINES = 8;
 
 /** The lines of text of each block-level element, inline markup joined; a line break starts a new line. */
 function textBlocks(html: string): string[][] {
-  return withoutNestedElements(withoutElements(html, ['script', 'style']), QUOTING_ELEMENTS)
+  // A plain space here: a headline like "Request blocked<code>details</code>" must still read as the
+  // headline once the trailing element is dropped.
+  return withoutNestedElements(withoutComments(withoutElements(html, ['script', 'style'])), QUOTING_ELEMENTS, ' ')
     .replace(INLINE_TAG, '')
     .replace(/&nbsp;/gi, ' ')
     .split(/<(?!br\b)[^>]*>/i)
@@ -179,7 +278,8 @@ export function isBlockPageAfterPass(html: string | null | undefined): boolean {
  *   - A 2xx status the origin really returned: neither runs, so a short page
  *     that merely quotes a block phrase keeps its content unflagged.
  *   - A placeholder status (`statusUnknown`, as in stealth mode): only the
- *     banner check runs, and a banner inside quotation marks is ignored. The
+ *     banner check runs, and a banner inside quotation marks or sample and
+ *     quotation elements (`pre`, `code`, `blockquote`, `q`) is ignored. The
  *     JavaScript check stays off because it cannot tell a SPA shell from a block.
  */
 export function detectBlockedPage(
@@ -200,7 +300,10 @@ export function detectBlockedPage(
     if (JS_WALL.test(text)) return { reason: 'js_required' };
     return undefined;
   }
-  if (options?.statusUnknown && detectAntiBotBlock(withoutQuotedPassages(text))) {
+  if (
+    options?.statusUnknown &&
+    detectAntiBotBlock(withoutQuotedPassages(visibleTextWithoutQuotingElements(html)))
+  ) {
     return { reason: 'block_page' };
   }
   return undefined;
