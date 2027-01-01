@@ -1,3 +1,4 @@
+import { getConfig } from '../config.js';
 import { createLogger } from '../logger.js';
 import { planExecution } from './planner.js';
 import { executeAgentPlan } from './executor.js';
@@ -384,7 +385,7 @@ async function synthesizeViaLlmRunner(
     `${SOURCE_DATA_NOTICE}\nSources:\n${sourceBlocks}`;
   const r = await runLlmText({
     prompt: fullPrompt,
-    maxTokens: 2000,
+    maxTokens: getConfig().llmMaxTokens ?? 2000,
     ...(opts.backend ? { backend: opts.backend } : {}),
   });
   return r.text && r.text.trim().length > 0 ? r.text.trim() : null;

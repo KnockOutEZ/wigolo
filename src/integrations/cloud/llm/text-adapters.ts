@@ -21,6 +21,8 @@ export interface TextCallOpts {
   prompt: string;
   model: string;
   maxTokens?: number;
+  /** Passed to the client so its own shorter limit does not end the call first. */
+  timeoutMs?: number;
   signal?: AbortSignal;
   /**
    * When set, the prompt is sent as a multimodal message with this image.
@@ -40,7 +42,7 @@ const DEFAULT_MAX_TOKENS = 2000;
 
 export async function callAnthropicText(opts: TextCallOpts, apiKey: string): Promise<TextCallResult> {
   const { default: Anthropic } = await import('@anthropic-ai/sdk');
-  const client = new Anthropic({ apiKey });
+  const client = new Anthropic({ apiKey, timeout: opts.timeoutMs });
   const start = Date.now();
   const content = opts.image
     ? [
@@ -77,7 +79,7 @@ export async function callAnthropicText(opts: TextCallOpts, apiKey: string): Pro
 
 export async function callOpenAIText(opts: TextCallOpts, apiKey: string): Promise<TextCallResult> {
   const { default: OpenAI } = await import('openai');
-  const client = new OpenAI({ apiKey });
+  const client = new OpenAI({ apiKey, timeout: opts.timeoutMs });
   const start = Date.now();
   const content = opts.image
     ? [
@@ -143,7 +145,7 @@ export async function callGeminiText(opts: TextCallOpts, apiKey: string): Promis
 
 export async function callGroqText(opts: TextCallOpts, apiKey: string): Promise<TextCallResult> {
   const { default: Groq } = await import('groq-sdk');
-  const client = new Groq({ apiKey });
+  const client = new Groq({ apiKey, timeout: opts.timeoutMs });
   const start = Date.now();
   const response = await client.chat.completions.create(
     {

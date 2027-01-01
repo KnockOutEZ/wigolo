@@ -9,6 +9,7 @@
 // Used by research synthesis, agent synthesis, and v1 extract LLM fallback
 // so a single WIGOLO_LLM_PROVIDER configuration drives every code path.
 
+import { getGlobalDispatcher, type Dispatcher } from 'undici';
 import { TEXT_ADAPTERS, type TextCallResult } from './text-adapters.js';
 import { selectProvider, selectProviderWithKeyStore, providerEnvVar } from './select.js';
 import { resolveModel } from './model-select.js';
@@ -101,10 +102,19 @@ export async function isLlmConfiguredWithKeyStore(
   return result !== null;
 }
 
-function buildSignal(opts: { timeoutMs?: number; signal?: AbortSignal }): AbortSignal {
-  if (opts.signal) return opts.signal;
-  if (opts.timeoutMs) return AbortSignal.timeout(opts.timeoutMs);
-  return AbortSignal.timeout(DEFAULT_TIMEOUT_MS);
+/** The time limit for one call, or undefined when the caller's own signal bounds it. */
+function resolveTimeoutMs(opts: { timeoutMs?: number; signal?: AbortSignal }): number | undefined {
+  if (opts.signal) return undefined;
+  return opts.timeoutMs || getConfig().llmTimeoutMs || DEFAULT_TIMEOUT_MS;
+}
+
+/**
+ * The current dispatcher with its 5 minute wait for a response raised to
+ * `timeoutMs`. A model that answers in one piece sends nothing until it is done.
+ */
+function patientDispatcher(timeoutMs: number): Dispatcher {
+  return getGlobalDispatcher().compose((dispatch) => (opts, handler) =>
+    dispatch({ ...opts, headersTimeout: timeoutMs, bodyTimeout: timeoutMs }, handler));
 }
 
 const RETRY_STATUS = new Set([408, 425, 429, 500, 502, 503, 504, 529]);
@@ -148,15 +158,21 @@ async function withRetry<T>(label: string, fn: () => Promise<T>): Promise<T> {
 
 export async function runLlmText(opts: RunLlmTextOpts): Promise<RunLlmTextResult> {
   // A server stop cancels the model request, the way a caller deadline does.
-  const scope = anySignal([buildSignal(opts), shutdownSignal()]);
+  const timeoutMs = resolveTimeoutMs(opts);
+  const limit = opts.signal ?? AbortSignal.timeout(timeoutMs ?? DEFAULT_TIMEOUT_MS);
+  const scope = anySignal([limit, shutdownSignal()]);
   try {
-    return await runLlmTextWithin(opts, scope.signal);
+    return await runLlmTextWithin(opts, scope.signal, timeoutMs);
   } finally {
     scope.cleanup();
   }
 }
 
-async function runLlmTextWithin(opts: RunLlmTextOpts, signal: AbortSignal): Promise<RunLlmTextResult> {
+async function runLlmTextWithin(
+  opts: RunLlmTextOpts,
+  signal: AbortSignal,
+  timeoutMs: number | undefined,
+): Promise<RunLlmTextResult> {
   const cfg = getConfig();
   const ksOpts = { dataDir: cfg.dataDir };
 
@@ -194,7 +210,8 @@ async function runLlmTextWithin(opts: RunLlmTextOpts, signal: AbortSignal): Prom
           max_tokens: opts.maxTokens,
         }),
         signal,
-      });
+        ...(timeoutMs && timeoutMs > 300_000 ? { dispatcher: patientDispatcher(timeoutMs) } : {}),
+      } as RequestInit);
       if (!response.ok) {
         const err = new Error(`Local LLM endpoint returned ${response.status}`) as Error & { status?: number };
         err.status = response.status;
@@ -220,7 +237,7 @@ async function runLlmTextWithin(opts: RunLlmTextOpts, signal: AbortSignal): Prom
   log.debug('runLlmText cloud', { provider, model });
   return withRetry(`${provider}:${model}`, async () => {
     const r: TextCallResult = await TEXT_ADAPTERS[provider](
-      { prompt: opts.prompt, model, maxTokens: opts.maxTokens, signal, image: opts.image },
+      { prompt: opts.prompt, model, maxTokens: opts.maxTokens, signal, timeoutMs, image: opts.image },
       apiKey,
     );
     return { text: r.text, provider: r.provider, model: r.model, latencyMs: r.latencyMs };
