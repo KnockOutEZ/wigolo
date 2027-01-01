@@ -34,8 +34,17 @@ function locate(key: string, entry: ReceiptEntry, home: string): { cwd: string; 
       continue;
     }
     const suffix = relative(probe, t.basePath);
-    if (!dest.endsWith(sep + suffix)) continue;
-    const root = dest.slice(0, dest.length - suffix.length - 1);
+    let root: string;
+    if (dest.endsWith(sep + suffix)) {
+      root = dest.slice(0, dest.length - suffix.length - 1);
+    } else {
+      // The agent's folder is a link, so the path no longer names the project.
+      // It can only be matched from inside that project.
+      const here = process.cwd();
+      const local = resolveTarget(agent, entry.scope, here, home);
+      if (!local || canonicalKey(local.basePath) !== dest) continue;
+      root = here;
+    }
     if (cwd === undefined || cwd === root) {
       cwd = root;
       matched.push(agent);
@@ -52,14 +61,27 @@ function stillInstalled(a: PlanAction): boolean {
   return a.currentContent !== undefined;
 }
 
-/** An older wigolo must not put its own skills back over a newer one's. */
-function isNewer(installed: string, running: string): boolean {
-  const core = (v: string): number[] => v.split('-')[0].split('.').map((n) => Number(n) || 0);
-  const a = core(installed);
-  const b = core(running);
+/** An older wigolo must not put its own skills back over a newer one's. Beta versions count too. */
+export function isNewer(installed: string, running: string): boolean {
+  const parse = (v: string): { core: number[]; pre: string[] } => {
+    const [core, ...pre] = v.split('+')[0].split('-');
+    return { core: core.split('.').map((n) => Number(n) || 0), pre: pre.join('-').split('.').filter(Boolean) };
+  };
+  const a = parse(installed);
+  const b = parse(running);
   for (let i = 0; i < 3; i++) {
-    const diff = (a[i] ?? 0) - (b[i] ?? 0);
+    const diff = (a.core[i] ?? 0) - (b.core[i] ?? 0);
     if (diff !== 0) return diff > 0;
+  }
+  // 1.0.0 is newer than 1.0.0-beta.1.
+  if (a.pre.length === 0 || b.pre.length === 0) return a.pre.length === 0 && b.pre.length > 0;
+  for (let i = 0; i < Math.max(a.pre.length, b.pre.length); i++) {
+    const [x, y] = [a.pre[i], b.pre[i]];
+    if (x === y) continue;
+    if (x === undefined || y === undefined) return y === undefined;
+    const [xNumeric, yNumeric] = [/^\d+$/.test(x), /^\d+$/.test(y)];
+    if (xNumeric && yNumeric) return Number(x) > Number(y);
+    return xNumeric === yNumeric ? x > y : yNumeric;
   }
   return false;
 }

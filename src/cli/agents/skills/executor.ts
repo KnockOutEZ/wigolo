@@ -166,6 +166,13 @@ function applySkillDirsAction(action: PlanAction, result: ApplyResult): void {
   for (const f of action.files) {
     if (f.status !== 'update') continue;
     const authorized = f.replaceSymlink === true;
+    if (f.expectedHash !== undefined && !isSymlinkNow(f.absPath) && snapshotPath(f.absPath).sha256 !== f.expectedHash) {
+      result.refused.push({
+        ...action, path: f.absPath, relPath: f.relPath, status: 'refuse',
+        reason: 'file changed after planning. Review before retrying.', files: [],
+      });
+      return;
+    }
     const outcome = writeIfChanged(f.absPath, f.content ?? '', authorized);
     if (outcome === 'refused-symlink') {
       result.refused.push({

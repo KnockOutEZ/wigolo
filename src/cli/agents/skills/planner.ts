@@ -27,15 +27,16 @@ const GLOBAL_RULES_MAX = 6000;
 export const LINKED_PACK_REASON =
   'This pack is managed through a linked directory. --force cannot replace a directory symlink. Use the original installer or a separate project.';
 
-/** Which agents share the same skill-dirs base at a given scope. */
+/** Which agents share the same skill-dirs base at a given scope, also through a linked folder. */
 function groupTargetsByBase(targets: Target[]): Map<string, Target[]> {
   const byBase = new Map<string, Target[]>();
   for (const t of targets) {
-    const arr = byBase.get(t.basePath) ?? [];
+    const real = canonicalKey(t.basePath);
+    const arr = byBase.get(real) ?? [];
     arr.push(t);
-    byBase.set(t.basePath, arr);
+    byBase.set(real, arr);
   }
-  return byBase;
+  return new Map([...byBase.values()].map((group) => [group[0].basePath, group]));
 }
 
 /**
@@ -56,7 +57,7 @@ function aggregateStatus(files: FileResolution[]): PlanStatus {
 /**
  * ADD resolution for one file. See the S-K2 contract:
  *   receipt-hash match → unchanged/update
- *   receipt present + on-disk ≠ receipt → refuse (force overrides)
+ *   receipt present + on-disk ≠ receipt → adopt if canonical, else refuse (force overrides)
  *   no receipt + bytes == canonical → adopt
  *   no receipt + bytes match a legacy hash → update (adopt-and-upgrade)
  *   no receipt + unknown bytes → refuse
@@ -108,7 +109,11 @@ function resolveFileAdd(
       // Installed by us and untouched. Upgrade only if canonical drifted.
       return onDisk === canonicalHash
         ? { relPath, absPath, status: 'unchanged', content: canonical }
-        : { relPath, absPath, status: 'update', content: canonical };
+        : { relPath, absPath, status: 'update', content: canonical, expectedHash: onDisk };
+    }
+    if (onDisk === canonicalHash) {
+      // An update stopped before its receipt was written. Record it now.
+      return { relPath, absPath, status: 'adopt', content: canonical };
     }
     // User edited a file we own.
     if (force) {
@@ -123,7 +128,7 @@ function resolveFileAdd(
   }
   if (onDisk !== undefined && legacyHashes.has(onDisk)) {
     // Adopt-and-upgrade: prior wigolo version's bytes → rewrite, no force.
-    return { relPath, absPath, status: 'update', content: canonical, adopted: true };
+    return { relPath, absPath, status: 'update', content: canonical, adopted: true, expectedHash: onDisk };
   }
   if (force) {
     return { relPath, absPath, status: 'update', content: canonical, reason: 'force: overwriting unknown bytes' };

@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { mkdirSync, renameSync, rmSync, writeFileSync, readFileSync, existsSync } from 'node:fs';
+import { mkdirSync, renameSync, rmSync, symlinkSync, writeFileSync, readFileSync, existsSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { join, sep } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -216,6 +216,43 @@ describe('refreshInstalledSkills', () => {
     expect(existsSync(join(tmpHome, '.agents'))).toBe(false);
   });
 
+  it('finishes an update that stopped after the first file', async () => {
+    const { installSkills } = await engine();
+    installSkills({ scope: 'project', agents: ['codex'], packs: ['wigolo'], cwd: tmpCwd });
+    const key = keyEndingWith(readStore(), '.agents', 'skills', 'wigolo');
+    await age(key, 'wigolo', 'SKILL.md', OLD_TEXT);
+    await age(key, 'wigolo', 'rules/synthesis.md', 'Older supporting rule');
+    // The new text landed, but the receipt still holds the old hash.
+    writeFileSync(join(key, 'SKILL.md'), canonical('wigolo'), 'utf-8');
+
+    const result = (await refresh())();
+
+    expect(result?.refused).toEqual([]);
+    expect(readFileSync(join(key, 'rules/synthesis.md'), 'utf-8')).toBe(canonical('wigolo', 'rules/synthesis.md'));
+    const { sha256 } = await import('../../../../../src/cli/agents/skills/snapshot.js');
+    expect(readStore()[key].packs.wigolo.files['SKILL.md']).toBe(sha256(canonical('wigolo')));
+  });
+
+  it.skipIf(process.platform === 'win32')('refreshes a project whose skills folder is a link, when started there', async () => {
+    const shared = join(tmpData, 'shared-skills');
+    mkdirSync(shared);
+    mkdirSync(join(tmpCwd, '.agents'));
+    symlinkSync(shared, join(tmpCwd, '.agents', 'skills'));
+    const { installSkills } = await engine();
+    installSkills({ scope: 'project', agents: ['codex'], packs: ['wigolo-search'], cwd: tmpCwd });
+    const key = keyEndingWith(readStore(), 'shared-skills', 'wigolo-search');
+    await age(key, 'wigolo-search', 'SKILL.md', OLD_TEXT);
+
+    const cwd = vi.spyOn(process, 'cwd').mockReturnValue(tmpCwd);
+    try {
+      (await refresh())();
+    } finally {
+      cwd.mockRestore();
+    }
+
+    expect(readFileSync(join(key, 'SKILL.md'), 'utf-8')).toBe(canonical('wigolo-search'));
+  });
+
   describe('global Windsurf rules', () => {
     const pack = 'wigolo-digest';
     const old = '<!-- wigolo:start -->\nOld rules\n<!-- wigolo:end -->';
@@ -339,6 +376,48 @@ describe('refreshInstalledSkills', () => {
     (await refresh())();
 
     expect(readFileSync(key, 'utf-8')).toContain('wigolo search');
+  });
+
+  it.each([
+    ['0.4.1-beta.2', '0.4.1-beta.1', true],
+    ['0.4.1-beta.10', '0.4.1-beta.9', true],
+    ['0.4.1', '0.4.1-beta.1', true],
+    ['0.5.0-beta.1', '0.4.1', true],
+    ['0.4.1-beta.1', '0.4.1-beta.2', false],
+    ['0.4.1-beta.1', '0.4.1', false],
+    ['0.4.1', '0.5.0-beta.1', false],
+    ['0.4.1', '0.4.1', false],
+  ])('treats installed %s against running %s as newer: %s', async (installed, running, newer) => {
+    const { isNewer } = await import('../../../../../src/cli/agents/skills/refresh.js');
+    expect(isNewer(installed, running)).toBe(newer);
+  });
+
+  it('keeps an edit saved between planning and the write', async () => {
+    const { installSkills, planSkills, applySkillsPlan } = await engine();
+    const opts = { scope: 'global' as const, agents: ['claude-code'], packs: ['wigolo-search'], cwd: tmpCwd };
+    installSkills(opts);
+    const key = keyEndingWith(readStore(), '.claude', 'skills', 'wigolo-search');
+    await age(key, 'wigolo-search', 'SKILL.md', OLD_TEXT);
+    const plan = planSkills(opts);
+    writeFileSync(join(key, 'SKILL.md'), 'My edit', 'utf-8');
+
+    const result = applySkillsPlan(plan);
+
+    expect(readFileSync(join(key, 'SKILL.md'), 'utf-8')).toBe('My edit');
+    expect(result.refused).toHaveLength(1);
+  });
+
+  it.skipIf(process.platform === 'win32')('records every agent when two of them share one linked folder', async () => {
+    mkdirSync(join(tmpHome, '.agents', 'skills'), { recursive: true });
+    mkdirSync(join(tmpHome, '.claude'));
+    symlinkSync(join(tmpHome, '.agents', 'skills'), join(tmpHome, '.claude', 'skills'));
+    const { installSkills } = await engine();
+
+    const result = installSkills({ scope: 'global', agents: ['claude-code', 'codex'], packs: ['wigolo-search'], cwd: tmpCwd });
+
+    expect(result.refused).toEqual([]);
+    const entries = Object.values(readStore()) as unknown as Array<{ agents: string[] }>;
+    expect(entries.map((e) => [...e.agents].sort())).toEqual([['claude-code', 'codex']]);
   });
 
   it('does not put older skills back when an older wigolo starts', async () => {
