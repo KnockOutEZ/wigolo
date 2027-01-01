@@ -254,7 +254,7 @@ describe('handleCache --- check_changes mode', () => {
     expect(result.changes).toHaveLength(1);
     expect(result.changes![0].url).toBe('https://example.com/a');
     expect(result.changes![0].changed).toBe(false);
-    expect(router.fetch).toHaveBeenCalledWith('https://example.com/a', { renderJs: 'auto' });
+    expect(router.fetch).toHaveBeenCalledWith('https://example.com/a', { renderJs: 'auto', allowLoopback: false });
   });
 
   it('reports changed=true for URLs with different content', async () => {

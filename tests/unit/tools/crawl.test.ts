@@ -2,6 +2,9 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import type { CrawlInput, CrawlOutput, FetchOutput, RawFetchResult } from '../../../src/types.js';
 import type { SmartRouter } from '../../../src/fetch/router.js';
 
+// Names are stubbed: every one has a public address, and no query leaves this machine.
+vi.mock('node:dns', () => import('../../helpers/public-dns.js'));
+
 vi.mock('../../../src/crawl/crawler.js', () => {
   const MockCrawler = vi.fn();
   return { Crawler: MockCrawler };

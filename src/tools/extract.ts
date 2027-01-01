@@ -321,11 +321,6 @@ async function resolveHtml(
   input: ExtractInput,
   router: SmartRouter,
 ): Promise<{ html: string; sourceUrl?: string }> {
-  if (input.execution_mode === 'stealth' && input.url) {
-    const pw = await fetchWithPlaywright(input.url);
-    return { html: pw.html, sourceUrl: input.url };
-  }
-
   if (input.url) {
     // SSRF guard — same policy as `fetch`: loopback ok, private LANs blocked
     // by default. Set WIGOLO_FETCH_ALLOW_PRIVATE=1 to opt into permissive.
@@ -338,6 +333,11 @@ async function resolveHtml(
         reason: ssrf.reason,
         hint: ssrf.hint,
       });
+    }
+
+    if (input.execution_mode === 'stealth') {
+      const pw = await fetchWithPlaywright(input.url);
+      return { html: pw.html, sourceUrl: input.url };
     }
 
     const cached = getCachedContent(input.url);

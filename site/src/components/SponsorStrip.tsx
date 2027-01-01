@@ -1,5 +1,5 @@
 import { asset } from "@/lib/site";
-import { SPONSORS, logoHeight, logoWidth, sponsorLink, type Placement } from "@/lib/sponsors";
+import { logoHeight, logoWidth, sponsorLink, sponsorsOn, type Placement } from "@/lib/sponsors";
 import styles from "./SponsorStrip.module.css";
 
 /**
@@ -14,11 +14,12 @@ export default function SponsorStrip({
   placement: Placement;
   variant?: "home" | "compact";
 }) {
-  if (SPONSORS.length === 0) return null;
+  const sponsors = sponsorsOn("website");
+  if (sponsors.length === 0) return null;
   return (
     <div className={`${styles.strip} ${styles[variant]}`}>
       <span className={styles.label}>Sponsored by</span>
-      {SPONSORS.map((s) => (
+      {sponsors.map((s) => (
         <a
           key={s.slug}
           className={styles.link}

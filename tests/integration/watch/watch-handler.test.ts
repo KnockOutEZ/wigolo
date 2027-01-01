@@ -1,4 +1,9 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+
+vi.mock('node:dns', () => ({
+  lookup: (_host: string, _options: unknown, cb: (err: null, addresses: { address: string; family: number }[]) => void) =>
+    cb(null, [{ address: '93.184.216.34', family: 4 }]),
+}));
 import { initDatabase, closeDatabase } from '../../../src/cache/db.js';
 import { _resetMigrationGuard } from '../../../src/cache/migrations/runner.js';
 import { handleWatch } from '../../../src/tools/watch.js';

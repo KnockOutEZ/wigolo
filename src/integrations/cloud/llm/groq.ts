@@ -8,7 +8,7 @@ export async function callGroq(
   opts: LLMCallOpts,
   apiKey: string,
 ): Promise<LLMExtractResult> {
-  const client = new Groq({ apiKey });
+  const client = new Groq({ apiKey, timeout: opts.timeoutMs });
   const model = opts.modelOverride ?? DEFAULT_MODEL;
   const start = Date.now();
 

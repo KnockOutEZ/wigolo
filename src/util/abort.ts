@@ -50,6 +50,22 @@ export function anySignal(signals: AbortSignal[]): CombinedSignal {
   return { signal: controller.signal, cleanup };
 }
 
+/** Settle as `work` does, or reject with `signal.reason` as soon as it aborts. */
+export async function orAborted<T>(work: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return work;
+  let stop = (): void => {};
+  const aborted = new Promise<never>((_, reject) => {
+    stop = () => reject(signal.reason);
+    if (signal.aborted) stop();
+    else signal.addEventListener('abort', stop, { once: true });
+  });
+  try {
+    return await Promise.race([aborted, work]);
+  } finally {
+    signal.removeEventListener('abort', stop);
+  }
+}
+
 /** A promise that rejects with `signal.reason` when it aborts; never settles
  *  when no signal is given (so it's a safe loser in a Promise.race). */
 export function abortRejection(signal?: AbortSignal): Promise<never> {

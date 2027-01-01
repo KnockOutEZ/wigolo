@@ -277,7 +277,7 @@ describe('cdpDirectFetch — start the installed Chrome + orchestrate the raw-CD
     await expect(cdpDirectFetch('https://example.com', {})).resolves.toBeNull();
   });
 
-  it('SSRF: a DNS-rebind to metadata IP must NOT egress — returns null, NEVER navigates, still tears down', async () => {
+  it('SSRF: a DNS-rebind to metadata IP must NOT egress — returns null, NEVER navigates or starts a browser', async () => {
     const h = makeHarness();
     _setCdpDirectFetchDepsForTests(h.deps);
     // Public hostname whose DNS record points at the cloud-metadata IP — the
@@ -287,8 +287,8 @@ describe('cdpDirectFetch — start the installed Chrome + orchestrate the raw-CD
     expect(result).toBeNull();
     // The core invariant: NO egress. Page.navigate is never sent.
     expect(h.calls).not.toContain('Page.navigate');
-    expect(h.transportClosed()).toBe(true);
-    expect(h.closeChrome).toHaveBeenCalledTimes(1);
+    // Refused before a browser is started, so there is none to tear down.
+    expect(h.launch).not.toHaveBeenCalled();
   });
 
   it('SSRF: a DNS-rebind to an RFC-1918 IP is also refused (no egress)', async () => {
@@ -298,7 +298,7 @@ describe('cdpDirectFetch — start the installed Chrome + orchestrate the raw-CD
     const result = await cdpDirectFetch('https://looks-public.example', { lookup: rebind });
     expect(result).toBeNull();
     expect(h.calls).not.toContain('Page.navigate');
-    expect(h.closeChrome).toHaveBeenCalledTimes(1);
+    expect(h.launch).not.toHaveBeenCalled();
   });
 
   it('empty-content null path: a transport yielding "" returns null AND tears down', async () => {

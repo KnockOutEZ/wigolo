@@ -414,7 +414,7 @@ async function fetchSources(
     try {
       let timer: ReturnType<typeof setTimeout> | undefined;
       const raw = await Promise.race([
-        router.fetch(result.url, { renderJs: 'auto' }),
+        router.fetch(result.url, { renderJs: 'auto', allowLoopback: false }),
         new Promise<never>((_, reject) => {
           timer = setTimeout(() => reject(new Error('fetch timeout')), 15000);
         }),

@@ -20,6 +20,31 @@ describe('applyMigrations', () => {
     try { rmSync(dir, { recursive: true, force: true }); } catch { /* ignore */ }
   });
 
+  it('accepts migrations another process applied after this one read the list', () => {
+    // Agents often start several wigolo processes at once on a new or upgraded
+    // database. Each reads the list of applied migrations before any has
+    // finished; the slower ones must carry on, not stop with a missing schema.
+    const slow = new Database(dbPath);
+    const fast = new Database(dbPath);
+    const prepare = slow.prepare.bind(slow);
+    let raced = false;
+    slow.prepare = ((sql: string) => {
+      const stmt = prepare(sql);
+      if (raced || !/^SELECT name FROM schema_migrations$/.test(sql)) return stmt;
+      raced = true;
+      const rows = stmt.all();
+      applyMigrations(fast, { vecLoaded: false });
+      return { all: () => rows };
+    }) as typeof slow.prepare;
+
+    expect(() => applyMigrations(slow, { vecLoaded: false })).not.toThrow();
+    expect(raced).toBe(true);
+    const count = slow.prepare('SELECT COUNT(*) AS n FROM schema_migrations').get() as { n: number };
+    expect(count.n).toBeGreaterThan(5);
+    slow.close();
+    fast.close();
+  });
+
   it('applies all non-vec migrations on a writable empty DB', () => {
     const db = new Database(dbPath);
     applyMigrations(db, { vecLoaded: false });

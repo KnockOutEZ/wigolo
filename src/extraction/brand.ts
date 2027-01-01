@@ -3,7 +3,8 @@ import { createLogger } from '../logger.js';
 import type { BrandExtractionOutput } from '../types.js';
 import { extractJsonLd } from './jsonld.js';
 import { extractPaletteFromBuffer, MAX_IMAGE_BYTES } from './brand-palette.js';
-import { guardUrl } from '../watch/ssrf.js';
+import { guardedRequest, type GuardedResponse } from '../fetch/guarded-request.js';
+import { abortRejection } from '../util/abort.js';
 import { readCapped, isResponseTooLarge } from '../fetch/read-capped.js';
 
 const log = createLogger('extract');
@@ -884,9 +885,8 @@ export interface ExtractBrandOptions {
   baseUrl?: string;
   /**
    * When provided, this fetcher is used to download logo/og_image bytes
-   * for palette extraction. Defaults to a small wrapper over
-   * the existing `httpFetch` helper so cache + UA rotation + retries are
-   * reused. Pass a mock in tests to keep the suite hermetic.
+   * for palette extraction. Defaults to the guarded public image fetcher.
+   * Pass a custom fetcher to control image loading.
    *
    * Set to `null` to explicitly disable palette extraction (useful for
    * callers that have an already-passing CSS-var color result and want to
@@ -895,120 +895,52 @@ export interface ExtractBrandOptions {
   imageFetcher?: BrandImageFetcher | null;
 }
 
-/** Maximum 3xx hops the image fetcher will follow before giving up. Open
- *  redirects chained beyond this are a strong signal of intentional abuse. */
+/** Maximum redirects within the shared image-fetch deadline. */
 const MAX_REDIRECT_HOPS = 3;
 
-/**
- * Default image fetcher. We can't reuse `httpFetch` directly because it
- * decodes the response body via `response.text()`, which corrupts binary
- * bytes — fine for HTML, fatal for PNG/JPEG. We do a single HEAD-like
- * round-trip via the same Node-built-in `fetch` that `httpFetch` uses
- * under the hood, applying the same timeout discipline.
- *
- * SSRF safety lives HERE — not upstream. The URL we receive comes from
- * `safeAbsoluteUrl()`, which only filters dangerous schemes
- * (`javascript:`/`data:`/`file:`/`blob:`/`vbscript:`). That leaves
- * loopback (`http://127.0.0.1/`), RFC 1918 (`http://10.0.0.1/`),
- * link-local AWS metadata (`http://169.254.169.254/`), and IPv6 private
- * ranges wide open — a malicious page's JSON-LD logo could otherwise
- * force the server to make a request on its behalf. We apply `guardUrl`
- * BEFORE the first fetch and re-validate on every 3xx hop.
- *
- * Redirects are handled manually (`redirect: 'manual'`). A naive
- * `redirect: 'follow'` would let Node's fetch transparently chase a
- * 302 → 127.0.0.1, bypassing the guard. Each hop is re-validated; chains
- * cap at `MAX_REDIRECT_HOPS` to prevent open-redirect chain abuse.
- *
- * Streaming + early-abort when content-length signals an oversize body
- * keeps the bandwidth honest: the spec's 2s round-trip budget assumes
- * we don't pull a 50MB hero image just to throw it away.
- */
+/** Fetch public image bytes within one deadline, including DNS and redirects. */
 export const defaultImageFetcher: BrandImageFetcher = async (url, opts) => {
-  const timeoutMs = opts?.timeoutMs ?? PALETTE_FETCH_TIMEOUT_MS;
-  // Single shared deadline across the redirect chain — chained hops cannot
-  // smuggle around the budget by spinning out the abort signal each hop.
-  const signal = AbortSignal.timeout(timeoutMs);
-
-  let currentUrl = url;
-  for (let hop = 0; hop <= MAX_REDIRECT_HOPS; hop++) {
-    const guard = guardUrl(currentUrl, 'image_url');
-    if (!guard.ok) {
-      log.debug('palette fetch: SSRF guard rejected URL', {
-        url: currentUrl,
-        reason: guard.reason,
-        hop,
-      });
-      return null;
-    }
-
-    let response: Response;
-    try {
-      response = await fetch(currentUrl, {
+  const signal = AbortSignal.timeout(opts?.timeoutMs ?? PALETTE_FETCH_TIMEOUT_MS);
+  let result: GuardedResponse | undefined;
+  try {
+    result = await Promise.race([
+      guardedRequest(url, {
         headers: {
           Accept: 'image/png,image/jpeg,image/webp,image/avif,image/*;q=0.8',
           'User-Agent':
             'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36',
         },
         signal,
-        redirect: 'manual',
-      });
-    } catch (err) {
-      log.debug('palette fetch failed', { url: currentUrl, error: String(err) });
-      return null;
-    }
-
-    // 3xx — drain body, resolve Location against currentUrl, loop.
-    if (response.status >= 300 && response.status < 400) {
-      try { await response.body?.cancel(); } catch { /* drop */ }
-      const location = response.headers.get('location');
-      if (!location) {
-        log.debug('palette fetch: 3xx without Location header', {
-          url: currentUrl,
-          status: response.status,
-        });
-        return null;
-      }
-      let nextUrl: string;
-      try {
-        nextUrl = new URL(location, currentUrl).href;
-      } catch {
-        log.debug('palette fetch: unresolvable Location header', {
-          url: currentUrl,
-          location,
-        });
-        return null;
-      }
-      if (hop === MAX_REDIRECT_HOPS) {
-        log.debug('palette fetch: too many redirects', { url, hops: hop + 1 });
-        return null;
-      }
-      currentUrl = nextUrl;
-      continue;
-    }
-
-    if (!response.ok) {
-      log.debug('palette fetch: non-2xx', { url: currentUrl, status: response.status });
-      return null;
-    }
-    let buffer: Buffer;
-    try {
-      buffer = await readCapped(response, MAX_IMAGE_BYTES, {
-        contentLength: response.headers.get('content-length'),
-        url: currentUrl,
-      });
-    } catch (err) {
-      if (!isResponseTooLarge(err)) throw err;
-      log.debug('palette fetch: body over cap', { url: currentUrl, maxBytes: MAX_IMAGE_BYTES });
-      return null;
-    }
+      }, { label: 'image_url', policy: 'public', maxRedirects: MAX_REDIRECT_HOPS }).then(async (result) => {
+        if (signal.aborted) {
+          await result.release();
+          signal.throwIfAborted();
+        }
+        return result;
+      }),
+      abortRejection(signal),
+    ]);
+    const { response, finalUrl } = result;
+    if (!response.ok) return null;
+    const buffer = await readCapped(response, MAX_IMAGE_BYTES, {
+      contentLength: response.headers.get('content-length'),
+      url: finalUrl,
+    });
     return {
       buffer,
       contentType: response.headers.get('content-type') ?? 'application/octet-stream',
     };
+  } catch (err) {
+    if (isResponseTooLarge(err)) {
+      log.debug('palette fetch: body over cap', { url, maxBytes: MAX_IMAGE_BYTES });
+    } else {
+      log.debug('palette fetch failed', { url, error: String(err) });
+    }
+    return null;
+  } finally {
+    await result?.response.body?.cancel().catch(() => {});
+    await result?.release();
   }
-  // Unreachable — the loop either returns or breaks via the redirect cap.
-  return null;
 };
 
 /**

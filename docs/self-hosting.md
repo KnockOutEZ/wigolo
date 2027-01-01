@@ -81,8 +81,8 @@ Proxy credentials never persist to disk — the userinfo is moved to the OS keyc
 
 ## Network posture
 
-- **SSRF guards by default.** Fetch/crawl/watch-webhook targets resolving to private or loopback addresses are refused. `WIGOLO_FETCH_ALLOW_PRIVATE=true` re-enables private targets for local-dev use.
-- **Remote binds tighten further.** Under a non-loopback bind, loopback-literal targets (`localhost`, `127.x.x.x`, `::1`) are refused even when private fetching is allowed — a remote caller must not be able to probe services on the daemon's own box through wigolo. Opt out only deliberately: `WIGOLO_SERVE_ALLOW_LOCAL_TARGETS=1`.
+- **Direct local fetches work by default.** You can ask for a local dev server's URL. A page cannot redirect or link to this machine unless the original request also targeted this machine. Private LAN ranges need `WIGOLO_FETCH_ALLOW_PRIVATE=1`. Metadata addresses are always refused. Watch pages, webhook destinations and page images must be public.
+- **Remote binds refuse loopback.** A non-loopback bind refuses loopback addresses by text and by DNS on every surface, including MCP, REST, redirects and background jobs. `WIGOLO_SERVE_ALLOW_LOCAL_TARGETS=1` permits those fetch targets. The machine's own public address counts as public, and its LAN address follows the private range rule. Internal calls to configured search engines, model servers and admin routes still work.
 - **DNS-rebinding + browser-origin guards** protect the MCP transport and admin routes; see [privacy & security](./privacy-security.md).
 
 ## Reverse proxy / tunnel

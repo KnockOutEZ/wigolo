@@ -18,12 +18,24 @@ import { getConfig } from '../config.js';
 import { createLogger } from '../logger.js';
 import { anySignal } from '../util/abort.js';
 import { shutdownSignal } from '../util/shutdown.js';
-import { guardFetchUrl, guardResolvedHost } from '../watch/ssrf.js';
+import { clearTarget, fetchPolicy, followUpPolicy, leavesOrigin, type TargetPolicy } from './guarded-request.js';
+import { browserEgress } from './egress-proxy.js';
+import { shouldProxyHop } from './proxy-dispatcher.js';
 import { readCapped } from './read-capped.js';
 
 const log = createLogger('fetch');
 
 export interface TlsFetchOptions {
+  /**
+   * Whether this machine's own addresses are permitted. Defaults to true, for a URL
+   * the caller asked for; pass false for one a page or a search result supplied.
+   */
+  allowLoopback?: boolean;
+  /**
+   * Pass false to refuse LAN addresses even when `WIGOLO_FETCH_ALLOW_PRIVATE` permits
+   * them: a watch check. The setting alone decides otherwise.
+   */
+  allowPrivate?: boolean;
   headers?: Record<string, string>;
   timeoutMs?: number;
   /**
@@ -74,6 +86,7 @@ interface WreqFetchInit {
   browser?: string;
   signal?: AbortSignal;
   redirect?: 'follow' | 'manual' | 'error';
+  proxy?: string;
 }
 
 type WreqFetch = (url: string, init?: WreqFetchInit) => Promise<WreqResponse>;
@@ -152,30 +165,6 @@ export async function loadBackend(): Promise<LoadedTlsBackend> {
     }
   })();
   return _backendPromise;
-}
-
-/** Host-equality of two URLs; malformed inputs are treated as different hosts. */
-function sameHost(a: string, b: string): boolean {
-  try {
-    return new URL(a).hostname === new URL(b).hostname;
-  } catch {
-    return false;
-  }
-}
-
-/** A copy of `headers` with any Cookie entry removed (case-insensitive), or the
- *  original reference when there is nothing to strip. */
-function stripCookieHeader(
-  headers: Record<string, string> | undefined,
-): Record<string, string> | undefined {
-  if (!headers) return headers;
-  const out: Record<string, string> = {};
-  let stripped = false;
-  for (const [k, v] of Object.entries(headers)) {
-    if (k.toLowerCase() === 'cookie') { stripped = true; continue; }
-    out[k] = v;
-  }
-  return stripped ? out : headers;
 }
 
 export function headersToRecord(h: WreqHeaders | undefined): Record<string, string> {
@@ -311,7 +300,6 @@ export async function tlsFetch(url: string, options: TlsFetchOptions = {}): Prom
   }
 
   const profiles = buildProfileRotation(config.tlsBrowser);
-  const allowPrivate = config.fetchAllowPrivate;
   const maxHops = config.maxRedirects;
 
   // Manual, SSRF-re-guarded redirect follower for the TLS-impersonation tier.
@@ -321,46 +309,42 @@ export async function tlsFetch(url: string, options: TlsFetchOptions = {}): Prom
   // Location under the same policy the input URL got.
   const guardedBackendFetch = async (browser: string): Promise<WreqResponse> => {
     let current = url;
+    let policy: TargetPolicy = fetchPolicy(options);
+    const hopHeaders = { ...options.headers };
     const seen = new Set<string>();
     for (let hop = 0; hop <= maxHops; hop++) {
       if (seen.has(current)) throw new Error(`redirect loop at ${current}`);
       seen.add(current);
-      // Fetch-time SSRF re-check. `guardFetchUrl` (applied on the redirect
-      // Location below) only validates the LITERAL host, so a public hostname
-      // whose DNS record points at a blocked address (cloud metadata /
-      // RFC-1918 / loopback in serve mode) passes it and is only caught here,
-      // before we connect. Applies to the input URL AND every redirect hop.
-      // Skip literal IPs — already validated. Same allowPrivate policy as the
-      // literal guard.
-      {
-        const rhost = new URL(current).hostname;
-        const isIpLiteral = /^\d{1,3}(\.\d{1,3}){3}$/.test(rhost) || rhost.includes(':');
-        if (!isIpLiteral) {
-          const resolved = await guardResolvedHost(rhost, 'target url', { allowPrivate });
-          if (!resolved.ok) {
-            throw new Error(`Redirect blocked: ${resolved.reason}. ${resolved.hint}`);
-          }
-        }
-      }
-      // Never carry a Cookie across a cross-host redirect hop — a reused,
-      // host-scoped anti-bot clearance must not leak to a different origin.
-      const hopHeaders = sameHost(url, current)
-        ? options.headers
-        : stripCookieHeader(options.headers);
-      const resp = await backend.fetch(current, {
-        headers: hopHeaders,
-        browser,
+      const target = await clearTarget(current, hop === 0 ? 'target url' : 'redirect location', policy, {
+        viaProxy: shouldProxyHop(current),
         signal,
-        redirect: 'manual',
       });
+      policy = followUpPolicy(policy, target.loopback);
+      // The backend resolves names itself, so the local filter makes the connection
+      // to the address that was checked. The handshake still runs end to end.
+      const egress = await browserEgress(target);
+      let resp: WreqResponse;
+      try {
+        resp = await backend.fetch(current, {
+          headers: { ...hopHeaders },
+          browser,
+          signal,
+          redirect: 'manual',
+          proxy: egress.server,
+        });
+      } catch (err) {
+        throw egress.explain(current) ?? err;
+      }
       if (resp.status >= 300 && resp.status < 400) {
         const loc = headersToRecord(resp.headers)['location'];
         if (!loc) return resp;
-        current = new URL(loc, current).toString();
-        const guard = guardFetchUrl(current, 'redirect location', { allowPrivate });
-        if (!guard.ok) {
-          throw new Error(`Redirect blocked: ${guard.reason}. ${guard.hint}`);
+        const next = new URL(loc, current);
+        if (leavesOrigin(target.url, next)) {
+          for (const key of Object.keys(hopHeaders)) {
+            if (['cookie', 'authorization'].includes(key.toLowerCase())) delete hopHeaders[key];
+          }
         }
+        current = next.toString();
         continue;
       }
       return resp;

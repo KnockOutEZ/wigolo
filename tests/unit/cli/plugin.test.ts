@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { resetConfig } from '../../../src/config.js';
 
 vi.mock('node:child_process', () => ({
@@ -29,6 +29,9 @@ import {
   runPluginCommand,
 } from '../../../src/cli/plugin.js';
 
+// The command resolves its directory, so on Windows this gains a drive letter.
+const pluginsDir = resolve('/tmp/test-plugins');
+
 describe('runPluginAdd', () => {
   const originalEnv = process.env;
   beforeEach(() => {
@@ -52,12 +55,82 @@ describe('runPluginAdd', () => {
 
     await runPluginAdd('https://github.com/user/wigolo-plugin-example.git');
 
-    expect(mkdirSync).toHaveBeenCalledWith('/tmp/test-plugins', { recursive: true });
+    expect(mkdirSync).toHaveBeenCalledWith(pluginsDir, { recursive: true });
     expect(execFileSync).toHaveBeenCalledWith(
       'git',
       expect.arrayContaining(['clone', '--depth', '1']),
-      expect.objectContaining({ cwd: '/tmp/test-plugins' }),
+      expect.objectContaining({ cwd: pluginsDir }),
     );
+  });
+
+  it.each([
+    ['https://github.com/team/plugin.git', 'plugin'],
+    ['https://gitlab.com/group/subgroup/plugin.git', 'plugin'],
+    ['https://code.example:8443/group/subgroup/plugin.git', 'plugin'],
+    ['ssh://git@github.com/team/plugin.git', 'plugin'],
+    ['ssh://deploy@code.example:2222/group/subgroup/plugin.git', 'plugin'],
+    ['git@gitlab.com:group/subgroup/plugin.git', 'plugin'],
+    ['git@code.example:group/subgroup/plugin', 'plugin'],
+    ['ssh://code.example/group/plugin.git', 'plugin'],
+    ['deploy@code.example:group/plugin.git', 'plugin'],
+    ['ssh://git@[2001:db8::1]/team/plugin.git', 'plugin'],
+    ['ssh://git@[2001:db8::1]:2222/team/plugin.git', 'plugin'],
+    ['https://[2001:db8::1]/team/plugin.git', 'plugin'],
+  ])('clones %s with an explicit transport policy and URL boundary', async (url, name) => {
+    vi.mocked(existsSync).mockReturnValue(false);
+    vi.mocked(execFileSync).mockReturnValue(Buffer.from(''));
+
+    await runPluginAdd(url);
+
+    expect(execFileSync).toHaveBeenCalledWith(
+      'git',
+      ['-c', 'protocol.ext.allow=never', 'clone', '--depth', '1', '--', url, name],
+      expect.objectContaining({ cwd: pluginsDir }),
+    );
+  });
+
+  it.each([
+    '-repo', '--upload-pack=command', 'ext::command',
+    'ext::ssh://git@[2001:db8::1]/team/plugin.git', 'ssh::https://[2001:db8::1]/team/plugin.git',
+    'https://[2001:db8::1]/team/repo::suffix', 'ssh://a::b@[2001:db8::1]/team/plugin.git',
+    'https://[ext::command]/team/plugin.git', 'https://[2001:db8::1]::x/team/plugin.git',
+    'git@[2001:db8::1]:team/plugin.git',
+    'https://code.example/group/repo::suffix',
+    '/tmp/plugin.git', 'file:///tmp/plugin.git',
+    'http://code.example/group/plugin.git', 'git://code.example/group/plugin.git',
+    'ftp://code.example/group/plugin.git',
+    'https:code.example/group/plugin.git', 'https:///code.example/group/plugin.git',
+    'https://code.example', 'https://code.example/',
+    '-oProxyCommand=x@code.example:group/plugin.git',
+    'git@-code.example:group/plugin.git',
+    'https://-code.example/group/plugin.git',
+    'ssh://-git@code.example/group/plugin.git',
+    'ssh://%2dgit@code.example/group/plugin.git',
+    'ssh://git@-code.example/group/plugin.git',
+    'https://code.example/group/hidden\nplugin.git',
+    'git@code.example:group/plugin\x00.git',
+    'https://code.example/group/plugin\x7f.git',
+    'https://code.example/group/plugin%0a.git',
+    'https://code.example/group%0a/plugin.git',
+    'ssh://%0agit@code.example/group/plugin.git',
+    'ssh://git@code%0a.example/group/plugin.git',
+    'https://code.example/group/-plugin.git',
+    'https://code.example/group/.plugin.git',
+    'https://code.example/group/.git',
+    'https://code.example/group/..git',
+    'git@code.example:.', 'git@code.example:..',
+    'https://code.example/group/%2e%2e.git',
+    'https://code.example/group/name%2fchild.git',
+    'https://code.example/group/name%5cchild.git',
+    'https://code.example\\group/plugin.git',
+  ])('rejects %j before creating directories or cloning', async (url) => {
+    vi.mocked(existsSync).mockReturnValue(false);
+    vi.mocked(execFileSync).mockReturnValue(Buffer.from(''));
+
+    await expect(runPluginAdd(url)).rejects.toThrow();
+
+    expect(mkdirSync).not.toHaveBeenCalled();
+    expect(execFileSync).not.toHaveBeenCalled();
   });
 
   it('extracts repo name from git URL for the clone directory', async () => {
@@ -291,6 +364,24 @@ describe('runPluginRemove', () => {
   it('prevents absolute path in plugin name', () => {
     expect(() => runPluginRemove('/etc/passwd')).toThrow(/invalid/i);
   });
+
+  // An earlier version could install a dot-prefixed plugin, so it must stay removable.
+  it('removes a dot-prefixed plugin', () => {
+    vi.mocked(existsSync).mockReturnValue(true);
+    vi.mocked(rmSync).mockReturnValue(undefined);
+
+    runPluginRemove('.plugin');
+
+    expect(rmSync).toHaveBeenCalledWith(expect.stringContaining('.plugin'), { recursive: true, force: true });
+  });
+
+  // Windows drops trailing dots and spaces, so '. ' names the plugins directory itself.
+  it.each(['.', '..', '. ', '.. ', './', '.\\', '../.plugin', '.a/../..', '-plugin', 'plug\n in', 'plug\x7f in']) (
+    'rejects plugin name %j before removing files', (name) => {
+      expect(() => runPluginRemove(name)).toThrow(/invalid/i);
+      expect(rmSync).not.toHaveBeenCalled();
+    },
+  );
 
   it('handles plugin names with dashes and underscores', () => {
     vi.mocked(existsSync).mockReturnValue(true);

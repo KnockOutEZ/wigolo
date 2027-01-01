@@ -209,7 +209,13 @@ async function dispatchAgent(input: AgentInput, ctx: DispatchContext): Promise<D
   return { status: 200, body: r.data };
 }
 
-async function dispatchDiff(input: DiffInput, _ctx: DispatchContext): Promise<DispatchResult> {
+async function dispatchDiff(input: DiffInput, ctx: DispatchContext): Promise<DispatchResult> {
+  for (const side of [input.old, input.new]) {
+    if (side?.url !== undefined) {
+      const refused = await guardUrlField(side.url, ctx);
+      if (refused) return refused;
+    }
+  }
   const r = await handleDiff(input);
   if (!r.ok) return stageFailure(r);
   return { status: 200, body: r.data };
@@ -222,6 +228,10 @@ async function dispatchWatch(input: WatchJobInput, ctx: DispatchContext): Promis
   }
   for (const u of input.urls ?? []) {
     const refused = await guardUrlField(u, ctx);
+    if (refused) return refused;
+  }
+  if (input.notification !== undefined && input.notification !== 'inline') {
+    const refused = await guardUrlField(input.notification, ctx);
     if (refused) return refused;
   }
   const r = await handleWatch(input, ctx.subsystems.router);
