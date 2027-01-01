@@ -154,6 +154,18 @@ describe('detectBlockedPage', () => {
       expect(detectBlockedPage(200, html, undefined, { statusUnknown: true })).toEqual({ reason: 'block_page' });
     });
 
+    it('still flags a block banner when sample tags sit in HTML comments around it', () => {
+      const html = '<html><body><!-- <pre> --><h1>Access to this page has been denied</h1><!-- </pre> --></body></html>';
+      expect(detectBlockedPage(200, html, undefined, { statusUnknown: true })).toEqual({ reason: 'block_page' });
+    });
+
+    it('still flags a block banner when sample tags sit in attribute values around it', () => {
+      const html =
+        '<html><body><div data-example="<pre>"><h1>Access to this page has been denied</h1></div>' +
+        '<span data-example="</pre>"></span></body></html>';
+      expect(detectBlockedPage(200, html, undefined, { statusUnknown: true })).toEqual({ reason: 'block_page' });
+    });
+
     it('does not flag an ordinary short page when the status is only a placeholder', () => {
       const html = blockPage('short-ok.html');
       expect(detectBlockedPage(200, html, undefined, { statusUnknown: true })).toBeUndefined();
@@ -281,6 +293,10 @@ describe('isBlockPageAfterPass', () => {
 
   it('flags a headline with a trailing code element inside the same heading', () => {
     expect(isBlockPageAfterPass('<html><body><h1>Request blocked<code>details</code></h1><p>Ray ID: 1234</p></body></html>')).toBe(true);
+  });
+
+  it('flags a headline when sample tags sit in HTML comments around it', () => {
+    expect(isBlockPageAfterPass('<html><body><!-- <pre> --><h1>Request blocked</h1><p>Ray ID: 1234</p><!-- </pre> --></body></html>')).toBe(true);
   });
 
   it('does not flag a block headline that sits in a quotation block, even next to a Ray ID', () => {
