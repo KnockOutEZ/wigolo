@@ -109,6 +109,11 @@ const BLOCK_HEADLINE =
 const BLOCK_PAGE_SIGN = /\b(?:ray|reference) id(?:\s*[:#]\s*#?|\s+#?)(?=[a-z0-9-]*\d)[a-z0-9][a-z0-9-]{3,}\b|\bblocked by mistake\b/i;
 // Elements whose text is someone else's words or sample output, not the page's own message.
 const QUOTING_ELEMENTS = ['blockquote', 'q', 'pre', 'code'] as const;
+
+/** Like visibleText, but with sample and quotation elements dropped, so a page showing a block message as an example is not blocked. */
+function visibleTextWithoutQuotingElements(html: string, maxChars = 32768): string {
+  return visibleText(withoutNestedElements(html.slice(0, maxChars), QUOTING_ELEMENTS), maxChars);
+}
 // Inline tags join their text to the element around them; every other tag ends one block of text.
 const INLINE_TAG = /<\/?(?:a|abbr|b|bdi|bdo|cite|data|dfn|em|font|i|kbd|mark|s|small|span|strong|sub|sup|time|u|var|wbr)\b[^>]*>/gi;
 // The reported block page has 730 characters of text. A page with more than this is not checked.
@@ -179,7 +184,8 @@ export function isBlockPageAfterPass(html: string | null | undefined): boolean {
  *   - A 2xx status the origin really returned: neither runs, so a short page
  *     that merely quotes a block phrase keeps its content unflagged.
  *   - A placeholder status (`statusUnknown`, as in stealth mode): only the
- *     banner check runs, and a banner inside quotation marks is ignored. The
+ *     banner check runs, and a banner inside quotation marks or sample and
+ *     quotation elements (`pre`, `code`, `blockquote`, `q`) is ignored. The
  *     JavaScript check stays off because it cannot tell a SPA shell from a block.
  */
 export function detectBlockedPage(
@@ -200,7 +206,10 @@ export function detectBlockedPage(
     if (JS_WALL.test(text)) return { reason: 'js_required' };
     return undefined;
   }
-  if (options?.statusUnknown && detectAntiBotBlock(withoutQuotedPassages(text))) {
+  if (
+    options?.statusUnknown &&
+    detectAntiBotBlock(withoutQuotedPassages(visibleTextWithoutQuotingElements(html)))
+  ) {
     return { reason: 'block_page' };
   }
   return undefined;
