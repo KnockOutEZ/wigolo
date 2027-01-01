@@ -8,6 +8,7 @@ import type { ParsedArgs } from '../parser.js';
 import type { ReplDeps } from './types.js';
 import { handleDiff, type DiffInput } from '../../tools/diff.js';
 import { handleFetch } from '../../tools/fetch.js';
+import { getCachedContent } from '../../cache/store.js';
 import { coerceFlags } from '../../cli/flag-bridge.js';
 import { createLogger } from '../../logger.js';
 
@@ -25,9 +26,9 @@ function errEnvelope(reason: string): DiffExecOutput {
 
 /**
  * One-shot diff. Two shapes:
- *   diff <url>                 — fetch the URL live, diff the CACHED copy
- *                                (old.url) against the freshly fetched body
- *                                (new.markdown). Populate the cache first with
+ *   diff <url>                 — fetch the URL live and diff the copy that was
+ *                                cached before, even an expired one, against
+ *                                it. Populate the cache first with
  *                                `wigolo fetch <url>` / `wigolo crawl`.
  *   diff --old=… --new=…       — inline text diff, no network.
  */
@@ -62,14 +63,21 @@ export async function executeDiff(args: ParsedArgs, deps: ReplDeps): Promise<Dif
       input.old = { markdown: oldInline ?? '' };
       input.new = { markdown: newInline ?? '' };
     } else if (url) {
-      // Live mode — cached copy vs freshly fetched body.
-      const fetchInput: FetchInput = { url };
+      // The live fetch overwrites the cached row, so keep the old body first.
+      const before = getCachedContent(url);
+      if (!before) {
+        return errEnvelope(`No cached copy of ${url} to compare with. Run \`wigolo fetch ${url}\` first, then diff after the page changes.`);
+      }
+      const fetchInput: FetchInput = { url, force_refresh: true };
       const fetched = await handleFetch(fetchInput, deps.router);
       if (!fetched.ok) {
         return errEnvelope(fetched.error_reason);
       }
-      input.old = { url };
-      input.new = { markdown: fetched.data.markdown };
+      // The fetch result is cut to a token budget; the cached row has the whole page.
+      const after = getCachedContent(url);
+      const whole = after !== null && after.contentHash === fetched.data.content_hash;
+      input.old = { markdown: before.markdown };
+      input.new = { markdown: whole ? after.markdown : fetched.data.markdown };
     } else {
       return errEnvelope(USAGE);
     }

@@ -9,6 +9,12 @@ vi.mock('../../../../src/tools/fetch.js', () => ({
   handleFetch: vi.fn(),
 }));
 
+vi.mock('../../../../src/cache/store.js', () => ({
+  getCachedContent: vi.fn(),
+}));
+
+import { getCachedContent } from '../../../../src/cache/store.js';
+import type { CachedContent } from '../../../../src/types.js';
 import { handleDiff } from '../../../../src/tools/diff.js';
 import { handleFetch } from '../../../../src/tools/fetch.js';
 import { executeDiff } from '../../../../src/repl/commands/diff.js';
@@ -27,7 +33,10 @@ const okDiff: StageResult<DiffOutput> = {
 };
 
 describe('executeDiff', () => {
-  beforeEach(() => { vi.clearAllMocks(); });
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(getCachedContent).mockReturnValue({ markdown: 'cached body', contentHash: 'old' } as CachedContent);
+  });
 
   it('returns a usage error when no url and no inline markdown', async () => {
     const result = await executeDiff({ command: 'diff', positional: [], flags: {} }, deps());
@@ -35,7 +44,7 @@ describe('executeDiff', () => {
     expect(handleDiff).not.toHaveBeenCalled();
   });
 
-  it('one-shot diff <url>: fetches live, diffs cached (old.url) vs live (new.markdown)', async () => {
+  it('one-shot diff <url>: fetches past the cache, diffs the earlier copy vs the live page', async () => {
     const live: StageResult<FetchOutput> = {
       ok: true,
       data: {
@@ -57,12 +66,12 @@ describe('executeDiff', () => {
     );
 
     expect(handleFetch).toHaveBeenCalledWith(
-      expect.objectContaining({ url: 'https://example.com' }),
+      expect.objectContaining({ url: 'https://example.com', force_refresh: true }),
       expect.anything(),
     );
     expect(handleDiff).toHaveBeenCalledWith(
       expect.objectContaining({
-        old: { url: 'https://example.com' },
+        old: { markdown: 'cached body' },
         new: { markdown: 'live body' },
       }),
     );

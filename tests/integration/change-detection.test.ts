@@ -9,6 +9,8 @@ import { SmartRouter } from '../../src/fetch/router.js';
 import { httpFetch } from '../../src/fetch/http-client.js';
 import { handleFetch } from '../../src/tools/fetch.js';
 import { handleCache } from '../../src/tools/cache.js';
+import { executeDiff } from '../../src/repl/commands/diff.js';
+import type { ReplDeps } from '../../src/repl/commands/types.js';
 import { initDatabase, closeDatabase, getDatabase } from '../../src/cache/db.js';
 import { getCachedContent } from '../../src/cache/store.js';
 import type { FetchInput } from '../../src/types.js';
@@ -71,6 +73,57 @@ describe('Change Detection Integration', () => {
   afterEach(async () => {
     closeDatabase();
     await pool.shutdown();
+  });
+
+  describe('wigolo diff <url>', () => {
+    const diff = (url: string) => executeDiff(
+      { command: 'diff', positional: [url], flags: {} },
+      { router, engines: [], backendStatus: {} as ReplDeps['backendStatus'] },
+    );
+
+    it.each(['usable', 'expired'])('compares the live page with a %s cached copy', async (state) => {
+      const url = `http://127.0.0.1:${port}/doc`;
+      await handleFetch({ url, render_js: 'never' }, router);
+      if (state === 'expired') expireCacheEntries();
+      const before = getCachedContent(url)!.markdown;
+      currentVersion = 'v2';
+
+      const result = await diff(url);
+
+      expect(result.error).toBeUndefined();
+      expect(result.changed).toBe(true);
+      expect(getCachedContent(url)!.markdown).not.toBe(before);
+      expect((await diff(url)).changed).toBe(false);
+    }, 15000);
+
+    it('compares whole pages, not the shortened text a fetch returns', async () => {
+      let ending = 'Original ending.';
+      const body = Array.from({ length: 400 }, (_, i) => `<p>Paragraph ${i} ${'explains one setting of the long reference page. '.repeat(12)}</p>`).join('');
+      const long = http.createServer((_req, res) => {
+        res.writeHead(200, { 'Content-Type': 'text/html' });
+        res.end(`<html><head><title>Long</title></head><body><article><h1>Long</h1>${body}<p>${ending}</p></article></body></html>`);
+      });
+      await new Promise<void>((resolve) => long.listen(0, '127.0.0.1', () => resolve()));
+      try {
+        const url = `http://127.0.0.1:${getPort(long)}/long`;
+        const first = await handleFetch({ url, render_js: 'never' }, router);
+        expect(first.ok && first.data.markdown).not.toContain('Original ending.');
+        expect((await diff(url)).changed).toBe(false);
+
+        ending = 'Rewritten ending.';
+        const result = await diff(url);
+        expect(result.changed).toBe(true);
+        expect(result.unified_diff).toContain('Rewritten ending.');
+        expect(result.unified_diff).not.toContain('-Paragraph 399 ');
+      } finally {
+        await closeServer(long);
+      }
+    }, 30000);
+
+    it('says so when there is no cached copy', async () => {
+      const result = await diff(`http://127.0.0.1:${port}/never-fetched`);
+      expect(result.error).toContain('No cached copy');
+    }, 15000);
   });
 
   it('first fetch returns no change detection fields', async () => {
