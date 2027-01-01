@@ -29,5 +29,6 @@ describe('docs pages with a TOC column and sidebar-variant utility classes', () 
       section: 'Your agent keeps asking permission',
     });
     expect(r.markdown).toContain('Approve the tool once.');
+    expect(r.markdown).not.toContain('First body text.');
   });
 });
