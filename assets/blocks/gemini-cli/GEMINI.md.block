@@ -8,13 +8,18 @@
 | Search the web | `search` | `query` (string or array), `include_domains`, `exclude_domains`, `category`, `time_range`, `country`, `exact_match`, `search_depth`, `format: "answer"` |
 | Fetch a page | `fetch` | `url`, `section`, `use_auth`, `render_js`, `force_refresh` |
 | Crawl a site | `crawl` | `url`, `strategy: "sitemap"`/`"bfs"`/`"map"`, `include_patterns` |
-| Check cache | `cache` | Always probe before search/fetch — instant, free |
 | Extract data | `extract` | `mode: "structured"` (tables + JSON-LD + definitions + chart hints in one call) |
-| Find similar | `find_similar` | `url` or `concept`, fused semantic + keyword + web; emits `cold_start` when local signals weak |
-| Deep research | `research` | `question`, `depth: "quick"`/`"standard"`/`"comprehensive"`, optional `schema` |
-| Gather data | `agent` | `prompt`, optional `schema`, `max_pages`, `max_time_ms` |
-| Compare versions | `diff` | `old`, `new` (url/markdown/content_hash), `output` (`unified`/`hunks`/`summary`), `granularity` |
-| Watch for changes | `watch` | `action` (`create`/`list`/`check`), `url`/`urls`, `interval_seconds` (min 60), `notification` |
+
+The MCP server lists these four tools by default. Run the others from the terminal, where they always work (`--json` for full output, `--help` for flags). As MCP tools they need `WIGOLO_TOOLS=all` on the server.
+
+```bash
+wigolo cache search "oauth2 pkce" --json          # pages already read: instant, free
+wigolo find-similar https://react.dev/learn       # related pages, best after a crawl
+wigolo research "deno vs node" --depth=standard   # multi-source report with citations
+wigolo agent "pricing of three CI providers"      # gather data from several sites
+wigolo diff https://example.com                   # a page against its cached copy
+wigolo watch add https://example.com              # follow a page for changes
+```
 
 ### Search backend (`WIGOLO_SEARCH`)
 
@@ -24,7 +29,7 @@
 
 ### Rules
 
-1. Cache before search.
+1. Cache before search — run `wigolo cache search` first.
 2. Keyword arrays, not natural-language questions.
 3. `include_domains` for framework/library queries.
 4. `search_depth: 'ultra-fast'` for sub-second budgets; `'deep'` for max enrichment.

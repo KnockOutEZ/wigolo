@@ -10,6 +10,7 @@
 
 ### Changed
 - **The agent skills are written for the `wigolo` command line.** Each skill shows the CLI command (`wigolo search …`, `wigolo cache search …`, `wigolo research …`) with its real flags, and names the MCP tool as the alternative where the server lists it by default, so a skill no longer points an agent at an MCP tool that is off. The Windsurf rules digest follows the same wording. A test runs every `wigolo` example in the skills through the CLI and fails on a command, flag or value the CLI does not accept. (#1042)
+- **The rules `wigolo init` adds for your agents match the four default MCP tools.** They told agents to call `cache` first and listed six tools that are now off. They show the terminal commands for those instead. Run `wigolo init --agents=<your agents>` again to update rules from an earlier version. (#1042)
 - **Installed skills follow the wigolo version that runs.** When a newer wigolo starts (the MCP server or any command), it updates the skills an earlier version installed. Files you edited, and packs you deleted, are left alone, and an older wigolo never replaces newer skills. `wigolo skills list` shows what was left. (#1042)
 
 ### Fixed

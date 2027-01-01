@@ -33,7 +33,7 @@ vi.mock('../../../../src/tools/watch.js', () => ({ handleWatch: stub('watch') })
 
 const REPO_ROOT = join(import.meta.dirname, '..', '..', '..', '..');
 const SKILLS_DIR = join(REPO_ROOT, 'skills');
-const WINDSURF_DIR = join(REPO_ROOT, 'assets', 'blocks', 'windsurf');
+const BLOCKS_DIR = join(REPO_ROOT, 'assets', 'blocks');
 
 const TOOL_COMMANDS = ['search', 'fetch', 'crawl', 'extract', 'cache', 'find-similar', 'research', 'agent', 'diff', 'watch'];
 
@@ -84,7 +84,7 @@ function walkMd(dir: string, acc: string[]): string[] {
   for (const name of readdirSync(dir)) {
     const full = join(dir, name);
     if (statSync(full).isDirectory()) walkMd(full, acc);
-    else if (name.endsWith('.md')) acc.push(full);
+    else if (/\.(md|mdc|block)$/.test(name)) acc.push(full);
   }
   return acc;
 }
@@ -105,7 +105,7 @@ function examplesIn(file: string): Example[] {
 }
 
 function allExamples(): Example[] {
-  const files = [...walkMd(SKILLS_DIR, []), ...walkMd(WINDSURF_DIR, [])];
+  const files = [...walkMd(SKILLS_DIR, []), ...walkMd(BLOCKS_DIR, [])];
   return files.flatMap(examplesIn);
 }
 
@@ -214,6 +214,25 @@ describe('skill examples run as written against the CLI', () => {
   for (const ex of examples) {
     it(`${ex.file}: ${ex.line}`, async () => {
       expect(await validate(ex.line)).toEqual([]);
+    });
+  }
+});
+
+// WHY: `wigolo init` writes these rules into files an agent reads in every
+// session. A rule that says to call a tool the MCP server leaves off by default
+// makes each session start with a tool_disabled error.
+describe('agent rules templates offer only default tools as MCP tools', () => {
+  for (const file of walkMd(BLOCKS_DIR, [])) {
+    it(relative(REPO_ROOT, file), async () => {
+      const { TOOL_SCHEMAS } = await import('../../../../src/server/tool-schemas.js');
+      const { DEFAULT_MCP_TOOLS } = await import('../../../../src/server/tool-surface.js');
+      const off = Object.keys(TOOL_SCHEMAS).filter((t) => !(DEFAULT_MCP_TOOLS as readonly string[]).includes(t));
+      expect(off).toContain('cache');
+      const text = readFileSync(file, 'utf-8');
+      const named = off.filter((t) => text.includes(`\`${t}\``) || text.includes(`${t}({`));
+      if (named.length > 0) expect(text, `names ${named.join(', ')} without the setting`).toContain('WIGOLO_TOOLS');
+      const asTool = off.filter((t) => new RegExp(`\\| \`${t}\` \\||(?:run|probe) \`${t}\`|^${t}\\(\\{`, 'im').test(text));
+      expect(asTool, 'tools shown as MCP calls that are off by default').toEqual([]);
     });
   }
 });
