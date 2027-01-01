@@ -233,6 +233,34 @@ export function getCachedContentByNormalizedUrl(normalizedUrl: string): CachedCo
   return row ? rowToCachedContent(row) : null;
 }
 
+/**
+ * Reverse lookup by content fingerprint (`content_hash`) for `diff`'s
+ * `old.content_hash` input. `url_cache` is unique on `normalized_url` only,
+ * so multiple URLs with identical markdown may share one hash. Walks matches
+ * ordered by `fetched_at DESC, id DESC` and skips expired rows via `isExpired`
+ * (retaining rows with `expires_at IS NULL`), so a newer expired row cannot
+ * shadow an older live entry and JS timestamp parsing stays consistent across
+ * stored formats.
+ */
+export function getCachedContentByHash(contentHash: string): CachedContent | null {
+  const db = getDatabase();
+  return db.transaction((): CachedContent | null => {
+    const candidates = db.prepare(
+      'SELECT id, expires_at FROM url_cache WHERE content_hash = ? ORDER BY fetched_at DESC, id DESC',
+    );
+    const nowMs = Date.now();
+    let matchedId: number | null = null;
+    for (const row of candidates.iterate(contentHash) as IterableIterator<{ id: number; expires_at: string | null }>) {
+      if (row.expires_at && parseUtcTimestamp(row.expires_at) < nowMs) continue;
+      matchedId = row.id;
+      break;
+    }
+    if (matchedId === null) return null;
+    const fullRow = db.prepare('SELECT * FROM url_cache WHERE id = ? LIMIT 1').get(matchedId) as DbRow | undefined;
+    return fullRow ? rowToCachedContent(fullRow) : null;
+  })();
+}
+
 /** The URL a page was cached under. Reads one column, unlike the full-row getters. */
 export function getUrlForNormalizedUrl(normalizedUrl: string): string | null {
   const row = getDatabase().prepare(

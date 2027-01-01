@@ -5,7 +5,7 @@ import type {
   StageResult,
 } from '../types.js';
 import { computeDiffEnvelope } from '../cache/diff-engine.js';
-import { getCachedContent, isExpired } from '../cache/store.js';
+import { getCachedContent, getCachedContentByHash, isExpired } from '../cache/store.js';
 import { createLogger } from '../logger.js';
 
 const log = createLogger('cache');
@@ -21,14 +21,21 @@ export interface DiffInput {
 }
 
 function resolveSide(
-  side: { url?: string; markdown?: string } | undefined,
+  side: { url?: string; markdown?: string; content_hash?: string } | undefined,
   label: 'old' | 'new',
 ): { ok: true; markdown: string } | { ok: false; error: string; error_reason: string } {
-  if (!side || (side.markdown === undefined && side.url === undefined)) {
+  // `content_hash` is scoped to `old` in the tool schema and public docs;
+  // keep `new` restricted to `markdown` or `url`.
+  const allowHash = label === 'old';
+  const required = allowHash
+    ? `${label}.markdown, ${label}.url, or ${label}.content_hash is required`
+    : `${label}.markdown or ${label}.url is required`;
+
+  if (!side || (side.markdown === undefined && side.url === undefined && (!allowHash || side.content_hash === undefined))) {
     return {
       ok: false,
       error: 'invalid_input',
-      error_reason: `${label}.markdown or ${label}.url is required`,
+      error_reason: required,
     };
   }
   if (typeof side.markdown === 'string') {
@@ -56,10 +63,29 @@ function resolveSide(
     }
     return { ok: true, markdown: cached.markdown };
   }
+  if (allowHash && typeof side.content_hash === 'string') {
+    const hash = side.content_hash.trim();
+    if (!hash) {
+      return {
+        ok: false,
+        error: 'invalid_input',
+        error_reason: `${label}.content_hash must be a non-empty string`,
+      };
+    }
+    const cached = getCachedContentByHash(hash);
+    if (!cached || isExpired(cached)) {
+      return {
+        ok: false,
+        error: 'cache_miss',
+        error_reason: `No cached content for content_hash ${hash}. Run \`fetch\` or \`crawl\` first to populate the cache, or pass the markdown directly.`,
+      };
+    }
+    return { ok: true, markdown: cached.markdown };
+  }
   return {
     ok: false,
     error: 'invalid_input',
-    error_reason: `${label}.markdown or ${label}.url is required`,
+    error_reason: required,
   };
 }
 
