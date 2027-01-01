@@ -117,7 +117,9 @@ const QUOTING_ELEMENTS = ['blockquote', 'q', 'pre', 'code'] as const;
 
 /** Like visibleText, but with sample and quotation elements dropped, so a page showing a block message as an example is not blocked. */
 function visibleTextWithoutQuotingElements(html: string, maxChars = 32768): string {
-  return visibleText(withoutNestedElements(html.slice(0, maxChars), QUOTING_ELEMENTS), maxChars);
+  // Strip scripts and styles first: tag-like strings inside them are not elements and must not pair with real ones.
+  const withoutScripts = withoutElements(html.slice(0, maxChars), ['script', 'style']);
+  return visibleText(withoutNestedElements(withoutScripts, QUOTING_ELEMENTS), maxChars);
 }
 // Inline tags join their text to the element around them; every other tag ends one block of text.
 const INLINE_TAG = /<\/?(?:a|abbr|b|bdi|bdo|cite|data|dfn|em|font|i|kbd|mark|s|small|span|strong|sub|sup|time|u|var|wbr)\b[^>]*>/gi;

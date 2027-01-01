@@ -146,6 +146,14 @@ describe('detectBlockedPage', () => {
       expect(detectBlockedPage(200, html, undefined, { statusUnknown: true })).toBeUndefined();
     });
 
+    it('still flags a block banner when scripts contain tag-like strings around it', () => {
+      const html =
+        "<html><head><script>var open = '<pre>';</script></head>" +
+        '<body><h1>Access to this page has been denied</h1>' +
+        "<script>var close = '</pre>';</script></body></html>";
+      expect(detectBlockedPage(200, html, undefined, { statusUnknown: true })).toEqual({ reason: 'block_page' });
+    });
+
     it('does not flag an ordinary short page when the status is only a placeholder', () => {
       const html = blockPage('short-ok.html');
       expect(detectBlockedPage(200, html, undefined, { statusUnknown: true })).toBeUndefined();
