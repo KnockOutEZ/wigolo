@@ -7,6 +7,7 @@
 // otherwise pulling in all four cloud SDKs at boot adds hundreds of ms to
 // MCP server startup (caught by the cold-start e2e timing test).
 
+import { patientFetchOptions } from './patient-fetch.js';
 import type { LLMProvider } from './types.js';
 
 /** Optional image attached to a text call, for vision-capable models. */
@@ -40,9 +41,13 @@ export interface TextCallResult {
 
 const DEFAULT_MAX_TOKENS = 2000;
 
+function clientLimits(timeoutMs: number | undefined) {
+  return { timeout: timeoutMs, fetchOptions: patientFetchOptions(timeoutMs) };
+}
+
 export async function callAnthropicText(opts: TextCallOpts, apiKey: string): Promise<TextCallResult> {
   const { default: Anthropic } = await import('@anthropic-ai/sdk');
-  const client = new Anthropic({ apiKey, timeout: opts.timeoutMs });
+  const client = new Anthropic({ apiKey, ...clientLimits(opts.timeoutMs) });
   const start = Date.now();
   const content = opts.image
     ? [
@@ -79,7 +84,7 @@ export async function callAnthropicText(opts: TextCallOpts, apiKey: string): Pro
 
 export async function callOpenAIText(opts: TextCallOpts, apiKey: string): Promise<TextCallResult> {
   const { default: OpenAI } = await import('openai');
-  const client = new OpenAI({ apiKey, timeout: opts.timeoutMs });
+  const client = new OpenAI({ apiKey, ...clientLimits(opts.timeoutMs) });
   const start = Date.now();
   const content = opts.image
     ? [
@@ -145,7 +150,7 @@ export async function callGeminiText(opts: TextCallOpts, apiKey: string): Promis
 
 export async function callGroqText(opts: TextCallOpts, apiKey: string): Promise<TextCallResult> {
   const { default: Groq } = await import('groq-sdk');
-  const client = new Groq({ apiKey, timeout: opts.timeoutMs });
+  const client = new Groq({ apiKey, ...clientLimits(opts.timeoutMs) });
   const start = Date.now();
   const response = await client.chat.completions.create(
     {

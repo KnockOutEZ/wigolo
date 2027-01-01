@@ -9,10 +9,10 @@
 // Used by research synthesis, agent synthesis, and v1 extract LLM fallback
 // so a single WIGOLO_LLM_PROVIDER configuration drives every code path.
 
-import { getGlobalDispatcher, type Dispatcher } from 'undici';
 import { TEXT_ADAPTERS, type TextCallResult } from './text-adapters.js';
 import { selectProvider, selectProviderWithKeyStore, providerEnvVar } from './select.js';
 import { resolveModel } from './model-select.js';
+import { patientFetchOptions } from './patient-fetch.js';
 import { resolveCustomBackend, pickOllamaModel, type CustomBackend } from './custom-backend.js';
 import type { LLMProvider } from './types.js';
 import { createLogger } from '../../../logger.js';
@@ -108,15 +108,6 @@ function resolveTimeoutMs(opts: { timeoutMs?: number; signal?: AbortSignal }): n
   return opts.timeoutMs || getConfig().llmTimeoutMs || DEFAULT_TIMEOUT_MS;
 }
 
-/**
- * The current dispatcher with its 5 minute wait for a response raised to
- * `timeoutMs`. A model that answers in one piece sends nothing until it is done.
- */
-function patientDispatcher(timeoutMs: number): Dispatcher {
-  return getGlobalDispatcher().compose((dispatch) => (opts, handler) =>
-    dispatch({ ...opts, headersTimeout: timeoutMs, bodyTimeout: timeoutMs }, handler));
-}
-
 const RETRY_STATUS = new Set([408, 425, 429, 500, 502, 503, 504, 529]);
 const RETRY_MESSAGE_PATTERN = /\b(429|500|502|503|504|529)\b|too many requests|rate.?limit|unavailable|overloaded|high demand|service unavailable|temporar/i;
 const MAX_RETRIES = 2;
@@ -210,7 +201,7 @@ async function runLlmTextWithin(
           max_tokens: opts.maxTokens,
         }),
         signal,
-        ...(timeoutMs && timeoutMs > 300_000 ? { dispatcher: patientDispatcher(timeoutMs) } : {}),
+        ...patientFetchOptions(timeoutMs),
       } as RequestInit);
       if (!response.ok) {
         const err = new Error(`Local LLM endpoint returned ${response.status}`) as Error & { status?: number };

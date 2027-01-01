@@ -7,7 +7,7 @@ import { Agent, getGlobalDispatcher, setGlobalDispatcher } from 'undici';
 import { getConfig, resetConfig } from '../../../src/config.js';
 import { runAgentPipeline } from '../../../src/agent/pipeline.js';
 import type { SmartRouter } from '../../../src/fetch/router.js';
-import { callAnthropicText, callGroqText } from '../../../src/integrations/cloud/llm/text-adapters.js';
+import { callAnthropicText, callGroqText, callOpenAIText } from '../../../src/integrations/cloud/llm/text-adapters.js';
 import { runLlmText } from '../../../src/integrations/cloud/llm/run.js';
 import { extractWithLocalLlm } from '../../../src/extraction/v1/local-llm.js';
 import { synthesizeLocal } from '../../../src/research/synthesis-local.js';
@@ -169,6 +169,28 @@ describe('cloud clients', () => {
     expect(r.text).toBe('ok [1].');
     expect(bodies[0].max_tokens).toBe(40_000);
   });
+
+  // The clients answer a dropped connection by sending the request again, so a
+  // long answer would be paid for three times and still never arrive.
+  it.each([
+    ['anthropic', callAnthropicText, 'ANTHROPIC_BASE_URL'],
+    ['openai', callOpenAIText, 'OPENAI_BASE_URL'],
+    ['groq', callGroqText, 'GROQ_BASE_URL'],
+  ] as const)('%s waits past 5 minutes and asks once', async (_name, call, baseUrl) => {
+    process.env[baseUrl] = base;
+    const before = getGlobalDispatcher();
+    const impatient = new Agent({ headersTimeout: 200 });
+    setGlobalDispatcher(impatient);
+    delayMs = 2500;
+    try {
+      const r = await call({ prompt: 'p', model: 'm', timeoutMs: 600_000 }, 'k');
+      expect(r.text).toBe('ok [1].');
+      expect(bodies).toHaveLength(1);
+    } finally {
+      setGlobalDispatcher(before);
+      await impatient.destroy();
+    }
+  }, 15_000);
 
   it('applies the configured time to the client', async () => {
     process.env.GROQ_BASE_URL = base;
