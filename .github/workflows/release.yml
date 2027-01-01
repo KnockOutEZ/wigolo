@@ -79,7 +79,9 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
-            if [ -z "$(gh release view "$GITHUB_REF_NAME" --json body --jq '.body' | tr -d '[:space:]')" ]; then
+            # On its own line so a failed read stops the step instead of looking like empty notes.
+            BODY="$(gh release view "$GITHUB_REF_NAME" --json body --jq '.body')"
+            if [ -z "$(printf '%s' "$BODY" | tr -d '[:space:]')" ]; then
               gh release edit "$GITHUB_REF_NAME" --notes-file "$RUNNER_TEMP/release-notes.md"
             else
               echo "release $GITHUB_REF_NAME already has notes — skipping"
