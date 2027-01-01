@@ -1,5 +1,6 @@
-import type { ExtractInput, ExtractOutput, StageResult, TableData } from '../types.js';
+import type { BlockedInfo, ExtractInput, ExtractOutput, RawFetchResult, StageError, StageResult, TableData } from '../types.js';
 import type { SmartRouter } from '../fetch/router.js';
+import { detectBlockedPage } from '../fetch/blocked-page.js';
 import { extractMetadata, extractSelector, extractTables } from '../extraction/extract.js';
 import {
   extractWithSchema,
@@ -317,10 +318,37 @@ function buildSuccessOutput(
   return { ok: true, data: out };
 }
 
+type ResolveHtmlResult =
+  | { ok: true; html: string; sourceUrl?: string }
+  | { ok: false; error: StageError };
+
+// router.fetch can return a StageError at runtime even though its typed
+// overload is RawFetchResult.
+function isFetchStageError(raw: RawFetchResult): raw is RawFetchResult & StageError {
+  return 'error' in raw && typeof (raw as { error?: unknown }).error === 'string';
+}
+
+// Mirror fetch's labeled blocked_by_challenge failure. Keep stage 'fetch' so
+// the REST error table maps it to 502, like a blocked fetch.
+function blockedHtmlError(reason: BlockedInfo['reason']): StageError {
+  const error_reason =
+    reason === 'js_required'
+      ? 'The page requires JavaScript and could not be rendered'
+      : reason === 'challenge'
+        ? "The site's bot protection served a challenge page that could not be cleared automatically"
+        : 'The site returned a block page instead of its content';
+  return {
+    error: 'blocked_by_challenge',
+    error_reason,
+    stage: 'fetch',
+    hint: 'Retry with use_auth: true using a real browser session, or fetch an alternate source for this content',
+  };
+}
+
 async function resolveHtml(
   input: ExtractInput,
   router: SmartRouter,
-): Promise<{ html: string; sourceUrl?: string }> {
+): Promise<ResolveHtmlResult> {
   if (input.url) {
     // SSRF guard — same policy as `fetch`: loopback ok, private LANs blocked
     // by default. Set WIGOLO_FETCH_ALLOW_PRIVATE=1 to opt into permissive.
@@ -337,23 +365,32 @@ async function resolveHtml(
 
     if (input.execution_mode === 'stealth') {
       const pw = await fetchWithPlaywright(input.url);
-      return { html: pw.html, sourceUrl: input.url };
+      const blocked = detectBlockedPage(200, pw.html, undefined, { statusUnknown: true });
+      if (blocked) return { ok: false, error: blockedHtmlError(blocked.reason) };
+      return { ok: true, html: pw.html, sourceUrl: input.url };
     }
 
     const cached = getCachedContent(input.url);
     if (cached && !isExpired(cached)) {
       log.info('Using cached HTML', { url: input.url });
-      return { html: cached.rawHtml, sourceUrl: cached.url };
+      const blocked = detectBlockedPage(cached.httpStatus ?? 200, cached.rawHtml);
+      if (blocked) return { ok: false, error: blockedHtmlError(blocked.reason) };
+      return { ok: true, html: cached.rawHtml, sourceUrl: cached.url };
     }
 
     const raw = await router.fetch(input.url, {
       renderJs: 'auto',
       useAuth: false,
     });
-    return { html: raw.html, sourceUrl: raw.finalUrl };
+    if (isFetchStageError(raw)) return { ok: false, error: raw };
+    const blocked = detectBlockedPage(raw.statusCode, raw.html, raw.headers, {
+      statusUnknown: raw.statusUnknown,
+    });
+    if (blocked) return { ok: false, error: blockedHtmlError(blocked.reason) };
+    return { ok: true, html: raw.html, sourceUrl: raw.finalUrl };
   }
 
-  return { html: input.html! };
+  return { ok: true, html: input.html! };
 }
 
 export async function handleExtract(
@@ -409,7 +446,11 @@ export async function handleExtract(
   }
 
   try {
-    const { html, sourceUrl } = await resolveHtml(input, router);
+    const resolved = await resolveHtml(input, router);
+    if (!resolved.ok) {
+      return { ok: false, ...resolved.error };
+    }
+    const { html, sourceUrl } = resolved;
 
     if (input.named_schema) {
       const namedData = await extractNamedSchema(input.named_schema, html, sourceUrl ?? input.url ?? '');

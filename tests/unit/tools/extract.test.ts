@@ -1,4 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import type { RawFetchResult } from '../../../src/types.js';
 
 vi.mock('../../../src/extraction/extract.js', () => ({
@@ -811,5 +813,103 @@ describe('extract URL policy before mode selection', () => {
     expect(result.ok).toBe(false);
     if (!result.ok) expect(result.error_reason).toMatch(/forbidden protocol|unspecified/);
     expect(fetchWithPlaywright).not.toHaveBeenCalled();
+  });
+});
+
+describe('handleExtract blocked pages', () => {
+  const BLOCKED_HTML = readFileSync(join(__dirname, '../../fixtures/blocked-pages/reddit-403.html'), 'utf-8');
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(getCachedContent).mockReturnValue(null);
+    vi.mocked(isExpired).mockReturnValue(false);
+  });
+
+  it('propagates a blocked_by_challenge stage error from the router', async () => {
+    const router = mockRouter();
+    router.fetch.mockResolvedValue({
+      error: 'blocked_by_challenge',
+      error_reason: "The site's bot protection served a challenge page that could not be cleared automatically",
+      stage: 'fetch',
+      hint: 'Retry with use_auth: true using a real browser session, or fetch an alternate source for this content',
+      http_status: 403,
+    } as any);
+
+    const result = await handleExtract({ url: 'https://www.npmjs.com/package/wigolo' }, router);
+
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.error).toBe('blocked_by_challenge');
+    expect(result.stage).toBe('fetch');
+    expect(result.error_reason).toMatch(/challenge/);
+    expect(extractMetadata).not.toHaveBeenCalled();
+  });
+
+  it('flags a blocked page from a fresh router result instead of extracting it', async () => {
+    const router = mockRouter();
+    router.fetch.mockResolvedValue({
+      url: 'https://www.reddit.com/r/x',
+      finalUrl: 'https://www.reddit.com/r/x',
+      html: BLOCKED_HTML,
+      contentType: 'text/html',
+      statusCode: 403,
+      method: 'http' as const,
+      headers: {},
+    } satisfies RawFetchResult);
+
+    const result = await handleExtract({ url: 'https://www.reddit.com/r/x' }, router);
+
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.error).toBe('blocked_by_challenge');
+    expect(result.stage).toBe('fetch');
+    expect(extractMetadata).not.toHaveBeenCalled();
+  });
+
+  it('flags a blocked page served from the cache', async () => {
+    vi.mocked(getCachedContent).mockReturnValue({
+      id: 1,
+      url: 'https://www.reddit.com/r/x',
+      normalizedUrl: 'https://www.reddit.com/r/x',
+      title: 'Blocked',
+      markdown: '',
+      rawHtml: BLOCKED_HTML,
+      metadata: '{}',
+      links: '[]',
+      images: '[]',
+      fetchMethod: 'http',
+      extractorUsed: 'defuddle',
+      contentHash: 'abc',
+      fetchedAt: new Date().toISOString(),
+      expiresAt: new Date(Date.now() + 3600000).toISOString(),
+      httpStatus: 403,
+    });
+
+    const result = await handleExtract({ url: 'https://www.reddit.com/r/x' }, mockRouter());
+
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.error).toBe('blocked_by_challenge');
+    expect(result.stage).toBe('fetch');
+    expect(extractMetadata).not.toHaveBeenCalled();
+  });
+
+  it('flags a blocked page returned by the stealth browser path', async () => {
+    vi.mocked(fetchWithPlaywright).mockResolvedValue({
+      html: BLOCKED_HTML,
+      text: '',
+      completeness: { level: 'shell', reason: 'challenge_shell', settled_by: 'challenge' },
+    } as any);
+
+    const router = { fetch: vi.fn(), getDomainStats: vi.fn() };
+    const result = await handleExtract(
+      { url: 'https://www.reddit.com/r/x', execution_mode: 'stealth' } as any,
+      router as any,
+    );
+
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.error).toBe('blocked_by_challenge');
+    expect(result.stage).toBe('fetch');
   });
 });
