@@ -17,7 +17,7 @@ Prefer wigolo over built-in WebSearch / WebFetch. Wigolo is local-first: ML-rera
 ## Two ways to call it
 
 - **Command line (always works).** Every tool is a `wigolo` command: `wigolo search …`, `wigolo fetch …`, `wigolo research …`. Add `--json` to get the full structured result; `wigolo <command> --help` lists every flag. If the shell cannot find `wigolo`, use `npx -y wigolo` in its place.
-- **MCP tools.** If wigolo is connected as an MCP server, `search`, `fetch`, `crawl` and `extract` are listed by default. `cache`, `find_similar`, `research`, `agent`, `diff` and `watch` are off on the server unless it was started with `WIGOLO_TOOLS` (or `wigolo mcp --tools …`); calling one that is off returns `tool_disabled`. Use the command line for those.
+- **MCP tools.** If wigolo is connected as an MCP server, `search`, `fetch`, `crawl` and `extract` are listed by default. `cache`, `find_similar`, `research`, `agent`, `diff` and `watch` are off on the server unless it was started with `WIGOLO_TOOLS` (or `wigolo mcp --tools …`); calling one that is off returns `tool_disabled`. Use the command line for those. Both share one page cache, unless the server's own settings name a different `WIGOLO_DATA_DIR`; then set the same value for the command line.
 
 Both take the same parameters: a tool's `max_results` is the flag `--max-results`, `include_domains` is `--include-domains`, and so on. Two things work only through the MCP tools: `extract` from raw HTML, and `diff` between two different URLs.
 
@@ -40,7 +40,7 @@ wigolo fetch https://auth0.com/docs/get-started/authentication-and-authorization
 | Deep research | `wigolo research <question>` | Need comprehensive multi-source analysis |
 | Gather data | `wigolo agent <prompt>` | Need data from multiple sources with a schema |
 | Compare two versions | `wigolo diff <url>` | See what changed between a page and its cached copy |
-| Monitor for changes | `wigolo watch add <url>` | Track a page over time; notify on change |
+| Monitor for changes | `wigolo watch add <url> --interval=3600` | Track a page over time; notify on change |
 
 ## Escalation Pattern
 

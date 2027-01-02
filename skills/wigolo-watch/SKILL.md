@@ -1,7 +1,7 @@
 ---
 name: wigolo-watch
 description: |
-  Monitor a page for changes over time. Create watch jobs on one or many URLs, list them, and check for changes on demand — with optional SSRF-guarded webhook delivery when a change is detected. Run it with `wigolo watch add <url>`. Use when the user says "monitor this page", "watch this URL for changes", "tell me when this updates", "track this changelog", "notify me if this changes", or wants recurring change detection on web content.
+  Monitor a page for changes over time. Create watch jobs on one or many URLs, list them, and check for changes on demand — with optional SSRF-guarded webhook delivery when a change is detected. Run it with `wigolo watch add <url> --interval=3600`. Use when the user says "monitor this page", "watch this URL for changes", "tell me when this updates", "track this changelog", "notify me if this changes", or wants recurring change detection on web content.
 license: AGPL-3.0-only
 metadata:
   author: KnockOutEZ
@@ -49,7 +49,7 @@ wigolo watch rm job_abc123
 
 | Form | What it does |
 |------|--------------|
-| `wigolo watch add <url>` | Register a job. The first check records the baseline |
+| `wigolo watch add <url> --interval=SECONDS` | Register a job. The first check records the baseline |
 | `wigolo watch list` | List all jobs |
 | `wigolo watch run <job_id>` | Check a job now |
 | `wigolo watch pause <job_id>` / `resume <job_id>` | Stop or restart checks of overdue jobs |

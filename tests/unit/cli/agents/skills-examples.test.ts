@@ -16,7 +16,7 @@ const calls = vi.hoisted(() => [] as Array<{ tool: string; input: Record<string,
 function stub(tool: string, raw = false) {
   return async (input: Record<string, unknown>) => {
     calls.push({ tool, input });
-    return raw ? {} : { ok: true, data: { markdown: '' } };
+    return raw ? {} : { ok: true, data: { markdown: '', content_hash: 'cached' } };
   };
 }
 
@@ -150,6 +150,14 @@ async function schemaProblems(tool: string, input: Record<string, unknown>): Pro
     }
     problems.push(...valueProblems(`${tool}.${key}`, value, prop));
   }
+  // The schema cannot say that these are required for one action only.
+  if (tool === 'watch' && input.action === 'create') {
+    if (!input.url && !input.urls) problems.push('watch create needs a URL');
+    if (!(Number(input.interval_seconds) >= 60)) problems.push('watch create needs interval_seconds of at least 60');
+  }
+  if (tool === 'watch' && ['delete', 'check', 'pause', 'resume'].includes(String(input.action)) && !input.job_id) {
+    problems.push(`watch ${String(input.action)} needs a job_id`);
+  }
   return problems;
 }
 
@@ -279,8 +287,12 @@ describe('the example check rejects what the CLI rejects', () => {
     expect((await validate('wigolo fetch --section=Install')).join()).toMatch(/Usage: fetch/);
   });
 
-  it('a value the executor passes through but the tool does not accept', async () => {
-    expect((await validate('wigolo diff --old="a" --new="b" --output=patch')).join()).toMatch(/not one of/);
+  it('a diff output shape that does not exist', async () => {
+    expect((await validate('wigolo diff --old="a" --new="b" --output=patch')).join()).toMatch(/not valid/);
+  });
+
+  it('a watch job without an interval', async () => {
+    expect((await validate('wigolo watch add https://example.com')).join()).toMatch(/interval_seconds/);
   });
 
   it('an unknown tool in mcp --tools', async () => {

@@ -25,7 +25,7 @@ wigolo find-similar https://react.dev/learn       # related pages, best after a 
 wigolo research "deno vs node" --depth=standard   # multi-source report with citations
 wigolo agent "pricing of three CI providers"      # gather data from several sites
 wigolo diff https://example.com                   # a page against its cached copy
-wigolo watch add https://example.com              # follow a page for changes
+wigolo watch add https://example.com --interval=3600   # check a page for changes, at most hourly
 ```
 
 ## Search backend

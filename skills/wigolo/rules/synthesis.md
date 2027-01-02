@@ -24,12 +24,12 @@ wigolo search "react server components patterns" --read=3 --json
 
 ## From answer synthesis (`--format=answer` / `stream_answer`)
 
-When a language model is available (MCP client sampling, or a configured provider), wigolo returns a pre-synthesized `answer` (or streams it). Falls back to evidence shape otherwise.
+When a language model is available (MCP client sampling, or a configured provider), wigolo returns a pre-synthesized `answer` (or streams it). Without a model, `answer` holds excerpts picked from the results and `warning` says why; treat them as evidence and write the answer yourself.
 
 ```bash
 wigolo search "react server components patterns" --format=answer --json
 # Model available: { answer: "...", citations: [...] }
-# No model:        { evidence: [...], citations: [...] }  -> synthesize yourself
+# No model:        { answer: "<excerpts>", citations: [...], warning: "..." }  -> synthesize yourself
 ```
 
 ## From research briefs (`wigolo research`)
