@@ -96,20 +96,28 @@ export async function handleAgent(
     );
     result.response_time_ms = Date.now() - _start;
 
-    // Only populate evidence on the no-schema path; schema callers want the
-    // structured object intact and not buried under prose excerpts.
-    if (!input.schema) {
+    // Schema successes keep the structured object intact and skip evidence.
+    // A schema rejection falls back to a string result and uses the normal
+    // evidence path. Both paths still honour include_full_markdown and the
+    // aggregate max_tokens_out envelope.
+    const hasStructuredResult =
+      input.schema !== undefined &&
+      typeof result.result === 'object' &&
+      result.result !== null;
+    if (hasStructuredResult) {
+      applySourceMarkdownPolicy(result, input);
+    } else {
       await attachEvidence(result, input);
-      // Cap result text under the same budget. Schema results are left intact.
+      // Cap result text under the same budget. Structured results stay intact.
       if (input.max_tokens_out !== undefined && typeof result.result === 'string' && result.result) {
         result.result = applyOutputBudget(result.result, { maxTokensOut: input.max_tokens_out });
       }
-      // Holistic envelope: result + sources + evidence + steps must all live
-      // inside max_tokens_out so the agent tool honours the caller's budget
-      // for the FULL response, not just the `result` string.
-      if (input.max_tokens_out !== undefined) {
-        enforceResponseEnvelope(result, input.max_tokens_out);
-      }
+    }
+    // Holistic envelope: result + sources + evidence + steps must all live
+    // inside max_tokens_out so the agent tool honours the caller's budget
+    // for the FULL response, not just the `result` string.
+    if (input.max_tokens_out !== undefined) {
+      enforceResponseEnvelope(result, input.max_tokens_out);
     }
 
     if (result.error) {
@@ -135,9 +143,27 @@ export async function handleAgent(
   }
 }
 
-async function attachEvidence(out: AgentOutput, input: AgentInput): Promise<void> {
+function applySourceMarkdownPolicy(out: AgentOutput, input: AgentInput): void {
   if (out.sources.length === 0) return;
   const includeFull = input.include_full_markdown ?? false;
+  const maxTokensOut = input.max_tokens_out ?? DEFAULT_MAX_TOKENS_OUT;
+
+  if (!includeFull) {
+    for (const s of out.sources) {
+      s.markdown_content = '';
+    }
+  } else {
+    applyAggregateMarkdownBudget(
+      out.sources,
+      (s) => s.markdown_content ?? '',
+      (s, body) => { s.markdown_content = body; },
+      { maxTokensOut },
+    );
+  }
+}
+
+async function attachEvidence(out: AgentOutput, input: AgentInput): Promise<void> {
+  if (out.sources.length === 0) return;
   const maxTokensOut = input.max_tokens_out ?? DEFAULT_MAX_TOKENS_OUT;
 
   const collected: EvidenceItem[] = [];
@@ -156,18 +182,8 @@ async function attachEvidence(out: AgentOutput, input: AgentInput): Promise<void
   const budgeted = applyTokenBudget(collected, maxTokensOut);
   if (budgeted.length > 0) out.evidence = budgeted;
 
-  if (!includeFull) {
-    for (const s of out.sources) {
-      s.markdown_content = '';
-    }
-  } else {
-    applyAggregateMarkdownBudget(
-      out.sources,
-      (s) => s.markdown_content ?? '',
-      (s, body) => { s.markdown_content = body; },
-      { maxTokensOut },
-    );
-  }
+  // Budgets/clears bodies after evidence is built from their markdown.
+  applySourceMarkdownPolicy(out, input);
 }
 
 // Trim the AgentOutput in-place so the stringified response stays under
