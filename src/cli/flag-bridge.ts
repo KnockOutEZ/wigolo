@@ -108,8 +108,6 @@ function curatedAliases(tool: ToolName): Record<string, Alias> {
     section: { key: 'section', kind: 'string' },
     multiple: { key: 'multiple', kind: 'boolean' },
     screenshot: { key: 'screenshot', kind: 'boolean' },
-    output: { key: 'output', kind: 'string' },
-    granularity: { key: 'granularity', kind: 'string' },
     'job-id': { key: 'job_id', kind: 'string' },
     id: { key: 'job_id', kind: 'string' },
   };

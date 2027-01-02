@@ -1,9 +1,5 @@
-import type {
-  DiffOutput,
-  DiffOutputShape,
-  DiffGranularity,
-  FetchInput,
-} from '../../types.js';
+import { createHash } from 'node:crypto';
+import type { DiffOutput, FetchInput } from '../../types.js';
 import type { ParsedArgs } from '../parser.js';
 import type { ReplDeps } from './types.js';
 import { handleDiff, type DiffInput } from '../../tools/diff.js';
@@ -38,15 +34,12 @@ export async function executeDiff(args: ParsedArgs, deps: ReplDeps): Promise<Dif
     const oldInline = args.flags.old;
     const newInline = args.flags.new;
 
-    const output = args.flags.output as DiffOutputShape | undefined;
-    const granularity = args.flags.granularity as DiffGranularity | undefined;
-
     // --old/--new keep curated STRING semantics (wrapped below); the schema
-    // `old`/`new` objects are excluded from the flag round-trip. Reject any
-    // OTHER stray flag via the bridge so typos fail loudly.
+    // `old`/`new` objects are excluded from the flag round-trip. The bridge
+    // checks every other flag here, before a fetch replaces the cached copy.
     const rest: Record<string, string> = {};
     for (const [k, v] of Object.entries(args.flags)) {
-      if (k === 'old' || k === 'new' || k === 'output' || k === 'granularity') continue;
+      if (k === 'old' || k === 'new') continue;
       rest[k] = v;
     }
     const bridged = coerceFlags('diff', rest);
@@ -54,9 +47,7 @@ export async function executeDiff(args: ParsedArgs, deps: ReplDeps): Promise<Dif
       return errEnvelope(bridged.errors[0]);
     }
 
-    const input: DiffInput = {};
-    if (output) input.output = output;
-    if (granularity) input.granularity = granularity;
+    const input: DiffInput = { ...bridged.input };
 
     if (oldInline !== undefined || newInline !== undefined) {
       // Inline mode — pure text diff, no fetch.
@@ -73,11 +64,18 @@ export async function executeDiff(args: ParsedArgs, deps: ReplDeps): Promise<Dif
       if (!fetched.ok) {
         return errEnvelope(fetched.error_reason);
       }
+      const { markdown, content_hash: liveHash, blocked } = fetched.data;
+      if (blocked) {
+        return errEnvelope(`${url} returned a block page (${blocked.reason}), so there is nothing to compare. The cached copy is unchanged.`);
+      }
       // The fetch result is cut to a token budget; the cached row has the whole page.
       const after = getCachedContent(url);
-      const whole = after !== null && after.contentHash === fetched.data.content_hash;
+      const stored = after !== null && after.contentHash === liveHash;
+      if (!stored && createHash('sha256').update(markdown).digest('hex') !== liveHash) {
+        return errEnvelope(`The new copy of ${url} could not be stored, and only part of it is available to compare.`);
+      }
       input.old = { markdown: before.markdown };
-      input.new = { markdown: whole ? after.markdown : fetched.data.markdown };
+      input.new = { markdown: stored ? after.markdown : markdown };
     } else {
       return errEnvelope(USAGE);
     }

@@ -76,8 +76,8 @@ describe('Change Detection Integration', () => {
   });
 
   describe('wigolo diff <url>', () => {
-    const diff = (url: string) => executeDiff(
-      { command: 'diff', positional: [url], flags: {} },
+    const diff = (url: string, flags: Record<string, string> = {}) => executeDiff(
+      { command: 'diff', positional: [url], flags },
       { router, engines: [], backendStatus: {} as ReplDeps['backendStatus'] },
     );
 
@@ -117,6 +117,36 @@ describe('Change Detection Integration', () => {
         expect(result.unified_diff).not.toContain('-Paragraph 399 ');
       } finally {
         await closeServer(long);
+      }
+    }, 30000);
+
+    it.each([{ output: 'patch' }, { granularity: 'char' }])('keeps the earlier copy when an option is wrong: %o', async (flags) => {
+      const url = `http://127.0.0.1:${port}/doc`;
+      await handleFetch({ url, render_js: 'never' }, router);
+      currentVersion = 'v2';
+
+      expect((await diff(url, flags as Record<string, string>)).error).toContain('is not valid');
+      expect((await diff(url)).changed).toBe(true);
+    }, 15000);
+
+    it('reports a block page as an error, not as a change', async () => {
+      let blocked = false;
+      const site = http.createServer((_req, res) => {
+        res.writeHead(blocked ? 401 : 200, { 'Content-Type': 'text/html' });
+        res.end(blocked
+          ? '<html><body>Enable JavaScript to continue.</body></html>'
+          : '<html><head><title>Doc</title></head><body><article><h1>Doc</h1><p>The real page explains one setting in enough words to be read.</p></article></body></html>');
+      });
+      await new Promise<void>((resolve) => site.listen(0, '127.0.0.1', () => resolve()));
+      try {
+        const url = `http://127.0.0.1:${getPort(site)}/doc`;
+        await handleFetch({ url, render_js: 'never' }, router);
+        blocked = true;
+        const result = await diff(url);
+        expect(result.error).toContain('block page');
+        expect(result.changed).toBe(false);
+      } finally {
+        await closeServer(site);
       }
     }, 30000);
 

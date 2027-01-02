@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import type { DiffOutput, FetchOutput, StageResult } from '../../../../src/types.js';
 import type { ReplDeps } from '../../../../src/repl/commands/types.js';
@@ -27,6 +28,8 @@ function deps(): ReplDeps {
   };
 }
 
+const hash = (text: string): string => createHash('sha256').update(text).digest('hex');
+
 const okDiff: StageResult<DiffOutput> = {
   ok: true,
   data: { changed: true, unified_diff: '--- a\n+++ b\n', summary: undefined },
@@ -51,6 +54,7 @@ describe('executeDiff', () => {
         url: 'https://example.com',
         title: 'Example',
         markdown: 'live body',
+        content_hash: hash('live body'),
         metadata: {},
         links: [],
         images: [],
@@ -82,7 +86,7 @@ describe('executeDiff', () => {
     vi.mocked(handleFetch).mockResolvedValue({
       ok: true,
       data: {
-        url: 'https://example.com', title: '', markdown: 'x', metadata: {},
+        url: 'https://example.com', title: '', markdown: 'x', content_hash: hash('x'), metadata: {},
         links: [], images: [], cached: false,
       },
     });
@@ -125,11 +129,29 @@ describe('executeDiff', () => {
     expect(handleDiff).not.toHaveBeenCalled();
   });
 
+  // WHY: the returned text is cut to a budget. Without the stored whole page,
+  // the cut-off ending would look like deleted text.
+  it('refuses to compare with a shortened page when the new copy was not stored', async () => {
+    vi.mocked(handleFetch).mockResolvedValue({
+      ok: true,
+      data: {
+        url: 'https://example.com', title: '', markdown: 'prefix', content_hash: hash('prefix and the new ending'),
+        metadata: {}, links: [], images: [], cached: false,
+      },
+    });
+    const result = await executeDiff(
+      { command: 'diff', positional: ['https://example.com'], flags: {} },
+      deps(),
+    );
+    expect(result.error).toContain('could not be stored');
+    expect(handleDiff).not.toHaveBeenCalled();
+  });
+
   it('surfaces a handleDiff failure as an error envelope', async () => {
     vi.mocked(handleFetch).mockResolvedValue({
       ok: true,
       data: {
-        url: 'https://example.com', title: '', markdown: 'x', metadata: {},
+        url: 'https://example.com', title: '', markdown: 'x', content_hash: hash('x'), metadata: {},
         links: [], images: [], cached: false,
       },
     });
