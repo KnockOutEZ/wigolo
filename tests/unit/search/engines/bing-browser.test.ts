@@ -1,5 +1,7 @@
 import { buildEngineWarnings } from '../../../../src/search/core/engine-warnings.js';
 import { parseHTML } from 'linkedom';
+import { createServer, request } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { BingBrowserEngine, createBrowserLane, type BrowserLaneDeps } from '../../../../src/search/engines/bing-browser.js';
 import { finalResults, markDispatch } from '../../../../src/search/bing-script.js';
@@ -738,7 +740,7 @@ describe('BingBrowserEngine', () => {
   it('refuses to search around a proxy it cannot apply', async () => {
     const saved = { use: process.env.USE_PROXY, url: process.env.PROXY_URL };
     process.env.USE_PROXY = 'true';
-    process.env.PROXY_URL = 'http://user:secret@proxy.local:8080';
+    process.env.PROXY_URL = 'http://[proxy.local:8080';
     resetConfig();
     try {
       const h = harness();
@@ -753,17 +755,21 @@ describe('BingBrowserEngine', () => {
     }
   });
 
-  it('starts the browser through the proxy when one is set', async () => {
+  it('starts the browser through the proxy, credentials included, when one is set', async () => {
     const saved = { use: process.env.USE_PROXY, url: process.env.PROXY_URL };
     process.env.USE_PROXY = 'true';
     const operator = await operatorProxy();
-    process.env.PROXY_URL = operator.url;
+    const withAuth = new URL(operator.url);
+    withAuth.username = 'alice';
+    withAuth.password = 's3cret';
+    process.env.PROXY_URL = withAuth.toString();
     resetConfig();
     try {
       const h = harness();
       await new BingBrowserEngine(h.deps).search('rust ownership');
+      expect(h.launched[0].opts.args.join(' ')).not.toContain('s3cret');
       await getThrough(launchedBehind(h), 'http://93.184.216.34/');
-      expect(operator.requests).toEqual([{ url: 'http://93.184.216.34/', auth: undefined }]);
+      expect(operator.requests).toEqual([{ url: 'http://93.184.216.34/', auth: `Basic ${Buffer.from('alice:s3cret').toString('base64')}` }]);
     } finally {
       await closeEgressProxies();
       await closeOperatorProxies();
@@ -779,25 +785,35 @@ describe('BingBrowserEngine', () => {
     const names = ['USE_PROXY', 'PROXY_URL', 'HTTPS_PROXY', 'https_proxy', 'HTTP_PROXY', 'http_proxy', 'ALL_PROXY', 'all_proxy'];
     const saved = names.map((k) => [k, process.env[k]] as const);
     for (const k of names) delete process.env[k];
-    const operator = await operatorProxy();
-    const withAuth = new URL(operator.url);
-    withAuth.username = 'alice';
-    withAuth.password = 's3cret';
-    process.env.HTTPS_PROXY = withAuth.toString();
-    process.env.HTTP_PROXY = withAuth.toString();
+    // Bing is https, so the browser tunnels: the operator's proxy takes a CONNECT.
+    const tunnels: { url?: string; auth?: string }[] = [];
+    const operator = createServer();
+    operator.on('connect', (req, socket) => {
+      tunnels.push({ url: req.url, auth: req.headers['proxy-authorization'] });
+      socket.end('HTTP/1.1 200 Connection Established\r\n\r\n');
+    });
+    await new Promise<void>((r) => operator.listen(0, '127.0.0.1', r));
+    process.env.HTTPS_PROXY = `http://alice:s3cret@127.0.0.1:${(operator.address() as AddressInfo).port}`;
     resetConfig();
     installProxyDispatcher();
     try {
       const h = harness();
       await new BingBrowserEngine(h.deps).search('rust ownership');
       expect(h.launched[0].opts.args.join(' ')).not.toContain('s3cret');
-      await getThrough(launchedBehind(h), 'http://93.184.216.34/');
-      expect(operator.requests).toHaveLength(1);
-      expect(operator.requests[0].auth).toBeDefined();
+      const { hostname, port } = new URL(launchedBehind(h));
+      const status = await new Promise<number>((resolve, reject) => {
+        request({ host: hostname, port, method: 'CONNECT', path: '93.184.216.34:443', agent: false })
+          .on('connect', (res, socket) => { socket.destroy(); resolve(res.statusCode ?? 0); })
+          .on('error', reject)
+          .end();
+      });
+      expect(status).toBe(200);
+      expect(tunnels).toEqual([{ url: '93.184.216.34:443', auth: `Basic ${Buffer.from('alice:s3cret').toString('base64')}` }]);
     } finally {
       resetProxyDispatcher();
       await closeEgressProxies();
-      await closeOperatorProxies();
+      operator.closeAllConnections();
+      await new Promise((r) => operator.close(r));
       for (const [k, v] of saved) {
         if (v === undefined) delete process.env[k];
         else process.env[k] = v;
