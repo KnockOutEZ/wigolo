@@ -68,6 +68,7 @@ vi.mock('playwright', () => {
 
 import { closeDaemonBrowser, fetchWithPlaywright } from '../../../src/fetch/playwright-tier.js';
 import { MultiBrowserPool } from '../../../src/fetch/browser-pool.js';
+import { installProxyDispatcher, resetProxyDispatcher } from '../../../src/fetch/proxy-dispatcher.js';
 import { closeOperatorProxies, getThrough, operatorProxy } from '../../helpers/operator-proxy.js';
 
 const originalEnv = process.env;
@@ -80,6 +81,7 @@ describe('browser-pool proxy launch option', () => {
     resetConfig();
   });
   afterEach(async () => {
+    resetProxyDispatcher();
     await closeDaemonBrowser();
     await closeOperatorProxies();
     process.env = originalEnv;
@@ -100,6 +102,34 @@ describe('browser-pool proxy launch option', () => {
     await pool.fetchWithBrowser('https://example.com', {});
     expect(await getThrough(launchedBehind(), 'http://127.0.0.1:9/')).toBe(403);
   });
+
+  // A hosted browser that fails to connect falls back to the pooled one, which keeps the proxy.
+  it.each([['with stealth', true, null], ['without stealth', false, null], ['with a hosted browser set', false, 'ws://127.0.0.1:9']])(
+    'forceNoProxy %s keeps the browser off the HTTP_PROXY proxy',
+    async (_name, stealth, wss) => {
+      const operator = await operatorProxy();
+      for (const k of ['USE_PROXY', 'PROXY_URL', 'http_proxy', 'https_proxy', 'HTTPS_PROXY', 'NO_PROXY', 'no_proxy']) delete process.env[k];
+      process.env.HTTP_PROXY = operator.url;
+      process.env.WIGOLO_BROWSER_CHANNEL = 'chromium';
+      resetConfig();
+      installProxyDispatcher();
+      const pool = new MultiBrowserPool();
+      await pool.fetchWithBrowser('https://example.com', {});
+      const viaOperator = launchedBehind();
+      if (wss) process.env.WIGOLO_SCRAPING_BROWSER_WSS = wss;
+      resetConfig();
+      await pool.fetchWithBrowser('https://example.com', { stealth, forceNoProxy: true });
+      const goesDirect = launchedBehind();
+
+      const site = await operatorProxy();
+      direct.port = Number(new URL(site.url).port);
+      direct.dials = 0;
+      await getThrough(viaOperator, 'http://93.184.216.34/');
+      expect([operator.requests.length, direct.dials]).toEqual([1, 0]);
+      expect(await getThrough(goesDirect, 'http://93.184.216.34/')).toBe(200);
+      expect([operator.requests.length, direct.dials]).toEqual([1, 1]);
+    },
+  );
 
   it.each([['a plain password', 's3cret', 's3cret'], ['a stray %', 's3%cret', 's3%cret'], ['an escape', 's3%40cret', 's3@cret']])(
     'sends the browser through the configured proxy, with %s kept out of the launch options',
