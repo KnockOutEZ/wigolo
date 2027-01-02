@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, onTestFinished, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { resetConfig } from '../../../src/config.js';
@@ -23,6 +23,7 @@ import { SmartRouter } from '../../../src/fetch/router.js';
 import type { HttpClient, BrowserPoolInterface, BrowserFetchArgs } from '../../../src/fetch/router.js';
 import type { RawFetchResult, StageError } from '../../../src/types.js';
 import { ChallengeBlockedError } from '../../../src/fetch/browser-pool.js';
+import { installProxyDispatcher, resetProxyDispatcher } from '../../../src/fetch/proxy-dispatcher.js';
 
 const originalEnv = process.env;
 
@@ -143,9 +144,12 @@ describe('SmartRouter — Part 2: proxy-bypass direct-retry on managed challenge
   });
 
   it('a browser proxied through HTTPS_PROXY alone also gets the direct retry', async () => {
+    for (const k of ['USE_PROXY', 'PROXY_URL', 'http_proxy', 'https_proxy', 'HTTP_PROXY', 'NO_PROXY', 'no_proxy']) delete process.env[k];
     process.env.HTTPS_PROXY = 'http://envproxy.local:3128';
     process.env.WIGOLO_PROXY_BYPASS_ON_CHALLENGE = 'true';
     resetConfig();
+    installProxyDispatcher();
+    onTestFinished(() => resetProxyDispatcher());
     const calls: BrowserFetchArgs[] = [];
     const fetchWithBrowser = vi.fn(async (url: string, opts: BrowserFetchArgs = {}) => {
       calls.push(opts);

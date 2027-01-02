@@ -1,7 +1,6 @@
 import { createLogger } from '../logger.js';
 import { getConfig } from '../config.js';
 import { stealthLaunchArgs } from './stealth.js';
-import { resolveBrowserProxy } from './proxy-dispatcher.js';
 import { discoverSessions } from './cdp-client.js';
 import { launchInstalledChrome, type InstalledChrome, type LaunchOptions, type LaunchResult } from './installed-chrome.js';
 import { classifyChallenge } from './challenge-classify.js';
@@ -609,8 +608,8 @@ function fetchDeps(): CdpDirectFetchDeps {
 }
 
 /**
- * The `--proxy-server` (and `--proxy-bypass-list`) arguments this rung must
- * launch with so it egresses the SAME way as every other tier, or a refusal.
+ * The `--proxy-server` argument this rung must launch with so it egresses the
+ * SAME way as every other tier, or a refusal.
  *
  * This rung spawns its own browser, so unlike the Playwright tiers it does not
  * inherit the configured proxy for free — and its env is proxy-stripped. Left
@@ -624,12 +623,11 @@ function fetchDeps(): CdpDirectFetchDeps {
  */
 export function proxyArgFor(cfg: { useProxy: boolean; proxyUrl: string | null }):
   | { refuse: true }
-  | { refuse: false; args: string[] } {
-  const proxy = cfg.useProxy && cfg.proxyUrl ? { url: cfg.proxyUrl, bypass: null } : resolveBrowserProxy();
-  if (!proxy) return { refuse: false, args: [] };
+  | { refuse: false; arg: string | null } {
+  if (!cfg.useProxy || !cfg.proxyUrl) return { refuse: false, arg: null };
   let parsed: URL;
   try {
-    parsed = new URL(proxy.url);
+    parsed = new URL(cfg.proxyUrl);
   } catch {
     // An unparseable proxy URL cannot be honoured — refuse rather than leak.
     return { refuse: true };
@@ -637,9 +635,7 @@ export function proxyArgFor(cfg: { useProxy: boolean; proxyUrl: string | null })
   if (parsed.username || parsed.password) return { refuse: true };
   // Rebuild from parts so nothing beyond scheme/host/port reaches the flag.
   const port = parsed.port ? `:${parsed.port}` : '';
-  const args = [`--proxy-server=${parsed.protocol}//${parsed.hostname}${port}`];
-  if (proxy.bypass) args.push(`--proxy-bypass-list=${proxy.bypass}`);
-  return { refuse: false, args };
+  return { refuse: false, arg: `--proxy-server=${parsed.protocol}//${parsed.hostname}${port}` };
 }
 
 /** True when `value` parses as an http(s) URL. Used to decide whether a
@@ -685,9 +681,8 @@ export async function cdpDirectFetch(
 
   // Egress policy FIRST: this rung owns its own browser process, so it only
   // honours the operator's proxy if we hand it one explicitly.
-  // The standard proxy variables reach Chrome through the egress proxy below,
-  // which passes their credentials itself, so only `PROXY_URL` can refuse here.
-  if (cfg.useProxy && cfg.proxyUrl && proxyArgFor(cfg).refuse) {
+  const proxyDecision = proxyArgFor(cfg);
+  if (proxyDecision.refuse) {
     log.info(
       'cdp-direct declined: the configured proxy cannot be applied to this rung, and egressing direct would bypass it',
       { url },

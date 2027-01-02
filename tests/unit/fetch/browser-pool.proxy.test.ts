@@ -103,20 +103,12 @@ describe('browser-pool proxy launch option', () => {
     expect(await getThrough(launchedBehind(), 'http://127.0.0.1:9/')).toBe(403);
   });
 
-  it('sends the browser through HTTP_PROXY when PROXY_URL is not set', async () => {
-    const operator = await operatorProxy();
-    process.env.HTTP_PROXY = operator.url;
-    resetConfig();
-    installProxyDispatcher();
-    await new MultiBrowserPool().fetchWithBrowser('https://example.com', {});
-    await getThrough(launchedBehind(), 'http://93.184.216.34/');
-    expect(operator.requests).toEqual([{ url: 'http://93.184.216.34/', auth: undefined }]);
-  });
-
-  it.each([['with stealth', true], ['without stealth', false]])(
+  // A hosted browser that fails to connect falls back to the pooled one, which keeps the proxy.
+  it.each([['with stealth', true, null], ['without stealth', false, null], ['with a hosted browser set', false, 'ws://127.0.0.1:9']])(
     'forceNoProxy %s keeps the browser off the HTTP_PROXY proxy',
-    async (_name, stealth) => {
+    async (_name, stealth, wss) => {
       const operator = await operatorProxy();
+      for (const k of ['USE_PROXY', 'PROXY_URL', 'http_proxy', 'https_proxy', 'HTTPS_PROXY', 'NO_PROXY', 'no_proxy']) delete process.env[k];
       process.env.HTTP_PROXY = operator.url;
       process.env.WIGOLO_BROWSER_CHANNEL = 'chromium';
       resetConfig();
@@ -124,10 +116,18 @@ describe('browser-pool proxy launch option', () => {
       const pool = new MultiBrowserPool();
       await pool.fetchWithBrowser('https://example.com', {});
       const viaOperator = launchedBehind();
-      const before = launchCalls.length;
+      if (wss) process.env.WIGOLO_SCRAPING_BROWSER_WSS = wss;
+      resetConfig();
       await pool.fetchWithBrowser('https://example.com', { stealth, forceNoProxy: true });
-      expect(launchCalls.length).toBeGreaterThan(before);
-      expect(launchedBehind()).not.toBe(viaOperator);
+      const goesDirect = launchedBehind();
+
+      const site = await operatorProxy();
+      direct.port = Number(new URL(site.url).port);
+      direct.dials = 0;
+      await getThrough(viaOperator, 'http://93.184.216.34/');
+      expect([operator.requests.length, direct.dials]).toEqual([1, 0]);
+      expect(await getThrough(goesDirect, 'http://93.184.216.34/')).toBe(200);
+      expect([operator.requests.length, direct.dials]).toEqual([1, 1]);
     },
   );
 

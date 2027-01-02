@@ -1,6 +1,4 @@
-import { describe, it, expect, vi, afterEach } from 'vitest';
-import { resetConfig } from '../../../src/config.js';
-import { resolveBrowserProxy } from '../../../src/fetch/proxy-dispatcher.js';
+import { describe, it, expect } from 'vitest';
 import {
   splitUserinfo,
   recomposeWithUserinfo,
@@ -120,43 +118,6 @@ describe('playwrightProxyOption', () => {
 
   it('returns undefined for an unparseable proxy URL (fail-safe)', () => {
     expect(playwrightProxyOption('not a url', true)).toBeUndefined();
-  });
-});
-
-describe('playwrightProxyOption reads the standard proxy variables', () => {
-  afterEach(() => {
-    vi.unstubAllEnvs();
-    resetConfig();
-  });
-
-  it('uses HTTPS_PROXY alone', () => {
-    vi.stubEnv('HTTPS_PROXY', 'http://envproxy.local:3128');
-    expect(playwrightProxyOption(null, false, resolveBrowserProxy())).toEqual({ server: 'http://envproxy.local:3128/' });
-  });
-
-  it('keeps the credentials of a standard-variable proxy out of the server string', () => {
-    vi.stubEnv('HTTP_PROXY', 'http://alice:s3cret@envproxy.local:3128');
-    expect(playwrightProxyOption(null, false, resolveBrowserProxy())).toEqual({
-      server: 'http://envproxy.local:3128/',
-      username: 'alice',
-      password: 's3cret',
-    });
-  });
-
-  it('passes NO_PROXY on as the bypass list', () => {
-    vi.stubEnv('HTTPS_PROXY', 'http://envproxy.local:3128');
-    vi.stubEnv('NO_PROXY', 'bing.com');
-    expect(playwrightProxyOption(null, false, resolveBrowserProxy())).toEqual({
-      server: 'http://envproxy.local:3128/',
-      bypass: 'bing.com,.bing.com',
-    });
-  });
-
-  it('lets PROXY_URL with USE_PROXY win over HTTPS_PROXY', () => {
-    vi.stubEnv('HTTPS_PROXY', 'http://envproxy.local:3128');
-    expect(playwrightProxyOption('http://proxy.example.com:8080', true, resolveBrowserProxy())).toEqual({
-      server: 'http://proxy.example.com:8080/',
-    });
   });
 });
 

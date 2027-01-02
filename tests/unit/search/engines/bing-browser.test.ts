@@ -15,6 +15,9 @@ import { EngineChallengeError } from '../../../../src/search/core/engine-base.js
 import type { LaunchOptions, LaunchResult } from '../../../../src/fetch/installed-chrome.js';
 import type { CdpTransport } from '../../../../src/fetch/cdp-direct.js';
 import { resetConfig } from '../../../../src/config.js';
+import { closeEgressProxies } from '../../../../src/fetch/egress-proxy.js';
+import { installProxyDispatcher, resetProxyDispatcher } from '../../../../src/fetch/proxy-dispatcher.js';
+import { closeOperatorProxies, getThrough, operatorProxy } from '../../../helpers/operator-proxy.js';
 import { beginShutdown, _resetShutdownForTest } from '../../../../src/util/shutdown.js';
 
 const debug = vi.hoisted(() => vi.fn());
@@ -65,6 +68,10 @@ interface Harness {
   browsers: FakeBrowser[];
   maxOpen: () => number;
 }
+
+/** The egress proxy the harness's first browser was started behind. */
+const launchedBehind = (h: Harness): string =>
+  h.launched[0].opts.args!.find((a) => a.startsWith('--proxy-server='))!.replace('--proxy-server=', '');
 
 function harness(cfg: {
   edge?: string | null;
@@ -749,13 +756,17 @@ describe('BingBrowserEngine', () => {
   it('starts the browser through the proxy when one is set', async () => {
     const saved = { use: process.env.USE_PROXY, url: process.env.PROXY_URL };
     process.env.USE_PROXY = 'true';
-    process.env.PROXY_URL = 'http://proxy.local:8080';
+    const operator = await operatorProxy();
+    process.env.PROXY_URL = operator.url;
     resetConfig();
     try {
       const h = harness();
       await new BingBrowserEngine(h.deps).search('rust ownership');
-      expect(h.launched[0].opts.args).toContain('--proxy-server=http://proxy.local:8080');
+      await getThrough(launchedBehind(h), 'http://93.184.216.34/');
+      expect(operator.requests).toEqual([{ url: 'http://93.184.216.34/', auth: undefined }]);
     } finally {
+      await closeEgressProxies();
+      await closeOperatorProxies();
       for (const [k, v] of [['USE_PROXY', saved.use], ['PROXY_URL', saved.url]] as const) {
         if (v === undefined) delete process.env[k];
         else process.env[k] = v;
@@ -764,17 +775,29 @@ describe('BingBrowserEngine', () => {
     }
   });
 
-  it('starts the browser through HTTPS_PROXY when PROXY_URL is not set', async () => {
+  it('starts the browser through HTTPS_PROXY, credentials included, when PROXY_URL is not set', async () => {
     const names = ['USE_PROXY', 'PROXY_URL', 'HTTPS_PROXY', 'https_proxy', 'HTTP_PROXY', 'http_proxy', 'ALL_PROXY', 'all_proxy'];
     const saved = names.map((k) => [k, process.env[k]] as const);
     for (const k of names) delete process.env[k];
-    process.env.HTTPS_PROXY = 'http://envproxy.local:3128';
+    const operator = await operatorProxy();
+    const withAuth = new URL(operator.url);
+    withAuth.username = 'alice';
+    withAuth.password = 's3cret';
+    process.env.HTTPS_PROXY = withAuth.toString();
+    process.env.HTTP_PROXY = withAuth.toString();
     resetConfig();
+    installProxyDispatcher();
     try {
       const h = harness();
       await new BingBrowserEngine(h.deps).search('rust ownership');
-      expect(h.launched[0].opts.args).toContain('--proxy-server=http://envproxy.local:3128');
+      expect(h.launched[0].opts.args.join(' ')).not.toContain('s3cret');
+      await getThrough(launchedBehind(h), 'http://93.184.216.34/');
+      expect(operator.requests).toHaveLength(1);
+      expect(operator.requests[0].auth).toBeDefined();
     } finally {
+      resetProxyDispatcher();
+      await closeEgressProxies();
+      await closeOperatorProxies();
       for (const [k, v] of saved) {
         if (v === undefined) delete process.env[k];
         else process.env[k] = v;

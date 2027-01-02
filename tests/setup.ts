@@ -46,13 +46,6 @@ if (!process.env.WIGOLO_SEARCH) {
   process.env.WIGOLO_SEARCH = 'searxng';
 }
 
-// The browser lanes read the standard proxy variables, so a developer's own
-// proxy would add a `--proxy-server` switch to every launch the tests assert
-// on. Tests that exercise a proxy set these themselves.
-for (const name of ['HTTPS_PROXY', 'https_proxy', 'HTTP_PROXY', 'http_proxy', 'ALL_PROXY', 'all_proxy', 'NO_PROXY', 'no_proxy']) {
-  delete process.env[name];
-}
-
 // The driver-hardened stealth launcher (`patchright`) ships as an INSTALLED
 // optionalDependency, and `stealthDriver` defaults to 'auto' — so the dedicated
 // stealth path prefers it over the standard launcher. That silently escapes

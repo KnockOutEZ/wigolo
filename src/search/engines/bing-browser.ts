@@ -10,6 +10,7 @@ import {
   type LaunchResult,
 } from '../../fetch/installed-chrome.js';
 import { defaultConnectTransport, proxyArgFor, type CdpTransport } from '../../fetch/cdp-direct.js';
+import { browserEgress, PROXIED_WEBRTC_ARG } from '../../fetch/egress-proxy.js';
 import { EngineChallengeError, wrapWithRetryAndBreaker } from '../core/engine-base.js';
 import { readEngineRecord, recordEngineFailure, recordEngineSuccess, restRemainingMs } from '../core/engine-ledger.js';
 import { filterBingResults } from '../bing-script.js';
@@ -280,7 +281,14 @@ export class BingBrowserEngine implements SearchEngine {
   private async start(deadline: number): Promise<InstalledChrome> {
     const proxy = proxyArgFor(getConfig());
     if (proxy.refuse) throw new Error('browser lane: the configured proxy cannot be applied to the browser');
-    const args = [...LAUNCH_ARGS, ...proxy.args];
+    // Like the cdp-direct rung: every connection goes through the egress proxy,
+    // which uses the operator's proxy, HTTP_PROXY and NO_PROXY included.
+    const args = [
+      ...LAUNCH_ARGS,
+      `--proxy-server=${(await browserEgress(null)).server}`,
+      '--proxy-bypass-list=<-loopback>',
+      PROXIED_WEBRTC_ARG,
+    ];
     const failures: string[] = [];
     for (const [name, locate] of [
       ['Edge', this.deps.locateEdge],

@@ -11,7 +11,7 @@ import { DOM_VERDICT_SOURCE, type DomVerdict } from './hydration-probe.js';
 import type { ContentCompleteness } from '../types.js';
 import { sanitizedChildEnv } from '../util/child-env.js';
 import { browserEgress, newProxiedContext, proxiedLaunchOptions } from './egress-proxy.js';
-import { resolveBrowserProxy } from './proxy-dispatcher.js';
+import { proxyForHop } from './proxy-dispatcher.js';
 import type { ClearedTarget } from './guarded-request.js';
 import { clearNavigation, guardAttachedPage, watchNavigation } from './navigation-guard.js';
 import { redactUrl } from '../util/redact-url.js';
@@ -43,6 +43,12 @@ function hostOf(url: string): string | null {
   } catch {
     return null;
   }
+}
+
+/** The egress route a clearance minted on `url` was solved on: a forced-direct fetch went direct. */
+function solvedRoute(url: string, forceNoProxy?: boolean): string {
+  if (forceNoProxy) return 'direct';
+  return getConfig().proxyUrl ?? proxyForHop(new URL(url)) ?? 'direct';
 }
 
 /**
@@ -826,7 +832,7 @@ export class MultiBrowserPool {
     // acquire/launch path below is entirely unchanged. The connector itself
     // owns the P8 scheme-guard + credential redaction; a bad scheme / connect
     // failure returns null so we fall through to the normal browser tier.
-    const scrapingWss = !options.cdpUrl ? config.scrapingBrowserWss : null;
+    const scrapingWss = !options.cdpUrl && !options.forceNoProxy ? config.scrapingBrowserWss : null;
 
     // Stealth applies only to the launch path — the CDP path connects to an
     // external browser that owns its own fingerprint. The hosted scraping-browser
@@ -1269,7 +1275,7 @@ export class MultiBrowserPool {
                       ua,
                       tier: 'browser',
                       expiresAt: clearanceExpiresIso(cf.expires),
-                      solvedRoute: getConfig().proxyUrl ?? resolveBrowserProxy()?.url ?? 'direct',
+                      solvedRoute: solvedRoute(finalUrl, options.forceNoProxy),
                     });
                   } catch { /* best-effort — never block the fetch */ }
                 }
@@ -1341,7 +1347,7 @@ export class MultiBrowserPool {
                   expiresAt: clearanceExpiresIso(outcome.cfClearance.expires),
                   // A cf_clearance is IP/UA/TLS-bound; record the egress route it
                   // was solved on so reuse can refuse a route-identity mismatch.
-                  solvedRoute: getConfig().proxyUrl ?? resolveBrowserProxy()?.url ?? 'direct',
+                  solvedRoute: solvedRoute(finalUrl, options.forceNoProxy),
                 });
               } catch { /* best-effort — never block the fetch */ }
             }
