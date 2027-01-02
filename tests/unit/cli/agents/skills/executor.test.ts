@@ -162,17 +162,6 @@ describe('publishing new skill files', () => {
     expect(result.written).toEqual([published[0]]);
     expect(existsSync(join(tmpData, 'skills', 'receipts.json'))).toBe(false);
   });
-
-  it('fails closed on a filesystem without hard links', async () => {
-    const { planSkills } = await loadPlan();
-    const { applySkillsPlan } = await loadExec();
-    const plan = planSkills({ scope: 'project', agents: ['codex'], packs: ['wigolo-search'], cwd: tmpCwd });
-    beforeLink = () => { throw Object.assign(new Error('unsupported'), { code: 'ENOTSUP' }); };
-    const result = applySkillsPlan(plan);
-    expect(result.refused).toHaveLength(1);
-    expect(readdirSync(plan.actions[0].path)).toEqual([]);
-    expect(existsSync(join(tmpData, 'skills', 'receipts.json'))).toBe(false);
-  });
 });
 
 describe('applySkillsPlan — staging failure', () => {
@@ -710,5 +699,35 @@ describe('recordReceipt — adopted flag persists (F16)', () => {
       return packs && 'wigolo-search' in packs;
     }) as { adopted?: boolean };
     expect(entry.adopted).toBe(true);
+  });
+});
+
+// WHY: exFAT, FAT32 and some network drives have no hard links. A home or
+// project folder there must still get its skills, without losing existing files.
+describe('installing on a drive without hard links', () => {
+  const noHardLinks = (code: string) => (): void => {
+    throw Object.assign(new Error(code), { code });
+  };
+
+  it.each(['ENOTSUP', 'EPERM', 'EISDIR'])('installs the pack when linking fails with %s', async (code) => {
+    beforeLink = noHardLinks(code);
+    const { installSkills } = await loadExec();
+    const result = installSkills({ packs: ['wigolo-search'], scope: 'global', agents: ['claude-code'], cwd: tmpCwd });
+    expect(result.refused).toEqual([]);
+    const { loadPack } = await loadCat();
+    const expected = loadPack('wigolo-search').files['SKILL.md'];
+    expect(readFileSync(join(tmpHome, '.claude', 'skills', 'wigolo-search', 'SKILL.md'), 'utf-8')).toBe(expected);
+  });
+
+  it('still keeps a file that appeared after planning', async () => {
+    const dest = join(tmpHome, '.claude', 'skills', 'wigolo-search', 'SKILL.md');
+    beforeLink = (path) => {
+      if (path === dest) writeFileSync(path, 'mine', 'utf-8');
+      noHardLinks('ENOTSUP')();
+    };
+    const { installSkills } = await loadExec();
+    const result = installSkills({ packs: ['wigolo-search'], scope: 'global', agents: ['claude-code'], cwd: tmpCwd });
+    expect(result.refused[0]?.reason).toContain('appeared after planning');
+    expect(readFileSync(dest, 'utf-8')).toBe('mine');
   });
 });

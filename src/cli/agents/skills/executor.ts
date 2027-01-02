@@ -81,7 +81,8 @@ function writeIfChanged(
 }
 
 // Write privately first. Linking the finished inode publishes it only if the
-// name is still free. Opening the destination with wx would expose it mid-write.
+// name is still free. Drives without hard links (exFAT, some network mounts) get
+// an exclusive write instead: it keeps an existing file too, but shows mid-write.
 function publishNewFiles(
   action: PlanAction,
   files: Array<{ path: string; content: string }>,
@@ -98,12 +99,17 @@ function publishNewFiles(
     }
     for (const { source, path } of staged) {
       try {
-        linkSync(source, path);
+        try {
+          linkSync(source, path);
+        } catch (err) {
+          if ((err as NodeJS.ErrnoException).code === 'EEXIST') throw err;
+          writeFileSync(path, readFileSync(source), { flag: 'wx' });
+        }
       } catch (err) {
         const code = (err as NodeJS.ErrnoException).code;
         const reason = code === 'EEXIST'
           ? 'file or symlink appeared after planning'
-          : `could not safely create file (${code ?? 'hard link failed'})`;
+          : `could not safely create file (${code ?? 'write failed'})`;
         result.refused.push({ ...action, status: 'refuse', reason: `${reason}: ${path}. Review before retrying.` });
         return false;
       }
