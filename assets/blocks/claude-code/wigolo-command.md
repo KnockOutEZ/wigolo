@@ -4,7 +4,7 @@ description: Quick reference for wigolo web intelligence tools (search, fetch, c
 
 # wigolo
 
-Quick reference for wigolo web intelligence tools. Wigolo provides 10 MCP tools for local-first web access.
+Quick reference for wigolo web intelligence tools. Local-first web access over MCP and the command line.
 
 ## Tool Selection
 
@@ -13,21 +13,22 @@ Quick reference for wigolo web intelligence tools. Wigolo provides 10 MCP tools 
 | Search | `search` | `query` (array!), `include_domains`, `category`, `time_range`, `exact_match`, `search_depth`, `format: "answer"` |
 | Fetch page | `fetch` | `url`, `section`, `force_refresh` |
 | Crawl site | `crawl` | `url`, `strategy: "sitemap"`, `max_pages`, `include_patterns` |
-| Check cache | `cache` | `query`, `url_pattern`, `stats` |
 | Extract data | `extract` | `url`, `mode: "structured"` |
-| Find similar | `find_similar` | `url` or `concept`, `include_domains` |
-| Deep research | `research` | `question`, `depth`, `include_domains` |
-| Gather data | `agent` | `prompt`, `schema`, `max_pages` |
-| Compare versions | `diff` | `old`, `new`, `output`, `granularity` |
-| Watch for changes | `watch` | `action`, `url`, `interval_seconds`, `notification` |
+
+The MCP server lists these four tools by default. Run the others from the terminal (`--json` for full output, `--help` for flags). If the shell cannot find `wigolo`, use `npx -y wigolo` in its place. As MCP tools they need `WIGOLO_TOOLS=all` on the server.
+
+```bash
+wigolo cache search "oauth2 pkce" --json          # pages already read: instant, free
+wigolo find-similar https://react.dev/learn       # related pages, best after a crawl
+wigolo research "deno vs node" --depth=standard   # multi-source report with citations
+wigolo agent "pricing of three CI providers"      # gather data from several sites
+wigolo diff https://example.com                   # a page against its cached copy
+wigolo watch add https://example.com --interval=3600   # check a page for changes, at most hourly
+```
 
 ## Common Patterns
 
 ```json
-// Cache-first lookup
-cache({ "query": "oauth2 pkce", "url_pattern": "*auth0.com*" })
-// → if empty, fall through to search
-
 // Multi-query search (breadth) with direct-answer synthesis
 search({ "query": ["react hooks 2026", "useEffect patterns", "react state management"], "format": "answer" })
 

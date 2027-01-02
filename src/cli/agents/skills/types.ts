@@ -66,6 +66,8 @@ export interface FileResolution {
    * found at write time is treated as a post-plan TOCTOU plant and refused.
    */
   replaceSymlink?: boolean;
+  /** Hash the file had when planned. The write is refused if it changed since. */
+  expectedHash?: string;
   reason?: string;
 }
 

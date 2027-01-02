@@ -150,7 +150,7 @@ async function dispatch(
     case 'extract':
       return executeExtract(parsed, deps);
     case 'cache':
-      return executeCache(parsed);
+      return executeCache(parsed, deps);
     case 'find-similar':
     case 'find_similar':
       return executeFindSimilar(parsed, deps);

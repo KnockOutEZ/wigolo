@@ -2,6 +2,8 @@
 
 Agent skills are small on-demand instruction packs — a `SKILL.md` (plus any assets) that a coding agent loads when the task matches, instead of carrying everything in its system prompt. wigolo ships skills that teach an agent to use its tools *well*: cache-before-search, keyword-array queries, domain scoping, when to reach for `research` vs `agent`, how to read evidence scores.
 
+Each skill is written around the `wigolo` command line (`wigolo search …`, `wigolo research …`), which always has all ten tools, and names the MCP tool as the alternative where the server lists it by default. Every example in the skills is checked against the CLI in the test suite.
+
 ## The catalog — 11 packs
 
 | Pack | Teaches |
@@ -28,7 +30,7 @@ wigolo skills list                         # install state per agent
 wigolo skills remove --dry-run             # show the removal plan first
 ```
 
-Flags: `--global` (user scope; default is the current project), `--agent <id,...>` (default: detected agents), `--dry-run` (print the plan, touch nothing), `--json`, `--force` (overwrite user-modified files / replace symlinks).
+Flags: `--global` (user scope; default is the current project), `--agent <id,...>` (default: detected agents), `--dry-run` (print the plan, touch nothing), `--json`, `--force` (overwrite user-modified files or replace individual file links).
 
 ## Supported hosts
 
@@ -53,6 +55,14 @@ Every install is recorded in a receipt store (`~/.wigolo/skills/receipts.json`) 
 - **Adopt-and-upgrade** — packs already present from an older wigolo or from other skills tooling are recognized and adopted into the receipt store rather than duplicated or clobbered.
 
 Receipts are claims, not authority: every recorded path is bounds-checked against the known target layout before any delete, so a hand-edited receipts file can't direct a deletion outside skill directories.
+
+## Updates follow the installed version
+
+When a newer wigolo starts (the MCP server an agent launches, or any `wigolo` command), it updates the skills an earlier version installed. Files that still match what wigolo wrote are replaced. Files you edited are left alone, a pack you deleted stays deleted, and an older wigolo never replaces newer skills. In the global Windsurf rules file, only the block between the wigolo markers changes.
+
+`wigolo skills list` shows a file you edited as `modified`. To compare before replacing it, run `wigolo skills add --dry-run`; `wigolo skills add --force` replaces it.
+
+If a pack directory is itself a symbolic link, `wigolo skills add` refuses it, also with `--force`, because another tool manages it. Update that pack with the tool that owns it. It appears as `managed-externally` in `wigolo skills list`.
 
 ## Interop with the skills ecosystem
 

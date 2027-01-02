@@ -1,12 +1,13 @@
 import type { CacheInput, CacheOutput } from '../../types.js';
 import type { ParsedArgs } from '../parser.js';
+import type { ReplDeps } from './types.js';
 import { handleCache } from '../../tools/cache.js';
 import { coerceFlags, mergeBridged } from '../../cli/flag-bridge.js';
 import { createLogger } from '../../logger.js';
 
 const log = createLogger('repl');
 
-export async function executeCache(args: ParsedArgs): Promise<CacheOutput> {
+export async function executeCache(args: ParsedArgs, deps?: ReplDeps): Promise<CacheOutput> {
   try {
     const subcommand = args.positional[0];
 
@@ -52,7 +53,8 @@ export async function executeCache(args: ParsedArgs): Promise<CacheOutput> {
     mergeBridged(input, bridged.input);
 
     log.debug('executing cache command', { subcommand, flags: args.flags });
-    return await handleCache(input);
+    // The router lets --check-changes re-fetch the cached pages.
+    return await (deps ? handleCache(input, deps.router) : handleCache(input));
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     log.error('cache command failed', { error: msg });

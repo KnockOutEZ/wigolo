@@ -8,7 +8,14 @@
 ### Added
 - **`WIGOLO_LLM_MAX_TOKENS` and `WIGOLO_LLM_TIMEOUT_MS` set how many tokens and how long a model gets for an answer.** Thinking models and slow local models could reach the fixed limits before they finished, and you got the fallback instead. The defaults are unchanged. (#1067)
 
+### Changed
+- **The agent skills are written for the `wigolo` command line.** Each skill shows the CLI command (`wigolo search …`, `wigolo cache search …`, `wigolo research …`) with its real flags, and names the MCP tool as the alternative where the server lists it by default, so a skill no longer points an agent at an MCP tool that is off. The Windsurf rules digest follows the same wording. A test runs every `wigolo` example in the skills through the CLI and fails on a command, flag or value the CLI does not accept. (#1042)
+- **The rules `wigolo init` adds for your agents match the four default MCP tools.** They told agents to call `cache` first and listed six tools that are now off. They show the terminal commands for those instead. Run `wigolo init --agents=<your agents>` again to update rules from an earlier version. (#1042)
+- **Installed skills follow the wigolo version that runs.** When a newer wigolo starts (the MCP server or any command), it updates the skills an earlier version installed. Files you edited, and packs you deleted, are left alone, and an older wigolo never replaces newer skills. `wigolo skills list` shows what was left. (#1042)
+
 ### Fixed
+- **`wigolo diff <url>` compares the live page with the copy cached before.** It compared the page with itself, so it never reported a change. It also compares whole pages now, and says so when there is no cached copy or the site answers with a block page. (#1042)
+- **`wigolo cache … --check-changes` re-fetches the cached pages.** On the CLI and in the shell, every page reported that it could not be re-fetched. (#1042)
 - **The settings screen and `wigolo config` name the variables wigolo reads, and show the real defaults.** Five names had no effect as environment variables, including in the settings written to your agents: use `CACHE_TTL_SEARCH`, `CACHE_TTL_CONTENT`, `MAX_BROWSERS`, `BROWSER_IDLE_TIMEOUT` and `LOG_LEVEL`. `wigolo config --set` takes these names now, not the old ones with the `WIGOLO_` prefix; names such as `maxBrowsers` still work. The defaults shown for both cache lifetimes, the browser idle timeout and the daemon port were wrong. Values you already saved are kept.
 - **`find_similar` with `include_domains` or `exclude_domains` finds semantic matches that rank behind closer pages on other sites.** It used to filter only the 20 nearest pages, so a small site in a large cache could return nothing.
 - **`find_similar` uses pages stored before a restart for semantic matching.** After a restart it reported an empty index and returned keyword matches only, until another page was embedded.

@@ -60,6 +60,12 @@ export async function main(): Promise<void> {
     }
   }
 
+  // An upgraded wigolo brings the skills it installed earlier up to date.
+  if (command !== 'skills' && command !== 'uninstall') {
+    const { refreshInstalledSkills } = await import('./cli/agents/skills/refresh.js');
+    refreshInstalledSkills();
+  }
+
   // Route the global `fetch` (search engines, HTTP client) through the configured
   // proxy before any command runs; the browser tier reads its own proxy options.
   const { installProxyDispatcher } = await import('./fetch/proxy-dispatcher.js');

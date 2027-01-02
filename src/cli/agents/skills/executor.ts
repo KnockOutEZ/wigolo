@@ -1,6 +1,8 @@
 import {
   existsSync,
   mkdirSync,
+  mkdtempSync,
+  linkSync,
   writeFileSync,
   readFileSync,
   unlinkSync,
@@ -9,7 +11,7 @@ import {
   readdirSync,
   lstatSync,
 } from 'node:fs';
-import { dirname, join, sep } from 'node:path';
+import { dirname, join } from 'node:path';
 import { homedir } from 'node:os';
 import { mergeBlock, removeBlock, getVersion, readAsset } from '../utils.js';
 import { normalizeEol, loadPack, loadLegacyHashes, listPackNames } from './catalog.js';
@@ -22,7 +24,7 @@ import {
 } from './receipts.js';
 import type { ReceiptEntry as RcptEntry } from './receipts.js';
 import { resolveTarget, SUPPORTED_AGENTS, WINDSURF_DIGEST_PACK } from './targets.js';
-import { planSkills } from './planner.js';
+import { GLOBAL_RULES_MAX, LINKED_PACK_REASON, planSkills, windsurfBlock } from './planner.js';
 import type {
   ApplyResult,
   ListEntry,
@@ -37,8 +39,9 @@ import type {
 function isSymlinkNow(path: string): boolean {
   try {
     return lstatSync(path).isSymbolicLink();
-  } catch {
-    return false;
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return false;
+    throw err;
   }
 }
 
@@ -77,12 +80,52 @@ function writeIfChanged(
   return 'written';
 }
 
-/**
- * Apply an install plan. Executes create/update/adopt actions; skips
- * unchanged; leaves refused untouched. Mid-apply failure rolls back ONLY the
- * files created THIS run (never a recursive dir delete). Receipts written LAST,
- * per successful action.
- */
+// Write privately first. Linking the finished inode publishes it only if the
+// name is still free. Drives without hard links (exFAT, some network mounts) get
+// an exclusive write instead: it keeps an existing file too, but shows mid-write.
+function publishNewFiles(
+  action: PlanAction,
+  files: Array<{ path: string; content: string }>,
+  result: ApplyResult,
+): boolean {
+  const staged: Array<{ source: string; path: string }> = [];
+  try {
+    for (const { path, content } of files) {
+      const parent = dirname(path);
+      mkdirSync(parent, { recursive: true });
+      const source = join(mkdtempSync(join(parent, '.wigolo-stage-')), 'content');
+      staged.push({ source, path });
+      writeFileSync(source, content, { encoding: 'utf-8', flag: 'wx' });
+    }
+    for (const { source, path } of staged) {
+      try {
+        try {
+          linkSync(source, path);
+        } catch (err) {
+          if ((err as NodeJS.ErrnoException).code === 'EEXIST') throw err;
+          writeFileSync(path, readFileSync(source), { flag: 'wx' });
+        }
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException).code;
+        const reason = code === 'EEXIST'
+          ? 'file or symlink appeared after planning'
+          : `could not safely create file (${code ?? 'write failed'})`;
+        result.refused.push({ ...action, status: 'refuse', reason: `${reason}: ${path}. Review before retrying.` });
+        return false;
+      }
+      result.written.push(path);
+    }
+    return true;
+  } finally {
+    // Published paths may already contain editor saves. Never unlink them.
+    for (const { source } of staged) {
+      try { unlinkSync(source); } catch { /* staging may have failed */ }
+      try { rmdirSync(dirname(source)); } catch { /* never remove other contents */ }
+    }
+  }
+}
+
+/** Receipt last, only after all writes for an action succeed. */
 export function applySkillsPlan(plan: SkillsPlan): ApplyResult {
   const result: ApplyResult = { written: [], removed: [], refused: [], notices: [] };
 
@@ -93,6 +136,21 @@ export function applySkillsPlan(plan: SkillsPlan): ApplyResult {
     }
     if (action.status === 'unchanged') continue;
 
+    // Reject stale replacement plans and links introduced since planning.
+    // Unlinking first would make rollback race a new occupant of the path.
+    if (action.kind === 'skill-dirs' && (action.replaceSymlink || isSymlinkNow(action.path))) {
+      result.refused.push({ ...action, status: 'refuse', reason: LINKED_PACK_REASON });
+      continue;
+    }
+
+    // Adoption authorizes a receipt only, never a replacement write.
+    const changedAdoption = action.kind === 'skill-dirs'
+      ? action.files.some((f) => f.status === 'adopt' && snapshotPath(f.absPath).sha256 !== sha256(f.content ?? ''))
+      : action.status === 'adopt' && snapshotPath(action.path).sha256 !== sha256(action.ownedContent ?? '');
+    if (changedAdoption) {
+      result.refused.push({ ...action, status: 'refuse', reason: 'file changed before adoption. Review before retrying.' });
+      continue;
+    }
     if (action.kind === 'skill-dirs') {
       applySkillDirsAction(action, result);
     } else {
@@ -104,79 +162,50 @@ export function applySkillsPlan(plan: SkillsPlan): ApplyResult {
 }
 
 function applySkillDirsAction(action: PlanAction, result: ApplyResult): void {
-  const createdThisRun: string[] = [];
   const packName = action.packs[0];
 
-  // If the plan authorized replacing a symlinked pack DIR (force), unlink the
-  // link now so a real dir can be created under it. Files then write as usual.
-  if (action.replaceSymlink && isSymlinkNow(action.path)) {
-    try {
-      rmSync(action.path, { recursive: true, force: true });
-    } catch {
-      try {
-        unlinkSync(action.path);
-      } catch {
-        // best-effort — the per-file write will surface any residual failure
-      }
-    }
-  }
+  const additions = action.files.filter((f) => f.status === 'create')
+    .sort((a, b) => Number(a.relPath === 'SKILL.md') - Number(b.relPath === 'SKILL.md'))
+    .map((f) => ({ path: f.absPath, content: normalizeEol(f.content ?? '') }));
+  if (!publishNewFiles(action, additions, result)) return;
 
-  let refusedSymlinkLeaf = false;
-  try {
-    for (const f of action.files) {
-      if (f.status === 'unchanged') continue;
-      // A leaf symlink is only replaced when the plan (or the pack-dir replace)
-      // authorized it; a symlink planted after planning (TOCTOU) is refused and
-      // its target tree left untouched.
-      const authorized = f.replaceSymlink === true || action.replaceSymlink === true;
-      const existedBefore = existsSync(f.absPath);
-      const outcome = writeIfChanged(f.absPath, f.content ?? '', authorized);
-      if (outcome === 'refused-symlink') {
-        refusedSymlinkLeaf = true;
-        result.refused.push({
-          ...action,
-          path: f.absPath,
-          relPath: f.relPath,
-          status: 'refuse',
-          reason: 'symlink appeared at destination after planning — refusing to write through it (target left untouched)',
-          files: [],
-        });
-        continue;
-      }
-      if (outcome === 'written') {
-        result.written.push(f.absPath);
-        if (!existedBefore) createdThisRun.push(f.absPath);
-      }
+  for (const f of action.files) {
+    if (f.status !== 'update') continue;
+    const authorized = f.replaceSymlink === true;
+    if (f.expectedHash !== undefined && !isSymlinkNow(f.absPath) && snapshotPath(f.absPath).sha256 !== f.expectedHash) {
+      result.refused.push({
+        ...action, path: f.absPath, relPath: f.relPath, status: 'refuse',
+        reason: 'file changed after planning. Review before retrying.', files: [],
+      });
+      return;
     }
-  } catch (err) {
-    // Roll back files created this run (regular files only, no recursive rm).
-    for (const p of createdThisRun.reverse()) {
-      try {
-        unlinkSync(p);
-        pruneEmptyDirsUpTo(dirname(p), action.path);
-      } catch {
-        // best-effort
-      }
+    const outcome = writeIfChanged(f.absPath, f.content ?? '', authorized);
+    if (outcome === 'refused-symlink') {
+      result.refused.push({
+        ...action, path: f.absPath, relPath: f.relPath, status: 'refuse',
+        reason: 'symlink appeared at destination after planning', files: [],
+      });
+      return;
     }
-    throw err;
+    if (outcome === 'written') result.written.push(f.absPath);
   }
-
-  // Receipt LAST, only after all files landed. A TOCTOU-refused leaf never
-  // wrote, so it must not be recorded as installed.
-  recordReceipt(action, packName, refusedSymlinkLeaf ? collectRefusedRels(result, action) : undefined);
-}
-
-/** Rel paths refused this run for the given action (post-plan symlink plants). */
-function collectRefusedRels(result: ApplyResult, action: PlanAction): Set<string> {
-  const rels = new Set<string>();
-  for (const r of result.refused) {
-    if (r.canonicalKey === action.canonicalKey && r.relPath) rels.add(r.relPath);
-  }
-  return rels;
+  recordReceipt(action, packName);
 }
 
 function applyOwnedOrFencedAction(action: PlanAction, result: ApplyResult): void {
   const content = action.ownedContent ?? '';
+  if (action.status === 'adopt') {
+    recordReceipt(action, WINDSURF_DIGEST_PACK);
+    return;
+  }
+  // A new block can also be an append to an existing shared file.
+  if (action.status === 'create' && action.currentContent === undefined) {
+    const text = action.kind === 'fenced-block' ? content.trimEnd() + '\n' : normalizeEol(content);
+    if (publishNewFiles(action, [{ path: action.path, content: text }], result)) {
+      recordReceipt(action, WINDSURF_DIGEST_PACK);
+    }
+    return;
+  }
   // TOCTOU guard: a symlink planted at the owned/fenced file after planning
   // is refused unless the plan authorized replacement (force + symlink dest).
   if (isSymlinkNow(action.path)) {
@@ -216,16 +245,58 @@ function applyOwnedOrFencedAction(action: PlanAction, result: ApplyResult): void
   recordReceipt(action, WINDSURF_DIGEST_PACK);
 }
 
-function recordReceipt(action: PlanAction, packName: string, skipRels?: Set<string>): void {
+const BLOCK_START = '<!-- wigolo:start';
+const BLOCK_END = '<!-- wigolo:end -->';
+
+/**
+ * Extract the wigolo fenced block from a shared file — the exact byte range the
+ * receipt hashes. Returns undefined when no complete block is present.
+ */
+function extractWigoloBlock(content: string): string | undefined {
+  const s = content.indexOf(BLOCK_START);
+  const e = content.indexOf(BLOCK_END);
+  if (s === -1 || e === -1 || e < s) return undefined;
+  return content.slice(s, e + BLOCK_END.length);
+}
+
+/**
+ * Startup refresh of the block in a shared rules file. It replaces only a block
+ * that still matches its receipt, and keeps every other byte of the file. The
+ * installer's merge also repairs markers and trims nearby text, which needs an
+ * explicit install.
+ */
+export function refreshWindsurfBlock(action: PlanAction, receiptHash: string | undefined, result: ApplyResult): void {
+  const refuse = (reason: string): void => {
+    result.refused.push({ ...action, status: 'refuse', reason });
+  };
+  const replacement = action.ownedContent;
+  if (!receiptHash || !replacement || isSymlinkNow(action.path)) {
+    return refuse('cannot verify the installed Windsurf block');
+  }
+  const raw = readFileSync(action.path);
+  const before = raw.toString('utf-8');
+  const block = extractWigoloBlock(before);
+  if (!block || !raw.equals(Buffer.from(before)) || sha256(block) !== receiptHash ||
+      before.indexOf(BLOCK_START) !== before.lastIndexOf(BLOCK_START) ||
+      before.indexOf(BLOCK_END) !== before.lastIndexOf(BLOCK_END)) {
+    return refuse('Windsurf block was edited or its markers are ambiguous');
+  }
+  if (normalizeEol(block) !== replacement) {
+    const after = before.replace(block, () => replacement);
+    if (normalizeEol(after).length > GLOBAL_RULES_MAX) return refuse('Windsurf rules would exceed the size limit');
+    if (!readFileSync(action.path).equals(raw)) return refuse('file changed while it was being updated');
+    writeFileSync(action.path, after, 'utf-8');
+    result.written.push(action.path);
+  }
+  recordReceipt(action, WINDSURF_DIGEST_PACK);
+}
+
+function recordReceipt(action: PlanAction, packName: string): void {
   const key = action.canonicalKey;
   const version = getVersion();
   const files: Record<string, string> = {};
   if (action.kind === 'skill-dirs') {
     for (const f of action.files) {
-      // Under atomic-pack semantics no file-level status is 'refuse' here; the
-      // only per-file skip is a leaf refused at write time (post-plan symlink
-      // plant) — never record those as installed.
-      if (skipRels?.has(f.relPath)) continue;
       files[f.relPath] = sha256(f.content ?? '');
     }
   } else {
@@ -249,33 +320,6 @@ function recordReceipt(action: PlanAction, packName: string, skipRels?: Set<stri
     store[key] = entry;
     return { store, result: undefined };
   });
-}
-
-/** True when `child` is `parent` or a path-separator-aware descendant of it. */
-function isWithin(child: string, parent: string): boolean {
-  if (child === parent) return true;
-  const prefix = parent.endsWith(sep) ? parent : parent + sep;
-  return child.startsWith(prefix);
-}
-
-/** Remove empty ancestor dirs up to (not including) `stopAt`. */
-function pruneEmptyDirsUpTo(dir: string, stopAt: string): void {
-  let cur = dir;
-  while (isWithin(cur, stopAt) && cur !== stopAt) {
-    try {
-      if (readdirSync(cur).length === 0) rmdirSync(cur);
-      else break;
-    } catch {
-      break;
-    }
-    cur = dirname(cur);
-  }
-  // Finally the pack dir itself if empty.
-  try {
-    if (existsSync(stopAt) && readdirSync(stopAt).length === 0) rmdirSync(stopAt);
-  } catch {
-    // leave non-empty
-  }
 }
 
 /** Public entry: plan + apply in one call. */
@@ -762,19 +806,6 @@ function pruneStaleReceipts(): void {
 // listSkills
 // ---------------------------------------------------------------------------
 
-/**
- * Extract the wigolo fenced block from a shared file — the exact byte range the
- * receipt hashes. Returns undefined when no complete block is present.
- */
-function extractWigoloBlock(content: string): string | undefined {
-  const START = '<!-- wigolo:start';
-  const END = '<!-- wigolo:end -->';
-  const s = content.indexOf(START);
-  const e = content.indexOf(END);
-  if (s === -1 || e === -1 || e < s) return undefined;
-  return content.slice(s, e + END.length);
-}
-
 /** Report install state per (agent, scope, pack). NEVER writes. */
 export function listSkills(opts: PlanOptions): ListEntry[] {
   const home = homedir();
@@ -792,7 +823,8 @@ export function listSkills(opts: PlanOptions): ListEntry[] {
     if (t.kind !== 'skill-dirs') {
       const key = canonicalKey(t.basePath);
       const snap = snapshotPath(t.basePath, true);
-      const receiptHash = store[key]?.packs[WINDSURF_DIGEST_PACK]?.files[WINDSURF_DIGEST_PACK];
+      const receipt = store[key]?.packs[WINDSURF_DIGEST_PACK];
+      const receiptHash = receipt?.files[WINDSURF_DIGEST_PACK];
       let state: ListState = 'absent';
       if (snap.kind === 'symlink') {
         state = 'managed-externally';
@@ -819,6 +851,12 @@ export function listSkills(opts: PlanOptions): ListEntry[] {
         }
       } else if (receiptHash) {
         state = 'stale';
+      }
+      if (state === 'installed' && receipt && receipt.version !== version) {
+        const digest = t.kind === 'fenced-block'
+          ? windsurfBlock(safeAsset('blocks/windsurf/rules-global.md'))
+          : safeAsset('blocks/windsurf/rules-project.md');
+        if (sha256(digest) !== receiptHash) state = 'outdated';
       }
       out.push({ agent, scope: opts.scope, pack: WINDSURF_DIGEST_PACK, path: t.basePath, state });
       continue;

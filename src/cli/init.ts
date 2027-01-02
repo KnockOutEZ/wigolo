@@ -237,13 +237,15 @@ async function installSelectedSkills(
     const result = installSkills({ scope: 'global', agents, cwd: process.cwd() });
     const written = result.written.length;
     const refused = result.refused.length;
-    if (written > 0) {
+    if (written > 0 && refused > 0) {
+      print(`  ${warn(`Partial skill install (${written} files written)`)}`);
+    } else if (written > 0) {
       print(`  ${ok(`Skills installed (${written} file${written === 1 ? '' : 's'} written)`)}`);
-    } else {
+    } else if (refused === 0) {
       print(`  ${ok('Skills up to date (no changes)')}`);
     }
     if (refused > 0) {
-      print(`  ${warn(`${refused} skill path(s) left untouched (modified or protected)`)}`);
+      print(`  ${warn(`${refused} skill install(s) refused. Review files before retrying.`)}`);
     }
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);

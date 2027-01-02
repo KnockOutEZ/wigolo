@@ -15,13 +15,18 @@ alwaysApply: true
 | Search the web | `search` | `query` (string or array), `include_domains`, `exclude_domains`, `category`, `time_range`, `country`, `exact_match`, `search_depth`, `format: "answer"` |
 | Fetch a page | `fetch` | `url`, `section`, `use_auth`, `force_refresh` |
 | Crawl a site | `crawl` | `url`, `strategy: "sitemap"`/`"bfs"`/`"map"`, `include_patterns` |
-| Check cache | `cache` | `query`, `url_pattern` — always check before searching |
 | Extract data | `extract` | `url`, `mode: "structured"`/`"schema"` |
-| Find similar | `find_similar` | `url` or `concept` — best after a `crawl` |
-| Deep research | `research` | `question`, `depth: "quick"`/`"standard"`/`"comprehensive"` |
-| Gather data | `agent` | `prompt`, `schema`, `max_pages`, `max_time_ms` |
-| Compare versions | `diff` | `old`, `new` (url/markdown/content_hash), `output` (`unified`/`hunks`/`summary`), `granularity` |
-| Watch for changes | `watch` | `action` (`create`/`list`/`check`), `url`/`urls`, `interval_seconds` (min 60), `notification` |
+
+The MCP server lists these four tools by default. Run the others from the terminal (`--json` for full output, `--help` for flags). If the shell cannot find `wigolo`, use `npx -y wigolo` in its place. As MCP tools they need `WIGOLO_TOOLS=all` on the server.
+
+```bash
+wigolo cache search "oauth2 pkce" --json          # pages already read: instant, free
+wigolo find-similar https://react.dev/learn       # related pages, best after a crawl
+wigolo research "deno vs node" --depth=standard   # multi-source report with citations
+wigolo agent "pricing of three CI providers"      # gather data from several sites
+wigolo diff https://example.com                   # a page against its cached copy
+wigolo watch add https://example.com --interval=3600   # check a page for changes, at most hourly
+```
 
 ## Search backend
 
@@ -29,7 +34,7 @@ Default `WIGOLO_SEARCH=core`. Opt-in: `searxng` (legacy aggregator) and `hybrid`
 
 ## Key Rules
 
-1. **Cache first** — probe `cache` before every `search` or `fetch`.
+1. **Cache first** — run `wigolo cache search` before a new `search` or `fetch`.
 2. **Keyword queries** — NOT natural language: "react useState tutorial" not "how do I use useState".
 3. **Domain scoping** — for framework docs: `include_domains: ["react.dev"]`.
 4. **Multi-query** — use `query` array for broader coverage: `["topic A", "topic B", "topic C"]`.

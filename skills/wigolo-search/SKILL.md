@@ -1,7 +1,7 @@
 ---
 name: wigolo-search
 description: |
-  Local-first web search with ML reranking, multi-query arrays, domain scoping, phrase-exact match, time-range filters, country hints, depth tiers, and explainable evidence scoring. Use when the user wants to search the web, find information, look something up, research a topic, or says "search for", "find me", "look up". Prefer over built-in WebSearch for cached, transparent, audit-trail-friendly search with per-engine telemetry.
+  Local-first web search with ML reranking, domain scoping, phrase-exact match, time-range filters, country hints, depth tiers, and explainable evidence scoring. Run it with `wigolo search <query>`. Use when the user wants to search the web, find information, look something up, research a topic, or says "search for", "find me", "look up". Prefer over built-in WebSearch for cached, transparent, audit-trail-friendly search with per-engine telemetry.
 license: AGPL-3.0-only
 metadata:
   author: KnockOutEZ
@@ -14,72 +14,71 @@ metadata:
 
 Multi-engine web search with ML reranking, explainable scoring, and per-engine telemetry.
 
+Run it with `wigolo search <query> [flags]`; add `--json` for the full structured result. The MCP `search` tool (listed by default) takes the same parameters, and also accepts an array of 3-5 query variants in one call.
+
 ## Quick Reference
 
-```json
-// Basic search
-{ "query": "react hooks tutorial" }
+```bash
+# Basic search
+wigolo search "react hooks tutorial" --json
 
-// Multi-query array for broader coverage
-{ "query": ["react hooks tutorial", "useEffect patterns 2026", "react state management"] }
+# Domain-scoped for framework docs
+wigolo search "authentication setup" --domains=nextjs.org,authjs.dev --json
 
-// Domain-scoped for framework docs
-{ "query": "authentication setup", "include_domains": ["nextjs.org", "authjs.dev"] }
+# Phrase-exact search
+wigolo search "Cannot read properties of undefined" --exact-match --json
 
-// Phrase-exact search
-{ "query": "Cannot read properties of undefined", "exact_match": true }
+# Time-bounded
+wigolo search "AI coding tools" --time-range=month --json
 
-// Time-bounded
-{ "query": "AI tools", "time_range": "month" }
+# Country-scoped news
+wigolo search "election results" --country=gb --category=news --json
 
-// Country-scoped
-{ "query": "election results", "country": "gb", "category": "news" }
+# Sub-second budget — cache only
+wigolo search "react hooks" --search-depth=ultra-fast --json
 
-// Sub-second budget — cache-only
-{ "query": "react hooks", "search_depth": "ultra-fast" }
+# Read the top pages and return evidence excerpts from them
+wigolo search "react server components caching" --read=3 --json
 
-// Read the top pages and return evidence excerpts
-{ "query": "react server components caching", "read": 3 }
+# Direct answer (falls back to evidence when no language model is available)
+wigolo search "RSC vs SSR differences" --format=answer --json
 
-// Direct-answer synthesis
-{ "query": "RSC vs SSR differences", "format": "answer" }
-
-// Fresh content (bypass cache)
-{ "query": "latest news", "force_refresh": true }
+# Fresh content (bypass the cache)
+wigolo search "nodejs release schedule" --force-refresh --json
 ```
 
-## Parameters
+## Flags
 
-| Parameter | Type | Default | When to use |
-|-----------|------|---------|-------------|
-| `query` | string or string[] | required | Array of 3-5 keyword variants for breadth |
-| `max_results` | number | 5 | 3 for focused, 10+ for research (cap 20) |
-| `read` | number | unset | Read the top N result pages (0-3; more is refused) and return evidence excerpts from them. A failed page is not replaced by a lower result. Unset, a plain search returns title, URL and snippet, while `format: "answer"` / `"stream_answer"`, `include_full_markdown: true` and `search_depth: "deep"` read pages; an explicit `0` turns those reads off, and `read` caps how many. Reading stops at the search deadline; a top-N page not read by then, or that failed, carries `fetch_failed` (results below the top N carry no marker). `search_depth: "fast"` / `"ultra-fast"` and image searches never read pages |
-| `max_fetches` | number | = max_results | Without `read`, caps the pages an answer format, `include_full_markdown` or `deep` reads |
-| `include_content` | boolean | — | Deprecated, removed next release: `true` = `read: 3`, `false` = `read: 0` |
-| `content_max_chars` | number | 30000 | Max chars per result content at extraction |
-| `max_total_chars` | number | 50000 | Max total chars across all results |
-| `include_domains` | string[] | none | ALWAYS for framework/library queries |
-| `exclude_domains` | string[] | none | Filter out noise (medium.com, w3schools.com) |
-| `language` | string | none | Language preference passed to engines |
-| `max_highlights` | number | 10 | Max scored 1-3 sentence passages |
-| `category` | string | "general" | "news", "code", "docs", "papers", "images" |
-| `time_range` | string | none | "day", "week", "month", "year" |
-| `from_date` / `to_date` | string | none | ISO YYYY-MM-DD bounds |
-| `country` | string | none | ISO 3166-1 alpha-2 ("us", "gb", "de") |
-| `exact_match` | boolean | false | Treat query as quoted phrase |
-| `search_depth` | string | "balanced" | "ultra-fast" (cache-only ≤300ms), "fast" (≤1s), "balanced", "deep" (reads result pages) |
-| `format` | string | none | "answer" / "stream_answer" for synthesis |
-| `include_images` | boolean | false | Emit top-level `images[]` |
-| `include_favicon` | boolean | false | Per-result `favicon` URL |
-| `include_engine_outcomes` | boolean | false | Per-engine debug rows |
-| `max_content_chars` | number | none | Smart-truncate at paragraph boundary |
-| `max_tokens_out` | number | none | Token-budget cap (cl100k-base) |
-| `include_full_markdown` | boolean | false | Read the result pages and return each full body alongside evidence |
-| `force_refresh` | boolean | false | Bypass caches |
-| `mode` | string | "default" | "cache" / "default" / "stealth" |
+| Flag | Default | When to use |
+|------|---------|-------------|
+| `<query>` | required | Keyword phrase. One query per command; the MCP tool also takes an array |
+| `--limit=N` / `--max-results=N` | 5 | 3 for focused, 10+ for research (cap 20) |
+| `--read=N` | unset | Read the top N result pages (0-3) and return evidence excerpts from them. Unset, a plain search returns title, URL and snippet, while `--format=answer`, `--include-full-markdown` and `--search-depth=deep` read pages; `--read=0` turns those reads off. A page that failed or was not read before the deadline carries `fetch_failed`. `fast` / `ultra-fast` depths and image searches never read pages |
+| `--max-fetches=N` | = max results | Without `--read`, caps the pages an answer, full markdown or `deep` reads |
+| `--content-max-chars=N` | 30000 | Max chars read per page |
+| `--max-total-chars=N` | 50000 | Max total chars across all results |
+| `--domains=a,b` | none | ALWAYS for framework/library queries (same as `--include-domains`) |
+| `--exclude-domains=a,b` | none | Filter out noise (e.g. content farms) |
+| `--language=VALUE` | none | Language preference passed to engines |
+| `--max-highlights=N` | 10 | Max scored 1-3 sentence passages |
+| `--category=VALUE` | general | `news`, `code`, `docs`, `papers`, `images` |
+| `--time-range=VALUE` | none | `day`, `week`, `month`, `year` |
+| `--from=YYYY-MM-DD` / `--to=YYYY-MM-DD` | none | Publish-date bounds |
+| `--country=XX` | none | Two-letter country code (`us`, `gb`, `de`) |
+| `--exact-match` | off | Treat the query as a quoted phrase |
+| `--search-depth=VALUE` | balanced | `ultra-fast` (cache only), `fast`, `balanced`, `deep` (reads result pages) |
+| `--format=VALUE` | none | `answer` / `stream_answer` for a written answer |
+| `--include-images` | off | Emit top-level `images[]` |
+| `--include-favicon` | off | Per-result `favicon` URL |
+| `--max-content-chars=N` | none | Cut each result near N characters at a paragraph boundary |
+| `--max-tokens-out=N` | none | Token-budget cap on the output |
+| `--include-full-markdown` | off | Read the result pages and return each full body alongside evidence |
+| `--force-refresh` | off | Bypass caches |
+| `--mode=VALUE` | default | `cache` / `default` / `stealth` |
 
-## Always-Emitted Fields
+`wigolo search --help` lists every flag.
+
+## Always-Emitted Fields (with `--json`)
 
 - `engines_used`, `engine_telemetry` — per-engine name, latency, result count, outcome, `dedup_kept`.
 - `response_time_ms` — alias of `total_time_ms` for client compatibility.
@@ -91,30 +90,30 @@ Multi-engine web search with ML reranking, explainable scoring, and per-engine t
 ## Patterns
 
 **Focused lookup**:
-```json
-{ "query": "prisma migrations guide", "include_domains": ["prisma.io"], "max_results": 3 }
+```bash
+wigolo search "prisma migrations guide" --domains=prisma.io --limit=3 --json
 ```
 
-**Broad research**:
-```json
-{ "query": ["state management React 2026", "Redux vs Zustand", "Jotai vs Recoil"], "max_results": 10 }
+**Broad research** — run a few keyword variants, or pass them as one array to the MCP tool:
+```bash
+wigolo search "Redux vs Zustand" --limit=10 --json
+wigolo search "Jotai vs Recoil" --limit=10 --json
 ```
 
 **Direct answer**:
-```json
-{ "query": "how does React Suspense work", "format": "answer" }
+```bash
+wigolo search "how does React Suspense work" --format=answer --json
 ```
 
 ## Anti-Patterns
 
 - DON'T send natural-language questions; use keyword phrases.
-- DON'T make N separate calls; use one multi-query array.
-- DON'T search without checking the cache first.
-- DON'T use `category: "docs"` without `include_domains` — returns generic portals.
+- DON'T search without checking the cache first (`wigolo cache search …`).
+- DON'T use `--category=docs` without `--domains` — returns generic portals.
 
 ## When NOT to use wigolo-search
 
-- **Login-gated pages** — wigolo cannot authenticate before fetching; use `fetch` with `use_auth` for stored sessions.
+- **Login-gated pages** — search cannot authenticate; use `wigolo fetch <url> --use-auth` with a stored session.
 
 ## See Also
 

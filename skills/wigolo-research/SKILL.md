@@ -1,7 +1,7 @@
 ---
 name: wigolo-research
 description: |
-  Local-first multi-step research with question decomposition, parallel search, structured briefs, cross-references, and gap analysis. Use when the user needs comprehensive analysis, comparison reports, literature reviews, or says "research", "compare X vs Y", "deep dive", "thorough analysis", "find everything about". Returns a structured `brief` with `topics`, `highlights`, `key_findings`, `sections.overview.cross_references`, `sections.comparison`, `sections.gaps`.
+  Local-first multi-step research with question decomposition, parallel search, structured briefs, cross-references, and gap analysis. Run it with `wigolo research <question>`. Use when the user needs comprehensive analysis, comparison reports, literature reviews, or says "research", "compare X vs Y", "deep dive", "thorough analysis", "find everything about". Returns a structured `brief` with `topics`, `highlights`, `key_findings`, `sections.overview.cross_references`, `sections.comparison`, `sections.gaps`.
 license: AGPL-3.0-only
 metadata:
   author: KnockOutEZ
@@ -12,28 +12,30 @@ metadata:
 
 # wigolo research
 
-Comprehensive multi-source research with structured output. Beats chaining `search` + `fetch` manually for multi-source synthesis.
+Comprehensive multi-source research with structured output. Beats chaining search + fetch by hand for multi-source synthesis.
+
+Run it with `wigolo research <question> [flags]`; add `--json` to get the `brief`. The MCP `research` tool is off on the server unless it was turned on with `WIGOLO_TOOLS` — use the command line.
 
 ## Quick Reference
 
-```json
-// Standard research
-{ "question": "How does Deno 2 compare to Node.js for production?", "depth": "standard" }
+```bash
+# Standard research
+wigolo research "How does Deno 2 compare to Node.js for production?" --depth=standard --json
 
-// Comprehensive (more sources, deeper analysis)
-{ "question": "SQLite vs PostgreSQL vs DuckDB for analytics", "depth": "comprehensive" }
+# Comprehensive (more sources, deeper analysis)
+wigolo research "SQLite vs PostgreSQL vs DuckDB for analytics" --depth=comprehensive --json
 
-// Quick factual check
-{ "question": "What are the breaking changes in React 19?", "depth": "quick" }
+# Quick factual check
+wigolo research "What are the breaking changes in React 19?" --depth=quick --json
 
-// Domain-scoped research
-{ "question": "Next.js App Router patterns", "depth": "standard", "include_domains": ["nextjs.org", "vercel.com"] }
+# Domain-scoped research
+wigolo research "Next.js App Router patterns" --domains=nextjs.org,vercel.com --json
 
-// With structured output schema
-{ "question": "Compare Prisma vs Drizzle vs TypeORM", "depth": "standard", "schema": { "type": "object", "properties": { "orm": { "type": "string" }, "bundle_size": { "type": "string" }, "type_safety": { "type": "string" } } } }
+# With a structured output schema
+wigolo research "Compare Prisma vs Drizzle vs TypeORM" --schema='{"type":"object","properties":{"orm":{"type":"string"},"bundle_size":{"type":"string"},"type_safety":{"type":"string"}}}' --json
 ```
 
-## Depth Levels
+## Depth Levels (`--depth=`)
 
 | Depth | Sub-queries | Sources | Time | Use case |
 |-------|-------------|---------|------|----------|
@@ -41,11 +43,11 @@ Comprehensive multi-source research with structured output. Beats chaining `sear
 | `standard` | 4-5 | 10-15 | ~40s | Normal research (default) |
 | `comprehensive` | 6-7 | 20-25 | ~80s | Deep comparison, full review |
 
-Override the source count for the chosen depth with `max_sources` (cap 50) — raise it to widen coverage, lower it to keep a run fast.
+Override the source count for the chosen depth with `--max-sources=N` (cap 50) — raise it to widen coverage, lower it to keep a run fast. Other flags: `--exclude-domains=a,b`, `--max-tokens-out=N`, `--include-full-markdown`, `--citation-format=numbered|json|anthropic_tags`. `wigolo research --help` lists them all.
 
 ## Output: Structured Brief
 
-When MCP sampling is unavailable (common case), the output carries a `brief`:
+When no language model is available for synthesis (the common case), the `--json` output carries a `brief`:
 
 ```json
 {
@@ -73,19 +75,19 @@ See [wigolo/rules/synthesis.md](../wigolo/rules/synthesis.md). Quick version:
 1. Start with `key_findings` for the executive summary.
 2. Use `sections.overview.cross_references` for the most reliable claims.
 3. Write sections from `topics`.
-4. Build comparison table from `sections.comparison` (if present).
+4. Build a comparison table from `sections.comparison` (if present).
 5. Note `sections.gaps` as limitations.
 6. Cite with [N] format from `citations`.
 
 ## Anti-Patterns
 
-- DON'T use for single-URL lookups — use `fetch` instead.
-- DON'T use for data gathering — use `agent` with a schema instead.
-- DON'T pre-probe cache before calling research — it checks internally.
+- DON'T use for single-URL lookups — use `wigolo fetch` instead.
+- DON'T use for data gathering — use `wigolo agent` with a schema instead.
+- DON'T pre-probe the cache before research — it checks internally.
 
 ## When NOT to use wigolo-research
 
-- **You want a single-shot search result, not a synthesized report** — use `search` with `format: "answer"`.
+- **You want a single-shot search result, not a synthesized report** — use `wigolo search <query> --format=answer`.
 
 ## See Also
 

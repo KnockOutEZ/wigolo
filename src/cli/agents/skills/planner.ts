@@ -8,7 +8,7 @@ import {
   normalizeEol,
 } from './catalog.js';
 import { resolveTarget, WINDSURF_DIGEST_PACK, SUPPORTED_AGENTS } from './targets.js';
-import { gatherSnapshot, sha256 } from './snapshot.js';
+import { gatherSnapshot, sha256, snapshotPath } from './snapshot.js';
 import { canonicalKey, readReceipts } from './receipts.js';
 import type {
   FileResolution,
@@ -24,25 +24,26 @@ import type {
 
 const GLOBAL_RULES_MAX = 6000;
 
-/** Which agents share the same skill-dirs base at a given scope. */
+export const LINKED_PACK_REASON =
+  'This pack is managed through a linked directory. --force cannot replace a directory symlink. Use the original installer or a separate project.';
+
+/** Which agents share the same skill-dirs base at a given scope, also through a linked folder. */
 function groupTargetsByBase(targets: Target[]): Map<string, Target[]> {
   const byBase = new Map<string, Target[]>();
   for (const t of targets) {
-    const arr = byBase.get(t.basePath) ?? [];
+    const real = canonicalKey(t.basePath);
+    const arr = byBase.get(real) ?? [];
     arr.push(t);
-    byBase.set(t.basePath, arr);
+    byBase.set(real, arr);
   }
-  return byBase;
+  return new Map([...byBase.values()].map((group) => [group[0].basePath, group]));
 }
 
 /**
  * Aggregate per-file statuses into a single pack-dir status (worst-wins).
  *
- * Pack application is ATOMIC: one refused file makes the whole pack action
- * 'refuse', and the executor skips the entire action (never a partial write).
- * This is consistent with the engine's refuse-over-guess stance — force is the
- * single escape hatch. (The executor therefore never sees a file-level 'refuse';
- * its only per-file skip is a symlink planted AFTER planning — a TOCTOU guard.)
+ * A known conflict refuses the whole pack before any writes. A conflict
+ * discovered during publication may leave earlier files in place.
  */
 function aggregateStatus(files: FileResolution[]): PlanStatus {
   const order: PlanStatus[] = ['unchanged', 'adopt', 'update', 'create', 'remove', 'refuse'];
@@ -56,7 +57,7 @@ function aggregateStatus(files: FileResolution[]): PlanStatus {
 /**
  * ADD resolution for one file. See the S-K2 contract:
  *   receipt-hash match → unchanged/update
- *   receipt present + on-disk ≠ receipt → refuse (force overrides)
+ *   receipt present + on-disk ≠ receipt → adopt if canonical, else refuse (force overrides)
  *   no receipt + bytes == canonical → adopt
  *   no receipt + bytes match a legacy hash → update (adopt-and-upgrade)
  *   no receipt + unknown bytes → refuse
@@ -108,7 +109,11 @@ function resolveFileAdd(
       // Installed by us and untouched. Upgrade only if canonical drifted.
       return onDisk === canonicalHash
         ? { relPath, absPath, status: 'unchanged', content: canonical }
-        : { relPath, absPath, status: 'update', content: canonical };
+        : { relPath, absPath, status: 'update', content: canonical, expectedHash: onDisk };
+    }
+    if (onDisk === canonicalHash) {
+      // An update stopped before its receipt was written. Record it now.
+      return { relPath, absPath, status: 'adopt', content: canonical };
     }
     // User edited a file we own.
     if (force) {
@@ -123,7 +128,7 @@ function resolveFileAdd(
   }
   if (onDisk !== undefined && legacyHashes.has(onDisk)) {
     // Adopt-and-upgrade: prior wigolo version's bytes → rewrite, no force.
-    return { relPath, absPath, status: 'update', content: canonical, adopted: true };
+    return { relPath, absPath, status: 'update', content: canonical, adopted: true, expectedHash: onDisk };
   }
   if (force) {
     return { relPath, absPath, status: 'update', content: canonical, reason: 'force: overwriting unknown bytes' };
@@ -146,10 +151,8 @@ function planSkillDirsPack(
 ): PlanAction {
   const packDir = join(base, pack.name);
 
-  // Dest-is-regular-file where the pack DIR must go: refuse, force never
-  // overrides this one (writing through would clobber a user file).
-  const dirSlot = snap[packDir];
-  if (dirSlot && dirSlot.kind === 'file') {
+  const slot = snap[packDir];
+  if (slot?.kind === 'file' || slot?.kind === 'symlink') {
     return {
       agents: [...agents].sort(),
       packs: [pack.name],
@@ -158,32 +161,12 @@ function planSkillDirsPack(
       status: 'refuse',
       kind: 'skill-dirs',
       scope,
-      canonicalKey: canonicalKey(packDir),
+      canonicalKey: join(canonicalKey(base), pack.name),
       files: [],
-      reason: 'a regular file exists where the pack directory must go — remove it first (force does not override this)',
+      reason: slot.kind === 'symlink' ? LINKED_PACK_REASON
+        : 'a regular file exists where the pack directory must go — remove it first (force does not override this)',
     };
   }
-  if (dirSlot && dirSlot.kind === 'symlink') {
-    if (!force) {
-      return {
-        agents: [...agents].sort(),
-        packs: [pack.name],
-        path: packDir,
-        relPath: `${relLabel}/${pack.name}`,
-        status: 'refuse',
-        kind: 'skill-dirs',
-        scope,
-        canonicalKey: canonicalKey(packDir),
-        files: [],
-        reason: `symlink pack dir → ${dirSlot.linkTarget ?? '?'} — managed by another skills installer — remove it there, or use force to replace the link`,
-      };
-    }
-  }
-
-  // A symlinked pack DIR under force: authorize replacing the LINK with a real
-  // dir. Files under it lstat as absent (the link resolves elsewhere), so they
-  // resolve to `create`; the executor unlinks the dir symlink first.
-  const packDirIsSymlink = dirSlot?.kind === 'symlink';
 
   const files: FileResolution[] = [];
   for (const [rel, content] of Object.entries(pack.files)) {
@@ -213,8 +196,11 @@ function planSkillDirsPack(
     canonicalKey: canonicalKey(packDir),
     files,
     reason: files.find((f) => f.reason)?.reason,
-    replaceSymlink: packDirIsSymlink,
   };
+}
+
+export function windsurfBlock(content: string): string {
+  return `<!-- wigolo:start -->\n${content.trimEnd()}\n<!-- wigolo:end -->`;
 }
 
 /** Plan the windsurf owned-file / fenced-block digest action. */
@@ -265,7 +251,7 @@ function planWindsurf(
     const current = entry.kind === 'file' ? (entry.content ?? '') : '';
     const START = '<!-- wigolo:start';
     const END = '<!-- wigolo:end -->';
-    const block = `${START} -->\n${canonical.trimEnd()}\n${END}`;
+    const block = windsurfBlock(canonical);
     // Simulate the merged length (replace existing block or append).
     let merged: string;
     const sIdx = current.indexOf(START);
@@ -312,7 +298,7 @@ function planWindsurf(
       canonicalKey: key,
       files: [],
       ownedContent: block,
-      currentContent: current,
+      currentContent: entry.kind === 'absent' ? undefined : current,
     };
   }
 
@@ -380,13 +366,17 @@ export function planSkills(opts: PlanOptions): SkillsPlan {
 
   const actions: PlanAction[] = [];
 
-  // Gather snapshot for all candidate paths in one pass.
+  // Inspect the pack slot before reading files under it. A linked pack
+  // belongs to another location, even when the caller requested force.
+  const slots: Snapshot = {};
   const candidatePaths: string[] = [];
   const captureContent = new Set<string>();
   const byBase = groupTargetsByBase(skillDirTargets);
   for (const [base] of byBase) {
     for (const pack of catalog.values()) {
-      candidatePaths.push(join(base, pack.name)); // the pack-dir slot itself
+      const dir = join(base, pack.name);
+      slots[dir] = snapshotPath(dir);
+      if (slots[dir].kind !== 'dir') continue;
       for (const rel of Object.keys(pack.files)) {
         candidatePaths.push(join(base, pack.name, rel));
       }
@@ -396,15 +386,16 @@ export function planSkills(opts: PlanOptions): SkillsPlan {
     candidatePaths.push(windsurfTarget.basePath);
     captureContent.add(windsurfTarget.basePath);
   }
-  const snap = gatherSnapshot(candidatePaths, captureContent);
+  const snap = { ...slots, ...gatherSnapshot(candidatePaths, captureContent) };
 
   // Skill-dirs packs (deduped by shared base).
   for (const [base, group] of byBase) {
     const relLabel = group[0].relLabel;
     for (const pack of catalog.values()) {
       const packDir = join(base, pack.name);
-      const key = canonicalKey(packDir);
-      const receiptFiles = receipts[key]?.packs[pack.name]?.files;
+      const receiptFiles = slots[packDir].kind === 'symlink'
+        ? undefined
+        : receipts[canonicalKey(packDir)]?.packs[pack.name]?.files;
       actions.push(
         planSkillDirsPack(
           base,

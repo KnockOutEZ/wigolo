@@ -29,7 +29,7 @@ const USAGE = [
   '  --agent <id,...>   Target specific agents (default: detected agents)',
   '  --dry-run          Show the plan without touching the filesystem',
   '  --json             Emit machine-readable JSON',
-  '  --force            Overwrite user-modified files / replace symlinks',
+  '  --force            Overwrite modified files or file links. Linked pack directories are refused.',
   '',
   'Examples:',
   '  wigolo skills add',
@@ -312,8 +312,13 @@ async function runAddOrRemove(
     } catch (err) {
       return failExec(err, scope, parsed.json);
     }
-    if (parsed.json) emitApplyJson(plan, result, scope);
-    else renderApply(plan, result);
+    const applied = {
+      ...plan,
+      actions: plan.actions.map((action) =>
+        result.refused.find((r) => r.canonicalKey === action.canonicalKey) ?? action),
+    };
+    if (parsed.json) emitApplyJson(applied, result, scope);
+    else renderApply(applied, result);
     return result.refused.length ? 2 : 0;
   }
 
@@ -419,10 +424,6 @@ function renderApply(plan: SkillsPlan, result: ApplyResult): void {
   writeOut(
     `Summary: ${result.written.length} written, ${result.refused.length} refused.`,
   );
-  for (const r of result.refused) {
-    writeErr(`  refused ${r.relPath ?? r.path}: ${r.reason ?? 'unknown'}`);
-    writeErr('    remedy: re-run with --force to override, or resolve the conflict manually.');
-  }
 }
 
 function renderRemove(result: ApplyResult): void {
@@ -473,7 +474,7 @@ function renderActionsGroupedByAgent(actions: PlanAction[]): void {
       writeOut(`  ${a.status.padEnd(10)}${label}  (${packs})`);
       if (a.status === 'refuse' && a.reason) {
         writeErr(`    reason: ${a.reason}`);
-        writeErr('    remedy: re-run with --force to override, or resolve the conflict manually.');
+        writeErr('    Review the destination and preview the plan again before retrying.');
       }
     }
   }

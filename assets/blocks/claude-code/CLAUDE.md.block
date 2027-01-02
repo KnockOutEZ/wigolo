@@ -10,31 +10,35 @@
 | Search the web | `search` | `query` (string or string[]), `include_domains`, `exclude_domains`, `category`, `time_range`, `from_date`/`to_date`, `country`, `exact_match`, `search_depth`, `include_images`, `include_favicon`, `format` |
 | Fetch a page | `fetch` | `url`, `section`, `use_auth`, `render_js`, `max_content_chars`, `force_refresh` |
 | Crawl a site | `crawl` | `url`, `strategy` (`sitemap`/`bfs`/`dfs`/`map`), `max_depth`, `max_pages`, `include_patterns` |
-| Check cache | `cache` | `query`, `url_pattern`, `since`, `stats` — always check first, instant + free |
 | Extract data | `extract` | `mode` (`structured`/`schema`/`tables`/`metadata`/`selector`), `schema`, `css_selector` |
-| Find related | `find_similar` | `url` or `concept`, `threshold` — best after a `crawl` |
-| Deep research | `research` | `question`, `depth` (`quick`/`standard`/`comprehensive`), `schema` |
-| Gather data | `agent` | `prompt`, `schema`, `urls`, `max_pages`, `max_time_ms` |
-| Compare versions | `diff` | `old`, `new` (url/markdown/content_hash), `output` (`unified`/`hunks`/`summary`), `granularity` |
-| Watch for changes | `watch` | `action` (`create`/`list`/`check`), `url`/`urls`, `interval_seconds` (min 60), `notification` |
+
+The MCP server lists these four tools by default. Run the others from the terminal (`--json` for full output, `--help` for flags). If the shell cannot find `wigolo`, use `npx -y wigolo` in its place. As MCP tools they need `WIGOLO_TOOLS=all` on the server.
+
+```bash
+wigolo cache search "oauth2 pkce" --json          # pages already read: instant, free
+wigolo find-similar https://react.dev/learn       # related pages, best after a crawl
+wigolo research "deno vs node" --depth=standard   # multi-source report with citations
+wigolo agent "pricing of three CI providers"      # gather data from several sites
+wigolo diff https://example.com                   # a page against its cached copy
+wigolo watch add https://example.com --interval=3600   # check a page for changes, at most hourly
+```
 
 ### Search backend
 
-Default `WIGOLO_SEARCH=core` — direct engines + RRF + ML rerank. Opt-in:
+Default `WIGOLO_SEARCH=core` — direct engines + rank fusion, with ML rerank at `search_depth: "deep"`. Opt-in:
 
 - `searxng` — legacy aggregator, opt-in. Higher long-tail recall, slower cold start.
 - `hybrid` — runs `core` first; falls back to `searxng` + RRF-merges when a signal fires (`brand_collision_suspect`, `include_domains_over_filter`, `all_engines_failed`, `top1_high_score_low_overlap`). Merged response carries `fallback_signal`.
 
 ### Rules
 
-1. **Cache before search.** Run `cache` first; hits return instantly with full markdown.
+1. **Cache before search.** Run `wigolo cache search` first; hits return instantly.
 2. **Keyword queries, not questions.** Pass an array of 3-5 keyword variants for broad recall.
 3. **Scope library / framework queries.** Always pass `include_domains` with the official site (e.g. `["react.dev", "nextjs.org"]`).
 4. **Depth tiers.** `search_depth: 'ultra-fast'` for sub-second budgets (cache-only); `'fast'` ≤ 1s; `'balanced'` (default); `'deep'` for max enrichment.
 5. **Phrase queries.** `exact_match: true` for quoted-phrase search.
 6. **Direct answers.** `format: 'answer'` (or `'stream_answer'`) for synthesis; default evidence shape for citation work.
 7. **Freshness.** For news/prices/status set `force_refresh: true`; `time_range` (`day`/`week`/`month`/`year`) + `from_date`/`to_date` for bounded recency.
-8. **Find similar after crawl.** `find_similar` works best with a warm local cache.
 
 ### Response fields to surface
 
